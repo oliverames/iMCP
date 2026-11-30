@@ -23,7 +23,7 @@ enum HelperPermissions {
                 id: fullDiskAccessID,
                 name: "Full Disk Access",
                 state: hasFullDiskAccess() ? .granted : .denied,
-                detail: "Reads the Notes and Reminders databases."
+                detail: "Reads the Notes and Reminders databases. In the list, turn on iMCP."
             ),
             HelperPermission(
                 id: remindersID,

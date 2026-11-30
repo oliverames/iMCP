@@ -18,9 +18,9 @@
 
 **Decisions made**: One privileged helper, Home included (Oliver). The engines are run rather than rewritten, so parity doesn't drift (made in session, open to change). Built-in Notes and Reminders tools are kept beside the engine tools. A Mac Catalyst process loads NotesShared, ReminderKit, HomeKit and AppleScript (probed on macOS 27.3), but the engines run as native child processes.
 
-**Verified**: 899 tests passed. A signed Debug build embeds both engines and verifies; the helper's signed entitlements have no sandbox.
+**Verified**: 899 tests passed. A signed Release build of `8a7831e` is installed in `/Applications/iMCP.app` (previous app: `imcp/iMCP-backups/iMCP-before-engines-2026-11-30.app`). launchd starts the unsandboxed helper, both engine processes run under it, and iMCP updated its tool list once per engine with no listing error. macOS attributes the helper's Calendar and Reminders requests to `com.amesconsulting.imcp.mac`, already allowed. `a83dd26` and later (helper permission polling and wording) are not in that install.
 
-**Not verified**: Installed behavior, permission grants, and every engine tool against real data. See the entry above this one once they are.
+**Not verified**: No engine tool was called, and the new tools weren't read back from a client. Full Disk Access, Notes Automation, Speech Recognition, and HomeKit calls from the unsandboxed helper are untested. Native and engine Reminders writes both default to on; `remctl_run` and `remctl_*` write tools follow their own per-tool switches, not the native tools' switches or "Private Reminders features".
 
 **Left off at**: Live checks are in oliverames/iMCP#13.
 

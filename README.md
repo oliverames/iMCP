@@ -1228,6 +1228,8 @@ The helper still accepts only iMCP, signed by the helper's own team.
 The engines need macOS permissions that you grant once:
 Full Disk Access in System Settings > Privacy & Security,
 and Reminders, Automation, and Speech Recognition when macOS asks.
+macOS credits the helper's requests to the app that contains it,
+so add and allow iMCP, not the helper.
 The helper's window shows which of them it has.
 
 ### iMCP for iPhone and iPad
