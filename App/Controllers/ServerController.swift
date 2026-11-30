@@ -2092,7 +2092,6 @@ actor ServerNetworkManager {
                 by: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
             )
             let tools = try offered.map(\.tool).filter { !covered.contains($0.name) }.map { try $0.listing() }
-            }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             return ListTools.Result(tools: tools)
