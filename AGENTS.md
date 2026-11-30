@@ -78,8 +78,9 @@ to `mattt/iMCP`:
 - **Menu bar**: the custom status item and panel (`MenuStructure`,
   `MenuBarPanel`, `MenuBarView`, `MenuBarController`). Mattt declined it in
   #382 because it collides with #316.
-- **Mac app icon**: `App/AppIcon.icon` and `App/AppIconDev.icon`, the iOS
-  Liquid Glass icon. Don't bring back upstream's `AppIcon.appiconset`.
+- **DEV app icon**: `App/AppIconDev.icon`. The release icon,
+  `App/AppIcon.icon`, is offered upstream in #407; don't bring back upstream's
+  `AppIcon.appiconset` while it's open.
 - **Home helper**: the bundled XPC helper (`HomeHelperXPC`,
   `HomeWindowPresence`). The helper app itself, `HomeBackend` and
   `HomeHelperLocator` are upstream.
@@ -99,8 +100,8 @@ to `mattt/iMCP`:
   and the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
   `install-ios.sh`, `check-home.py`).
 
-Work that is in flight upstream is not on this list: #373, #384, #385, #391
-and #392 (#387, #388 and #389 are parked; see below). #377, #378, #390 and
+Work that is in flight upstream is not on this list: #373, #384, #385, #391,
+#392 and #407 (#387, #388 and #389 are parked; see below). #377, #378, #390 and
 #393 merged and are in fork main.
 
 ## Long-term plan for each fork-only feature (Oliver, 2026-11-20)

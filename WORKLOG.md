@@ -10,6 +10,8 @@
 
 **Not verified**: The installed app and Dock appearance, which wait on the next install.
 
+**Upstream**: Offered as mattt/iMCP#407 (`pr/mac-liquid-glass-icon`, `AppIcon.icon` only). Its upstream-based branch built in Xcode 27.3 with signing off.
+
 ## 2026-11-30 - One privileged helper with Notes and Reminders engines
 
 **What changed**: iMCP Helper is no longer sandboxed, keeps HomeKit, and runs engines as child processes: each is an MCP server whose tools iMCP lists under Notes or Reminders, behind the same service, "Allow writes", and per-tool switches (`Shared/Engines/`, `EngineCatalog`, XPC protocol 5). The Reminders engine is RemCTL 2.7.1; the Notes engine and the shared Python runtime are assembled from local files in `../engines`, outside this repository. The helper's window lists Full Disk Access, Reminders, Automation, and Speech Recognition. `Scripts/build-helper.sh` embeds and signs the engines.
