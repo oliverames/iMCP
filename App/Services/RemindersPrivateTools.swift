@@ -5,11 +5,18 @@ import OrderedCollections
 
 /// The private Reminders tools, built on Apple's unsupported ReminderKit framework.
 /// They are off until "Private Reminders features" is turned on in iMCP Settings.
+/// While "Allow writes" is off, a tool that both reads and changes is offered as a read-only tool
+/// that has only its reading actions (`RemindersPrivate.readActions`).
 /// Identifiers are the ones the other Reminders tools return (`calendarItemIdentifier`
 /// and `calendarIdentifier`), which are the same UUIDs ReminderKit uses.
 enum RemindersPrivateTools {
     private static let idHelp =
         "Reminder identifier from reminders_fetch, reminders_get, or reminders_create"
+
+    /// `UserDefaults` is thread safe, so a tool's closure may keep the one it was made with.
+    private struct Settings: @unchecked Sendable {
+        let defaults: UserDefaults
+    }
 
     private static func make(
         name: String,
@@ -18,9 +25,20 @@ enum RemindersPrivateTools {
         properties: OrderedDictionary<String, JSONSchema>,
         required: [String] = [],
         readOnly: Bool = false,
-        destructive: Bool = false
+        destructive: Bool = false,
+        defaults: UserDefaults = .standard
     ) -> Tool {
-        Tool(
+        var description = description
+        var properties = properties
+        let reads = RemindersPrivate.readActions[name]
+        // Whether this definition offers only the reading actions of a tool that can also change things.
+        let readsOnly = reads != nil && !RemindersPrivate.writesEnabled(in: defaults)
+        if readsOnly, let reads {
+            properties["action"] = actions(reads)
+            description += " \"Allow writes\" is off, so only \(reads.joined(separator: " and ")) can be used now."
+        }
+        let settings = Settings(defaults: defaults)
+        return Tool(
             name: name,
             description: description,
             inputSchema: .object(
@@ -30,14 +48,19 @@ enum RemindersPrivateTools {
             ),
             annotations: .init(
                 title: title,
-                readOnlyHint: readOnly,
-                destructiveHint: destructive,
+                readOnlyHint: readOnly || readsOnly,
+                destructiveHint: destructive && !readsOnly,
                 idempotentHint: false,
                 openWorldHint: false
             )
         ) { arguments in
             let plain = try plainArguments(arguments)
-            let result = try await RemindersPrivate.run(tool: name, arguments: plain)
+            // The write gate let this definition through as a reader,
+            // so it changes nothing, whatever the setting says by now.
+            if readsOnly, RemindersPrivate.isWrite(tool: name, arguments: plain) {
+                throw WritesDisabledError(tool: name)
+            }
+            let result = try await RemindersPrivate.run(tool: name, arguments: plain, defaults: settings.defaults)
             return try Value(jsonObject: result)
         }
     }
@@ -52,7 +75,9 @@ enum RemindersPrivateTools {
         .string(description: "What to do", enum: names.map { .string($0) })
     }
 
-    static var tags: Tool {
+    static var tags: Tool { tagsTool(defaults: .standard) }
+
+    static func tagsTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_tags",
             title: "Reminder Tags",
@@ -65,7 +90,8 @@ enum RemindersPrivateTools {
                 "list": .string(description: "List name, for action list"),
                 "list_id": .string(description: "List identifier, for action list"),
             ],
-            required: ["action"]
+            required: ["action"],
+            defaults: defaults
         )
     }
 
@@ -110,7 +136,9 @@ enum RemindersPrivateTools {
         )
     }
 
-    static var sections: Tool {
+    static var sections: Tool { sectionsTool(defaults: .standard) }
+
+    static func sectionsTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_sections",
             title: "Reminder Sections",
@@ -126,11 +154,14 @@ enum RemindersPrivateTools {
                 "id": .string(description: "Reminder identifier, for assign"),
             ],
             required: ["action"],
-            destructive: true
+            destructive: true,
+            defaults: defaults
         )
     }
 
-    static var subtasks: Tool {
+    static var subtasks: Tool { subtasksTool(defaults: .standard) }
+
+    static func subtasksTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_subtasks",
             title: "Reminder Subtasks",
@@ -143,7 +174,8 @@ enum RemindersPrivateTools {
                 "title": .string(description: "Subtask title, for create"),
                 "top_level": .boolean(description: "For move: make it a top-level reminder"),
             ],
-            required: ["action"]
+            required: ["action"],
+            defaults: defaults
         )
     }
 
@@ -162,7 +194,9 @@ enum RemindersPrivateTools {
         )
     }
 
-    static var groups: Tool {
+    static var groups: Tool { groupsTool(defaults: .standard) }
+
+    static func groupsTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_groups",
             title: "Reminder List Groups",
@@ -178,11 +212,14 @@ enum RemindersPrivateTools {
                 "list_id": .string(description: "List identifier"),
             ],
             required: ["action"],
-            destructive: true
+            destructive: true,
+            defaults: defaults
         )
     }
 
-    static var smartLists: Tool {
+    static var smartLists: Tool { smartListsTool(defaults: .standard) }
+
+    static func smartListsTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
@@ -197,11 +234,14 @@ enum RemindersPrivateTools {
                 "smart_list_id": .string(description: "Smart list identifier"),
             ],
             required: ["action"],
-            destructive: true
+            destructive: true,
+            defaults: defaults
         )
     }
 
-    static var templates: Tool {
+    static var templates: Tool { templatesTool(defaults: .standard) }
+
+    static func templatesTool(defaults: UserDefaults) -> Tool {
         make(
             name: "reminders_templates",
             title: "Reminder Templates",
@@ -217,7 +257,8 @@ enum RemindersPrivateTools {
                 "template_id": .string(description: "Template identifier"),
             ],
             required: ["action"],
-            destructive: true
+            destructive: true,
+            defaults: defaults
         )
     }
 

@@ -6,10 +6,17 @@ import OrderedCollections
 /// The private Notes tools, built on Apple's unsupported NotesShared framework.
 /// They are off until "Private Notes features" is turned on in iMCP Settings, and the ones that
 /// change a note also need "Allow writes".
+/// While "Allow writes" is off, a tool that both reads and changes is offered as a read-only tool
+/// that has only its reading actions (`NotesPrivate.readActions`).
 /// Note ids are the ones the other Notes tools return (`x-coredata://…/ICNote/pN`).
 enum NotesPrivateTools {
     private static let idHelp =
         "Note id from notes_get, notes_list_recent, notes_fetch, or notes_create (x-coredata://…/ICNote/pN), or the note's UUID"
+
+    /// `UserDefaults` is thread safe, so a tool's closure may keep the one it was made with.
+    private struct Settings: @unchecked Sendable {
+        let defaults: UserDefaults
+    }
 
     private static func make(
         name: String,
@@ -18,9 +25,20 @@ enum NotesPrivateTools {
         properties: OrderedDictionary<String, JSONSchema>,
         required: [String] = [],
         readOnly: Bool = false,
-        destructive: Bool = false
+        destructive: Bool = false,
+        defaults: UserDefaults = .standard
     ) -> Tool {
-        Tool(
+        var description = description
+        var properties = properties
+        let reads = NotesPrivate.readActions[name]
+        // Whether this definition offers only the reading actions of a tool that can also change things.
+        let readsOnly = reads != nil && !NotesWriteTools.writesEnabled(in: defaults)
+        if readsOnly, let reads {
+            properties["action"] = actions(reads)
+            description += " \"Allow writes\" is off, so only \(reads.joined(separator: " and ")) can be used now."
+        }
+        let settings = Settings(defaults: defaults)
+        return Tool(
             name: name,
             description: description,
             inputSchema: .object(
@@ -30,14 +48,19 @@ enum NotesPrivateTools {
             ),
             annotations: .init(
                 title: title,
-                readOnlyHint: readOnly,
-                destructiveHint: destructive,
+                readOnlyHint: readOnly || readsOnly,
+                destructiveHint: destructive && !readsOnly,
                 idempotentHint: false,
                 openWorldHint: false
             )
         ) { arguments in
             let plain = try NotesPrivateArguments.plain(arguments)
-            let result = try await NotesPrivate.run(tool: name, arguments: plain)
+            // The write gate let this definition through as a reader,
+            // so it changes nothing, whatever the setting says by now.
+            if readsOnly, NotesPrivate.isWrite(tool: name, arguments: plain) {
+                throw WritesDisabledError(tool: name)
+            }
+            let result = try await NotesPrivate.run(tool: name, arguments: plain, defaults: settings.defaults)
             return try NotesPrivateArguments.value(result)
         }
     }
@@ -48,7 +71,15 @@ enum NotesPrivateTools {
 
     /// The tools, for the Notes service to append to its own.
     static var tools: [Tool] {
-        [structure, tags, pin, checklist, table, link, appendRich, createMarkdown]
+        all(defaults: .standard)
+    }
+
+    /// The tools as `defaults` has them. "Allow writes" decides what the mixed tools offer.
+    static func all(defaults: UserDefaults) -> [Tool] {
+        [
+            structure, tags(defaults: defaults), pin, checklist(defaults: defaults), table(defaults: defaults),
+            link(defaults: defaults), appendRich, createMarkdown,
+        ]
     }
 
     static var structure: Tool {
@@ -66,7 +97,7 @@ enum NotesPrivateTools {
         )
     }
 
-    static var tags: Tool {
+    static func tags(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_native_tags",
             title: "Native Note Tags",
@@ -82,7 +113,8 @@ enum NotesPrivateTools {
                 "old": .string(description: "Tag to remove, for replace"),
                 "new": .string(description: "Tag to add, for replace"),
             ],
-            required: ["action"]
+            required: ["action"],
+            defaults: defaults
         )
     }
 
@@ -103,7 +135,7 @@ enum NotesPrivateTools {
         )
     }
 
-    static var checklist: Tool {
+    static func checklist(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_checklist",
             title: "Note Checklist",
@@ -116,14 +148,17 @@ enum NotesPrivateTools {
                 "done": .boolean(
                     description: "For add, whether the new items start done (default false). For set, the state to set"
                 ),
-                "index": .integer(description: "Checklist item number counted from 0, for set"),
+                "index": .integer(
+                    description: "Checklist item number counted from 0, as get returns it, for set"
+                ),
                 "text": .string(description: "Exact item text, for set, when index is not used"),
             ],
-            required: ["action", "id"]
+            required: ["action", "id"],
+            defaults: defaults
         )
     }
 
-    static var table: Tool {
+    static func table(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_table",
             title: "Note Table",
@@ -137,11 +172,12 @@ enum NotesPrivateTools {
                     items: .array(items: .string())
                 ),
             ],
-            required: ["action", "id"]
+            required: ["action", "id"],
+            defaults: defaults
         )
     }
 
-    static var link: Tool {
+    static func link(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_link",
             title: "Note Links",
@@ -153,7 +189,8 @@ enum NotesPrivateTools {
                 "target": .string(description: "The note to link to, for insert. Same forms as id"),
                 "label": .string(description: "Visible text of the link, for insert (default: the target's title)"),
             ],
-            required: ["action", "id"]
+            required: ["action", "id"],
+            defaults: defaults
         )
     }
 

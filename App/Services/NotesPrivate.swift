@@ -12,7 +12,7 @@ enum NotesPrivate {
     /// The setting that turns the private tools on. Off until the person chooses.
     ///
     /// It covers their reads too, because every one of them goes through the unsupported
-    /// NotesShared framework. Changes also need "Allow writes".
+    /// NotesShared framework. Changes also need "Allow writes"; reads don't.
     static let settingKey = "notesPrivateEnabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -436,18 +436,24 @@ enum NotesPrivate {
         return out
     }
 
+    /// The actions that only read, for each private tool that also changes things.
+    /// They stay available while "Allow writes" is off.
+    static let readActions: [String: [String]] = [
+        "notes_native_tags": ["list"],
+        "notes_checklist": ["get"],
+        "notes_table": ["get"],
+        "notes_link": ["get", "list"],
+    ]
+
     /// Which tool calls change something. Reads (`get`, `list`, structure) do not.
+    /// Anything else does, so a missing or unknown action counts as a change.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        switch tool {
-        case "notes_structure": return false
-        case "notes_native_tags": return (args["action"] as? String)?.lowercased() != "list"
-        case "notes_checklist":
-            return (args["action"] as? String)?.lowercased() == "add"
-                || (args["action"] as? String)?.lowercased() == "set"
-        case "notes_table": return (args["action"] as? String)?.lowercased() == "create"
-        case "notes_link": return (args["action"] as? String)?.lowercased() == "insert"
-        default: return true
-        }
+        if tool == "notes_structure" { return false }
+        // The action as validation reads it, so this check and the bridge act on the same value.
+        guard let reads = readActions[tool],
+            let action = (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return true }
+        return !reads.contains(action)
     }
 
     // MARK: - Calling the bridge

@@ -26,6 +26,8 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+#import "NotesPrivateRules.h"
+
 // Selectors are resolved at runtime, so the compiler never needs to know the private ones.
 #define SEL_(name) NSSelectorFromString(@#name)
 
@@ -270,6 +272,8 @@ static void requireEditable(id note) {
     if ([note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash))) {
         fail(@"note_deleted", @"That note is in Recently Deleted.");
     }
+    NSDictionary *body = [IMCPNotesRules bodyProblemForNote:note];
+    if (body) fail(body[@"code"], body[@"message"]);
 }
 
 static void requireReadable(id note) {
@@ -592,8 +596,7 @@ static NSDictionary *actionStructure(NSDictionary *args) {
         requireReadable(note);
         NSArray *objects = bodyObjects(note, m, YES);
         NSArray *blocks = blocksOf(note, 5000);
-        NSMutableArray *checklist = [NSMutableArray array];
-        for (NSDictionary *b in blocks) if ([b[@"style"] isEqualToString:@"checklist"]) [checklist addObject:@{ @"index" : b[@"index"], @"text" : b[@"text"], @"done" : b[@"done"] ?: @NO, @"id" : nn(b[@"checklistItemId"]) }];
+        NSArray *checklist = [IMCPNotesRules checklistItemsFromBlocks:blocks];
         NSUInteger done = 0;
         for (NSDictionary *c in checklist) if ([c[@"done"] boolValue]) done++;
         NSMutableDictionary *out = [noteSummary(note) mutableCopy];
@@ -618,13 +621,9 @@ static NSDictionary *actionChecklistGet(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireReadable(note);
-        NSMutableArray *items = [NSMutableArray array];
+        NSArray *items = [IMCPNotesRules checklistItemsFromBlocks:blocksOf(note, 5000)];
         NSUInteger done = 0;
-        for (NSDictionary *b in blocksOf(note, 5000)) {
-            if (![b[@"style"] isEqualToString:@"checklist"]) continue;
-            if ([b[@"done"] boolValue]) done++;
-            [items addObject:@{ @"index" : b[@"index"], @"text" : b[@"text"], @"done" : b[@"done"] ?: @NO, @"id" : nn(b[@"checklistItemId"]) }];
-        }
+        for (NSDictionary *item in items) if ([item[@"done"] boolValue]) done++;
         return @{ @"id" : nn(noteURI(note)), @"title" : nn(strVal(note, @"title")), @"total" : @(items.count), @"done" : @(done), @"items" : items };
     });
 }
@@ -883,12 +882,6 @@ static id newTodoStyle(BOOL done, NSString **uuidOut) {
     return style;
 }
 
-static NSArray *checklistTexts(NSArray *blocks) {
-    NSMutableArray *a = [NSMutableArray array];
-    for (NSDictionary *b in blocks) if ([b[@"style"] isEqualToString:@"checklist"]) [a addObject:b];
-    return a;
-}
-
 static NSDictionary *actionChecklistAdd(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -914,7 +907,7 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
         saveContext(m);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSArray *blocks = blocksOf(fn, 5000);
-            NSArray *cl = checklistTexts(blocks), *clBefore = checklistTexts(beforeBlocks);
+            NSArray *cl = [IMCPNotesRules checklistItemsFromBlocks:blocks], *clBefore = [IMCPNotesRules checklistItemsFromBlocks:beforeBlocks];
             BOOL ok = cl.count == clBefore.count + added.count;
             for (NSUInteger i = 0; ok && i < added.count; i++) ok = [cl[clBefore.count + i][@"text"] isEqualToString:added[i]];
             // The paragraphs that existed before keep their styles.
@@ -935,8 +928,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
         BOOL done = [args[@"done"] boolValue];
         NSAttributedString *body = bodyOf(note);
         NSString *s = body.string;
-        NSArray *blocks = blocksOf(note, 5000);
-        NSArray *cl = checklistTexts(blocks);
+        NSArray *cl = [IMCPNotesRules checklistItemsFromBlocks:blocksOf(note, 5000)];
         NSDictionary *target = nil;
         if (args[@"index"]) {
             NSInteger n = [args[@"index"] integerValue];
@@ -954,7 +946,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
             NSUInteger pos = 0, idx = 0, start = 0, end = 0, contentsEnd = 0;
             while (YES) {
                 [s getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(pos, 0)];
-                if (idx == [target[@"index"] unsignedIntegerValue]) break;
+                if (idx == [target[@"paragraph"] unsignedIntegerValue]) break;
                 idx++;
                 if (end >= s.length) fail(@"item_not_found", @"The checklist item moved.");
                 pos = end;
@@ -979,8 +971,8 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
             saveContext(m);
         }
         NSDictionary *item = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
-            NSArray *now = checklistTexts(blocksOf(fn, 5000));
-            NSUInteger i = [args[@"index"] ? args[@"index"] : @([cl indexOfObject:target]) unsignedIntegerValue];
+            NSArray *now = [IMCPNotesRules checklistItemsFromBlocks:blocksOf(fn, 5000)];
+            NSUInteger i = [target[@"index"] unsignedIntegerValue];
             return i < now.count ? now[i] : @{};
         });
         return writeResult(@{ @"id" : nn(noteURI(note)), @"item" : item, @"changed" : YN([target[@"done"] boolValue] != done) }, item[@"done"] && [item[@"done"] boolValue] == done && [item[@"text"] isEqualToString:target[@"text"]], @"The item did not read back with the requested state.");

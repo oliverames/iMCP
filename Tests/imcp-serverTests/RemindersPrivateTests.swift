@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 import XCTest
 
 final class RemindersPrivateTests: XCTestCase {
@@ -461,6 +462,111 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertFalse(RemindersPrivate.isWrite(tool: "reminders_groups", arguments: ["action": "list"]))
         XCTAssertTrue(RemindersPrivate.isWrite(tool: "reminders_flag", arguments: [:]))
         XCTAssertTrue(RemindersPrivate.isWrite(tool: "reminders_restore", arguments: [:]))
+        for tool in RemindersPrivate.readActions.keys {
+            XCTAssertTrue(RemindersPrivate.isWrite(tool: tool, arguments: [:]), tool)
+            XCTAssertTrue(RemindersPrivate.isWrite(tool: tool, arguments: ["action": "purge"]), tool)
+            XCTAssertTrue(RemindersPrivate.isWrite(tool: tool, arguments: ["action": 1]), tool)
+        }
+    }
+
+    // MARK: - "Allow writes" off
+
+    private struct PrivateReminders: Service {
+        let defaults: UserDefaults
+        var tools: [Tool] {
+            return [
+                RemindersPrivateTools.tagsTool(defaults: defaults),
+                RemindersPrivateTools.sectionsTool(defaults: defaults),
+                RemindersPrivateTools.subtasksTool(defaults: defaults),
+                RemindersPrivateTools.groupsTool(defaults: defaults),
+                RemindersPrivateTools.smartListsTool(defaults: defaults),
+                RemindersPrivateTools.templatesTool(defaults: defaults),
+                RemindersPrivateTools.flag,
+            ]
+        }
+    }
+
+    /// Private features stay off, so a call that passes the write gate stops at that setting,
+    /// before any ReminderKit call.
+    private func privateReminders(writes: Bool) -> PrivateReminders {
+        let service = PrivateReminders(
+            defaults: TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        )
+        // The service's gate reads its own name; the private tools read `RemindersService`.
+        ServiceWrites.setEnabled(writes, serviceID: service.serviceID, defaults: service.defaults)
+        ServiceWrites.setEnabled(writes, serviceID: "RemindersService", defaults: service.defaults)
+        return service
+    }
+
+    private func outcome(_ tool: Tool, _ action: String?, in service: PrivateReminders) async -> String {
+        var arguments: [String: Value] = [:]
+        if let action { arguments["action"] = .string(action) }
+        do {
+            _ = try await ToolCallApproval.execute(
+                tool: tool,
+                in: service,
+                arguments: arguments,
+                clientName: nil,
+                defaults: service.defaults
+            )
+            return "ran"
+        } catch is WritesDisabledError {
+            return "refused"
+        } catch let error as RemindersInputError {
+            return error.code
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    func testWritesOffKeepsOnlyTheListActions() async throws {
+        let service = privateReminders(writes: false)
+        let listed = service.listedTools(defaults: service.defaults)
+        XCTAssertEqual(Set(listed.map(\.name)), Set(RemindersPrivate.readActions.keys))
+        for tool in listed {
+            XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
+            XCTAssertEqual(tool.annotations.destructiveHint, false, tool.name)
+            let read = await outcome(tool, "list", in: service)
+            XCTAssertEqual(read, "private_disabled", tool.name)
+        }
+        let writes = [
+            "reminders_tags": ["add", "set", "remove", "clear"],
+            "reminders_sections": ["create", "rename", "delete", "assign"],
+            "reminders_subtasks": ["create", "move"],
+            "reminders_groups": ["create", "rename", "delete", "add_list", "remove_list"],
+            "reminders_smart_lists": ["create", "delete"],
+            "reminders_templates": ["create", "apply", "delete"],
+        ]
+        for tool in service.tools {
+            let known: [String?] = writes[tool.name] ?? []
+            for action in known + [" DELETE ", "purge", nil] {
+                let result = await outcome(tool, action, in: service)
+                XCTAssertEqual(result, "refused", "\(tool.name) \(action ?? "no action")")
+            }
+        }
+    }
+
+    func testWritesOnOffersTheWholeTool() async {
+        let service = privateReminders(writes: true)
+        XCTAssertEqual(service.listedTools(defaults: service.defaults).count, service.tools.count)
+        for tool in service.tools {
+            XCTAssertEqual(tool.annotations.readOnlyHint, false, tool.name)
+            let result = await outcome(tool, "delete", in: service)
+            XCTAssertNotEqual(result, "refused", tool.name)
+        }
+    }
+
+    func testPrivateToolsReadTheRemindersWriteSetting() {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        let service = RemindersService()
+        XCTAssertEqual(
+            RemindersPrivate.writesEnabled(in: defaults),
+            service.areWritesEnabled(defaults: defaults)
+        )
+        for isEnabled in [false, true] {
+            ServiceWrites.setEnabled(isEnabled, serviceID: service.serviceID, defaults: defaults)
+            XCTAssertEqual(RemindersPrivate.writesEnabled(in: defaults), isEnabled)
+        }
     }
 
     func testRequestJSONIsSortedAndValid() throws {
