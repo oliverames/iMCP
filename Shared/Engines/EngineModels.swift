@@ -237,28 +237,11 @@ struct EngineSurface: Codable, Equatable, Sendable {
     }
 }
 
-/// The state of one macOS permission of iMCP Helper.
-struct HelperPermission: Codable, Equatable, Sendable {
-    enum State: String, Codable, Sendable {
-        case granted
-        case denied
-        case notDetermined
-        /// macOS asks the first time the helper uses it, and reports nothing before.
-        case askedOnUse
-    }
-
-    var id: String
-    var name: String
-    var state: State
-    var detail: String?
-}
-
 /// A request to the engine side of iMCP Helper.
 struct EngineRequest: Codable, Equatable, Sendable {
     enum Operation: String, Codable, Sendable {
         case list
         case call
-        case permissions
         case surface
         case getPrompt
         case readResource
@@ -276,7 +259,6 @@ struct EngineRequest: Codable, Equatable, Sendable {
 struct EngineResponse: Codable, Equatable, Sendable {
     var tools: [EngineTool]?
     var result: EngineResult?
-    var permissions: [HelperPermission]?
     var surface: EngineSurface?
     /// The MCP result of a prompt, resource, or completion request.
     var reply: Value?

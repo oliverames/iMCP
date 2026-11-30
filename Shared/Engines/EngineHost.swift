@@ -59,8 +59,6 @@ actor EngineHost {
             case .complete:
                 let engine = try required(request.engine, "engine")
                 return EngineResponse(reply: try await completion(engine: engine, params: params))
-            case .permissions:
-                throw EngineError("Permissions are reported by iMCP Helper, not by an engine.")
             }
         } catch {
             return EngineResponse(error: "\(error)")
