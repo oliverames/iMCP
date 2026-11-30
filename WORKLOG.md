@@ -1,5 +1,19 @@
 # Worklog
 
+## 2026-11-30 - imcp.dev and a primary/fallback Mac (failover)
+
+**What changed**: `d09b9a9`, `ebaa73b`, `2625382` on main. imcp.dev is the shared public address (`https://imcp.dev/mcp`, `wss://imcp.dev/mobile`); each Mac also gets `<node>.imcp.dev`. Each Mac runs its own Cloudflare tunnel and both accept imcp.dev. The primary (`macbook-pro`) points imcp.dev's CNAME at its tunnel; the fallback (`home-server`) checks `https://macbook-pro.imcp.dev/.well-known/imcp-peer/status` every 15 s with HMAC-signed requests, takes imcp.dev after 3 misses and lets go after the primary answers twice while serving. The Macs share OAuth grants (refresh token hashes, tombstones; a refresh token rotated on both Macs ends the grant; retired list raised to 64). The public endpoint serves the iOS app icon (`/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`) and a page at `/` without a token. Settings → Remote Access → Cloudflare has a Failover section and an "Old address" row. Code: `MacFailover.swift`, `PublicSite.swift`, `CloudflareTunnel` (node host, DNS claim modes, ingress-only old hostnames), `RemoteAccess` (alias hosts), `OAuthAuthority` (peer snapshot and merge), `DevBootstrap` (migration and failover seed).
+
+**Accounts**: new Cloudflare token "iMCP Tunnel API Token for imcp.dev" (imcp.dev DNS Write and Zone Read, account Tunnel Write and Settings Read) stored as the 1Password Development document "Cloudflare Tunnel cert.pem (cfut_ API token — DNS+Tunnel edit) — imcp.dev". "iMCP Dev Bootstrap" now has cloudflare_hostname imcp.dev and new fields cloudflare_node_domain, failover_primary, failover_fallback, failover_secret, legacy_cloudflare_hostname and legacy_cloudflare_cert_item_id (the old amesvt.com values). home-server registered as a Mac device ("Home Server") in the Ames Consulting developer account (Oliver approved both).
+
+**Verified**: 947 imcp-serverTests passed on d09b9a9; 101 OAuth/failover/remote-access tests on 2625382. Installed 2625382 on this MacBook Pro at 17:29 (old app in `iMCP-backups/iMCP-before-failover-2026-11-30.app`): `https://imcp.dev/` 200, `/favicon.ico` 200, `/mcp` 401, `macbook-pro.imcp.dev/mcp` 401, `imcp.amesvt.com/mcp` 401 (old address kept), unsigned peer request 404. DNS: imcp.dev and macbook-pro.imcp.dev CNAME to tunnel c8c20685.
+
+**Not verified**: home-server isn't installed yet (its Development profile needs Xcode signed in to the account to regenerate with the new Mac). No live failover or grant sync between two Macs yet. claude.ai's connector icon not checked. The connector still points at imcp.amesvt.com; move it to `https://imcp.dev/mcp`, then Stop Serving the old address.
+
+**Build notes**: the Xcode MCP build needs the scheme's Run action temporarily set to Release and the iMCP target's Release `EMBED_HOME_HELPER = YES` (don't commit either). Worktree builds find the engines through the symlink `iMCP-worktrees/engines -> ../engines`.
+
+---
+
 ## 2026-11-30 - Mac app uses the iOS Liquid Glass icon
 
 **What changed**: Replaced the `AppIcon` and `AppIconDev` PNG sets in `App/Assets.xcassets` with Icon Composer files (`App/AppIcon.icon`, `App/AppIconDev.icon`) built from `iOS/AppIcon.icon`. `AppIconDev` adds the DEV badge as its own layer.
