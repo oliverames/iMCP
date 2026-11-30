@@ -117,7 +117,71 @@ final class UnattendedTests: XCTestCase {
         }
     }
 
+    // MARK: - Access Tokens
+
+    func testTheDefinitionThatPassedTheTokenCheckIsTheOneThatRuns() async throws {
+        let service = ShiftingService()
+        let value = try await ToolCallApproval.execute(
+            tool: service.tools[0],
+            in: service,
+            arguments: [:],
+            clientName: nil,
+            defaults: defaults,
+            isToolAllowed: { tool in
+                let isAllowed = ToolPermissions.readOnly.allows(tool)
+                // The setting changes while the call is on its way, so later definitions can write.
+                service.settingChanges.increment()
+                return isAllowed
+            }
+        )
+        XCTAssertEqual(value, "read")
+        XCTAssertEqual(service.tools[0].annotations.readOnlyHint, false)
+    }
+
+    func testAReadOnlyTokenIsRefusedADefinitionThatCanWrite() async {
+        let service = ShiftingService()
+        // An earlier copy only read. The one about to run can write.
+        XCTAssertTrue(ToolPermissions.readOnly.allows(service.tools[0]))
+        service.settingChanges.increment()
+
+        do {
+            _ = try await ToolCallApproval.execute(
+                tool: service.tools[0],
+                in: service,
+                arguments: [:],
+                clientName: nil,
+                defaults: defaults,
+                isToolAllowed: { ToolPermissions.readOnly.allows($0) }
+            )
+            XCTFail("Expected ToolNotAllowedError")
+        } catch {
+            XCTAssertEqual(error as? ToolNotAllowedError, ToolNotAllowedError(tool: "shifting"))
+            XCTAssertEqual(service.runs.value, 0)
+        }
+    }
+
     // MARK: - Test Doubles
+
+    /// A service whose one tool only reads until its setting changes, as the mixed private tools do.
+    private final class ShiftingService: Service, @unchecked Sendable {
+        let settingChanges = Counter()
+        let runs = Counter()
+
+        var tools: [Tool] {
+            let canWrite = settingChanges.value > 0
+            return [
+                Tool(
+                    name: "shifting",
+                    description: "Read or write test data.",
+                    inputSchema: .object(properties: [:], additionalProperties: false),
+                    annotations: .init(readOnlyHint: !canWrite, openWorldHint: false)
+                ) { _ in
+                    self.runs.increment()
+                    return canWrite ? "write" : "read"
+                }
+            ]
+        }
+    }
 
     private final class FakeService: Service, @unchecked Sendable {
         let writesEnabledByDefault: Bool

@@ -2250,7 +2250,8 @@ actor ServerNetworkManager {
                                         tool: tool,
                                         in: service,
                                         arguments: params.arguments ?? [:],
-                                        clientName: resolvedClient
+                                        clientName: resolvedClient,
+                                        isToolAllowed: isToolAllowed
                                     )
                                 }
                             )
@@ -2310,7 +2311,8 @@ actor ServerNetworkManager {
                             "Error executing tool \(params.name): \(error.localizedDescription)"
                         )
                         let outcome: MobileActivityEvent.Outcome =
-                            (error is WritesDisabledError || error is OutboundConfirmationError) ? .denied : .failed
+                            (error is WritesDisabledError || error is OutboundConfirmationError
+                                || error is ToolNotAllowedError) ? .denied : .failed
                         await record(
                             outcome,
                             serviceName: serviceName,

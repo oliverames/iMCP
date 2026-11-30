@@ -35,45 +35,50 @@ enum Unattended {
     }
 }
 
-/// Calls one tool after the service's Allow tools that make changes switch.
+/// Calls one tool after the client's access token and the service's Allow tools that make changes switch.
 ///
 /// iMCP shows no window of its own here: the switch is what stands between
 /// clients and the tools that change things, and the outbound sends that
 /// need a person's answer confirm through `OutboundConfirmation`,
 /// which `Unattended` can auto-approve.
 enum ToolCallApproval {
+    /// Runs `tool`, the very definition that `isToolAllowed` and the switch were asked about.
+    ///
+    /// A service builds its tools again each time it is asked for them, and a definition can follow
+    /// a setting. Running another copy could allow more than what was checked: a tool offered
+    /// to a read-only token as a reader could be rebuilt as one that writes.
+    /// So `tool` has to be one of `service`'s tools, and it is never looked up again.
     static func execute(
         tool: Tool,
         in service: any Service,
         arguments: [String: Value],
         clientName: String?,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async throws -> Value {
+        if let isToolAllowed, await !isToolAllowed(tool) {
+            throw ToolNotAllowedError(tool: tool.name)
+        }
         if tool.isWrite, !service.areWritesEnabled(defaults: defaults) {
             throw WritesDisabledError(tool: tool.name)
         }
 
-        guard
-            let value = try await ToolCallContext.$clientName.withValue(
-                clientName,
-                operation: {
-                    try await service.call(tool: tool.name, with: arguments, defaults: defaults)
-                }
-            )
-        else {
-            throw ToolExecutionError.toolNotFound(tool.name)
-        }
-        return value
+        return try await ToolCallContext.$clientName.withValue(
+            clientName,
+            operation: {
+                try await tool.callAsFunction(arguments)
+            }
+        )
     }
 }
 
-private enum ToolExecutionError: LocalizedError {
-    case toolNotFound(String)
+/// The client's access token doesn't allow the tool it called.
+struct ToolNotAllowedError: LocalizedError, CustomStringConvertible, Equatable {
+    let tool: String
 
-    var errorDescription: String? {
-        switch self {
-        case .toolNotFound(let name):
-            "Tool not found: \(name)"
-        }
+    var description: String {
+        "The iMCP access token for this client doesn't allow the tool \(tool)."
     }
+
+    var errorDescription: String? { description }
 }

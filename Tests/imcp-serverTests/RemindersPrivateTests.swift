@@ -471,7 +471,7 @@ final class RemindersPrivateTests: XCTestCase {
 
     // MARK: - "Allow tools that make changes" off
 
-    private struct PrivateReminders: Service {
+    private struct PrivateReminders: Service, @unchecked Sendable {
         let defaults: UserDefaults
         var tools: [Tool] {
             return [
@@ -498,7 +498,12 @@ final class RemindersPrivateTests: XCTestCase {
         return service
     }
 
-    private func outcome(_ tool: Tool, _ action: String?, in service: PrivateReminders) async -> String {
+    private func outcome(
+        _ tool: Tool,
+        _ action: String?,
+        in service: PrivateReminders,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
+    ) async -> String {
         var arguments: [String: Value] = [:]
         if let action { arguments["action"] = .string(action) }
         do {
@@ -507,7 +512,8 @@ final class RemindersPrivateTests: XCTestCase {
                 in: service,
                 arguments: arguments,
                 clientName: nil,
-                defaults: service.defaults
+                defaults: service.defaults,
+                isToolAllowed: isToolAllowed
             )
             return "ran"
         } catch is WritesDisabledError {
@@ -554,6 +560,18 @@ final class RemindersPrivateTests: XCTestCase {
             let result = await outcome(tool, "delete", in: service)
             XCTAssertNotEqual(result, "refused", tool.name)
         }
+    }
+
+    func testAReadOnlyTokenCannotWriteWhenWritesAreTurnedOnMidCall() async throws {
+        let service = privateReminders(writes: false)
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "reminders_tags" })
+        let result = await outcome(tool, "add", in: service) { tool in
+            let isAllowed = ToolPermissions.readOnly.allows(tool)
+            ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: service.defaults)
+            ServiceWrites.setEnabled(true, serviceID: "RemindersService", defaults: service.defaults)
+            return isAllowed
+        }
+        XCTAssertEqual(result, "refused")
     }
 
     func testPrivateToolsReadTheRemindersWriteSetting() {
