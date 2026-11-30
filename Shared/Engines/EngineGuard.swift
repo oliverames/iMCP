@@ -336,6 +336,15 @@ extension EngineSpec {
         }
     }
 
+    /// Whether the schema has an argument that is a list of objects with a `path` key.
+    static func listsPaths(_ schema: Value) -> Bool {
+        let properties = schema.objectValue?["properties"]?.objectValue ?? [:]
+        return properties.values.contains { property in
+            let keys = property.objectValue?["items"]?.objectValue?["properties"]?.objectValue?.keys
+            return keys?.contains { $0.lowercased() == "path" } ?? false
+        }
+    }
+
     private func checkRemote(_ arguments: [String: Value], tool: String, schema: Value) throws {
         guard let remoteTools else {
             throw EngineError("This engine's description doesn't say what \(tool) may read for another device.")
@@ -344,6 +353,8 @@ extension EngineSpec {
             try rule.check(arguments)
         }
         let unchecked = EngineError("iMCP can't check what \(tool) would read.")
+        // A list of objects that each may name a path, such as attachments, needs a rule for its keys.
+        if !remoteTools.contains(where: { $0.tool == tool }), Self.listsPaths(schema) { throw unchecked }
         let rules: EngineToolGuard?
         if let line = [readOnlyCommandLine, commandLine].compactMap({ $0 }).first(where: { $0.name == tool }) {
             guard let commands = line.commands else { throw unchecked }

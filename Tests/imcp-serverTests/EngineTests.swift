@@ -63,7 +63,7 @@ final class EngineTests: XCTestCase {
                     name: "fake_cli",
                     description: "Command line",
                     arguments: ["-B", "-c", "import sys; print(' '.join(sys.argv[1:]))"],
-                    allowedCommands: ["rmfolder"]
+                    allowedCommands: ["purge"]
                 )
             )
         ])
@@ -114,10 +114,10 @@ final class EngineTests: XCTestCase {
         let result = try await host.call(
             engine: "fake",
             tool: "fake_cli",
-            arguments: ["args": ["rmfolder", "a b"]]
+            arguments: ["args": ["purge", "a b"]]
         )
-        XCTAssertEqual(result.content.first?.objectValue?["text"], "rmfolder a b\n")
-        for refused in [["attach"], ["--json", "rmfolder"], ["rmfold"], []] as [[Value]] {
+        XCTAssertEqual(result.content.first?.objectValue?["text"], "purge a b\n")
+        for refused in [["attach"], ["--json", "purge"], ["purg"], []] as [[Value]] {
             let response = await host.perform(
                 EngineRequest(operation: .call, engine: "fake", tool: "fake_cli", arguments: ["args": .array(refused)])
             )
@@ -347,7 +347,7 @@ final class EngineGuardTests: XCTestCase {
             ["edit", "1", "--image=/etc/hosts"],
             ["add", "x", "--subtask", #"{"title":"a","image":"/etc/hosts"}"#],
             ["add", "x", "--subtask", #"{"title":"a","images":["/etc/hosts"]}"#],
-            ["add", "x", "--subtask=\u{A0}" + #"{"title":"a","images":"/etc/hosts"}"#],
+            ["add", "x", .string("--subtask=\u{A0}" + #"{"title":"a","images":"/etc/hosts"}"#)],
             ["smart-list-create", "a", "--filter-json", "@/etc/hosts"],
             ["smart-list-edit", "a", "--filter-json=@/etc/hosts"],
             ["import", "/etc/hosts"],
@@ -456,6 +456,15 @@ final class EngineGuardTests: XCTestCase {
             XCTAssertNotNil(refusal("fake_draft", ["attachments": attachments]), "\(attachments)")
         }
         XCTAssertNil(refusal("fake_other", ["title": "a"]))
+        // A tool without a rule whose arguments include a list of objects with a path is refused.
+        let listsPaths: Value = [
+            "type": "object",
+            "properties": [
+                "files": ["type": "array", "items": ["type": "object", "properties": ["path": ["type": "string"]]]]
+            ],
+        ]
+        XCTAssertNotNil(spec.remoteRefusal(of: [:], tool: "fake_send", schema: listsPaths))
+        XCTAssertNil(spec.remoteRefusal(of: ["attachments": .null], tool: "fake_draft", schema: listsPaths))
         // A description that says nothing about other devices lets none of them in.
         var silent = spec
         silent.remoteTools = nil

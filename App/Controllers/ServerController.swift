@@ -2222,17 +2222,6 @@ actor ServerNetworkManager {
                 )
             }
 
-            if isRemote, matchedService is MailService,
-                let refusal = MailService.remoteRefusal(of: params.arguments ?? [:])
-            {
-                log.notice("Tool call rejected: \(params.name) names a file on this Mac")
-                await record(.denied, detail: "File path from a remote client")
-                return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
-                    isError: true
-                )
-            }
-
             for service in services {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)
