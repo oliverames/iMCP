@@ -114,6 +114,7 @@ final class EngineServer: @unchecked Sendable {
     private var nextID = 0
     private var exitMessage: String?
     private var recentErrorOutput = Data()
+    private var declared: [String: Value] = [:]
     private let writeQueue = DispatchQueue(label: "imcp.engine.write")
     /// Only `writeQueue` reads and writes this, so nothing is written to a descriptor after it closes.
     private var isInputClosed = false
@@ -128,17 +129,31 @@ final class EngineServer: @unchecked Sendable {
 
     var isRunning: Bool { lock.withLock { exitMessage == nil } }
 
+    /// What iMCP tells an engine that it can do: show the engine's widgets (MCP Apps).
+    /// An engine links its widgets only for a client that says so,
+    /// and iMCP forwards the links to its own clients, which ignore what they can't show.
+    static let clientCapabilities: Value = [
+        "extensions": [
+            "io.modelcontextprotocol/ui": ["mimeTypes": ["text/html;profile=mcp-app"]]
+        ]
+    ]
+
+    /// What the engine said it offers in the handshake.
+    var capabilities: [String: Value] { lock.withLock { declared } }
+
     /// Completes the MCP handshake.
     func initialize(timeout: Duration = .seconds(30)) async throws {
-        _ = try await request(
+        let result = try await request(
             "initialize",
             [
                 "protocolVersion": "2025-06-18",
-                "capabilities": .object([:]),
+                "capabilities": Self.clientCapabilities,
                 "clientInfo": ["name": "iMCP", "version": "1"],
             ],
             timeout: timeout
         )
+        let offered = result.objectValue?["capabilities"]?.objectValue ?? [:]
+        lock.withLock { declared = offered }
         try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
     }
 

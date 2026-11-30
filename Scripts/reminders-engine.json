@@ -1,0 +1,1293 @@
+{
+  "id": "reminders",
+  "prefix": "remctl_",
+  "executable": "${ENGINES}/python/bin/python3",
+  "arguments": [
+    "-B",
+    "-s",
+    "${ENGINES}/reminders/remctl",
+    "mcp"
+  ],
+  "environment": {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONNOUSERSITE": "1",
+    "REMCTL_CAPABILITY_HOST": "direct",
+    "REMCTL_SKIP_ONBOARD": "1",
+    "REMCTL_BRIDGE_PATH": "${ENGINES}/reminders/bin/remctl-bridge",
+    "REMCTL_PRIVATE_PATH": "${ENGINES}/reminders/bin/remctl-private"
+  },
+  "readOnlyCommandLine": {
+    "name": "remctl_read",
+    "description": "Run a RemCTL command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor, workspace. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
+    "arguments": [
+      "-B",
+      "-s",
+      "${ENGINES}/reminders/remctl",
+      "--no-color"
+    ],
+    "commands": [
+      {
+        "names": [
+          "lists",
+          "groups"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "smart-lists",
+          "templates",
+          "tags",
+          "sections",
+          "stats"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ]
+      },
+      {
+        "names": [
+          "group-info"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--group-id"
+        ]
+      },
+      {
+        "names": [
+          "template-info"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--template-id"
+        ]
+      },
+      {
+        "names": [
+          "show"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--completed",
+          "-v",
+          "--verbose",
+          "--via-eventkit"
+        ],
+        "options": [
+          "--list-id",
+          "--smart-list",
+          "--smart-list-id",
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "deleted"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--limit",
+          "--offset"
+        ]
+      },
+      {
+        "names": [
+          "search"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--completed",
+          "-v",
+          "--verbose",
+          "--via-eventkit"
+        ],
+        "options": [
+          "-l",
+          "--list",
+          "--list-id",
+          "--limit",
+          "--offset",
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "today"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--no-overdue",
+          "-v",
+          "--verbose",
+          "--via-eventkit"
+        ],
+        "options": [
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "flagged",
+          "urgent",
+          "overdue",
+          "upcoming"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "-v",
+          "--verbose",
+          "--via-eventkit"
+        ],
+        "options": [
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "subtasks"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "-v",
+          "--verbose"
+        ]
+      },
+      {
+        "names": [
+          "info"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--include-deleted"
+        ]
+      },
+      {
+        "names": [
+          "sharees",
+          "list-info"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--list-id"
+        ]
+      },
+      {
+        "names": [
+          "location-lookup"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--timeout"
+        ]
+      },
+      {
+        "names": [
+          "link"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--completed"
+        ],
+        "options": [
+          "-l",
+          "--list",
+          "--list-id"
+        ]
+      },
+      {
+        "names": [
+          "list-symbols"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ]
+      },
+      {
+        "names": [
+          "export"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "-l",
+          "--list",
+          "--list-id",
+          "--format"
+        ]
+      },
+      {
+        "names": [
+          "doctor"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json",
+          "--for-agent"
+        ]
+      },
+      {
+        "names": [
+          "workspace"
+        ],
+        "flags": [
+          "-h",
+          "--help",
+          "--json"
+        ],
+        "options": [
+          "--request"
+        ]
+      }
+    ],
+    "openWorld": true
+  },
+  "guards": [
+    {
+      "tool": "run",
+      "arguments": "args",
+      "standardInput": "stdin",
+      "leadingFlags": [
+        "--no-color"
+      ],
+      "commands": [
+        {
+          "names": [
+            "lists",
+            "groups"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "smart-lists",
+            "templates",
+            "tags",
+            "sections",
+            "stats"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ]
+        },
+        {
+          "names": [
+            "group-info"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--group-id"
+          ]
+        },
+        {
+          "names": [
+            "template-info"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--template-id"
+          ]
+        },
+        {
+          "names": [
+            "show"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--completed",
+            "-v",
+            "--verbose",
+            "--via-eventkit"
+          ],
+          "options": [
+            "--list-id",
+            "--smart-list",
+            "--smart-list-id",
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "deleted"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--limit",
+            "--offset"
+          ]
+        },
+        {
+          "names": [
+            "search"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--completed",
+            "-v",
+            "--verbose",
+            "--via-eventkit"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--limit",
+            "--offset",
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "today"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--no-overdue",
+            "-v",
+            "--verbose",
+            "--via-eventkit"
+          ],
+          "options": [
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "flagged",
+            "urgent",
+            "overdue",
+            "upcoming"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "-v",
+            "--verbose",
+            "--via-eventkit"
+          ],
+          "options": [
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "subtasks"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "-v",
+            "--verbose"
+          ]
+        },
+        {
+          "names": [
+            "info"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--include-deleted"
+          ]
+        },
+        {
+          "names": [
+            "sharees",
+            "list-info"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--list-id"
+          ]
+        },
+        {
+          "names": [
+            "location-lookup"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--timeout"
+          ]
+        },
+        {
+          "names": [
+            "link"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--completed"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id"
+          ]
+        },
+        {
+          "names": [
+            "list-symbols"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ]
+        },
+        {
+          "names": [
+            "export"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--format"
+          ]
+        },
+        {
+          "names": [
+            "doctor"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--for-agent"
+          ]
+        },
+        {
+          "names": [
+            "workspace"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--request"
+          ]
+        },
+        {
+          "names": [
+            "add"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "-f",
+            "--flag",
+            "--private",
+            "--private-metadata",
+            "--grocery",
+            "--unassign",
+            "--urgent",
+            "--no-urgent"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--section",
+            "--section-id",
+            "--new-section",
+            "--smart-list",
+            "--smart-list-id",
+            "--location-title",
+            "--latitude",
+            "--longitude",
+            "--location-address",
+            "--address",
+            "--radius",
+            "--proximity",
+            "-n",
+            "--notes",
+            "-d",
+            "--due",
+            "-p",
+            "--priority",
+            "-t",
+            "--tags",
+            "--url",
+            "--recurrence",
+            "--alarm",
+            "--subtask",
+            "--assign",
+            "--early-reminder",
+            "--messaging-contact"
+          ],
+          "itemKeys": {
+            "--subtask": [
+              "title",
+              "notes",
+              "due",
+              "priority",
+              "alarm",
+              "recurrence",
+              "earlyReminder",
+              "early_reminder",
+              "url",
+              "urls",
+              "tags",
+              "flagged",
+              "urgent",
+              "locationTitle",
+              "location_title",
+              "latitude",
+              "longitude",
+              "radius",
+              "proximity"
+            ]
+          }
+        },
+        {
+          "names": [
+            "edit"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--private-metadata",
+            "--clear-urls",
+            "--clear-tags",
+            "--grocery",
+            "--no-section",
+            "--unassign",
+            "--flagged",
+            "--no-flagged",
+            "--urgent",
+            "--no-urgent",
+            "--clear-messaging-contact"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--section",
+            "--section-id",
+            "--new-section",
+            "--smart-list",
+            "--smart-list-id",
+            "--location-title",
+            "--latitude",
+            "--longitude",
+            "--location-address",
+            "--address",
+            "--radius",
+            "--proximity",
+            "--title",
+            "-n",
+            "--notes",
+            "-d",
+            "--due",
+            "-p",
+            "--priority",
+            "-t",
+            "--tags",
+            "--url",
+            "--set-url",
+            "--recurrence",
+            "--alarm",
+            "--set-tags",
+            "--remove-tag",
+            "--subtask",
+            "--assign",
+            "--early-reminder",
+            "--messaging-contact"
+          ],
+          "itemKeys": {
+            "--subtask": [
+              "title",
+              "notes",
+              "due",
+              "priority",
+              "alarm",
+              "recurrence",
+              "earlyReminder",
+              "early_reminder",
+              "url",
+              "urls",
+              "tags",
+              "flagged",
+              "urgent",
+              "locationTitle",
+              "location_title",
+              "latitude",
+              "longitude",
+              "radius",
+              "proximity"
+            ]
+          }
+        },
+        {
+          "names": [
+            "done"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--batch"
+          ],
+          "options": [
+            "--date"
+          ]
+        },
+        {
+          "names": [
+            "undone"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--batch"
+          ]
+        },
+        {
+          "names": [
+            "delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--batch",
+            "--force"
+          ]
+        },
+        {
+          "names": [
+            "reminder-move"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--first",
+            "--last",
+            "--top-level",
+            "--private"
+          ],
+          "options": [
+            "--before",
+            "--after",
+            "--parent",
+            "--smart-list",
+            "--smart-list-id"
+          ]
+        },
+        {
+          "names": [
+            "restore"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id"
+          ]
+        },
+        {
+          "names": [
+            "flag",
+            "unflag"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ]
+        },
+        {
+          "names": [
+            "list-create"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--groceries"
+          ],
+          "options": [
+            "--color",
+            "--symbol",
+            "--emoji",
+            "--grocery-locale",
+            "--group",
+            "--group-id"
+          ]
+        },
+        {
+          "names": [
+            "list-edit"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--groceries",
+            "--standard"
+          ],
+          "options": [
+            "--color",
+            "--symbol",
+            "--emoji",
+            "--list-id",
+            "--new-name",
+            "--grocery-locale"
+          ]
+        },
+        {
+          "names": [
+            "list-rename"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--list-id",
+            "--new-name"
+          ]
+        },
+        {
+          "names": [
+            "list-delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--force"
+          ],
+          "options": [
+            "--list-id"
+          ]
+        },
+        {
+          "names": [
+            "list-pin",
+            "list-unpin"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private"
+          ],
+          "options": [
+            "--list-id",
+            "--smart-list-id"
+          ]
+        },
+        {
+          "names": [
+            "group-create"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private"
+          ],
+          "options": [
+            "--add-list",
+            "--add-list-id"
+          ]
+        },
+        {
+          "names": [
+            "group-edit"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--first",
+            "--last"
+          ],
+          "options": [
+            "--group-id",
+            "--new-name",
+            "--add-list",
+            "--add-list-id",
+            "--remove-list",
+            "--remove-list-id",
+            "--move-list",
+            "--move-list-id",
+            "--before-list",
+            "--before-list-id",
+            "--after-list",
+            "--after-list-id"
+          ]
+        },
+        {
+          "names": [
+            "group-delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--force"
+          ],
+          "options": [
+            "--group-id"
+          ]
+        },
+        {
+          "names": [
+            "smart-list-create"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--flagged",
+            "--any-tag",
+            "--untagged",
+            "--date-today-include-past-due"
+          ],
+          "options": [
+            "--color",
+            "--date",
+            "--date-after",
+            "--date-before",
+            "--date-on",
+            "--date-range",
+            "--date-relative",
+            "--emoji",
+            "--exclude-list",
+            "--exclude-list-id",
+            "--filter-json",
+            "--include-list",
+            "--include-list-id",
+            "--latitude",
+            "--list-match",
+            "--location-title",
+            "--longitude",
+            "--match",
+            "--priority",
+            "--proximity",
+            "--radius",
+            "--symbol",
+            "--tag-match",
+            "--tags",
+            "--time",
+            "--vehicle"
+          ],
+          "refusedPrefixes": {
+            "--filter-json": "@"
+          }
+        },
+        {
+          "names": [
+            "smart-list-edit"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--flagged",
+            "--any-tag",
+            "--untagged",
+            "--date-today-include-past-due"
+          ],
+          "options": [
+            "--color",
+            "--date",
+            "--date-after",
+            "--date-before",
+            "--date-on",
+            "--date-range",
+            "--date-relative",
+            "--emoji",
+            "--exclude-list",
+            "--exclude-list-id",
+            "--filter-json",
+            "--include-list",
+            "--include-list-id",
+            "--latitude",
+            "--list-match",
+            "--location-title",
+            "--longitude",
+            "--match",
+            "--priority",
+            "--proximity",
+            "--radius",
+            "--smart-list-id",
+            "--symbol",
+            "--tag-match",
+            "--tags",
+            "--time",
+            "--vehicle"
+          ],
+          "refusedPrefixes": {
+            "--filter-json": "@"
+          }
+        },
+        {
+          "names": [
+            "smart-list-delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--force"
+          ],
+          "options": [
+            "--smart-list-id"
+          ]
+        },
+        {
+          "names": [
+            "template-create"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--include-completed"
+          ],
+          "options": [
+            "--from-list",
+            "--from-list-id"
+          ]
+        },
+        {
+          "names": [
+            "template-apply"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private"
+          ],
+          "options": [
+            "--template-id"
+          ]
+        },
+        {
+          "names": [
+            "template-delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--force"
+          ],
+          "options": [
+            "--template-id"
+          ]
+        },
+        {
+          "names": [
+            "section-create"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--private-metadata"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--smart-list",
+            "--smart-list-id"
+          ]
+        },
+        {
+          "names": [
+            "section-rename"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--private-metadata"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--new-name",
+            "--section-id"
+          ]
+        },
+        {
+          "names": [
+            "section-delete"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--private",
+            "--private-metadata",
+            "--force"
+          ],
+          "options": [
+            "-l",
+            "--list",
+            "--list-id",
+            "--section-id"
+          ]
+        },
+        {
+          "names": [
+            "import"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json",
+            "--dry-run"
+          ],
+          "positionals": [
+            "-"
+          ],
+          "standardInput": true
+        }
+      ]
+    },
+    {
+      "tool": "create_reminder",
+      "itemKeys": {
+        "subtasks": [
+          "title",
+          "notes",
+          "due",
+          "priority",
+          "alarm",
+          "recurrence",
+          "earlyReminder",
+          "early_reminder",
+          "url",
+          "urls",
+          "tags",
+          "flagged",
+          "urgent",
+          "locationTitle",
+          "location_title",
+          "latitude",
+          "longitude",
+          "radius",
+          "proximity"
+        ]
+      }
+    },
+    {
+      "tool": "update_reminder",
+      "itemKeys": {
+        "subtasks": [
+          "title",
+          "notes",
+          "due",
+          "priority",
+          "alarm",
+          "recurrence",
+          "earlyReminder",
+          "early_reminder",
+          "url",
+          "urls",
+          "tags",
+          "flagged",
+          "urgent",
+          "locationTitle",
+          "location_title",
+          "latitude",
+          "longitude",
+          "radius",
+          "proximity"
+        ]
+      }
+    }
+  ],
+  "variants": [
+    {
+      "id": "plugin",
+      "environment": {
+        "REMCTL_PLUGIN": "1",
+        "REMCTL_CONFIG_DIR": "${HOME}/Library/Application Support/iMCP/Engines/reminders-plugin"
+      },
+      "files": [
+        {
+          "path": "${HOME}/Library/Application Support/iMCP/Engines/reminders-plugin/desktop/settings.json",
+          "contents": "{\"advancedFeatures\": true, \"loadLinkPreviews\": false}"
+        }
+      ],
+      "tools": [
+        {
+          "name": "workspace_query",
+          "description": "Browse reminders by view: today, scheduled, flagged, urgent, overdue, all, completed, deleted, assigned, one list (listId), or one smart list (smartId). Sorts by manual, due, title, or priority order, pages with offset and limit, and returns lists, smart lists, and counts."
+        },
+        {
+          "name": "workspace_detail",
+          "description": "One reminder in full, with its subtasks, sharees, attachments, links, and the resource URIs that read them. identifier is the numeric id or the UUID."
+        },
+        {
+          "name": "preview_smart_filter",
+          "description": "List the reminders that a smart list filter (filterJSON) would match, without saving it."
+        },
+        {
+          "name": "export_remctl_file",
+          "description": "Write reminders to a new file in the Downloads folder as RemCTL, JSON, or CSV: all of them, one list (listId), or a view (query). Never replaces a file."
+        },
+        {
+          "name": "export_attachment",
+          "description": "Copy one attachment of a reminder, by its index, to a new file in the Downloads folder."
+        },
+        {
+          "name": "workspace_attach_image",
+          "description": "Attach an image to a reminder from base64 data (PNG, JPEG, WebP, or HEIC, up to 8 MiB). operationId is a new identifier of 12 to 128 letters and digits for each change; repeating one returns the first result instead of attaching again."
+        }
+      ]
+    }
+  ],
+  "offers": {
+    "prompts": {
+      "daily_review": [
+        "remctl_today"
+      ],
+      "plan_week": [
+        "remctl_upcoming"
+      ]
+    },
+    "resources": [
+      {
+        "uri": "remctl://reminder/",
+        "tool": "remctl_workspace_detail",
+        "variant": "plugin",
+        "template": "remctl://reminder/{identifier}",
+        "name": "reminder"
+      },
+      {
+        "uri": "remctl://list/",
+        "tool": "remctl_workspace_query",
+        "variant": "plugin",
+        "template": "remctl://list/{identifier}",
+        "name": "reminder-list"
+      }
+    ]
+  }
+}

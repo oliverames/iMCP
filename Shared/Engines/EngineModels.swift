@@ -5,8 +5,8 @@ import MCP
 ///
 /// An engine is an MCP server that speaks over standard input and output,
 /// bundled inside iMCP Helper so that it runs with the helper's permissions.
-/// `Scripts/assemble-engines.sh` writes the manifest from local sources,
-/// so the repository names no engine file and holds no engine code.
+/// `Scripts/embed-engines.sh` writes the manifest from local engine descriptions,
+/// so the repository holds no engine code.
 struct EngineManifest: Codable, Equatable, Sendable {
     var engines: [EngineSpec]
 }
@@ -25,6 +25,29 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var files: [EngineFile]?
     /// A tool that runs the engine's command line, for commands that its MCP server leaves out.
     var commandLine: EngineCommandLine?
+    /// A command line for commands that change nothing, offered while "Allow tools that make changes" is off.
+    /// It runs only with `commands` rules.
+    var readOnlyCommandLine: EngineCommandLine?
+    /// Limits on what the arguments of the engine's own tools may say.
+    var guards: [EngineToolGuard]?
+    /// More instances of the MCP server, each with its own environment, for chosen tools.
+    var variants: [EngineVariant]?
+    /// Which tools a client needs before it gets the engine's prompts, resources, and completions.
+    var offers: EngineOfferRules?
+    /// The folders whose files a guarded command may read.
+    var readRoots: [String]?
+    /// Tools that iMCP's own tools replace completely.
+    var covered: [EngineCoverage]?
+}
+
+/// An engine tool that iMCP leaves out of a client's list while that client is offered
+/// every one of iMCP's own tools that do the same, arguments and safety checks included.
+/// An engine tool that iMCP covers only in part has no entry.
+struct EngineCoverage: Codable, Equatable, Sendable {
+    /// The engine tool's name as iMCP offers it.
+    var tool: String
+    /// iMCP's own tools that together replace it.
+    var by: [String]
 }
 
 struct EngineFile: Codable, Equatable, Sendable {
@@ -37,9 +60,98 @@ struct EngineCommandLine: Codable, Equatable, Sendable {
     var description: String
     /// Arguments that come before the caller's.
     var arguments: [String]
-    /// The only commands that run. List the ones that no other tool covers and that read no files,
+    /// The only commands that run, when there are no `commands` rules.
+    /// List the ones that no other tool covers and that read no files,
     /// so that the command line can't get around what the engine's own tools restrict.
-    var allowedCommands: [String]
+    var allowedCommands: [String]?
+    /// The only commands that run, each with the only options that it takes.
+    var commands: [EngineCommandRule]?
+    /// Whether a command reaches an outside service.
+    var openWorld: Bool?
+}
+
+/// One or more commands that may run, and everything that their arguments may say.
+/// Anything that the rule doesn't list is refused, abbreviated options included.
+struct EngineCommandRule: Codable, Equatable, Sendable {
+    /// Command words separated by spaces, such as `list` or `folder create`.
+    var names: [String]
+    /// Options that take no value.
+    var flags: [String]?
+    /// Options that take one value.
+    var options: [String]?
+    /// Options whose value names a file that the command reads, which must be inside a read root.
+    /// A value of `-` means standard input, when the rule takes it.
+    var inputFiles: [String]?
+    /// Options whose value is JSON, which is checked for `refusedKeys`.
+    var jsonOptions: [String]?
+    /// Keys that no object in a JSON option or in standard input may have, such as one that names a file.
+    var refusedKeys: [String]?
+    /// Text that an option's value may not start with, such as `@` where it would name a file.
+    var refusedPrefixes: [String: String]?
+    /// For options whose value may be a JSON object, the only keys that the object may have.
+    var itemKeys: [String: [String]]?
+    /// When present, the only values that arguments without an option may have.
+    var positionals: [String]?
+    /// Whether the command may read standard input.
+    var standardInput: Bool?
+}
+
+/// Limits on one of the engine's own tools.
+struct EngineToolGuard: Codable, Equatable, Sendable {
+    /// The engine's own name for the tool. Ignored inside a variant's tool.
+    var tool: String?
+    /// The argument that holds a command and its arguments, checked against `commands`.
+    var arguments: String?
+    /// The argument that holds the command's standard input.
+    var standardInput: String?
+    /// Options that may come before the command.
+    var leadingFlags: [String]?
+    var commands: [EngineCommandRule]?
+    /// For arguments that hold JSON objects, the only keys that each object may have.
+    var itemKeys: [String: [String]]?
+}
+
+/// The engine's MCP server run again with a different environment.
+struct EngineVariant: Codable, Equatable, Sendable {
+    var id: String
+    /// Added to the engine's environment.
+    var environment: [String: String]
+    var files: [EngineFile]?
+    /// The only tools that iMCP takes from this instance.
+    var tools: [EngineVariantTool]
+}
+
+struct EngineVariantTool: Codable, Equatable, Sendable {
+    /// The instance's own name for the tool.
+    var name: String
+    /// The name that iMCP offers, when it isn't the prefixed name.
+    var publicName: String?
+    var title: String?
+    var description: String?
+    /// True when this instance can't change anything with the tool, whatever the tool says of itself.
+    var readOnly: Bool?
+    var guardRules: EngineToolGuard?
+}
+
+struct EngineOfferRules: Codable, Equatable, Sendable {
+    /// For a prompt's name, the tools that a client needs, by the names that iMCP offers.
+    var prompts: [String: [String]]?
+    /// The resources that hold the person's data, and the tool that reads the same data.
+    /// A resource without a rule isn't offered, apart from widgets (`ui://`) and skills (`skill://`).
+    var resources: [EngineResourceRule]?
+    /// For a completion argument's name, the tool that reads the same values.
+    var completions: [String: String]?
+}
+
+struct EngineResourceRule: Codable, Equatable, Sendable {
+    /// A whole URI, or the start of URIs when it ends with `/`.
+    var uri: String
+    var tool: String
+    /// The variant that serves these resources, when the engine's main server doesn't.
+    var variant: String?
+    /// A URI template to list, for resources that the server serves but doesn't list.
+    var template: String?
+    var name: String?
 }
 
 /// A tool as an engine describes it.
@@ -52,6 +164,8 @@ struct EngineTool: Codable, Equatable, Sendable {
     var destructive: Bool
     var idempotent: Bool
     var openWorld: Bool
+    /// The tool's `_meta`, such as the widget that shows its results.
+    var meta: [String: Value]?
 }
 
 /// What an engine's tool returned.
@@ -60,6 +174,49 @@ struct EngineResult: Codable, Equatable, Sendable {
     var content: [Value]
     var structuredContent: Value?
     var isError: Bool
+    var meta: [String: Value]?
+}
+
+/// A prompt, resource, or resource template that an engine offers.
+struct EngineOffer: Codable, Equatable, Sendable {
+    /// The prompt's name, the resource's URI, or the template.
+    var key: String
+    /// The MCP list entry.
+    var entry: Value
+    /// The tools that a client needs for it. Empty means any one of the engine's tools.
+    var tools: [String]
+}
+
+/// Everything that an engine offers besides tools.
+struct EngineSurface: Codable, Equatable, Sendable {
+    var prompts: [EngineOffer] = []
+    var resources: [EngineOffer] = []
+    var templates: [EngineOffer] = []
+    /// Resources that can be read without being listed.
+    var readRules: [EngineResourceRule] = []
+    /// For each completion argument that the engine completes, the tool that a client needs.
+    var completions: [String: String] = [:]
+    var covered: [EngineCoverage] = []
+
+    /// The tools that a client needs to read `uri`, or `nil` if the engine doesn't offer it.
+    func requirement(forResource uri: String) -> [String]? {
+        if let offer = resources.first(where: { $0.key == uri }) { return offer.tools }
+        if let rule = readRules.first(where: { Self.matches(uri, rule: $0) }) { return [rule.tool] }
+        return nil
+    }
+
+    /// Whether `uri` is the rule's URI, or a plain path below its prefix.
+    static func matches(_ uri: String, rule: EngineResourceRule) -> Bool {
+        guard rule.uri.hasSuffix("/") else { return uri == rule.uri }
+        guard uri.hasPrefix(rule.uri) else { return false }
+        let rest = uri.dropFirst(rule.uri.count)
+        let allowed = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/"
+        )
+        return !rest.isEmpty && rest.count <= 256 && rest.unicodeScalars.allSatisfy(allowed.contains)
+            && !rest.split(separator: "/", omittingEmptySubsequences: false)
+                .contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
 }
 
 /// The state of one macOS permission of iMCP Helper.
@@ -84,18 +241,27 @@ struct EngineRequest: Codable, Equatable, Sendable {
         case list
         case call
         case permissions
+        case surface
+        case getPrompt
+        case readResource
+        case complete
     }
 
     var operation: Operation
     var engine: String?
     var tool: String?
     var arguments: [String: Value]?
+    /// The MCP parameters of a prompt, resource, or completion request.
+    var params: [String: Value]?
 }
 
 struct EngineResponse: Codable, Equatable, Sendable {
     var tools: [EngineTool]?
     var result: EngineResult?
     var permissions: [HelperPermission]?
+    var surface: EngineSurface?
+    /// The MCP result of a prompt, resource, or completion request.
+    var reply: Value?
     var error: String?
 }
 
