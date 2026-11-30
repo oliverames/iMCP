@@ -328,7 +328,7 @@ actor NotesParagraphLinkService {
 
     /// Where a link points now, without changing the note or the record.
     func state(of link: String) async throws -> Outcome {
-        let record = try record(for: link)
+        let record = try self.record(for: link)
         let note = try await editor.note(record.note)
         switch NotesParagraphLinks.find(record, in: note) {
         case .ambiguous: return Outcome(record: record, status: .ambiguous)
@@ -346,7 +346,7 @@ actor NotesParagraphLinkService {
 
     /// A link to the paragraph of `note` that `text` names. A paragraph that has one keeps it.
     func create(note id: String, text: String, choice: Int?, label: String?) async throws -> Outcome {
-        try await exclusively {
+        try await exclusively { () async throws -> Outcome in
             let note = try await self.editor.note(id)
             let paragraph = try NotesParagraphLinks.paragraph(containing: text, choice: choice, in: note)
             let existing = try self.load().first {
@@ -367,7 +367,7 @@ actor NotesParagraphLinkService {
 
     /// Points a link at its paragraph again, giving the paragraph a new identifier if it needs one.
     func repair(_ link: String) async throws -> Outcome {
-        try await exclusively {
+        try await exclusively { () async throws -> Outcome in
             let record = try self.record(for: link)
             let note = try await self.editor.note(record.note)
             switch NotesParagraphLinks.find(record, in: note) {
@@ -405,7 +405,7 @@ actor NotesParagraphLinkService {
 
     /// Forgets a link. The note stays as it is.
     func delete(_ link: String) async throws -> Outcome {
-        try await exclusively {
+        try await exclusively { () async throws -> Outcome in
             let record = try self.record(for: link)
             try self.save(try self.load().filter { $0.id != record.id })
             return Outcome(record: record, status: .deleted)
@@ -528,7 +528,7 @@ enum NotesParagraphLinkTools {
                 additionalProperties: false
             ),
             annotations: .init(title: "Read Paragraph Links", readOnlyHint: true, openWorldHint: false)
-        ) { arguments in
+        ) { arguments -> Value in
             try Self.requirePrivateFeatures(settings.defaults)
             if let link = try Self.text(arguments, "link") {
                 return Self.value(try await service.state(of: link))
@@ -567,7 +567,7 @@ enum NotesParagraphLinkTools {
                 destructiveHint: false,
                 openWorldHint: false
             )
-        ) { arguments in
+        ) { arguments -> Value in
             try Self.requirePrivateFeatures(settings.defaults)
             guard NotesWriteTools.writesEnabled(in: settings.defaults) else {
                 throw NotesParagraphLinks.failure("writes_disabled", NotesPrivate.writesDisabledMessage)

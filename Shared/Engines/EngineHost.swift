@@ -199,8 +199,9 @@ actor EngineHost {
         -> [String: Value]
     {
         guard let relay = spec.relays?.first(where: { $0.tool == name }) else { return arguments }
-        var (targets, payload) = try relay.change(in: arguments)
-        for target in targets {
+        let change = try relay.change(in: arguments)
+        var payload = change.payload
+        for target in change.targets {
             payload = try check(payload, with: spec.limits(on: target), of: spec)
         }
         var checked = arguments
