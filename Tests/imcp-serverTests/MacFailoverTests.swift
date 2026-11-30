@@ -33,7 +33,9 @@ private func makeGrant(
     clientID: String = "client-1",
     created: TimeInterval = 100,
     rotated: TimeInterval? = nil,
-    hash: UInt8 = 1
+    hash: UInt8 = 1,
+    retired: [UInt8] = [],
+    rotations: Int? = nil
 ) -> OAuthGrant {
     OAuthGrant(
         id: id,
@@ -45,8 +47,9 @@ private func makeGrant(
         createdAt: Date(timeIntervalSince1970: created),
         lastUsedAt: nil,
         refreshHash: Data([hash]),
-        retiredRefreshHashes: [],
-        rotatedAt: rotated.map { Date(timeIntervalSince1970: $0) }
+        retiredRefreshHashes: retired.map { Data([$0]) },
+        rotatedAt: rotated.map { Date(timeIntervalSince1970: $0) },
+        rotations: rotations
     )
 }
 
@@ -447,41 +450,56 @@ final class OAuthPeerMergeTests: XCTestCase {
     func testPeerGrantThisMacLacksIsAdded() {
         let theirs = makeGrant()
         let merged = OAuthAuthority.mergeGrants(local: [], peer: [theirs], tombstones: [:])
-        XCTAssertEqual(merged, [theirs])
+        XCTAssertEqual(merged.grants, [theirs])
+        XCTAssertTrue(merged.forked.isEmpty)
     }
 
-    func testSharedGrantTakesTheCopyThatRotatedLast() {
+    func testSharedGrantTakesTheCopyFurtherAlongTheChain() {
         let id = UUID()
-        let older = makeGrant(id: id, created: 100, rotated: 200, hash: 1)
-        let newer = makeGrant(id: id, created: 100, rotated: 300, hash: 2)
-        XCTAssertEqual(
-            OAuthAuthority.mergeGrants(local: [older], peer: [newer], tombstones: [:]).map(\.refreshHash),
-            [Data([2])]
-        )
-        XCTAssertEqual(
-            OAuthAuthority.mergeGrants(local: [newer], peer: [older], tombstones: [:]).map(\.refreshHash),
-            [Data([2])]
-        )
-        // A copy that never rotated loses to one that did.
-        let never = makeGrant(id: id, created: 100, rotated: nil, hash: 0)
-        XCTAssertEqual(
-            OAuthAuthority.mergeGrants(local: [never], peer: [older], tombstones: [:]).map(\.refreshHash),
-            [Data([1])]
-        )
+        let behind = makeGrant(id: id, rotated: 200, hash: 1, rotations: 1)
+        let ahead = makeGrant(id: id, rotated: 300, hash: 2, retired: [1], rotations: 2)
+        for (local, peer) in [(behind, ahead), (ahead, behind)] {
+            let merged = OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: [:])
+            XCTAssertEqual(merged.grants.map(\.refreshHash), [Data([2])])
+            XCTAssertEqual(merged.grants.first?.retiredRefreshHashes, [Data([1])])
+            XCTAssertTrue(merged.forked.isEmpty)
+        }
+    }
+
+    func testGrantThatRotatedOnBothMacsIsForked() {
+        // Both Macs rotated from token 1: one of them took a token the other had replaced.
+        let id = UUID()
+        let ours = makeGrant(id: id, rotated: 200, hash: 2, retired: [1], rotations: 1)
+        let theirs = makeGrant(id: id, rotated: 300, hash: 3, retired: [1], rotations: 1)
+        let merged = OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:])
+        XCTAssertTrue(merged.grants.isEmpty)
+        XCTAssertEqual(merged.forked, [id])
+    }
+
+    func testChainsTooFarApartToCompareKeepTheLongerOne() {
+        let id = UUID()
+        let behind = makeGrant(id: id, hash: 1, rotations: 0)
+        let ahead = makeGrant(id: id, hash: 9, retired: [4, 5, 6, 7, 8], rotations: 8)
+        let merged = OAuthAuthority.mergeGrants(local: [behind], peer: [ahead], tombstones: [:])
+        XCTAssertEqual(merged.grants.map(\.refreshHash), [Data([9])])
+        // The losing copy's token is remembered as retired, so presenting it ends the grant.
+        XCTAssertTrue(merged.grants.first?.retiredRefreshHashes.contains(Data([1])) == true)
     }
 
     func testTombstoneOnEitherSideRemovesTheGrant() {
         let local = makeGrant()
         let peer = makeGrant()
         let tombstones = [local.id: testNow, peer.id: testNow]
-        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: tombstones), [])
+        XCTAssertTrue(
+            OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: tombstones).grants.isEmpty
+        )
     }
 
     func testSameIDForAnotherClientIsNotAdopted() {
         let id = UUID()
         let ours = makeGrant(id: id, clientID: "a", rotated: 200, hash: 1)
         let theirs = makeGrant(id: id, clientID: "b", rotated: 900, hash: 2)
-        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:]), [ours])
+        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:]).grants, [ours])
     }
 
     // MARK: Tombstones
@@ -516,14 +534,71 @@ final class OAuthPeerMergeTests: XCTestCase {
         XCTAssertEqual(snapshot.tombstones[first], clock.now)
     }
 
-    func testOldTombstonesAreLeftOutOfTheSnapshot() throws {
+    func testTombstonesDoNotExpire() throws {
         let clock = Clock()
         let authority = makeAuthority(clock: clock)
         _ = try connect(authority)
         let id = try XCTUnwrap(authority.allGrants.first).id
         try authority.revoke(id: id)
-        clock.advance(OAuthAuthority.tombstoneLifetime + 1)
-        XCTAssertNil(authority.peerSnapshot().tombstones[id])
+        clock.advance(60 * 60 * 24 * 400)
+        XCTAssertNotNil(authority.peerSnapshot().tombstones[id])
+    }
+
+    func testRevocationThatFailedToSaveStillReachesThePeer() throws {
+        let clock = Clock()
+        let storageA = InMemoryOAuthGrantStorage()
+        let macA = makeAuthority(storage: storageA, clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        let id = try XCTUnwrap(macA.allGrants.first).id
+
+        storageA.failsToSave = true
+        XCTAssertThrowsError(try macA.revoke(id: id))
+        XCTAssertNotNil(macA.peerSnapshot().tombstones[id])
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        XCTAssertThrowsError(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+    }
+
+    func testMergeRefusesWhenTombstonesAreUnreadable() throws {
+        final class UnreadableTombstones: OAuthGrantStorage {
+            func load() throws -> [OAuthGrant] { [] }
+            func save(_ grants: [OAuthGrant]) throws {}
+            func loadTombstones() throws -> [UUID: Date] { throw URLError(.cannotDecodeContentData) }
+            func saveTombstones(_ tombstones: [UUID: Date]) throws {}
+        }
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        _ = try connect(macA)
+        let macB = OAuthAuthority(
+            storage: UnreadableTombstones(),
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now }
+        )
+        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertTrue(macB.allGrants.isEmpty)
+    }
+
+    func testReusedTokenOnTheOtherMacEndsTheGrantOnBoth() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, first) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+
+        // The client rotates on A; someone holding the old token uses it on B before the Macs sync.
+        clock.advance(10)
+        _ = try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+        _ = try macB.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+
+        clock.advance(10)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        try macA.mergePeerSnapshot(macB.peerSnapshot())
+        XCTAssertTrue(macA.allGrants.isEmpty)
     }
 
     // MARK: Between two Macs

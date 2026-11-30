@@ -99,8 +99,6 @@ final class OAuthAuthority: @unchecked Sendable {
     static let refreshPrefix = "imcprt_"
     static let clientPrefix = "imcpc_"
     static let scope = "mcp"
-    /// How long iMCP remembers a grant that ended, for sharing grants with a peer Mac.
-    static let tombstoneLifetime: TimeInterval = 60 * 60 * 24 * 30
 
     typealias MetadataFetch = @Sendable (URL) async throws -> Data
 
@@ -162,8 +160,11 @@ final class OAuthAuthority: @unchecked Sendable {
     private let lock = NSLock()
 
     private var grants: [OAuthGrant] = []
-    /// Grants that ended, so that a peer Mac's copy doesn't bring them back. Pruned after `tombstoneLifetime`.
+    /// Grants that ended, so that a peer Mac's copy doesn't bring them back.
+    /// Grants have no lifetime, so neither do tombstones; each is a UUID and a date.
     private var tombstones: [UUID: Date] = [:]
+    /// Whether the saved tombstones couldn't be read. Merging a peer's grants then stops (fails closed).
+    private var tombstonesUnreadable = false
     private var loadError: (any Error)?
     /// Grants whose revocation iMCP couldn't save. They stay unusable until a save succeeds.
     private var suspended: Set<UUID> = []
@@ -647,6 +648,7 @@ final class OAuthAuthority: @unchecked Sendable {
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
             rotated.rotatedAt = time
+            rotated.rotations = (grant.rotations ?? 0) + 1
             var changed = grants
             changed[index] = rotated
             try save(changed)
@@ -715,8 +717,10 @@ final class OAuthAuthority: @unchecked Sendable {
         lock.withLock {
             _ = try? loadIfNeeded()
             let time = now()
-            let live = tombstones.filter { time.timeIntervalSince($0.value) < Self.tombstoneLifetime }
-            return OAuthPeerSnapshot(grants: grants.filter { !suspended.contains($0.id) }, tombstones: live)
+            // A revocation that couldn't be saved yet still ends the grant on the peer.
+            var ended = tombstones
+            for id in suspended where ended[id] == nil { ended[id] = time }
+            return OAuthPeerSnapshot(grants: grants.filter { !suspended.contains($0.id) }, tombstones: ended)
         }
     }
 
@@ -726,48 +730,97 @@ final class OAuthAuthority: @unchecked Sendable {
     func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot) throws -> Bool {
         let changed: Bool = try lock.withLock {
             try loadIfNeeded()
+            // Without its tombstones, this Mac could bring back a grant it revoked.
+            guard !tombstonesUnreadable else { throw OAuthError.unavailable }
             let time = now()
             var mergedTombstones = tombstones
-            for (id, date) in snapshot.tombstones where time.timeIntervalSince(date) < Self.tombstoneLifetime {
+            for (id, date) in snapshot.tombstones {
                 mergedTombstones[id] = max(mergedTombstones[id] ?? date, date)
             }
-            let merged = Self.mergeGrants(local: grants, peer: snapshot.grants, tombstones: mergedTombstones)
-            let tombstonesChanged = mergedTombstones != tombstones
-            let grantsChanged = merged != grants
-            guard grantsChanged || tombstonesChanged else { return false }
-            if grantsChanged {
-                let ended = Set(grants.map(\.id)).subtracting(merged.map(\.id))
-                try save(merged)
-                for id in ended { dropAccessTokens(for: id) }
+            // A revocation that couldn't be saved counts as a tombstone, so this save retries it.
+            for id in suspended where mergedTombstones[id] == nil { mergedTombstones[id] = time }
+            let result = Self.mergeGrants(local: grants, peer: snapshot.grants, tombstones: mergedTombstones)
+            for id in result.forked {
+                log.notice("A grant's refresh token rotated on both Macs, so iMCP revoked it")
+                mergedTombstones[id] = time
             }
+            let tombstonesChanged = mergedTombstones != tombstones
+            let grantsChanged = result.grants != grants
             if tombstonesChanged {
                 tombstones = mergedTombstones
-                try? storage.saveTombstones(tombstones)
+                saveTombstones()
             }
-            return grantsChanged
+            guard grantsChanged else { return false }
+            let ended = Set(grants.map(\.id)).subtracting(result.grants.map(\.id))
+            for id in ended { dropAccessTokens(for: id) }
+            try save(result.grants)
+            suspended.subtract(ended)
+            return true
         }
         if changed { notifyChange() }
         return changed
     }
 
     /// The pure merge rule, for tests: drop tombstoned grants, add the peer's new ones,
-    /// and for a grant that both have, keep the copy whose refresh token rotated last.
-    static func mergeGrants(local: [OAuthGrant], peer: [OAuthGrant], tombstones: [UUID: Date]) -> [OAuthGrant] {
+    /// and for a grant that both have, keep the copy further along its refresh token chain.
+    ///
+    /// A grant whose refresh token rotated on both Macs from the same point means one Mac took a token that
+    /// the other had already replaced: a reused refresh token. That grant comes back in `forked` and ends,
+    /// like reuse on one Mac does.
+    static func mergeGrants(local: [OAuthGrant], peer: [OAuthGrant], tombstones: [UUID: Date])
+        -> (grants: [OAuthGrant], forked: [UUID])
+    {
         var result = local.filter { tombstones[$0.id] == nil }
+        var forked: [UUID] = []
         for theirs in peer where tombstones[theirs.id] == nil {
-            if let index = result.firstIndex(where: { $0.id == theirs.id }) {
-                let ours = result[index]
-                guard theirs.clientID == ours.clientID, theirs.resource == ours.resource else { continue }
-                if theirs.revisedAt > ours.revisedAt {
-                    var newer = theirs
-                    newer.lastUsedAt = [ours.lastUsedAt, theirs.lastUsedAt].compactMap { $0 }.max()
-                    result[index] = newer
-                }
-            } else {
+            guard let index = result.firstIndex(where: { $0.id == theirs.id }) else {
                 result.append(theirs)
+                continue
+            }
+            let ours = result[index]
+            guard theirs.clientID == ours.clientID, theirs.resource == ours.resource else { continue }
+            let lastUsed = [ours.lastUsedAt, theirs.lastUsedAt].compactMap { $0 }.max()
+            switch lineage(ours: ours, theirs: theirs) {
+            case .same:
+                result[index].lastUsedAt = lastUsed
+            case .oursAhead:
+                result[index] = joined(winner: ours, loser: theirs, lastUsed: lastUsed)
+            case .theirsAhead:
+                result[index] = joined(winner: theirs, loser: ours, lastUsed: lastUsed)
+            case .forked:
+                forked.append(ours.id)
+                result.remove(at: index)
             }
         }
-        return result
+        return (result, forked)
+    }
+
+    enum Lineage: Equatable { case same, oursAhead, theirsAhead, forked }
+
+    static func lineage(ours: OAuthGrant, theirs: OAuthGrant) -> Lineage {
+        if ours.refreshHash == theirs.refreshHash { return .same }
+        if theirs.retiredRefreshHashes.contains(ours.refreshHash) { return .theirsAhead }
+        if ours.retiredRefreshHashes.contains(theirs.refreshHash) { return .oursAhead }
+        let ourCount = ours.rotations ?? 0
+        let theirCount = theirs.rotations ?? 0
+        // Further apart than the retired list reaches, the chains can't be compared; the longer one wins.
+        if abs(ourCount - theirCount) > maximumRetiredRefreshTokens {
+            return ourCount > theirCount ? .oursAhead : .theirsAhead
+        }
+        return .forked
+    }
+
+    /// The winner's copy, also remembering the losing copy's current token as retired,
+    /// so that presenting it still counts as reuse.
+    private static func joined(winner: OAuthGrant, loser: OAuthGrant, lastUsed: Date?) -> OAuthGrant {
+        var joined = winner
+        var retired = winner.retiredRefreshHashes
+        if loser.refreshHash != winner.refreshHash, !retired.contains(loser.refreshHash) {
+            retired.append(loser.refreshHash)
+        }
+        joined.retiredRefreshHashes = Array(retired.suffix(maximumRetiredRefreshTokens))
+        joined.lastUsedAt = lastUsed
+        return joined
     }
 
     // MARK: Internals
@@ -792,15 +845,19 @@ final class OAuthAuthority: @unchecked Sendable {
         dropAccessTokens(for: id)
         usedCodes = usedCodes.filter { $0.value.grantID != id }
         suspended.insert(id)
+        // The tombstone comes first, so that the peer Mac ends the grant even if this save fails.
+        recordTombstones([id], at: now())
         try loadIfNeeded()
         try save(grants.filter { $0.id != id })
         suspended.remove(id)
-        recordTombstones([id], at: now())
     }
 
     private func recordTombstones(_ ids: [UUID], at time: Date) {
         for id in ids { tombstones[id] = time }
-        tombstones = tombstones.filter { time.timeIntervalSince($0.value) < Self.tombstoneLifetime }
+        saveTombstones()
+    }
+
+    private func saveTombstones() {
         do {
             try storage.saveTombstones(tombstones)
         } catch {
@@ -823,7 +880,13 @@ final class OAuthAuthority: @unchecked Sendable {
         guard force || loadError != nil else { return }
         do {
             grants = try storage.load()
-            tombstones = (try? storage.loadTombstones()) ?? tombstones
+            do {
+                tombstones = try storage.loadTombstones().merging(tombstones) { max($0, $1) }
+                tombstonesUnreadable = false
+            } catch {
+                log.error("Failed to load OAuth grant tombstones: \(String(describing: error), privacy: .public)")
+                tombstonesUnreadable = true
+            }
             loadError = nil
         } catch {
             if loadError == nil {

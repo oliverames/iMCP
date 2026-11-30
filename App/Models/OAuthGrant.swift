@@ -25,9 +25,9 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// When the refresh token last rotated, so that two Macs that share grants can tell which copy is newer.
     /// `nil` for a grant that never rotated (or was saved before this field existed).
     var rotatedAt: Date? = nil
-
-    /// When this copy of the grant last changed.
-    var revisedAt: Date { rotatedAt ?? createdAt }
+    /// How many times the refresh token rotated. With the retired hashes, it tells two Macs' copies of
+    /// the grant apart: one further along the same chain, or two chains that split (a reused token).
+    var rotations: Int? = nil
 }
 
 /// What two Macs that share a public hostname exchange, so that each one honors the grants the other made.
