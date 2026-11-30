@@ -579,6 +579,35 @@ final class ServerController: ObservableObject {
         }
     }
 
+    /// Adds the app's own tools for what an engine can do without the helper.
+    private static func addEngineCompanions() {
+        let attachment = "notes_add_attachment"
+        EngineCatalog.shared.setCompanions(
+            [
+                EngineCompanions.clipboardAttachment(
+                    read: { try await MainActor.run { try ClipboardFile.read(from: .general) } },
+                    isAttachmentOff: { RemindersQuery.isToolDisabled(attachment) },
+                    attach: { arguments in
+                        guard let tool = NotesService.shared.tools.first(where: { $0.name == attachment })
+                        else { throw EngineError("\(attachment) isn't available.") }
+                        return try await tool.callAsFunction(arguments)
+                    }
+                )
+            ],
+            for: EngineCatalog.notesEngine
+        )
+        // Only an engine's reminder results carry the links that this opens.
+        guard EngineCatalog.shared.isBundled(EngineCatalog.remindersEngine) else { return }
+        EngineCatalog.shared.setCompanions(
+            [
+                EngineCompanions.showReminder { url in
+                    await MainActor.run { NSWorkspace.shared.open(url) }
+                }
+            ],
+            for: EngineCatalog.remindersEngine
+        )
+    }
+
     // MARK: - Remote Access Management
     var isRemoteAccessEnabled: Bool {
         get { remoteAccessEnabled }
@@ -1074,6 +1103,7 @@ final class ServerController: ObservableObject {
             .store(in: &cloudflareCancellables)
 
         EngineCatalog.shared.connect { try await HomeService.shared.engine($0) }
+        Self.addEngineCompanions()
 
         Task { [self] in
             // Initialize bindings from AppStorage before the server starts.
@@ -1398,6 +1428,9 @@ extension MCP.Server {
                 Only the services that the user turns on in iMCP have tools.
                 """,
             capabilities: MCP.Server.Capabilities(
+                completions: .init(),
+                prompts: .init(listChanged: true),
+                resources: .init(listChanged: true),
                 tools: .init(listChanged: true)
             )
         )
@@ -1487,6 +1520,9 @@ actor MCPConnectionManager {
     func notifyToolListChanged() async {
         do {
             let sent = try await server.notify(ToolListChangedNotification.message(), ifApprovedBy: approvalGate)
+            // The engines' prompts and resources follow the same settings as their tools.
+            try await server.notify(PromptListChangedNotification.message(), ifApprovedBy: approvalGate)
+            try await server.notify(ResourceListChangedNotification.message(), ifApprovedBy: approvalGate)
             if sent {
                 log.info("Notified client that tool list changed for connection: \(self.connectionID)")
             }
@@ -1932,14 +1968,45 @@ actor ServerNetworkManager {
         clientNameProvider: (@Sendable () -> String)? = nil,
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async {
-        await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { _ in
+        // The engines' prompts, resources, and completions go to a client
+        // only while it may call the engine's tools, under the same settings and token permissions.
+        await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
-            return ListPrompts.Result(prompts: [])
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return ListPrompts.Result(prompts: EngineCatalog.shared.prompts(access: access))
         }
 
-        await server.withApprovedMethodHandler(ListResources.self, gate: gate) { _ in
+        await server.withApprovedMethodHandler(GetPrompt.self, gate: gate) { [weak self] params in
+            log.notice("Prompt request from \(connectionID): \(params.name)")
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return try await EngineCatalog.shared.prompt(
+                name: params.name,
+                arguments: params.arguments ?? [:],
+                access: access
+            )
+        }
+
+        await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResources request for \(connectionID)")
-            return ListResources.Result(resources: [])
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return ListResources.Result(resources: EngineCatalog.shared.resources(access: access))
+        }
+
+        await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
+            log.debug("Handling ListResourceTemplates request for \(connectionID)")
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return ListResourceTemplates.Result(templates: EngineCatalog.shared.resourceTemplates(access: access))
+        }
+
+        await server.withApprovedMethodHandler(ReadResource.self, gate: gate) { [weak self] params in
+            log.notice("Resource request from \(connectionID): \(params.uri, privacy: .private)")
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
+        }
+
+        await server.withApprovedMethodHandler(Complete.self, gate: gate) { [weak self] params in
+            let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            return try await EngineCatalog.shared.complete(params, access: access)
         }
 
         await server.withApprovedMethodHandler(ListTools.self, gate: gate) { [weak self] _ in
@@ -1949,38 +2016,19 @@ actor ServerNetworkManager {
 
             log.debug("Handling ListTools request for \(connectionID)")
 
-            var tools: [MCP.Tool] = []
-            // Services can share a tool, such as mobile_status; list it once.
-            var names = Set<String>()
-            if await self.isEnabledState {
-                for service in await self.services {
-                    let serviceId = String(describing: type(of: service))
-
-                    // Read binding on the actor for consistency.
-                    if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
-                        isServiceEnabled
-                    {
-                        for tool in service.listedTools() {
-                            if await self.disabledTools.contains(tool.name) {
-                                log.debug("Skipping disabled tool: \(tool.name)")
-                                continue
-                            }
-                            guard names.insert(tool.name).inserted else { continue }
-                            if let isToolAllowed, await !isToolAllowed(tool) {
-                                continue
-                            }
-                            log.debug("Adding tool: \(tool.name)")
-                            tools.append(
-                                .init(
-                                    name: tool.name,
-                                    description: tool.description,
-                                    inputSchema: try tool.rawInputSchema ?? Value(tool.inputSchema),
-                                    annotations: tool.annotations
-                                )
-                            )
-                        }
-                    }
-                }
+            let offered = await self.offeredTools(isToolAllowed)
+            // Leave out an engine's tool while this client is offered iMCP's own tools that replace it.
+            let covered = EngineCatalog.shared.coveredTools(
+                by: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
+            )
+            let tools = try offered.map(\.tool).filter { !covered.contains($0.name) }.map { tool in
+                MCP.Tool(
+                    name: tool.name,
+                    description: tool.description,
+                    inputSchema: try tool.rawInputSchema ?? Value(tool.inputSchema),
+                    annotations: tool.annotations,
+                    _meta: tool.meta.map { Metadata(additionalFields: $0) }
+                )
             }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
@@ -2091,13 +2139,17 @@ actor ServerNetworkManager {
                         continue
                     }
 
+                    // An engine's tool leaves its whole result here.
+                    let reply = ToolReplyBox()
                     do {
-                        let value = try await ToolCallApproval.execute(
-                            tool: tool,
-                            in: service,
-                            arguments: params.arguments ?? [:],
-                            clientName: resolvedClient
-                        )
+                        let value = try await ToolCallContext.$reply.withValue(reply) {
+                            try await ToolCallApproval.execute(
+                                tool: tool,
+                                in: service,
+                                arguments: params.arguments ?? [:],
+                                clientName: resolvedClient
+                            )
+                        }
 
                         log.notice("Tool \(params.name) executed successfully for \(connectionID)")
                         await record(
@@ -2105,6 +2157,9 @@ actor ServerNetworkManager {
                             serviceName: serviceName,
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite
                         )
+                        if let whole = reply.reply {
+                            return EngineCatalog.callResult(from: whole)
+                        }
                         switch value {
                         case .data(let mimeType?, let data) where mimeType.hasPrefix("audio/"):
                             return CallTool.Result(
@@ -2157,6 +2212,9 @@ actor ServerNetworkManager {
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite,
                             detail: error.localizedDescription
                         )
+                        if let whole = reply.reply, whole.isError {
+                            return EngineCatalog.callResult(from: whole)
+                        }
                         return CallTool.Result(
                             content: [.text(text: "Error: \(error)", annotations: nil, _meta: nil)],
                             isError: true
@@ -2184,6 +2242,54 @@ actor ServerNetworkManager {
                 ],
                 isError: true
             )
+        }
+    }
+
+    /// The tools that a client is offered now, each once, with the engine for an engine's tool.
+    /// A service must be on, its writes allowed for a tool that changes things,
+    /// the tool switched on, and `isToolAllowed` must allow it, such as for an access token.
+    private func offeredTools(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async
+        -> [(engine: String?, tool: Tool)]
+    {
+        guard isEnabledState else { return [] }
+        var offered: [(engine: String?, tool: Tool)] = []
+        // Services can share a tool, such as mobile_status; list it once.
+        var names = Set<String>()
+        for service in services {
+            let serviceId = String(describing: type(of: service))
+            guard serviceBindings[serviceId]?.wrappedValue == true else { continue }
+            let engine = Self.engine(of: service)
+            let engineNames = engine.map { EngineCatalog.shared.toolNames(for: $0) } ?? []
+            for tool in service.listedTools() {
+                if disabledTools.contains(tool.name) {
+                    log.debug("Skipping disabled tool: \(tool.name)")
+                    continue
+                }
+                guard names.insert(tool.name).inserted else { continue }
+                if let isToolAllowed, await !isToolAllowed(tool) {
+                    continue
+                }
+                offered.append((engineNames.contains(tool.name) ? engine : nil, tool))
+            }
+        }
+        return offered
+    }
+
+    /// For each engine, the names of its tools that a client may call now.
+    private func engineAccess(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> EngineCatalog.Access {
+        var access: EngineCatalog.Access = [:]
+        for (engine, tool) in await offeredTools(isToolAllowed) {
+            guard let engine else { continue }
+            access[engine, default: []].insert(tool.name)
+        }
+        return access
+    }
+
+    private static func engine(of service: any Service) -> String? {
+        switch service {
+        case is NotesService: return EngineCatalog.notesEngine
+        case is RemindersService: return EngineCatalog.remindersEngine
+        default: return nil
         }
     }
 

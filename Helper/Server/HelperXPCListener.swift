@@ -116,7 +116,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
                     response = EngineResponse(permissions: HelperPermissions.current())
                 } else {
                     // The first use of the Reminders engine asks for access, rather than failing without it.
-                    if decoded.operation == .call, decoded.engine == "reminders" {
+                    if [.call, .readResource].contains(decoded.operation), decoded.engine == "reminders" {
                         await HelperPermissions.requestRemindersIfNeeded()
                     }
                     response = await engines.perform(decoded)

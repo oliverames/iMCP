@@ -11,6 +11,8 @@
 		E7C200000000000000000020 /* ../../Shared/Engines/EngineModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000020 /* ../../Shared/Engines/EngineModels.swift */; };
 		E7C200000000000000000030 /* ../../Shared/Engines/EngineProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */; };
 		E7C200000000000000000040 /* ../../Shared/Engines/EngineHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */; };
+		E7C200000000000000000060 /* ../../Shared/Engines/EngineGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000060 /* ../../Shared/Engines/EngineGuard.swift */; };
+		E7C200000000000000000070 /* ../../App/Services/EngineCompanions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000070 /* ../../App/Services/EngineCompanions.swift */; };
 		E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */; };
 		B2C4D6E80000000000000012 /* ../../Shared/Mobile/MobileConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */; };
 		B2C4D6E80000000000000014 /* MobileConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */; };
@@ -245,6 +247,8 @@
 		E7C100000000000000000020 /* ../../Shared/Engines/EngineModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineModels.swift; sourceTree = "<group>"; };
 		E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineProcess.swift; sourceTree = "<group>"; };
 		E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineHost.swift; sourceTree = "<group>"; };
+		E7C100000000000000000060 /* ../../Shared/Engines/EngineGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineGuard.swift; sourceTree = "<group>"; };
+		E7C100000000000000000070 /* ../../App/Services/EngineCompanions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCompanions.swift; sourceTree = "<group>"; };
 		E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCatalog.swift; sourceTree = "<group>"; };
 		B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileConfiguration.swift; sourceTree = "<group>"; };
 		B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileConfigurationTests.swift; sourceTree = "<group>"; };
@@ -439,6 +443,7 @@
 				Home/HomeHelperXPC.swift,
 				Home/HomeTools.swift,
 				Home/HomeWindowPresence.swift,
+				Engines/EngineGuard.swift,
 				Engines/EngineHost.swift,
 				Engines/EngineModels.swift,
 				Engines/EngineProcess.swift,
@@ -714,6 +719,8 @@
 				E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */,
 				E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */,
 				E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */,
+				E7C100000000000000000070 /* ../../App/Services/EngineCompanions.swift */,
+				E7C100000000000000000060 /* ../../Shared/Engines/EngineGuard.swift */,
 				A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */,
 				A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */,
 				A30000000000000000000017 /* ../../Shared/Home/HomeWindowPresence.swift */,
@@ -1219,6 +1226,8 @@
 				E7C200000000000000000030 /* ../../Shared/Engines/EngineProcess.swift in Sources */,
 				E7C200000000000000000040 /* ../../Shared/Engines/EngineHost.swift in Sources */,
 				E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */,
+				E7C200000000000000000070 /* ../../App/Services/EngineCompanions.swift in Sources */,
+				E7C200000000000000000060 /* ../../Shared/Engines/EngineGuard.swift in Sources */,
 				A30000000000000000000021 /* ../../Shared/Home/HomeBackend.swift in Sources */,
 				A30000000000000000000022 /* ../../Shared/Home/HomeError.swift in Sources */,
 				A30000000000000000000027 /* ../../Shared/Home/HomeWindowPresence.swift in Sources */,

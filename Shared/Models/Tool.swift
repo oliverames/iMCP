@@ -10,6 +10,8 @@ public struct Tool: Sendable {
     /// The schema as clients get it, when it comes from elsewhere and `inputSchema` can't hold all of it.
     let rawInputSchema: Value?
     let annotations: MCP.Tool.Annotations
+    /// The `_meta` that clients get with the tool, such as the widget that shows its results.
+    let meta: [String: Value]?
     private let implementation: @Sendable ([String: Value]) async throws -> Value
 
     public init<T: Encodable>(
@@ -18,6 +20,7 @@ public struct Tool: Sendable {
         inputSchema: JSONSchema,
         rawInputSchema: Value? = nil,
         annotations: MCP.Tool.Annotations,
+        meta: [String: Value]? = nil,
         implementation: @Sendable @escaping ([String: Value]) async throws -> T
     ) {
         self.name = name
@@ -25,6 +28,7 @@ public struct Tool: Sendable {
         self.inputSchema = inputSchema
         self.rawInputSchema = rawInputSchema
         self.annotations = annotations
+        self.meta = meta
         self.implementation = { input in
             let result = try await implementation(input)
 
@@ -85,4 +89,25 @@ public struct JSONLDGraph<Element: Encodable>: Encodable {
 enum ToolCallContext {
     /// The client name from its initialize request, if available.
     @TaskLocal static var clientName: String?
+    /// Where a tool that passes on another server's result puts the whole of it.
+    @TaskLocal static var reply: ToolReplyBox?
+}
+
+/// A complete MCP tool result, for a tool that passes on another server's.
+struct ToolReply: Sendable, Equatable {
+    /// The MCP content blocks.
+    var content: [Value]
+    var structuredContent: Value?
+    var meta: [String: Value]?
+    var isError: Bool
+}
+
+/// Carries a tool's complete result past the value that the tool returns.
+final class ToolReplyBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ToolReply?
+
+    var reply: ToolReply? { lock.withLock { stored } }
+
+    func set(_ reply: ToolReply) { lock.withLock { stored = reply } }
 }

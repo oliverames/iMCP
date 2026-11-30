@@ -2,14 +2,18 @@ import Foundation
 import JSONSchema
 import MCP
 
-/// The engines' tools, as iMCP offers them under the Notes and Reminders services.
+/// The engines' tools, prompts, and resources, as iMCP offers them
+/// under the Notes and Reminders services.
 ///
-/// The engines run inside iMCP Helper, so the app learns their tools from the helper
-/// and keeps the answer, which lets it list them as soon as it starts.
+/// The engines run inside iMCP Helper, so the app learns what they offer from the helper
+/// and keeps the answer, which lets it list their tools as soon as it starts.
 /// A build without engines offers nothing from here.
-/// "Allow writes" and the per-tool switches apply to these tools as to any other.
+/// "Allow writes" and the per-tool switches apply to these tools as to any other,
+/// and a client gets an engine's prompts and resources only while it may call the engine's tools.
 final class EngineCatalog: @unchecked Sendable {
     typealias Transport = @Sendable (EngineRequest) async throws -> EngineResponse
+    /// For each engine whose service is on, the names of its tools that a client may call now.
+    typealias Access = [String: Set<String>]
 
     static let shared = EngineCatalog(
         bundled: bundledEngines(in: Bundle.main.bundleURL),
@@ -23,8 +27,11 @@ final class EngineCatalog: @unchecked Sendable {
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var cache: [String: [EngineTool]] = [:]
+    private var surfaces: [String: EngineSurface] = [:]
     /// The tools made from `cache`, since iMCP reads a service's tools several times for each call.
     private var built: [String: [Tool]] = [:]
+    /// iMCP's own tools that go with an engine's, for what the app does without the helper.
+    private var companions: [String: [Tool]] = [:]
     private var transport: Transport?
 
     init(bundled: Set<String>, defaults: UserDefaults, transport: Transport? = nil) {
@@ -36,6 +43,11 @@ final class EngineCatalog: @unchecked Sendable {
                 let tools = try? JSONDecoder().decode([EngineTool].self, from: data)
             {
                 cache[engine] = tools
+            }
+            if let data = defaults.data(forKey: Self.surfaceKey(engine)),
+                let surface = try? JSONDecoder().decode(EngineSurface.self, from: data)
+            {
+                surfaces[engine] = surface
             }
         }
     }
@@ -58,35 +70,176 @@ final class EngineCatalog: @unchecked Sendable {
 
     func isBundled(_ engine: String) -> Bool { bundled.contains(engine) }
 
-    /// The engine's tools that iMCP knows about.
+    /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
+    func setCompanions(_ tools: [Tool], for engine: String) {
+        lock.withLock { companions[engine] = tools }
+    }
+
+    // MARK: - Tools
+
+    /// iMCP's own companion tools, then the engine's tools that iMCP knows about.
     func tools(for engine: String) -> [Tool] {
         lock.withLock {
-            if let tools = built[engine] { return tools }
+            let own = companions[engine] ?? []
+            if let tools = built[engine] { return own + tools }
             let tools = (cache[engine] ?? []).map { tool(for: $0, engine: engine) }
             built[engine] = tools
-            return tools
+            return own + tools
         }
     }
 
-    /// Asks the helper for the engine's tools. Returns whether they changed.
+    /// The names of the engine's own tools.
+    func toolNames(for engine: String) -> Set<String> {
+        lock.withLock { Set((cache[engine] ?? []).map(\.name)) }
+    }
+
+    /// The engine tools to leave out of a list for a client that is offered `ownTools`,
+    /// because those cover them completely.
+    func coveredTools(by ownTools: Set<String>) -> Set<String> {
+        let coverage = lock.withLock { surfaces.values.flatMap(\.covered) }
+        return Set(coverage.filter { !$0.by.isEmpty && ownTools.isSuperset(of: $0.by) }.map(\.tool))
+    }
+
+    /// Asks the helper for what the engine offers. Returns whether it changed.
     @discardableResult
     func refresh(_ engine: String) async throws -> Bool {
         guard bundled.contains(engine) else { return false }
         let response = try await send(EngineRequest(operation: .list, engine: engine))
         guard let tools = response.tools else { throw EngineError("iMCP Helper listed no tools.") }
-        let changed = lock.withLock {
+        let toolsChanged = lock.withLock {
             guard cache[engine] != tools else { return false }
             cache[engine] = tools
             built[engine] = nil
             return true
         }
-        if changed, let data = try? JSONEncoder().encode(tools) {
+        if toolsChanged, let data = try? JSONEncoder().encode(tools) {
             defaults.set(data, forKey: Self.cacheKey(engine))
         }
-        return changed
+        // The tools work without the rest, so a failure here keeps what was known.
+        guard let surface = try? await send(EngineRequest(operation: .surface, engine: engine)).surface else {
+            return toolsChanged
+        }
+        let surfaceChanged = lock.withLock {
+            guard surfaces[engine] != surface else { return false }
+            surfaces[engine] = surface
+            return true
+        }
+        if surfaceChanged, let data = try? JSONEncoder().encode(surface) {
+            defaults.set(data, forKey: Self.surfaceKey(engine))
+        }
+        return toolsChanged || surfaceChanged
+    }
+
+    // MARK: - Prompts, resources, and completions
+
+    /// The offers of every engine that a client with this access gets, each key once.
+    private func offers(_ kind: KeyPath<EngineSurface, [EngineOffer]>, access: Access)
+        -> [(engine: String, offer: EngineOffer)]
+    {
+        let known = lock.withLock { surfaces }
+        var keys = Set<String>()
+        return known.keys.sorted().flatMap { engine in
+            (known[engine]?[keyPath: kind] ?? [])
+                .filter { Self.allows($0.tools, access[engine]) && keys.insert($0.key).inserted }
+                .map { (engine, $0) }
+        }
+    }
+
+    /// Whether a client may have something that needs `required`: all of those tools,
+    /// or, when it needs none in particular, any of the engine's tools.
+    static func allows(_ required: [String], _ available: Set<String>?) -> Bool {
+        guard let available, !available.isEmpty else { return false }
+        return available.isSuperset(of: required)
+    }
+
+    func prompts(access: Access) -> [Prompt] {
+        offers(\.prompts, access: access).compactMap { try? Self.decode(Prompt.self, from: $0.offer.entry) }
+    }
+
+    func resources(access: Access) -> [Resource] {
+        offers(\.resources, access: access).compactMap { try? Self.decode(Resource.self, from: $0.offer.entry) }
+    }
+
+    func resourceTemplates(access: Access) -> [Resource.Template] {
+        offers(\.templates, access: access).compactMap {
+            try? Self.decode(Resource.Template.self, from: $0.offer.entry)
+        }
+    }
+
+    func prompt(name: String, arguments: [String: String], access: Access) async throws -> GetPrompt.Result {
+        guard let found = offers(\.prompts, access: access).first(where: { $0.offer.key == name }) else {
+            throw MCPError.invalidParams("Prompt not found: \(name)")
+        }
+        let reply = try await reply(
+            .getPrompt,
+            engine: found.engine,
+            params: ["name": .string(name), "arguments": .object(arguments.mapValues { .string($0) })]
+        )
+        return try Self.decode(GetPrompt.Result.self, from: reply)
+    }
+
+    func resource(uri: String, access: Access) async throws -> ReadResource.Result {
+        let known = lock.withLock { surfaces }
+        guard
+            let engine = known.keys.sorted().first(where: { engine in
+                guard let required = known[engine]?.requirement(forResource: uri) else { return false }
+                return Self.allows(required, access[engine])
+            })
+        else { throw MCPError.invalidParams("Resource not found: \(uri)") }
+        let reply = try await reply(.readResource, engine: engine, params: ["uri": .string(uri)])
+        return try Self.decode(ReadResource.Result.self, from: reply)
+    }
+
+    /// Suggestions for an argument, or none when the client may not read the values.
+    func complete(_ parameters: Complete.Parameters, access: Access) async throws -> Complete.Result {
+        let nothing = Complete.Result(completion: .init(values: []))
+        let found: (engine: String, offer: EngineOffer)?
+        switch parameters.ref {
+        case .prompt(let reference):
+            found = offers(\.prompts, access: access).first { $0.offer.key == reference.name }
+        case .resource(let reference):
+            found = (offers(\.templates, access: access) + offers(\.resources, access: access))
+                .first { $0.offer.key == reference.uri }
+        }
+        guard let found,
+            let required = lock.withLock({ surfaces[found.engine]?.completions[parameters.argument.name] }),
+            Self.allows([required], access[found.engine])
+        else { return nothing }
+        let params = try Self.decode(
+            [String: Value].self,
+            from: parameters
+        )
+        let reply = try await reply(.complete, engine: found.engine, params: params)
+        return try Self.decode(Complete.Result.self, from: reply)
+    }
+
+    // MARK: - Results
+
+    /// The result to give a client for a tool that passed on an engine's reply.
+    static func callResult(from reply: ToolReply) -> CallTool.Result {
+        let content = reply.content.map { block -> MCP.Tool.Content in
+            if let decoded = try? decode(MCP.Tool.Content.self, from: block) { return decoded }
+            // A kind of block that iMCP's MCP library doesn't know arrives as its JSON.
+            let text = (try? JSONEncoder().encode(block)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            return .text(text: text, annotations: nil, _meta: nil)
+        }
+        return CallTool.Result(
+            content: content,
+            structuredContent: reply.structuredContent,
+            isError: reply.isError,
+            _meta: reply.meta.map { Metadata(additionalFields: $0) }
+        )
+    }
+
+    private static func decode<Source: Encodable, Target: Decodable>(_ type: Target.Type, from source: Source)
+        throws -> Target
+    {
+        try JSONDecoder().decode(type, from: try JSONEncoder().encode(source))
     }
 
     private static func cacheKey(_ engine: String) -> String { "engineTools.\(engine)" }
+
+    private static func surfaceKey(_ engine: String) -> String { "engineSurface.\(engine)" }
 
     private func send(_ request: EngineRequest) async throws -> EngineResponse {
         guard let transport = lock.withLock({ transport }) else {
@@ -95,6 +248,14 @@ final class EngineCatalog: @unchecked Sendable {
         let response = try await transport(request)
         if let message = response.error { throw EngineError(message) }
         return response
+    }
+
+    private func reply(_ operation: EngineRequest.Operation, engine: String, params: [String: Value])
+        async throws -> Value
+    {
+        let request = EngineRequest(operation: operation, engine: engine, params: params)
+        guard let reply = try await send(request).reply else { throw EngineError("The engine returned no result.") }
+        return reply
     }
 
     private func tool(for description: EngineTool, engine: String) -> Tool {
@@ -112,13 +273,23 @@ final class EngineCatalog: @unchecked Sendable {
                 destructiveHint: description.destructive,
                 idempotentHint: description.idempotent,
                 openWorldHint: description.openWorld
-            )
+            ),
+            meta: description.meta
         ) { [weak self] arguments in
             guard let self else { throw EngineError("The engine catalog is gone.") }
             let response = try await self.send(
                 EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
             )
             guard let result = response.result else { throw EngineError("The engine returned no result.") }
+            // iMCP gives the client the engine's whole result, even one that reports an error.
+            ToolCallContext.reply?.set(
+                ToolReply(
+                    content: result.content,
+                    structuredContent: result.structuredContent,
+                    meta: result.meta,
+                    isError: result.isError
+                )
+            )
             return try Self.value(from: result)
         }
     }

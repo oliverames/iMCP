@@ -24,21 +24,7 @@ clang -target "$target" -fobjc-arc -O -F/System/Library/PrivateFrameworks \
     -framework Foundation -framework AppKit -framework ReminderKit \
     -o "$destination/bin/remctl-private" "$source_dir/remctl-private.m"
 
-/usr/bin/jq -n '
-  {
-    id: "reminders",
-    prefix: "remctl_",
-    executable: "${ENGINES}/python/bin/python3",
-    arguments: ["-B", "-s", "${ENGINES}/reminders/remctl", "mcp"],
-    environment: {
-      PYTHONDONTWRITEBYTECODE: "1",
-      PYTHONNOUSERSITE: "1",
-      REMCTL_CAPABILITY_HOST: "direct",
-      REMCTL_SKIP_ONBOARD: "1",
-      REMCTL_BRIDGE_PATH: "${ENGINES}/reminders/bin/remctl-bridge",
-      REMCTL_PRIVATE_PATH: "${ENGINES}/reminders/bin/remctl-private"
-    }
-  }
-' >"$destination/engine.json"
+# How iMCP Helper runs the engine, what each command may say, and which tools its resources need.
+/usr/bin/jq . "$(dirname "$0")/reminders-engine.json" >"$destination/engine.json"
 
 echo "Assembled the Reminders engine in $destination."
