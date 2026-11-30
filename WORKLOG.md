@@ -1,5 +1,17 @@
 # Worklog
 
+## 2026-11-30 - Mail engine
+
+**What changed**: A third engine, `mail`, adds its tools, prompts, and resources to the Mail service beside the four built-in Mail tools. Like the Notes engine it is assembled from local files in `../engines` (`assemble-mail.sh`), outside this repository. iMCP lists it through the engine layer, Mail's "Allow writes" starts off in a build that carries it, a remote client can't attach a file on this Mac to a draft by its path, and `com.apple.mail` joins the Apple Events exception.
+
+**Decisions made**: The engine's code is run rather than rewritten, as with Notes and Reminders. Writes start off because the engine's write tools are new, which also turns `mail_compose` off by default in such a build. A saved choice is kept.
+
+**Verified**: The assembled engine, driven directly over MCP outside the app, listed 40 tools, its prompts, resources, and skill, and exited with its parent. The engine's own tests passed on its unchanged source; on the adapted copy the failures were assertions on reworded messages.
+
+**Not verified**: Nothing in the app is built or tested yet; the combined build covers it. No real mail has been read or changed, and Automation for Mail has not been requested.
+
+---
+
 ## 2026-11-30 - Mac app uses the iOS Liquid Glass icon
 
 **What changed**: Replaced the `AppIcon` and `AppIconDev` PNG sets in `App/Assets.xcassets` with Icon Composer files (`App/AppIcon.icon`, `App/AppIconDev.icon`) built from `iOS/AppIcon.icon`. `AppIconDev` adds the DEV badge as its own layer.

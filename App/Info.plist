@@ -7,7 +7,7 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>iMCP transcribes recordings in your notes on this Mac, for the Notes tools that you allow.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>iMCP uses Apple Events to control and read now playing data from Music, to create notes and folders in Notes when you allow it, to send messages through Messages after you confirm each one, to add pages to the Safari Reading List, and to read and change your playlists in Music when you allow it.</string>
+	<string>iMCP uses Apple Events to control and read now playing data from Music, to create notes and folders in Notes when you allow it, to organize messages and save drafts in Mail when you allow it, to send messages through Messages after you confirm each one, to add pages to the Safari Reading List, and to read and change your playlists in Music when you allow it.</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>iMCP uses Apple Music access to search the Apple Music catalog.</string>
 	<key>NSBonjourServices</key>

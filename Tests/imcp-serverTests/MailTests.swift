@@ -1,5 +1,6 @@
 import Foundation
 import Envelope
+import MCP
 import SQLite3
 import XCTest
 
@@ -20,6 +21,17 @@ final class MailTests: XCTestCase {
             "Invalid argument: limit must be 1 through 100"
         )
         XCTAssertTrue(MailToolError(underlying: Envelope.MailError.databaseBusy).localizedDescription.contains("iMCP"))
+    }
+
+    func testARemoteClientCannotAttachAFileByItsPath() {
+        let inline: Value = ["name": "a.txt", "payload": "aGk="]
+        XCTAssertNil(MailService.remoteRefusal(of: [:]))
+        XCTAssertNil(MailService.remoteRefusal(of: ["attachments": .array([inline])]))
+        XCTAssertNotNil(
+            MailService.remoteRefusal(of: ["attachments": .array([inline, ["path": "/etc/hosts"]])])
+        )
+        // A path of any value is refused, so that the engine never decides what an odd one means.
+        XCTAssertNotNil(MailService.remoteRefusal(of: ["attachments": .array([["path": .null]])]))
     }
 
     func testSearchPageValueWithoutCount() {
