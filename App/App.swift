@@ -164,7 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let refusal = NotesParagraphLinkTools.clickRefusal(defaults: .standard) {
                         throw NotesParagraphLinks.failure("unavailable", refusal)
                     }
-                    _ = try await NotesParagraphLinkService.shared.open(url.absoluteString)
+                    // Any web page can hold a link, so a click changes a note only while changes are allowed.
+                    _ = try await NotesParagraphLinkService.shared.open(
+                        url.absoluteString,
+                        mayRepair: NotesWriteTools.writesEnabled(in: .standard)
+                    )
                 } catch {
                     let alert = NSAlert()
                     alert.messageText = "iMCP couldn't open the paragraph"

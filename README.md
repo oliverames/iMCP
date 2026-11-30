@@ -1235,8 +1235,8 @@ It never chooses between two paragraphs that fit equally well.
 `notes_paragraph_links` lists links and says where one points without changing anything.
 
 Making, repairing, and opening a link through the tools needs **Allow tools that make changes**.
-A link that you click needs Notes and Private Notes features only,
-though it too may give the paragraph a new identifier.
+A link that you click needs Notes and Private Notes features,
+and while changes are off it opens only if the paragraph still has its identifier.
 The records, which hold the linked paragraphs' text, stay in iMCP's own folder on this Mac,
 so a link opens only on this Mac.
 The way a paragraph is found again follows

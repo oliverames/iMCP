@@ -775,6 +775,14 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertNil(state.noteLink)
         var writes = await editor.assigned
         XCTAssertEqual(writes.count, 1, "Reading a link must not write.")
+        do {
+            _ = try await service.open(link, mayRepair: false)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "writes_disabled")
+        }
+        writes = await editor.assigned
+        XCTAssertEqual(writes.count, 1, "A click can't write while changes are off.")
 
         let followed = try await service.open(link)
         XCTAssertEqual(followed.status, .repaired)

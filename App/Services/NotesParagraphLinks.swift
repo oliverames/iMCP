@@ -386,8 +386,12 @@ actor NotesParagraphLinkService {
     }
 
     /// Opens the link's paragraph in Notes, repairing the link first if it needs it.
-    func open(_ link: String) async throws -> Outcome {
-        let outcome = try await repair(link)
+    /// Without `mayRepair` nothing changes, so a link that needs repair isn't opened.
+    func open(_ link: String, mayRepair: Bool = true) async throws -> Outcome {
+        let outcome = mayRepair ? try await repair(link) : try await state(of: link)
+        if outcome.status == .needsRepair {
+            throw NotesParagraphLinks.failure("writes_disabled", NotesPrivate.writesDisabledMessage)
+        }
         guard let noteLink = outcome.noteLink, let url = URL(string: noteLink) else {
             throw NotesParagraphLinks.failure(
                 outcome.status.rawValue,
@@ -609,7 +613,7 @@ enum NotesParagraphLinkTools {
     }
 
     /// Why a link that the person clicked can't be opened now, or `nil` if it can.
-    /// "Allow tools that make changes" is about AI apps, so a click doesn't need it.
+    /// A click doesn't need "Allow tools that make changes" unless the link needs repair.
     static func clickRefusal(defaults: UserDefaults) -> String? {
         if defaults.object(forKey: "isEnabled") as? Bool == false { return "iMCP is turned off." }
         guard defaults.bool(forKey: "notesEnabled") else { return "Turn on Notes in iMCP first." }
