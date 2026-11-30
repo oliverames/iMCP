@@ -94,7 +94,9 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
     static let maximumRegisteredClients = 100
-    static let maximumRetiredRefreshTokens = 5
+    /// Retired refresh tokens that each grant remembers. A presented one ends the grant, and two Macs that share
+    /// grants use them to tell which copy is further along; 64 covers days of hourly refreshes on one Mac.
+    static let maximumRetiredRefreshTokens = 64
     static let accessPrefix = "imcpat_"
     static let refreshPrefix = "imcprt_"
     static let clientPrefix = "imcpc_"
@@ -648,7 +650,6 @@ final class OAuthAuthority: @unchecked Sendable {
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
             rotated.rotatedAt = time
-            rotated.rotations = (grant.rotations ?? 0) + 1
             var changed = grants
             changed[index] = rotated
             try save(changed)
@@ -752,6 +753,8 @@ final class OAuthAuthority: @unchecked Sendable {
             }
             guard grantsChanged else { return false }
             let ended = Set(grants.map(\.id)).subtracting(result.grants.map(\.id))
+            // Like a revocation: the ended grants stop working now, even if the save fails.
+            suspended.formUnion(ended)
             for id in ended { dropAccessTokens(for: id) }
             try save(result.grants)
             suspended.subtract(ended)
@@ -766,7 +769,7 @@ final class OAuthAuthority: @unchecked Sendable {
     ///
     /// A grant whose refresh token rotated on both Macs from the same point means one Mac took a token that
     /// the other had already replaced: a reused refresh token. That grant comes back in `forked` and ends,
-    /// like reuse on one Mac does.
+    /// like reuse on one Mac does. So does a grant whose copies are too far apart to compare.
     static func mergeGrants(local: [OAuthGrant], peer: [OAuthGrant], tombstones: [UUID: Date])
         -> (grants: [OAuthGrant], forked: [UUID])
     {
@@ -801,12 +804,7 @@ final class OAuthAuthority: @unchecked Sendable {
         if ours.refreshHash == theirs.refreshHash { return .same }
         if theirs.retiredRefreshHashes.contains(ours.refreshHash) { return .theirsAhead }
         if ours.retiredRefreshHashes.contains(theirs.refreshHash) { return .oursAhead }
-        let ourCount = ours.rotations ?? 0
-        let theirCount = theirs.rotations ?? 0
-        // Further apart than the retired list reaches, the chains can't be compared; the longer one wins.
-        if abs(ourCount - theirCount) > maximumRetiredRefreshTokens {
-            return ourCount > theirCount ? .oursAhead : .theirsAhead
-        }
+        // Neither copy descends from the other, or they're too far apart to tell: fail closed.
         return .forked
     }
 
@@ -858,6 +856,13 @@ final class OAuthAuthority: @unchecked Sendable {
     }
 
     private func saveTombstones() {
+        // Never save over stored tombstones that couldn't be read: read them again first, or keep the new ones
+        // in memory only.
+        if tombstonesUnreadable {
+            guard let stored = try? storage.loadTombstones() else { return }
+            tombstones.merge(stored) { max($0, $1) }
+            tombstonesUnreadable = false
+        }
         do {
             try storage.saveTombstones(tombstones)
         } catch {
