@@ -99,7 +99,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_cloud_tabs",
                 description:
-                    "List the tabs that Safari has open on the person's other devices, from iCloud Tabs, device by device, with each tab's title and address. Devices sync their tabs through iCloud, so a device's list can be a little behind. Reading iCloud Tabs needs Full Disk Access for iMCP. Pass a device's id and tab ids to safari_cloud_tabs_open to open them on this Mac.",
+                    "List the tabs that Safari has open on the person's other devices, from iCloud Tabs, device by device, with each tab's title and address. A device that has no tabs open is listed with none. Devices sync their tabs through iCloud, so a device's list can be a little behind. This Mac's own entry is left out unless includeThisMac is true; safari_tabs_list reads this Mac's tabs directly. Reading iCloud Tabs needs Full Disk Access for iMCP. Pass a device's id and tab ids to safari_cloud_tabs_open to open them on this Mac.",
                 inputSchema: .object(
                     properties: [
                         "device": .string(
@@ -108,6 +108,10 @@ final class SafariService: NSObject, Service {
                         "query": .string(
                             description:
                                 "Words to look for in each tab's title and address. Every word must appear (case-insensitive)"
+                        ),
+                        "includeThisMac": .boolean(
+                            description: "Also list the entry that this Mac publishes to iCloud Tabs",
+                            default: false
                         ),
                     ],
                     additionalProperties: false
@@ -122,7 +126,9 @@ final class SafariService: NSObject, Service {
                 return try Self.cloudTabsValue(
                     devices,
                     device: try Self.string("device", in: arguments),
-                    query: try Self.string("query", in: arguments)
+                    query: try Self.string("query", in: arguments),
+                    includeThisMac: try Self.bool("includeThisMac", in: arguments) ?? false,
+                    computerName: SafariCloudDevice.computerName
                 )
             },
 
@@ -511,8 +517,15 @@ final class SafariService: NSObject, Service {
         return match
     }
 
-    static func cloudTabsValue(_ devices: [SafariCloudDevice], device: String?, query: String?) throws -> Value {
-        let chosen = try device.map { [try Self.device($0, in: devices)] } ?? devices
+    static func cloudTabsValue(
+        _ devices: [SafariCloudDevice],
+        device: String?,
+        query: String?,
+        includeThisMac: Bool,
+        computerName: String?
+    ) throws -> Value {
+        let others = devices.filter { includeThisMac || !$0.isThisMac(computerName: computerName) }
+        let chosen = try device.map { [try Self.device($0, in: devices)] } ?? others
         let words = (query ?? "").lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         return [
             "devices": .array(
@@ -538,6 +551,8 @@ final class SafariService: NSObject, Service {
                             }
                         ),
                     ]
+                    if let type = device.typeIdentifier { value["type"] = .string(type) }
+                    if device.isThisMac(computerName: computerName) { value["thisMac"] = true }
                     if let modified = device.lastModified {
                         value["lastModified"] = .string(ISO8601DateFormatter().string(from: modified))
                     }
