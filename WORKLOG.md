@@ -1,5 +1,19 @@
 # Worklog
 
+## 2026-11-30 - Integrated the day's branches onto the upstream merge
+
+**What changed**: `sync/upstream-2026-11-30` now holds the upstream 1.9.0 merge and review fixes, `feat/terminal-tools` (`1b3ad14`), `feat/helper-access-settings` (`110893c`), `fix/notes-private-defects` (`e240917`, `2927625`), engine parity (`cd57816`, `feat/engine-parity-handoff` `1db4126`), `feat/mail-engine` (`cc2066f`), the failover worklog (`e1d6768`), `feat/failover-settings-simple` (`c5a00c7`), and `fix/combined-pass`. Mail now shows in the helper access settings, and the unused helper permission request is gone.
+
+**Decisions made**: One session builds, tests, pushes and installs (the orchestration session). Never merge or push `feat/engine-parity`; take only its handoff branch. `MailService.remoteRefusal` stays until the Mail engine declares `remoteTools`.
+
+**Verified**: `swift format lint --strict --recursive .` clean. The orchestration session's pass built `51533ad` with tests, 1155 of 1156 passing; its fix for the failure is merged.
+
+**Not verified**: commits after that pass (engine parity follow-up, permission cleanup) are unbuilt. Nothing is pushed or installed.
+
+**Left off at**: Handed to the orchestration session. Waiting there: `fix/home-access-windowless`, `feat/safari-tabs`, confirmation that `cd57816` carries nothing from the unpublished Notes engine before any push, and the checks in oliverames/iMCP#13.
+
+---
+
 ## 2026-11-30 (evening) - Failover handoff to the combined pass; Development signing stays
 
 **Decisions made**: Oliver keeps Development signing on his two registered Macs (MacBook Pro and Home Server); no Developer ID or Mac App Store build ("it is honestly just for me"). Checked first: Apple strips HomeKit from Developer ID profiles. Developer ID profiles requested for `com.amesconsulting.imcp.mac.helper` (App ID has HomeKit) came back without `com.apple.developer.homekit`; both probe profiles were deleted.
