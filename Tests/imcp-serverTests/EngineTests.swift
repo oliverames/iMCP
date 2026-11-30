@@ -1,3 +1,4 @@
+import MCP
 import XCTest
 
 final class EngineTests: XCTestCase {
@@ -157,5 +158,375 @@ final class EngineTests: XCTestCase {
         // A later launch lists the tools before the helper answers; a build without the engine lists none.
         XCTAssertEqual(EngineCatalog(bundled: ["fake"], defaults: defaults).tools(for: "fake").count, 4)
         XCTAssertTrue(EngineCatalog(bundled: [], defaults: defaults).tools(for: "fake").isEmpty)
+    }
+}
+
+/// What the arguments of an engine's commands may say, with the repository's own Reminders description.
+final class EngineGuardTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EngineGuardTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("root/.hidden"),
+            withIntermediateDirectories: true
+        )
+        try Data("inside".utf8).write(to: directory.appendingPathComponent("root/a.svg"))
+        try Data("hidden".utf8).write(to: directory.appendingPathComponent("root/.hidden/a.svg"))
+        try Data("outside".utf8).write(to: directory.appendingPathComponent("outside.svg"))
+        try FileManager.default.createSymbolicLink(
+            at: directory.appendingPathComponent("root/link.svg"),
+            withDestinationURL: directory.appendingPathComponent("outside.svg")
+        )
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private static func reminders() throws -> EngineSpec {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/reminders-engine.json")
+        return try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
+    }
+
+    private func assertRefused(
+        _ check: EngineArgumentCheck,
+        _ arguments: [String],
+        input: String? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(
+            try check.check(arguments, standardInput: input),
+            arguments.joined(separator: " "),
+            file: file,
+            line: line
+        )
+    }
+
+    // MARK: - JSON values
+
+    func testAValueThatCarriesARefusedKeyInAnyShapeIsRefused() {
+        let keys = ["title", "notes"]
+        let object = #"{"title":"a","image":"/etc/hosts"}"#
+        let refused: [Value] = [
+            .string(object),
+            .string(" \n\u{1C}\u{A0}" + object),
+            .string("\u{FEFF}" + object),
+            .string(" \u{FEFF} " + object),
+            .string("[" + object + "]"),
+            .string(#"[["a"]]"#),
+            .string(#"{"title":"a","notes":{"image":"/etc/hosts"}}"#),
+            .string(#"{"title":"a","notes":[{"image":"/etc/hosts"}]}"#),
+            .string(#"{"title":"a","image":"/etc/hosts"}"#),
+            // Starts like an object, and can't be read here, so a more lenient parser mustn't get it.
+            .string(#"{"title":"a","notes":NaN}"#),
+            .string(#"{"title":"a""#),
+            ["title": "a", "image": "/etc/hosts"],
+            [[["title": "a"]]],
+            7,
+            true,
+        ]
+        for value in refused {
+            XCTAssertThrowsError(
+                try EngineArgumentCheck.checkedItems(value, allowedKeys: keys, from: "subtasks"),
+                "\(value)"
+            )
+            XCTAssertThrowsError(
+                try EngineArgumentCheck.checkedItems([value], allowedKeys: keys, from: "subtasks"),
+                "[\(value)]"
+            )
+        }
+    }
+
+    func testPlainTextAndAllowedObjectsPassAndObjectsAreWrittenAgain() throws {
+        let keys = ["title", "notes"]
+        for text in ["Buy milk", "[Draft] call", "2026", "true", #""quoted""#, "see {this}"] {
+            XCTAssertEqual(
+                try EngineArgumentCheck.checkedItem(.string(text), allowedKeys: keys, from: "subtasks"),
+                .string(text)
+            )
+        }
+        // A key that appears twice reaches the engine once, as it was read here.
+        let doubled = try EngineArgumentCheck.checkedItem(
+            .string("\u{FEFF}" + #"{"title":"a","title":"b"}"#),
+            allowedKeys: keys,
+            from: "subtasks"
+        )
+        let written = try XCTUnwrap(doubled.stringValue)
+        XCTAssertEqual(written.components(separatedBy: "\"title\"").count, 2, written)
+        XCTAssertTrue(written.hasPrefix("{"))
+    }
+
+    func testRefusedKeysAreFoundAtAnyDepthInOptionsAndStandardInput() throws {
+        let check = EngineArgumentCheck(rules: [
+            EngineCommandRule(
+                names: ["write"],
+                options: ["--items"],
+                jsonOptions: ["--items"],
+                refusedKeys: ["file"],
+                standardInput: true
+            )
+        ])
+        for json in [
+            #"[{"type":"upload","file":"/etc/hosts"}]"#,
+            #"{"items":[{"parts":[{"file":"/etc/hosts"}]}]}"#,
+            #"[[[{"file":"/etc/hosts"}]]]"#,
+            "\u{FEFF}" + #"[{"file":"/etc/hosts"}]"#,
+            #""[{\"file\":\"/etc/hosts\"}]""#,
+            "[NaN]",
+            "plain",
+        ] {
+            assertRefused(check, ["write", "--items", json])
+            assertRefused(check, ["write", "--items=" + json])
+            assertRefused(check, ["write"], input: json)
+        }
+        let allowed = try check.check(["write", "--items", #"[{"type":"text","text":"file"}]"#], standardInput: "[]")
+        XCTAssertEqual(allowed.arguments.count, 3)
+        XCTAssertEqual(allowed.standardInput, "[]")
+    }
+
+    // MARK: - Files
+
+    func testOnlyARegularFileInsideAReadRootAndOutsideItsHiddenFilesIsRead() throws {
+        let root = directory.appendingPathComponent("root").path
+        let check = EngineArgumentCheck(
+            rules: [EngineCommandRule(names: ["draw"], inputFiles: ["--from"], standardInput: true)],
+            readRoots: [root]
+        )
+        let good = try check.check(["draw", "--from", root + "/a.svg"])
+        XCTAssertTrue(good.arguments[2].hasSuffix("/root/a.svg"))
+        XCTAssertEqual(try check.check(["draw", "--from", "-"]).arguments, ["draw", "--from", "-"])
+        for path in [
+            root + "/../outside.svg", root + "/.hidden/a.svg", root + "/link.svg", root, "a.svg", "/etc/hosts",
+        ] {
+            assertRefused(check, ["draw", "--from", path])
+            assertRefused(check, ["draw", "--from=" + path])
+        }
+    }
+
+    // MARK: - The Reminders description
+
+    func testTheReadOnlyRemindersCommandsCannotWriteOrRunARequest() throws {
+        let spec = try Self.reminders()
+        let line = try XCTUnwrap(spec.readOnlyCommandLine)
+        let check = EngineArgumentCheck(rules: try XCTUnwrap(line.commands))
+        XCTAssertNoThrow(try check.check(["today", "--no-overdue", "--json"]))
+        XCTAssertNoThrow(try check.check(["export", "--format", "csv"]))
+        XCTAssertNoThrow(try check.check(["list-symbols", "--json"]))
+        for arguments in [
+            ["workspace", "--request", "{}"], ["add", "x"], ["edit", "1"], ["done", "1"], ["delete", "1"],
+            ["import", "-"], ["open", "1"], ["mcp", "install"], ["setup"], ["onboard"], ["permissions", "contacts"],
+            ["completion"], ["list-symbols", "--html", "/tmp/a.html"], ["list-symbols", "--htm=/tmp/a.html"],
+            ["list-symbols", "--preview"], ["list-symbols", "--prev"], ["export", "--output", "/tmp/a"],
+            ["today", "--images"], ["info", "1", "--image-mode", "kitty"], ["--format", "json", "lists"],
+            ["lists", "--format"], ["search", "-lx"],
+        ] {
+            assertRefused(check, arguments)
+        }
+        assertRefused(check, ["export"], input: "x")
+    }
+
+    func testTheRemindersRunToolReadsNoFiles() throws {
+        let spec = try Self.reminders()
+        let run = try XCTUnwrap(spec.guards?.first { $0.tool == "run" })
+        func checked(_ arguments: [Value], input: Value? = nil) throws -> [String: Value] {
+            var values: [String: Value] = ["args": .array(arguments)]
+            if let input { values["stdin"] = input }
+            return try run.check(values, readRoots: [], home: directory.path)
+        }
+        XCTAssertNoThrow(try checked(["add", "x", "--private", "--subtask", "Call", "--json"]))
+        XCTAssertNoThrow(try checked(["edit", "1", "--latitude", "-44.4", "--longitude=-72.5", "--private"]))
+        XCTAssertNoThrow(try checked(["import", "-", "--json"], input: "[]"))
+        XCTAssertNoThrow(try checked(["smart-list-create", "a", "--private", "--filter-json", "{}"]))
+        let refused: [[Value]] = [
+            ["add", "x", "--private", "--image", "/etc/hosts"],
+            ["edit", "1", "--image=/etc/hosts"],
+            ["add", "x", "--subtask", #"{"title":"a","image":"/etc/hosts"}"#],
+            ["add", "x", "--subtask", #"{"title":"a","images":["/etc/hosts"]}"#],
+            ["add", "x", "--subtask=\u{A0}" + #"{"title":"a","images":"/etc/hosts"}"#],
+            ["smart-list-create", "a", "--filter-json", "@/etc/hosts"],
+            ["smart-list-edit", "a", "--filter-json=@/etc/hosts"],
+            ["import", "/etc/hosts"],
+            ["export", "--output", "/tmp/a"],
+            ["mcp", "serve"], ["open", "1"], ["setup"], ["completion"], ["permissions", "contacts"],
+        ]
+        for arguments in refused {
+            XCTAssertThrowsError(try checked(arguments), "\(arguments)")
+        }
+        XCTAssertThrowsError(try checked(["today"], input: "text"))
+        XCTAssertThrowsError(try run.check(["args": ["today"], "cwd": "/"], readRoots: [], home: "/"))
+        // The engine's own create and update tools take the same subtask objects.
+        for tool in ["create_reminder", "update_reminder"] {
+            let limits = try XCTUnwrap(spec.guards?.first { $0.tool == tool })
+            XCTAssertThrowsError(
+                try limits.check(
+                    ["subtasks": [#"{"title":"a","image":"/etc/hosts"}"#]],
+                    readRoots: [],
+                    home: "/"
+                )
+            )
+            XCTAssertNoThrow(try limits.check(["title": "x", "subtasks": ["Call"]], readRoots: [], home: "/"))
+        }
+    }
+
+    func testEveryRemindersToolThatTheAppNamesExistsInTheDescription() throws {
+        let spec = try Self.reminders()
+        XCTAssertEqual(spec.id, "reminders")
+        XCTAssertNil(spec.covered)
+        let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
+        let offered = Set(plugin.tools.map { spec.prefix + $0.name })
+        for rule in spec.offers?.resources ?? [] {
+            XCTAssertEqual(rule.variant, "plugin")
+            XCTAssertTrue(offered.contains(rule.tool), rule.tool)
+        }
+    }
+
+    // MARK: - Clients on other devices
+
+    private static let plainSchema: Value = ["type": "object", "properties": ["title": ["type": "string"]]]
+    private static let commandSchema: Value = ["type": "object", "properties": ["args": ["type": "array"]]]
+
+    private func limitedEngine() -> EngineSpec {
+        EngineSpec(
+            id: "fake",
+            prefix: "fake_",
+            executable: "/usr/bin/false",
+            arguments: [],
+            environment: [:],
+            commandLine: EngineCommandLine(
+                name: "fake_cli",
+                description: "",
+                arguments: [],
+                allowedCommands: ["list"]
+            ),
+            guards: [
+                EngineToolGuard(
+                    tool: "run",
+                    arguments: "args",
+                    standardInput: "stdin",
+                    commands: [
+                        EngineCommandRule(names: ["draw"], inputFiles: ["--from"], standardInput: true),
+                        EngineCommandRule(
+                            names: ["write"],
+                            options: ["--items"],
+                            jsonOptions: ["--items"],
+                            refusedKeys: ["file"]
+                        ),
+                        EngineCommandRule(names: ["paste"], localOnly: true),
+                        EngineCommandRule(names: ["list"]),
+                    ]
+                )
+            ],
+            readRoots: [directory.appendingPathComponent("root").path],
+            remoteTools: [
+                EngineRemoteRule(tool: "fake_attach", arguments: ["id", "payload", "filename"]),
+                EngineRemoteRule(
+                    tool: "fake_draft",
+                    objectArrays: ["attachments": ["name", "payload"]]
+                ),
+            ]
+        )
+    }
+
+    func testARemoteClientSendsOnlyTheFormsThatARuleLists() {
+        let spec = limitedEngine()
+        func refusal(_ tool: String, _ arguments: [String: Value]) -> String? {
+            spec.remoteRefusal(of: arguments, tool: tool, schema: Self.plainSchema)
+        }
+        XCTAssertNil(refusal("fake_attach", ["id": "a", "payload": "YQ==", "filename": "a.txt"]))
+        XCTAssertNotNil(refusal("fake_attach", ["id": "a", "file_path": "/etc/hosts"]))
+        XCTAssertNotNil(refusal("fake_attach", ["id": "a", "file_path": .null]))
+        XCTAssertNil(refusal("fake_draft", ["to": "a"]))
+        XCTAssertNil(refusal("fake_draft", ["attachments": .null]))
+        XCTAssertNil(refusal("fake_draft", ["attachments": [["name": "a", "payload": "YQ=="]]]))
+        let refused: [Value] = [
+            "/etc/hosts",
+            ["path": "/etc/hosts"],
+            ["/etc/hosts"],
+            [["name": "a"], ["name": "b", "path": "/etc/hosts"]],
+            [[["name": "a"]]],
+            [["name": "a", "Path": "/etc/hosts"]],
+            true,
+        ]
+        for attachments in refused {
+            XCTAssertNotNil(refusal("fake_draft", ["attachments": attachments]), "\(attachments)")
+        }
+        XCTAssertNil(refusal("fake_other", ["title": "a"]))
+        // A description that says nothing about other devices lets none of them in.
+        var silent = spec
+        silent.remoteTools = nil
+        XCTAssertNotNil(silent.remoteRefusal(of: [:], tool: "fake_other", schema: Self.plainSchema))
+    }
+
+    func testARemoteClientCannotNameAFileInACommand() throws {
+        let spec = limitedEngine()
+        let file = directory.appendingPathComponent("root/a.svg").path
+        func refusal(_ arguments: [Value], input: Value? = nil) -> String? {
+            var values: [String: Value] = ["args": .array(arguments)]
+            if let input { values["stdin"] = input }
+            return spec.remoteRefusal(of: values, tool: "fake_run", schema: Self.commandSchema)
+        }
+        // A client on this Mac may name a file inside a read root.
+        let local = try XCTUnwrap(spec.guards?.first)
+        XCTAssertNoThrow(
+            try local.check(
+                ["args": ["draw", "--from", .string(file)]],
+                readRoots: spec.readRoots ?? [],
+                home: directory.path
+            )
+        )
+        XCTAssertNotNil(refusal(["draw", "--from", .string(file)]))
+        XCTAssertNotNil(refusal(["draw", .string("--from=" + file)]))
+        XCTAssertNil(refusal(["draw", "--from", "-"], input: "<svg/>"))
+        XCTAssertNil(refusal(["list"]))
+        XCTAssertNotNil(refusal(["write", "--items", "[]"]))
+        XCTAssertNotNil(refusal(["paste"]))
+        XCTAssertNotNil(refusal(["unknown"]))
+        // A command line without rules for its options, and a tool that runs commands without a guard.
+        XCTAssertNotNil(spec.remoteRefusal(of: ["args": ["list"]], tool: "fake_cli", schema: Self.commandSchema))
+        XCTAssertNotNil(spec.remoteRefusal(of: [:], tool: "fake_exec", schema: Self.commandSchema))
+    }
+
+    func testARemoteClientCanStillRunTheRemindersCommands() throws {
+        let spec = try Self.reminders()
+        func refusal(_ tool: String, _ arguments: [Value], input: Value? = nil) -> String? {
+            var values: [String: Value] = ["args": .array(arguments)]
+            if let input { values["stdin"] = input }
+            return spec.remoteRefusal(of: values, tool: tool, schema: Self.commandSchema)
+        }
+        XCTAssertNil(refusal("remctl_read", ["today", "--json"]))
+        XCTAssertNil(refusal("remctl_run", ["import", "-", "--json"], input: "[]"))
+        XCTAssertNotNil(refusal("remctl_run", ["import", "/etc/hosts"]))
+        XCTAssertNotNil(refusal("remctl_run", ["add", "x", "--private", "--image", "/etc/hosts"]))
+        XCTAssertNil(
+            spec.remoteRefusal(of: ["title": "x"], tool: "remctl_create_reminder", schema: Self.plainSchema)
+        )
+    }
+
+    func testTheCatalogRefusesWhatItCannotCheckForARemoteClient() throws {
+        let suite = "EngineGuardTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tool = EngineTool(
+            name: "fake_attach",
+            description: "",
+            inputSchema: Self.plainSchema,
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            openWorld: false
+        )
+        defaults.set(try JSONEncoder().encode([tool]), forKey: "engineTools.fake")
+        let catalog = EngineCatalog(bundled: ["fake"], specs: [limitedEngine()], defaults: defaults)
+        XCTAssertNil(catalog.remoteRefusal(of: ["id": "a"], tool: "fake_attach"))
+        XCTAssertNotNil(catalog.remoteRefusal(of: ["file_path": "/etc/hosts"], tool: "fake_attach"))
+        XCTAssertNotNil(catalog.remoteRefusal(of: [:], tool: "notes_attach_clipboard"))
+        XCTAssertNil(catalog.remoteRefusal(of: ["path": "a"], tool: "notes_search"))
+        let undescribed = EngineCatalog(bundled: ["fake"], defaults: defaults)
+        XCTAssertNotNil(undescribed.remoteRefusal(of: [:], tool: "fake_attach"))
     }
 }

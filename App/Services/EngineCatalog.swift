@@ -15,15 +15,16 @@ final class EngineCatalog: @unchecked Sendable {
     /// For each engine whose service is on, the names of its tools that a client may call now.
     typealias Access = [String: Set<String>]
 
-    static let shared = EngineCatalog(
-        bundled: bundledEngines(in: Bundle.main.bundleURL),
-        defaults: .standard
-    )
+    static let shared: EngineCatalog = {
+        let specs = bundledSpecs(in: Bundle.main.bundleURL)
+        return EngineCatalog(bundled: Set(specs.map(\.id)), specs: specs, defaults: .standard)
+    }()
 
     static let notesEngine = "notes"
     static let remindersEngine = "reminders"
 
     private let bundled: Set<String>
+    private let specs: [EngineSpec]
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var cache: [String: [EngineTool]] = [:]
@@ -34,8 +35,9 @@ final class EngineCatalog: @unchecked Sendable {
     private var companions: [String: [Tool]] = [:]
     private var transport: Transport?
 
-    init(bundled: Set<String>, defaults: UserDefaults, transport: Transport? = nil) {
+    init(bundled: Set<String>, specs: [EngineSpec] = [], defaults: UserDefaults, transport: Transport? = nil) {
         self.bundled = bundled
+        self.specs = specs
         self.defaults = defaults
         self.transport = transport
         for engine in bundled {
@@ -53,14 +55,14 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     /// The engines that the helper inside the app at `bundleURL` carries.
-    static func bundledEngines(in bundleURL: URL) -> Set<String> {
+    static func bundledSpecs(in bundleURL: URL) -> [EngineSpec] {
         let manifest = bundleURL.appendingPathComponent(
             "Contents/Helpers/iMCP Helper.app/Contents/Resources/Engines/manifest.json"
         )
         guard let data = try? Data(contentsOf: manifest),
             let decoded = try? JSONDecoder().decode(EngineManifest.self, from: data)
         else { return [] }
-        return Set(decoded.engines.map(\.id))
+        return decoded.engines
     }
 
     /// Sets how requests reach the helper.
@@ -98,6 +100,24 @@ final class EngineCatalog: @unchecked Sendable {
     func coveredTools(by ownTools: Set<String>) -> Set<String> {
         let coverage = lock.withLock { surfaces.values.flatMap(\.covered) }
         return Set(coverage.filter { !$0.by.isEmpty && ownTools.isSuperset(of: $0.by) }.map(\.tool))
+    }
+
+    /// Why a client on another device can't make this call, or `nil` if it can.
+    /// iMCP's own tools other than the engines' companions have their own checks.
+    func remoteRefusal(of arguments: [String: Value], tool: String) -> String? {
+        if EngineCompanions.localOnly.contains(tool) {
+            return "A client on another device can't use \(tool), which reads this Mac's clipboard."
+        }
+        let found = lock.withLock {
+            cache.compactMap { engine, tools in
+                tools.first { $0.name == tool }.map { (engine: engine, schema: $0.inputSchema) }
+            }.first
+        }
+        guard let found else { return nil }
+        guard let spec = specs.first(where: { $0.id == found.engine }) else {
+            return "iMCP can't check what \(tool) would read for a client on another device."
+        }
+        return spec.remoteRefusal(of: arguments, tool: tool, schema: found.schema)
     }
 
     /// Asks the helper for what the engine offers. Returns whether it changed.

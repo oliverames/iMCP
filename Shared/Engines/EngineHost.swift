@@ -478,7 +478,7 @@ actor EngineHost {
                 rules: rules,
                 readRoots: (spec.readRoots ?? []).map(expand),
                 home: home
-            ).check(args)
+            ).check(args).arguments
         } else {
             let commands = commandLine.allowedCommands ?? []
             guard let command = args.first, commands.contains(command) else {

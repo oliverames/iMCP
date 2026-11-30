@@ -13,9 +13,17 @@ struct EngineArgumentCheck {
     /// The folders whose files a command may read.
     var readRoots: [String] = []
     var home: String = NSHomeDirectory()
+    /// Whether the command comes from a client on another device, which can't name any file on this Mac.
+    var isRemote = false
 
-    /// The arguments to run, with each input file replaced by the path that was checked.
-    func check(_ arguments: [String], standardInput: String? = nil) throws -> [String] {
+    /// What may run, with each input file replaced by the path that was checked.
+    /// Checked JSON is written again from what was read, so that the engine reads exactly what was checked.
+    struct Checked: Equatable {
+        var arguments: [String]
+        var standardInput: String?
+    }
+
+    func check(_ arguments: [String], standardInput: String? = nil) throws -> Checked {
         if arguments.contains(where: { $0.contains("\0") }) {
             throw EngineError("Arguments can't contain a null character.")
         }
@@ -24,6 +32,11 @@ struct EngineArgumentCheck {
         guard let (rule, length) = match(Array(arguments[start...])) else {
             let allowed = rules.flatMap(\.names).sorted().joined(separator: ", ")
             throw EngineError("args must start with one of these commands: \(allowed).")
+        }
+        let readsStructuredInput = rule.jsonOptions?.isEmpty == false || rule.refusedKeys?.isEmpty == false
+        if isRemote, rule.localOnly == true || readsStructuredInput {
+            let name = arguments[start ..< (start + length)].joined(separator: " ")
+            throw EngineError("A client on another device can't run the command \(name).")
         }
         var checked = Array(arguments[..<(start + length)])
         let takesInput = rule.standardInput == true
@@ -71,11 +84,12 @@ struct EngineArgumentCheck {
                 checked.append("\(name)=\(safe)")
             }
         }
-        if let standardInput, !standardInput.isEmpty {
+        var input = standardInput
+        if let text = standardInput, !text.isEmpty {
             guard takesInput else { throw EngineError("This command doesn't take standard input in iMCP.") }
-            try refuse(rule.refusedKeys, in: standardInput, from: "Standard input")
+            input = try refusing(rule.refusedKeys, in: text, from: "Standard input")
         }
-        return checked
+        return Checked(arguments: checked, standardInput: input)
     }
 
     /// The rule whose longest command name starts the arguments, and the number of words in that name.
@@ -102,14 +116,18 @@ struct EngineArgumentCheck {
         if let prefix = rule.refusedPrefixes?[option], value.hasPrefix(prefix) {
             throw EngineError("A value of \(option) can't start with \(prefix) in iMCP.")
         }
+        var value = value
         if let keys = rule.itemKeys?[option] {
-            try Self.checkObject(.string(value), allowedKeys: keys, from: option)
+            value = try Self.checkedItem(.string(value), allowedKeys: keys, from: option).stringValue ?? ""
         }
         if rule.jsonOptions?.contains(option) == true {
-            try refuse(rule.refusedKeys, in: value, from: option)
+            value = try refusing(rule.refusedKeys, in: value, from: option)
         }
         if rule.inputFiles?.contains(option) == true {
             if value == "-", rule.standardInput == true { return value }
+            if isRemote {
+                throw EngineError("A client on another device can't name a file on this Mac with \(option).")
+            }
             return try readablePath(value)
         }
         return value
@@ -140,63 +158,110 @@ struct EngineArgumentCheck {
         return String(cString: pointer)
     }
 
-    /// Throws if JSON in `text` has an object with a refused key, or isn't JSON that can be checked.
-    private func refuse(_ keys: [String]?, in text: String, from source: String) throws {
-        guard let keys, !keys.isEmpty else { return }
-        guard let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)
-        else { throw EngineError("\(source) must be valid JSON.") }
+    /// The text without what a parser may skip before the first character of a value:
+    /// any whitespace, including the separators that Python counts as such, and byte order marks.
+    private static func trimmedStart(_ text: String) -> String {
+        String(
+            String.UnicodeScalarView(
+                text.unicodeScalars.drop {
+                    $0.properties.isWhitespace || (0x1C ... 0x1F).contains($0.value) || $0.value == 0xFEFF
+                }
+            )
+        )
+    }
+
+    private static func rewritten(_ value: Any) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Throws if the JSON in `text` has an object with a refused key at any depth,
+    /// or isn't a JSON object or array that can be checked.
+    /// Returns the JSON to pass on.
+    private func refusing(_ keys: [String]?, in text: String, from source: String) throws -> String {
+        guard let keys, !keys.isEmpty else { return text }
+        guard
+            let parsed = try? JSONSerialization.jsonObject(with: Data(Self.trimmedStart(text).utf8)),
+            parsed is [String: Any] || parsed is [Any]
+        else { throw EngineError("\(source) must be a valid JSON object or array.") }
         var pending: [Any] = [parsed]
         while let value = pending.popLast() {
             if let object = value as? [String: Any] {
                 if let key = keys.first(where: { object[$0] != nil }) {
                     throw EngineError("\(source) can't use \"\(key)\" in iMCP, which would read a file.")
                 }
-                pending += object.values
+                pending += Array(object.values)
             } else if let array = value as? [Any] {
                 pending += array
             }
         }
+        return try Self.rewritten(parsed)
     }
 
-    /// Throws if a value is a JSON object, or text that holds one, with a key outside `allowedKeys`.
-    /// Text that doesn't start with `{` is plain text.
-    static func checkObject(_ value: Value, allowedKeys: [String], from source: String) throws {
-        let keys: [String]
+    /// Checks one value that is plain text or one JSON object whose keys, at every depth,
+    /// are all in `allowedKeys`. Everything else is refused. Returns the value to pass on.
+    ///
+    /// Text is read as JSON when it holds an object or an array, whatever space or mark comes before it,
+    /// and text that starts like an object but can't be read is refused.
+    static func checkedItem(_ value: Value, allowedKeys: [String], from source: String) throws -> Value {
+        let refusal = EngineError(
+            "\(source) must be plain text or one JSON object with only these keys: "
+                + allowedKeys.joined(separator: ", ") + "."
+        )
+        let parsed: Any
+        let isText: Bool
         switch value {
-        case .object(let object):
-            keys = Array(object.keys)
         case .string(let text):
-            // The parsers that read these skip any whitespace before looking for the brace.
-            let trimmed = text.unicodeScalars.drop {
-                $0.properties.isWhitespace || (0x1C ... 0x1F).contains($0.value)
+            let start = trimmedStart(text)
+            let json = try? JSONSerialization.jsonObject(with: Data(start.utf8), options: .fragmentsAllowed)
+            guard let json, json is [String: Any] || json is [Any] else {
+                // A parser reads only what starts like an object, so refuse that when it can't be checked.
+                if start.hasPrefix("{") { throw refusal }
+                return value
             }
-            guard trimmed.first == "{" else { return }
-            guard
-                let object = try? JSONSerialization.jsonObject(with: Data(String(trimmed).utf8))
-                    as? [String: Any]
-            else { throw EngineError("\(source) must be plain text or a valid JSON object.") }
-            keys = Array(object.keys)
-        case .array(let items):
-            for item in items { try checkObject(item, allowedKeys: allowedKeys, from: source) }
-            return
+            parsed = json
+            isText = true
+        case .object:
+            parsed = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+            isText = false
         default:
-            return
+            throw refusal
         }
-        if let key = keys.sorted().first(where: { !allowedKeys.contains($0) }) {
-            throw EngineError(
-                "\(source) can't use \"\(key)\" in iMCP. Allowed: \(allowedKeys.joined(separator: ", "))."
-            )
+        guard parsed is [String: Any] else { throw refusal }
+        var pending: [Any] = [parsed]
+        while let next = pending.popLast() {
+            if let object = next as? [String: Any] {
+                if object.keys.contains(where: { !allowedKeys.contains($0) }) { throw refusal }
+                pending += Array(object.values)
+            } else if let array = next as? [Any] {
+                pending += array
+            }
+        }
+        return isText ? .string(try rewritten(parsed)) : value
+    }
+
+    /// Checks an argument that holds one such value or a list of them.
+    static func checkedItems(_ value: Value, allowedKeys: [String], from source: String) throws -> Value {
+        switch value {
+        case .null:
+            return value
+        case .array(let items):
+            return .array(try items.map { try checkedItem($0, allowedKeys: allowedKeys, from: source) })
+        default:
+            return try checkedItem(value, allowedKeys: allowedKeys, from: source)
         }
     }
 }
 
 extension EngineToolGuard {
     /// The arguments to send the engine, after checking them.
-    func check(_ values: [String: Value], readRoots: [String], home: String) throws -> [String: Value] {
+    func check(_ values: [String: Value], readRoots: [String], home: String, isRemote: Bool = false) throws
+        -> [String: Value]
+    {
         var checked = values
         for (name, keys) in itemKeys ?? [:] {
             if let value = values[name] {
-                try EngineArgumentCheck.checkObject(value, allowedKeys: keys, from: name)
+                checked[name] = try EngineArgumentCheck.checkedItems(value, allowedKeys: keys, from: name)
             }
         }
         guard let arguments else { return checked }
@@ -220,9 +285,83 @@ extension EngineToolGuard {
             rules: commands ?? [],
             leadingFlags: leadingFlags ?? [],
             readRoots: readRoots,
-            home: home
+            home: home,
+            isRemote: isRemote
         )
-        checked[arguments] = .array(try check.check(words, standardInput: input).map { .string($0) })
+        let result = try check.check(words, standardInput: input)
+        checked[arguments] = .array(result.arguments.map { .string($0) })
+        if let standardInput, let text = result.standardInput { checked[standardInput] = .string(text) }
         return checked
+    }
+}
+
+extension EngineRemoteRule {
+    /// Throws unless the arguments have only the forms that the rule lists.
+    func check(_ values: [String: Value]) throws {
+        if let arguments, let other = values.keys.sorted().first(where: { !arguments.contains($0) }) {
+            throw EngineError("A client on another device can't send \(other) to \(tool).")
+        }
+        for (name, keys) in objectArrays ?? [:] {
+            guard let value = values[name], !value.isNull else { continue }
+            let allowed = Set(keys)
+            guard let items = value.arrayValue,
+                items.allSatisfy({ item in item.objectValue.map { allowed.isSuperset(of: $0.keys) } ?? false })
+            else {
+                throw EngineError(
+                    "A client on another device must send \(name) as a list of objects with only these keys: "
+                        + keys.joined(separator: ", ") + "."
+                )
+            }
+        }
+    }
+}
+
+extension EngineSpec {
+    /// Why a client on another device can't make this call, or `nil` if it can.
+    ///
+    /// Such a client mustn't make an engine read a file on this Mac by naming it,
+    /// because it could have the file attached and read it back. Bytes that it sends are fine.
+    /// A tool that runs commands is refused when iMCP has no rules to read the command with,
+    /// and every tool is refused when the engine's description has no `remoteTools` list.
+    /// - Parameters:
+    ///   - arguments: What the client sent.
+    ///   - tool: The tool's name as iMCP offers it.
+    ///   - schema: The tool's input schema.
+    func remoteRefusal(of arguments: [String: Value], tool: String, schema: Value) -> String? {
+        do {
+            try checkRemote(arguments, tool: tool, schema: schema)
+            return nil
+        } catch {
+            return "\(error) A client on another device can't name files on this Mac. Nothing was changed."
+        }
+    }
+
+    private func checkRemote(_ arguments: [String: Value], tool: String, schema: Value) throws {
+        guard let remoteTools else {
+            throw EngineError("This engine's description doesn't say what \(tool) may read for another device.")
+        }
+        for rule in remoteTools where rule.tool == tool {
+            try rule.check(arguments)
+        }
+        let unchecked = EngineError("iMCP can't check what \(tool) would read.")
+        let rules: EngineToolGuard?
+        if let line = [readOnlyCommandLine, commandLine].compactMap({ $0 }).first(where: { $0.name == tool }) {
+            guard let commands = line.commands else { throw unchecked }
+            rules = EngineToolGuard(arguments: "args", commands: commands)
+        } else if let variant = variants?.flatMap(\.tools).first(where: {
+            ($0.publicName ?? EngineHost.publicName($0.name, prefix: prefix)) == tool
+        }) {
+            rules = variant.guardRules
+        } else {
+            rules = guards?.first { guarded in
+                guarded.tool.map { EngineHost.publicName($0, prefix: prefix) } == tool
+            }
+        }
+        if let rules, rules.arguments != nil {
+            _ = try rules.check(arguments, readRoots: [], home: "", isRemote: true)
+            return
+        }
+        let properties = schema.objectValue?["properties"]?.objectValue ?? [:]
+        if ["args", "argv", "command"].contains(where: { properties[$0] != nil }) { throw unchecked }
     }
 }

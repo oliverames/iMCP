@@ -2174,6 +2174,17 @@ actor ServerNetworkManager {
                 )
             }
 
+            if isRemote,
+                let refusal = EngineCatalog.shared.remoteRefusal(of: params.arguments ?? [:], tool: params.name)
+            {
+                log.notice("Tool call rejected: \(params.name) could read a file on this Mac")
+                await record(.denied, detail: "File on this Mac from a remote client")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+
             if let isToolAllowed {
                 let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
                 guard let tool, await isToolAllowed(tool) else {
