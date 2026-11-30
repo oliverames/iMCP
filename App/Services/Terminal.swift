@@ -11,6 +11,9 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
     var summary = ""
     /// The command line, in the syntax of `TerminalCommand`.
     var command = ""
+    /// Where the program was when the tool was saved. Only this file runs,
+    /// so that a program added later under the same name doesn't take its place.
+    var programPath = ""
     /// What each placeholder and switch means, for clients.
     var parameterDescriptions: [String: String] = [:]
     var isReadOnly = false
@@ -203,7 +206,7 @@ final class TerminalService: Service {
         let folder = definition.workingDirectory
         var request = TerminalRequest(
             operation: .run,
-            program: try await resolve(command.program),
+            program: try await resolve(definition.programPath.isEmpty ? command.program : definition.programPath),
             arguments: arguments,
             workingDirectory: folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder,
             timeoutSeconds: definition.timeoutSeconds,

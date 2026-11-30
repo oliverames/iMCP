@@ -67,6 +67,13 @@ struct TerminalToolsSection: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if !definition.programPath.isEmpty {
+                    Text("Runs \(definition.programPath)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 Text(notes.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(command == nil ? Color.orange : .secondary)
@@ -201,7 +208,7 @@ struct TerminalToolEditor: View {
                         Text("Only reads")
                         Text(
                             command?.acceptsOptions == true
-                                ? "Not available, because {name...} lets the AI app add its own options. Put -- before it to allow only values."
+                                ? "Not available, because {name...} lets the AI app add its own options. Putting -- before it helps only if the program treats -- as the end of options."
                                 : "Turn on only if the command can't change anything. Other tools need \"Allow writes\"."
                         )
                     }
@@ -337,13 +344,14 @@ struct TerminalToolEditor: View {
     /// Saves after iMCP Helper confirms that the program exists and may run.
     private func save() {
         guard let command = try? TerminalCommand(draft.command) else { return }
-        var definition = draft
         let names = Set(command.parameters.map(\.name))
-        definition.parameterDescriptions = draft.parameterDescriptions.filter { names.contains($0.key) }
-        saving = Task {
+        var edited = draft
+        edited.parameterDescriptions = draft.parameterDescriptions.filter { names.contains($0.key) }
+        saving = Task { [edited] in
             defer { saving = nil }
+            var definition = edited
             do {
-                _ = try await TerminalService.shared.resolve(command.program)
+                definition.programPath = try await TerminalService.shared.resolve(command.program)
                 try Task.checkCancellation()
                 try onSave(definition)
                 dismiss()

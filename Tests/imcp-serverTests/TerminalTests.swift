@@ -207,7 +207,10 @@ final class TerminalServiceTests: XCTestCase {
         private(set) var runs: [TerminalRequest] = []
 
         func answer(_ request: TerminalRequest) -> TerminalResponse {
-            if request.operation == .resolve { return TerminalResponse(path: "/opt/bin/\(request.program)") }
+            if request.operation == .resolve {
+                let path = request.program.hasPrefix("/") ? request.program : "/opt/bin/\(request.program)"
+                return TerminalResponse(path: path)
+            }
             runs.append(request)
             return TerminalResponse(
                 result: TerminalResult(
@@ -287,6 +290,15 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(run?.arguments, ["x"])
         XCTAssertEqual(run?.workingDirectory, "/Users/someone/work")
         XCTAssertEqual(run?.inheritsPermissions, false)
+    }
+
+    func testTheSavedPathIsTheOneThatRuns() async throws {
+        var pinned = reader
+        pinned.programPath = "/bin/cat"
+        let (service, helper, _, _) = try makeService([pinned])
+        _ = try await XCTUnwrap(service.tools.first).callAsFunction(["file": "x"])
+        let run = await helper.runs.first
+        XCTAssertEqual(run?.program, "/bin/cat")
     }
 
     func testReadOnlyToolsDoNotAsk() async throws {

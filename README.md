@@ -1269,10 +1269,14 @@ and `~/` means your home folder only where you typed it.
 A value that starts with `-` is refused,
 so a client can't turn it into an option,
 except after `--`, in a list, as a number, or attached to your own text.
+Not every program treats `--` as the end of options (`find` doesn't),
+so check the program's help before you rely on it.
 Shells, `env`, `sudo`, `su`, and `doas` are refused as programs.
 A program given by name is looked for in
 `/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`,
 and the system folders, which are also the program's `PATH`.
+The path found when you save the tool is the one that runs;
+save the tool again if the program moves.
 
 Each tool has these settings:
 
