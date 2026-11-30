@@ -2198,6 +2198,23 @@ actor ServerNetworkManager {
                 )
             }
 
+            // A tool that makes other tools' changes needs the client to have those tools.
+            if EngineCatalog.shared.isRelay(params.name),
+                let refusal = EngineCatalog.shared.relayRefusal(
+                    of: params.arguments ?? [:],
+                    tool: params.name,
+                    offered: Set(await self.offeredTools(isToolAllowed).map(\.tool.name)),
+                    isRemote: isRemote
+                )
+            {
+                log.notice("Tool call rejected: \(params.name) asked for a change that this client can't make")
+                await record(.denied, detail: "Change needs a tool this client can't use")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+
             if let isToolAllowed {
                 let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
                 guard let tool, await isToolAllowed(tool) else {

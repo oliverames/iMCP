@@ -347,6 +347,18 @@ extension EngineSpec {
         }
     }
 
+    /// The limits on the arguments of one of the engine's own tools, by the name that iMCP offers.
+    func limits(on tool: String) -> EngineToolGuard? {
+        if let variant = variants?.flatMap(\.tools).first(where: {
+            ($0.publicName ?? EngineHost.publicName($0.name, prefix: prefix)) == tool
+        }) {
+            return variant.guardRules
+        }
+        return guards?.first { guarded in
+            guarded.tool.map { EngineHost.publicName($0, prefix: prefix) } == tool
+        }
+    }
+
     /// Whether the schema has an argument that is a list of objects with a `path` key.
     static func listsPaths(_ schema: Value) -> Bool {
         let properties = schema.objectValue?["properties"]?.objectValue ?? [:]
@@ -374,14 +386,8 @@ extension EngineSpec {
         if let line = [readOnlyCommandLine, commandLine].compactMap({ $0 }).first(where: { $0.name == tool }) {
             guard let commands = line.commands else { throw unchecked }
             rules = EngineToolGuard(arguments: "args", commands: commands)
-        } else if let variant = variants?.flatMap(\.tools).first(where: {
-            ($0.publicName ?? EngineHost.publicName($0.name, prefix: prefix)) == tool
-        }) {
-            rules = variant.guardRules
         } else {
-            rules = guards?.first { guarded in
-                guarded.tool.map { EngineHost.publicName($0, prefix: prefix) } == tool
-            }
+            rules = limits(on: tool)
         }
         if let rules, rules.arguments != nil {
             _ = try rules.check(arguments, readRoots: [], home: "", isRemote: true)

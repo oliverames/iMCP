@@ -120,6 +120,45 @@ final class EngineCatalog: @unchecked Sendable {
         return spec.remoteRefusal(of: arguments, tool: tool, schema: found.schema)
     }
 
+    /// Whether the tool carries out other tools' changes.
+    func isRelay(_ tool: String) -> Bool { relay(tool) != nil }
+
+    private func relay(_ tool: String) -> EngineRelay? {
+        specs.flatMap { spec in spec.relays ?? [] }.first { relay in relay.tool == tool }
+    }
+
+    /// Why a client can't make this call to a relaying tool, or `nil` if it can,
+    /// or if the tool relays nothing.
+    ///
+    /// The change that the call names must equal tools that the client may call now,
+    /// all of them, under the same checks for a client on another device.
+    /// - Parameter offered: The tools that the client is offered, after the service and per-tool
+    ///   switches, "Allow tools that make changes", and its access token.
+    func relayRefusal(
+        of arguments: [String: Value],
+        tool: String,
+        offered: Set<String>,
+        isRemote: Bool
+    ) -> String? {
+        guard let relay = relay(tool) else { return nil }
+        do {
+            let (targets, payload) = try relay.change(in: arguments)
+            let unavailable = targets.filter { !offered.contains($0) }
+            guard unavailable.isEmpty else {
+                throw EngineError(
+                    "This change needs \(unavailable.joined(separator: " and ")), which this client can't use now. "
+                        + "Check the service, its changes switch, the tool's switch, and the access token."
+                )
+            }
+            if isRemote, let refusal = targets.lazy.compactMap({ self.remoteRefusal(of: payload, tool: $0) }).first {
+                throw EngineError(refusal)
+            }
+            return nil
+        } catch {
+            return "\(error) Nothing was changed."
+        }
+    }
+
     /// Asks the helper for what the engine offers. Returns whether it changed.
     @discardableResult
     func refresh(_ engine: String) async throws -> Bool {

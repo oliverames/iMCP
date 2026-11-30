@@ -133,6 +133,7 @@ actor EngineHost {
 
     func call(engine id: String, tool name: String, arguments: [String: Value]) async throws -> EngineResult {
         let spec = try spec(id)
+        let arguments = try relayed(arguments, through: name, of: spec)
         if let line = spec.readOnlyCommandLine, line.name == name {
             guard line.commands?.isEmpty == false else { throw EngineError("Unknown tool: \(name)") }
             return try await run(line, of: spec, arguments: arguments)
@@ -190,6 +191,21 @@ actor EngineHost {
     {
         guard let rules else { return arguments }
         return try rules.check(arguments, readRoots: (spec.readRoots ?? []).map(expand), home: home)
+    }
+
+    /// A relaying tool's arguments, with the change's own arguments under the same limits as the tools
+    /// that it equals, since the engine runs the change without iMCP seeing a call to them.
+    private func relayed(_ arguments: [String: Value], through name: String, of spec: EngineSpec) throws
+        -> [String: Value]
+    {
+        guard let relay = spec.relays?.first(where: { $0.tool == name }) else { return arguments }
+        var (targets, payload) = try relay.change(in: arguments)
+        for target in targets {
+            payload = try check(payload, with: spec.limits(on: target), of: spec)
+        }
+        var checked = arguments
+        checked[relay.payload] = .object(payload)
+        return checked
     }
 
     // MARK: - Prompts, resources, and completions

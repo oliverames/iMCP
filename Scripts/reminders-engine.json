@@ -1248,6 +1248,10 @@
         {
           "name": "workspace_attach_image",
           "description": "Attach an image to a reminder from base64 data (PNG, JPEG, WebP, or HEIC, up to 8 MiB). operationId is a new identifier of 12 to 128 letters and digits for each change; repeating one returns the first result instead of attaching again."
+        },
+        {
+          "name": "workspace_mutate",
+          "description": "Make one Reminders change at most once. operationId is a new identifier of 12 to 128 letters, digits, - or _ for each change. Repeating a call with the same identifier returns the first result instead of changing anything again, and the same identifier with a different change is refused; a change that started without a recorded result is reported as uncertain. tool names the change: create_reminder, update_reminder, set_completion, set_flagged, restore_reminder, delete_reminder, create_list, update_list, _attach_image. arguments are that change's arguments, as the tool of the same name takes them (_attach_image takes reminderId, mimeType, data, and private set to true). expectedRevision, the revision that remctl_workspace_detail reported, refuses a change to a reminder that changed since; it is checked only for a change that names one reminder_id. Each change needs the same permissions as the tool that it equals."
         }
       ]
     }
@@ -1277,5 +1281,41 @@
         "name": "reminder-list"
       }
     ]
-  }
+  },
+  "relays": [
+    {
+      "tool": "remctl_workspace_mutate",
+      "selector": "tool",
+      "payload": "arguments",
+      "changes": {
+        "create_reminder": [
+          "remctl_create_reminder"
+        ],
+        "update_reminder": [
+          "remctl_update_reminder"
+        ],
+        "set_completion": [
+          "remctl_set_completion"
+        ],
+        "set_flagged": [
+          "remctl_set_flagged"
+        ],
+        "restore_reminder": [
+          "remctl_restore_reminder"
+        ],
+        "delete_reminder": [
+          "remctl_delete_reminder"
+        ],
+        "create_list": [
+          "remctl_create_list"
+        ],
+        "update_list": [
+          "remctl_update_list"
+        ],
+        "_attach_image": [
+          "remctl_workspace_attach_image"
+        ]
+      }
+    }
+  ]
 }

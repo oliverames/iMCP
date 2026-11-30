@@ -1438,6 +1438,16 @@ An engine description limits what iMCP runs:
   a command with an input file option takes only standard input,
   a command whose JSON could name a file is refused,
   and so is a tool that runs commands without rules.
+- `relays` names tools that carry out other tools' changes,
+  such as one that doesn't repeat a change when a client retries it.
+  Each entry maps a change to the tools that it equals,
+  and the change passes only if the client may call every one of them,
+  under their switches, access token permissions, argument limits, and limits for other devices.
+  A change that isn't mapped doesn't pass.
+
+The Reminders engine's `remctl_workspace_mutate` is such a tool:
+a retried change runs once,
+and `expectedRevision` refuses a change to a single reminder that changed since it was read.
 
 A description without a `remoteTools` list gives such a client none of the engine's tools;
 an empty list says that no tool needs a rule.

@@ -125,6 +125,46 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    func testARelayedChangeKeepsToItsToolsLimits() async throws {
+        let manifest = EngineManifest(engines: [
+            EngineSpec(
+                id: "fake",
+                prefix: "fake_",
+                executable: "/usr/bin/python3",
+                arguments: ["-B", "${ENGINES}/server.py"],
+                environment: [:],
+                guards: [EngineToolGuard(tool: "create", itemKeys: ["subtasks": ["title"]])],
+                relays: [
+                    EngineRelay(
+                        tool: "fake_echo",
+                        selector: "tool",
+                        payload: "arguments",
+                        changes: ["create": ["fake_create"]]
+                    )
+                ]
+            )
+        ])
+        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent(EngineHost.manifestName))
+        let host = EngineHost(directory: directory, home: directory.path)
+        func error(_ change: String, _ subtasks: Value) async -> String? {
+            await host.perform(
+                EngineRequest(
+                    operation: .call,
+                    engine: "fake",
+                    tool: "fake_echo",
+                    arguments: ["text": "ran", "tool": .string(change), "arguments": ["subtasks": subtasks]]
+                )
+            ).error
+        }
+        let allowed = await error("create", ["Call", .string(#"{"title":"a"}"#)])
+        let refusedKey = await error("create", [.string(#"{"title":"a","image":"/etc/hosts"}"#)])
+        let unmapped = await error("delete", [])
+        await host.stop()
+        XCTAssertNil(allowed)
+        XCTAssertNotNil(refusedKey)
+        XCTAssertNotNil(unmapped)
+    }
+
     func testAMissingEngineIsReported() async {
         let response = await host.perform(EngineRequest(operation: .list, engine: "absent"))
         XCTAssertEqual(response.error, "This build of iMCP Helper doesn't include the absent engine.")
@@ -540,5 +580,91 @@ final class EngineGuardTests: XCTestCase {
         XCTAssertNil(catalog.remoteRefusal(of: ["path": "a"], tool: "notes_search"))
         let undescribed = EngineCatalog(bundled: ["fake"], defaults: defaults)
         XCTAssertNotNil(undescribed.remoteRefusal(of: [:], tool: "fake_attach"))
+    }
+
+    // MARK: - Relaying tools
+
+    func testARelayPassesOnlyMappedChangesThatTheClientMayMake() throws {
+        var spec = limitedEngine()
+        spec.relays = [
+            EngineRelay(
+                tool: "fake_once",
+                selector: "tool",
+                payload: "arguments",
+                changes: [
+                    "create": ["fake_create"],
+                    "attach": ["fake_attach"],
+                    "both": ["fake_create", "fake_attach"],
+                    "nothing": [],
+                ]
+            )
+        ]
+        let suite = "EngineGuardTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tools = ["fake_once", "fake_create", "fake_attach"].map { name in
+            EngineTool(
+                name: name,
+                description: "",
+                inputSchema: Self.plainSchema,
+                readOnly: false,
+                destructive: false,
+                idempotent: false,
+                openWorld: false
+            )
+        }
+        defaults.set(try JSONEncoder().encode(tools), forKey: "engineTools.fake")
+        let catalog = EngineCatalog(bundled: ["fake"], specs: [spec], defaults: defaults)
+        XCTAssertTrue(catalog.isRelay("fake_once"))
+        XCTAssertFalse(catalog.isRelay("fake_create"))
+        let everything: Set<String> = ["fake_once", "fake_create", "fake_attach"]
+        func refusal(
+            _ change: Value,
+            _ arguments: Value = ["id": "a"],
+            offered: Set<String>,
+            isRemote: Bool = false
+        ) -> String? {
+            catalog.relayRefusal(
+                of: ["tool": change, "arguments": arguments],
+                tool: "fake_once",
+                offered: offered,
+                isRemote: isRemote
+            )
+        }
+        XCTAssertNil(refusal("create", offered: everything))
+        XCTAssertNil(refusal("both", offered: everything))
+        for change in ["delete", "fake_create", "nothing", "", 1, .null] as [Value] {
+            XCTAssertNotNil(refusal(change, offered: everything), "\(change)")
+        }
+        XCTAssertNotNil(refusal("create", "text", offered: everything))
+        // Every tool that the change equals must be one that the client may call now.
+        XCTAssertNotNil(refusal("attach", offered: ["fake_once", "fake_create"]))
+        XCTAssertNotNil(refusal("both", offered: ["fake_once", "fake_create"]))
+        XCTAssertNil(refusal("create", offered: ["fake_once", "fake_create"]))
+        // The change's arguments meet the same limits for a client on another device.
+        let named: Value = ["id": "a", "file_path": "/etc/hosts"]
+        XCTAssertNil(refusal("attach", named, offered: everything))
+        XCTAssertNotNil(refusal("attach", named, offered: everything, isRemote: true))
+        XCTAssertNil(refusal("attach", offered: everything, isRemote: true))
+        XCTAssertNil(catalog.relayRefusal(of: [:], tool: "fake_create", offered: [], isRemote: true))
+    }
+
+    func testEachRemindersChangeEqualsOneOfItsTools() throws {
+        let spec = try Self.reminders()
+        let relay = try XCTUnwrap(spec.relays?.first)
+        let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
+        let added = Set(plugin.tools.map { spec.prefix + $0.name })
+        XCTAssertTrue(added.contains(relay.tool))
+        for (change, targets) in relay.changes {
+            XCTAssertFalse(change.hasPrefix("manage_"), change)
+            for target in targets {
+                XCTAssertNotEqual(target, relay.tool)
+                XCTAssertNotEqual(target, spec.prefix + "run")
+                XCTAssertTrue(target == spec.prefix + change || added.contains(target), target)
+            }
+        }
+        for change in ["run", "_reviewed_import", "manage_smart_list_create"] {
+            XCTAssertThrowsError(try relay.change(in: ["tool": .string(change), "arguments": [:]]), change)
+        }
     }
 }

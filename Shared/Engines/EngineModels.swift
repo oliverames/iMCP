@@ -41,6 +41,34 @@ struct EngineSpec: Codable, Equatable, Sendable {
     /// What a client on another device may send to tools whose arguments can name a file on this Mac.
     /// An empty list says that no tool needs a rule. Without the list, such a client can't call any tool.
     var remoteTools: [EngineRemoteRule]?
+    /// Tools that carry out other tools' changes.
+    var relays: [EngineRelay]?
+}
+
+/// A tool that carries out another tool's change, such as one that doesn't repeat a change on a retry.
+/// A client may use it only for changes that it may make with those other tools.
+struct EngineRelay: Codable, Equatable, Sendable {
+    /// The relaying tool's name as iMCP offers it.
+    var tool: String
+    /// The argument that names the change.
+    var selector: String
+    /// The argument that holds the change's own arguments.
+    var payload: String
+    /// For each change that may pass, the tools that it equals, by the names that iMCP offers.
+    /// A change that isn't listed doesn't pass.
+    var changes: [String: [String]]
+
+    /// The tools that the call's change equals, and the change's arguments.
+    func change(in arguments: [String: Value]) throws -> (targets: [String], payload: [String: Value]) {
+        guard let name = arguments[selector]?.stringValue, let targets = changes[name], !targets.isEmpty else {
+            let allowed = changes.keys.sorted().joined(separator: ", ")
+            throw EngineError("\(tool) passes on only these changes, named by \(selector): \(allowed).")
+        }
+        guard let object = arguments[payload]?.objectValue else {
+            throw EngineError("\(payload) must be an object with the change's arguments.")
+        }
+        return (targets, object)
+    }
 }
 
 /// The only forms of a tool's arguments that a client on another device may send.
