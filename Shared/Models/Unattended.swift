@@ -4,7 +4,7 @@ import Foundation
 ///
 /// This is the setting for a headless, unattended Mac:
 /// while it is on, nothing in iMCP blocks on a popup.
-/// It adds no permissions. The per-service Allow writes switches
+/// It adds no permissions. The per-service Allow tools that make changes switches
 /// still decide what clients may change.
 /// See `ServiceWrites` and `OutboundConfirmation`.
 enum Unattended {
@@ -35,7 +35,7 @@ enum Unattended {
     }
 }
 
-/// Calls one tool after the service's Allow writes switch.
+/// Calls one tool after the service's Allow tools that make changes switch.
 ///
 /// iMCP shows no window of its own here: the switch is what stands between
 /// clients and the tools that change things, and the outbound sends that

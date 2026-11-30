@@ -12,8 +12,6 @@ private let configBookmarkKey = "me.mattt.iMCP.claudeCodeConfigBookmark"
 /// iMCP runs in the App Sandbox, where it can't launch `claude` or see its settings,
 /// so it edits the file that the person lets it open.
 enum ClaudeCode {
-    /// The name that iMCP gives the credential it writes for Claude Code.
-    static let clientName = "Claude Code"
     static let serverName = "iMCP"
 
     /// Whether the person has let iMCP edit Claude Code's settings file, which setup does.
@@ -29,23 +27,26 @@ enum ClaudeCode {
         }
     }
 
-    /// The entry for iMCP, with `credential` in its environment.
-    static func serverEntry(credential: String) -> [String: Value] {
+    /// The entry for iMCP, which keeps `credential` if the settings already have one.
+    static func serverEntry(credential: String?) -> [String: Value] {
         let command = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/imcp-server").path
-        return [
+        var entry: [String: Value] = [
             "type": "stdio",
             "command": .string(command),
             "args": .array([]),
-            "env": .object([ClientCredential.environmentVariable: .string(credential)]),
         ]
+        if let credential {
+            entry["env"] = .object([ClientCredential.environmentVariable: .string(credential)])
+        }
+        return entry
     }
 
-    /// Writes iMCP into Claude Code's settings, with a credential for it.
+    /// Writes iMCP into Claude Code's settings.
     ///
-    /// - Parameter trusted: Whether the credential connects without a dialog.
-    ///   iMCP trusts it when the person just chose to trust Claude Code.
+    /// iMCP identifies Claude Code by its code signature, so it writes no credential.
+    /// It keeps a credential that an earlier version wrote, which keeps working.
     @MainActor
-    static func install(serverController: ServerController, trusted: Bool) throws {
+    static func install() throws {
         let url = try configURL()
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -57,33 +58,23 @@ enum ClaudeCode {
             server: serverName,
             in: current
         )
-        let credential = try serverController.credentialForClientSettings(
-            name: clientName,
-            existing: existing,
-            trusted: trusted
+        let updated = try MCPClientConfig.upserting(
+            server: serverName,
+            entry: serverEntry(credential: existing),
+            into: current
         )
-        do {
-            let updated = try MCPClientConfig.upserting(
-                server: serverName,
-                entry: serverEntry(credential: credential),
-                into: current
-            )
-            try MCPClientConfig.writeAtomically(updated, to: url)
-            log.notice("Added iMCP to Claude Code settings")
-        } catch {
-            if credential != existing { serverController.discardCredential(credential) }
-            throw error
-        }
+        try MCPClientConfig.writeAtomically(updated, to: url)
+        log.notice("Added iMCP to Claude Code settings")
     }
 
     /// The menu command: confirms, then writes the settings.
     @MainActor
-    static func showConfigurationPanel(serverController: ServerController) {
+    static func showConfigurationPanel() {
         let alert = NSAlert()
         alert.messageText = "Set Up iMCP Server"
         alert.informativeText = """
-            This adds iMCP to Claude Code's MCP servers in ~/.claude.json, \
-            including a credential that identifies Claude Code to iMCP.
+            This adds iMCP to Claude Code's MCP servers in ~/.claude.json. \
+            iMCP identifies Claude Code by its code signature.
 
             Your existing server configurations won't be affected.
             """
@@ -93,7 +84,7 @@ enum ClaudeCode {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         do {
-            try install(serverController: serverController, trusted: false)
+            try install()
         } catch Error.noFileSelected {
             return
         } catch {

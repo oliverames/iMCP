@@ -249,6 +249,14 @@ enum LocalSocket {
         return .socket(device: status.st_dev, inode: status.st_ino)
     }
 
+    /// Returns whether a socket exists at `path`, following a symbolic link.
+    ///
+    /// A missing path, or a file that isn't a socket, can't take a connection.
+    static func hasSocket(at path: String) -> Bool {
+        var status = stat()
+        return stat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFSOCK
+    }
+
     /// Removes the socket file at `path` unless a copy of iMCP listens on it.
     static func removeStaleSocket(at path: String, isServer: (Int32) -> Bool) throws {
         var status = stat()
@@ -344,7 +352,7 @@ enum LocalSocket {
     /// `proc_pidfdinfo` reports the kernel addresses of the sockets' protocol control blocks.
     /// It obscures them, but it reports the same value for a socket to every process,
     /// so they can be compared across processes.
-    struct SocketIdentity: Equatable {
+    struct SocketIdentity: Equatable, Sendable {
         /// The socket's control block.
         var socket: UInt64
         /// The connected socket's control block, or 0 if the socket isn't connected.
@@ -363,6 +371,13 @@ enum LocalSocket {
 
     /// Returns the socket descriptors that process `pid` has open.
     static func socketDescriptors(process pid: pid_t) throws -> [Int32] {
+        try descriptors(process: pid)
+            .filter { $0.proc_fdtype == PROX_FDTYPE_SOCKET }
+            .map(\.proc_fd)
+    }
+
+    /// Returns the descriptors that process `pid` has open, with their types.
+    static func descriptors(process pid: pid_t) throws -> [proc_fdinfo] {
         let stride = MemoryLayout<proc_fdinfo>.stride
         let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard needed > 0 else {
@@ -376,9 +391,7 @@ enum LocalSocket {
         guard filled > 0 else {
             throw Error.posix(call: "proc_pidinfo(PROC_PIDLISTFDS)", code: errno)
         }
-        return descriptors.prefix(Int(filled) / stride)
-            .filter { $0.proc_fdtype == PROX_FDTYPE_SOCKET }
-            .map(\.proc_fd)
+        return Array(descriptors.prefix(Int(filled) / stride))
     }
 
     /// Returns whether process `pid` has the other end of `descriptor` open.
@@ -539,130 +552,6 @@ enum LocalSocket {
         }
     }
 
-    // MARK: - Client Credential Persistence
-
-    private static let credentialPrefix = "imcp_"
-    private static let credentialSecretByteCount = 32
-
-    /// The path where `imcp-server` stores its persistent client credential
-    /// when `IMCP_CLIENT_CREDENTIAL` isn't set in the environment.
-    static func defaultCredentialPath(homeDirectory: String = userHomeDirectory) -> String {
-        "\(homeDirectory)/Library/Application Support/iMCP/client-credential"
-    }
-
-    /// Loads the persistent client credential from `path`,
-    /// or creates and stores a new one with mode `0600` if none exists.
-    static func loadOrCreateCredential(at path: String = defaultCredentialPath()) throws -> String {
-        if let existing = readValidCredential(at: path) {
-            return existing
-        }
-
-        let directory = (path as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(
-            atPath: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-
-        let credential = generateCredential()
-        let payload = Array((credential + "\n").utf8)
-
-        // Create exclusively first so concurrent launches agree on one credential.
-        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        if descriptor >= 0 {
-            do {
-                try writeCredential(payload, to: descriptor)
-            } catch {
-                close(descriptor)
-                _ = unlink(path)
-                throw error
-            }
-            close(descriptor)
-            return credential
-        }
-
-        let openError = errno
-        guard openError == EEXIST else {
-            throw Error.posix(call: "open", code: openError)
-        }
-
-        // Another process may have created the file while we raced.
-        if let existing = readValidCredential(at: path) {
-            return existing
-        }
-
-        // Replace an empty or malformed credential file atomically.
-        let tempPath = "\(directory)/.client-credential-\(UUID().uuidString).tmp"
-        let tempDescriptor = open(tempPath, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard tempDescriptor >= 0 else {
-            throw Error.posix(call: "open", code: errno)
-        }
-        do {
-            try writeCredential(payload, to: tempDescriptor)
-        } catch {
-            close(tempDescriptor)
-            _ = unlink(tempPath)
-            throw error
-        }
-        close(tempDescriptor)
-        guard rename(tempPath, path) == 0 else {
-            let code = errno
-            _ = unlink(tempPath)
-            throw Error.posix(call: "rename", code: code)
-        }
-        return credential
-    }
-
-    private static func readValidCredential(at path: String) -> String? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-            let raw = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-            isValidCredentialFormat(raw)
-        else { return nil }
-        return raw
-    }
-
-    private static func writeCredential(_ payload: [UInt8], to descriptor: Int32) throws {
-        guard fchmod(descriptor, 0o600) == 0 else {
-            throw Error.posix(call: "fchmod", code: errno)
-        }
-        var written = 0
-        while written < payload.count {
-            let count = payload.withUnsafeBytes { buffer in
-                Darwin.write(descriptor, buffer.baseAddress! + written, payload.count - written)
-            }
-            if count < 0 {
-                if errno == EINTR { continue }
-                throw Error.posix(call: "write", code: errno)
-            }
-            written += count
-        }
-    }
-
-    private static func generateCredential() -> String {
-        var bytes = [UInt8](repeating: 0, count: credentialSecretByteCount)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        precondition(status == errSecSuccess, "SecRandomCopyBytes failed: \(status)")
-        let encoded = Data(bytes).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        return credentialPrefix + encoded
-    }
-
-    static func isValidCredentialFormat(_ credential: String) -> Bool {
-        guard credential.hasPrefix(credentialPrefix) else { return false }
-        let encoded = String(credential.dropFirst(credentialPrefix.count))
-        guard encoded.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else {
-            return false
-        }
-        var base64 =
-            encoded
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-        return Data(base64Encoded: base64)?.count == credentialSecretByteCount
-    }
 }
 
 /// The first line that `imcp-server` sends after it verifies the app,
@@ -679,34 +568,52 @@ struct LocalSocketHello: Codable, Equatable {
     static let currentVersion = 1
 
     /// The version of this exchange.
-    var version: Int = currentVersion
+    var version: Int
 
     /// The credential that the client presents, if any.
     var credential: String?
 
-    /// Whether `credential` came from `imcp-server`'s local fallback store
-    /// rather than an explicit `IMCP_CLIENT_CREDENTIAL` environment variable.
-    var isAutomaticCredential: Bool?
+    /// What `imcp-server` found out about the app that started it, if it identified one.
+    ///
+    /// This field is optional in version 1,
+    /// so that an app that was running before an update still accepts the hello:
+    /// ``decode(_:)`` refuses an unknown version, and the decoder ignores unknown fields.
+    var evidence: ClientEvidence?
 
-    /// Returns a hello with the credential from `environment`.
-    static func fromEnvironment(_ environment: [String: String]) -> Self {
-        let credential = environment[credentialEnvironmentVariable]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return Self(credential: credential?.isEmpty == false ? credential : nil)
+    init(version: Int = currentVersion, credential: String? = nil, evidence: ClientEvidence? = nil) {
+        self.version = version
+        self.credential = credential
+        self.evidence = evidence
     }
 
-    /// Returns a hello using the credential from `environment`, or a persistent
-    /// local credential at `credentialPath` when the environment variable isn't set.
-    static func resolved(
-        environment: [String: String],
-        credentialPath: String = LocalSocket.defaultCredentialPath()
-    ) throws -> Self {
-        let envHello = fromEnvironment(environment)
-        if envHello.credential != nil {
-            return envHello
-        }
-        let credential = try LocalSocket.loadOrCreateCredential(at: credentialPath)
-        return Self(credential: credential, isAutomaticCredential: true)
+    private enum CodingKeys: String, CodingKey {
+        case version, credential, evidence
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        credential = try container.decodeIfPresent(String.self, forKey: .credential)
+        // A later `imcp-server` could send evidence in a form that this build doesn't know.
+        // That connection then gets the credential flow instead of a refusal.
+        evidence = try? container.decodeIfPresent(ClientEvidence.self, forKey: .evidence)
+    }
+
+    /// Returns a hello with the credential from `environment`.
+    static func fromEnvironment(_ environment: [String: String], evidence: ClientEvidence? = nil) -> Self {
+        let credential = environment[credentialEnvironmentVariable]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self(credential: credential?.isEmpty == false ? credential : nil, evidence: evidence)
+    }
+
+    /// Returns the hello as a line of JSON,
+    /// without the evidence if the line would be longer than ``maximumLength``.
+    func encodedWithinLimit() throws -> Data {
+        let data = try encoded()
+        guard data.count - 1 > Self.maximumLength, evidence != nil else { return data }
+        var hello = self
+        hello.evidence = nil
+        return try hello.encoded()
     }
 
     /// Returns the hello as a line of JSON.
@@ -782,6 +689,16 @@ enum CodeRequirement {
         #"anchor apple generic and identifier "\#(identifier)" and certificate leaf[subject.OU] = "\#(team)""#
     }
 
+    /// The signing identifier of the signature service in the app bundle, which is its bundle identifier.
+    static let signatureServiceSigningIdentifier = "\(LocalSocket.appBundleIdentifier).SignatureService"
+
+    /// The signing identifier of a Debug build of the signature service made with `CODE_SIGNING_ALLOWED=NO`,
+    /// which the linker signs ad hoc with the executable's name.
+    static let unsignedSignatureServiceSigningIdentifier = "SignatureService"
+
+    /// The requirement that the app checks in its signature service.
+    static let releaseSignatureService = signed(identifier: signatureServiceSigningIdentifier)
+
     /// The requirement that the app checks in `imcp-server`.
     static let releaseClient = signed(identifier: serverSigningIdentifier)
 
@@ -798,6 +715,8 @@ enum CodeRequirement {
         static let debugClient = "(\(releaseClient)) or identifier \"\(serverSigningIdentifier)\""
         static let debugServer =
             "(\(releaseServer)) or identifier \"\(appSigningIdentifier)\" or identifier \"\(unsignedAppSigningIdentifier)\""
+        static let debugSignatureService =
+            "(\(releaseSignatureService)) or identifier \"\(signatureServiceSigningIdentifier)\" or identifier \"\(unsignedSignatureServiceSigningIdentifier)\""
     #endif
 
     /// The requirement for the process that connects to the app.
@@ -806,6 +725,16 @@ enum CodeRequirement {
             debugClient
         #else
             releaseClient
+        #endif
+    }
+
+    /// The requirement for the signature service, which the app checks when it connects.
+    /// The service checks ``server`` in the app.
+    static var signatureService: String {
+        #if DEBUG
+            debugSignatureService
+        #else
+            releaseSignatureService
         #endif
     }
 
@@ -830,9 +759,11 @@ enum CodeRequirement {
 
     /// Checks the running process with `auditToken` against `requirement`.
     ///
-    /// - Parameter usesDynamicCode: Whether to validate the process
-    ///   from the code directory that the kernel holds for it.
-    ///   A sandboxed caller needs this to validate a process outside its container.
+    /// - Parameter usesDynamicCode: Whether to pass `kSecGuestAttributeDynamicCode`,
+    ///   which a sandboxed caller needs to validate a process outside its container.
+    ///   Observed on macOS 27.0.1, not documented: such a guest uses the code directory
+    ///   that the kernel holds for a code directory up to about 1 MB,
+    ///   and reads the file at the process's path for a larger one.
     static func check(auditToken: audit_token_t, against requirement: String, usesDynamicCode: Bool) throws {
         let compiled = try compile(requirement)
         let tokenData = withUnsafeBytes(of: auditToken) { Data($0) }

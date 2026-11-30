@@ -135,12 +135,12 @@ final class OnboardingModel: ObservableObject {
     // MARK: Connect apps
 
     func setUpClaudeDesktop() {
-        ClaudeDesktop.showConfigurationPanel(serverController: serverController)
+        ClaudeDesktop.showConfigurationPanel()
         appsRevision += 1
     }
 
     func setUpClaudeCode() {
-        ClaudeCode.showConfigurationPanel(serverController: serverController)
+        ClaudeCode.showConfigurationPanel()
         appsRevision += 1
     }
 

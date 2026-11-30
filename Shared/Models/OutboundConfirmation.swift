@@ -3,7 +3,7 @@ import Foundation
 /// What a person is asked to approve before iMCP does something that reaches another person,
 /// such as sending a message or an email, or placing a call.
 ///
-/// The "Allow writes" setting lets a client use a service's write tools at all.
+/// The "Allow tools that make changes" setting lets a client use a service's write tools at all.
 /// An outbound action needs this approval as well, every time:
 /// there is no "always allow", so one approval never covers a second send.
 ///
@@ -14,7 +14,9 @@ import Foundation
 struct OutboundConfirmationRequest: Equatable, Sendable {
     /// What is about to happen, as the window's title and button: "Send Message".
     let action: String
-    /// The name that the MCP client gave when it connected, if known.
+    /// The client's name, if known, from ``ToolCallContext/clientName``:
+    /// the signing identifier of a client that iMCP verified,
+    /// or else the name that the MCP client gave when it connected.
     let clientName: String?
     /// Labeled lines such as "To" and "Service", in the order shown.
     let details: [Detail]

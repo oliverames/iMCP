@@ -5,7 +5,7 @@ import XCTest
 /// Tests for the Unattended setting and the tool call path.
 ///
 /// With Unattended on, iMCP approves its own confirmations without showing a window.
-/// Per-service Allow writes switches stay authoritative either way,
+/// Per-service Allow tools that make changes switches stay authoritative either way,
 /// and no per-call confirmation exists anymore.
 final class UnattendedTests: XCTestCase {
     private var suiteName: String!

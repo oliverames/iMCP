@@ -38,12 +38,15 @@ documentation, or tool descriptions here, in issues, or in pull requests.
 - Notes ids: `NotesIDMapper`'s exact lookup stays; upstream matches by title.
 - Every tool's input schema needs `"type": "object"` at its root. One without it
   makes strict clients drop the whole tool list (#14).
+- Upstream's Photos service stays off by default, and the dev bootstrap doesn't
+  turn it on. Agents never turn it on, call its tools, or test it against a real
+  Photos library.
 - Push only to `origin`. Never push to `upstream`; upstream work goes through PRs
   from `oliverames` branches to `mattt/iMCP`.
 - Coordination: `mattt/iMCP#364` (upstream review order and findings) and
   `oliverames/iMCP#12` (fork tracking). Read both before starting.
 - `TopoText` is pinned to Mattt's 0.3.0 upstream release.
-- Approvals are Mattt's per-service **Allow writes** plus the single
+- Approvals are Mattt's per-service **Allow tools that make changes** plus the single
   **Unattended** switch. There are no global approval modes.
 - `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).
 - Keep on the fork: NotesPrivate, NotesShared, Notes editing, ReminderKit, the
@@ -88,10 +91,8 @@ to `mattt/iMCP`:
   `Shared/Engines/`, `EngineCatalog`, `HelperPermissions`, the engine tools
   appended to Notes and Reminders, `Scripts/assemble-reminders-engine.sh` and
   `Scripts/embed-engines.sh`.
-- **Trust by code signature**: `ResponsibleApp` and the trusted-app tests.
-  Mattt is doing trust by code signature himself.
 - **Approvals**: the **Unattended** switch (`Unattended`) is the one approval
-  pattern that is fork-only. Allow writes and the shared confirmation window
+  pattern that is fork-only. Allow tools that make changes and the shared confirmation window
   are Mattt's design and are upstream (#377).
 - **Setup/onboarding**: `OnboardingFlow` and `RemoteAccessChecklist` stay here only
   until Mattt merges his own Setup Assistant (he is building on #387); then the
@@ -115,8 +116,6 @@ Permanent on the fork:
   Oliver's own devices).
 
 Waiting for upstream, then switch to Mattt's version:
-- Trust by code signature: keep the fork's version (with the intermediary
-  check) until Mattt ships his.
 - Setup Assistant, Settings redesign and Activity row (#387, #388, #389).
 - Bundled XPC Home helper: until upstream bundles the helper (#317).
 - Safari: until Mattt's Safari service ships.

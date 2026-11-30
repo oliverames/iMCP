@@ -152,9 +152,9 @@ struct ClientsSettingsView: View {
         case .onThisMac:
             Button(isSetUp(client) ? "Set Up Again" : "Set Up") {
                 if client == .claudeDesktop {
-                    ClaudeDesktop.showConfigurationPanel(serverController: serverController)
+                    ClaudeDesktop.showConfigurationPanel()
                 } else {
-                    ClaudeCode.showConfigurationPanel(serverController: serverController)
+                    ClaudeCode.showConfigurationPanel()
                 }
                 setupRevision += 1
             }

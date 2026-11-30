@@ -14,7 +14,7 @@ import Foundation
 /// The two routes name a note differently, so every tool takes either id and returns both
 /// (`NotesIDMapper`).
 ///
-/// The tools change things, so they are offered only while "Allow writes" is on for Notes
+/// The tools change things, so they are offered only while "Allow tools that make changes" is on for Notes
 /// (see `ServiceWrites`), which starts off.
 extension NotesService {
     var tools: [Tool] {

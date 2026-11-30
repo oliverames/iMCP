@@ -152,7 +152,7 @@ struct GeneralSettingsView: View {
                     RowLabel(
                         title: "Unattended",
                         subtitle:
-                            "When on, iMCP approves its own confirmations without showing a window, so a headless Mac never blocks. Per-service Allow writes switches still decide what clients may change."
+                            "When on, iMCP approves its own confirmations without showing a window, so a headless Mac never blocks. Per-service Allow tools that make changes switches still decide what clients may change."
                     ) {
                         SettingsIcon(symbol: "hand.raised.fill", color: .purple)
                     }

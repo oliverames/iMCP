@@ -895,7 +895,7 @@ final class MessagesTests: XCTestCase {
         XCTAssertTrue(fetch.description.contains("isDelivered"), fetch.description)
     }
 
-    // MARK: - Allow writes and the confirmation
+    // MARK: - Allow tools that make changes and the confirmation
 
     private func writesDefaults(enabled: Bool?) throws -> UserDefaults {
         let name = "MessagesTests.\(UUID().uuidString)"

@@ -7,7 +7,7 @@ import MCP
 /// The engines run inside iMCP Helper, so the app learns their tools from the helper
 /// and keeps the answer, which lets it list them as soon as it starts.
 /// A build without engines offers nothing from here.
-/// "Allow writes" and the per-tool switches apply to these tools as to any other.
+/// "Allow tools that make changes" and the per-tool switches apply to these tools as to any other.
 final class EngineCatalog: @unchecked Sendable {
     typealias Transport = @Sendable (EngineRequest) async throws -> EngineResponse
 

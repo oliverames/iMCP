@@ -42,9 +42,9 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
     }
 }
 
-/// The setting that lets clients change playlists, on top of the Music service's "Allow writes".
+/// The setting that lets clients change playlists, on top of the Music service's "Allow tools that make changes".
 ///
-/// "Allow writes" already covers playback control, which Music had before playlist tools,
+/// "Allow tools that make changes" already covers playback control, which Music had before playlist tools,
 /// so it starts on.
 /// Changing playlists is new, so this setting starts off.
 enum MusicPlaylistWrites {

@@ -48,7 +48,7 @@ struct AppleSafariRunner: SafariScriptRunning {
 final class SafariService: NSObject, Service {
     static let shared = SafariService()
 
-    /// Adding to the Reading List is new, so it starts off until the person turns on "Allow writes".
+    /// Adding to the Reading List is new, so it starts off until the person turns on "Allow tools that make changes".
     var writesEnabledByDefault: Bool { false }
 
     /// Asks for the exported file when none is chosen yet.
@@ -172,7 +172,7 @@ final class SafariService: NSObject, Service {
             Tool(
                 name: "safari_reading_list_add",
                 description:
-                    "Add a web page to Safari's Reading List. Only http and https addresses are accepted. Safari must be open, and iMCP doesn't start it. Allowed only while \"Allow writes\" is on in iMCP's Safari settings.",
+                    "Add a web page to Safari's Reading List. Only http and https addresses are accepted. Safari must be open, and iMCP doesn't start it. Allowed only while \"Allow tools that make changes\" is on in iMCP's Safari settings.",
                 inputSchema: .object(
                     properties: [
                         "url": .string(

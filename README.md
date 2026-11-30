@@ -90,7 +90,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/music.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Music</strong></td>
-    <td>See what's playing in the Music app, control playback, list your playlists and their tracks, and search the Apple Music catalog. With "Allow writes" and "Allow playlist changes" on in the service's settings, create playlists and add or remove their tracks. There is no tool to delete a playlist, and Music may undo a change a few seconds later when iCloud Music Library is on. Playback and playlist tools need Automation permission for Music; catalog search needs Apple Music access.</td>
+    <td>See what's playing in the Music app, control playback, list your playlists and their tracks, and search the Apple Music catalog. With "Allow tools that make changes" and "Allow playlist changes" on in the service's settings, create playlists and add or remove their tracks. There is no tool to delete a playlist, and Music may undo a change a few seconds later when iCloud Music Library is on. Playback and playlist tools need Automation permission for Music; catalog search needs Apple Music access.</td>
   </tr>
   <tr>
     <th width="48">
@@ -108,6 +108,13 @@ and a [growing list of clients][mcp-clients] that support the
   </tr>
   <tr>
     <th width="48">
+      <img src="Assets/photos.svg" width="48" height="48" alt="" role="presentation"/>
+    </th>
+    <td><strong>Photos</strong></td>
+    <td>Give photos and their details to the connected client: list albums, find photos and videos by album, date, type, favorite status, or place, view a photo or a contact sheet of several photos as images, and open the system photo picker with a search so that you choose which photos to share. Hidden photos are left out.</td>
+  </tr>
+  <tr>
+    <th width="48">
       <img src="Assets/reminders.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Reminders</strong></td>
@@ -116,7 +123,7 @@ and a [growing list of clients][mcp-clients] that support the
   <tr>
     <th width="48"></th>
     <td><strong>Safari</strong></td>
-    <td>Search and list the bookmarks in a file that you export from Safari with File &gt; Export &gt; Bookmarks. Safari has no scripting interface for bookmarks, so they can be read from that snapshot but not changed or removed. With "Allow writes" on, add pages to Safari's Reading List. Adding needs Automation permission for Safari.</td>
+    <td>Search and list the bookmarks in a file that you export from Safari with File &gt; Export &gt; Bookmarks. Safari has no scripting interface for bookmarks, so they can be read from that snapshot but not changed or removed. With "Allow tools that make changes" on, add pages to Safari's Reading List. Adding needs Automation permission for Safari.</td>
   </tr>
   <tr>
     <th width="48">
@@ -235,19 +242,21 @@ click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg"
 
 <br clear="all">
 
-### Allow writes
+### Allow tools that make changes
 
-Each service that has tools that change things
-has an **Allow writes** switch on its Settings page.
-While it is off, clients don't see that service's write tools
+Each service that has tools that make changes
+has an **Allow tools that make changes** switch on its Settings page.
+While it is off, clients don't see that service's tools that make changes
 and a call to one is refused, so nothing changes.
 Tools that only read are never affected.
-Deleting counts as a write,
+Deleting counts as a change,
 so the same switch covers it.
-A tool's own switch in the same list still turns that one tool off
-when **Allow writes** is on.
+The switch is in the header of the section that lists these tools,
+after the section of tools that only read.
+While the switch is off, their rows are dimmed and show no switch.
+While it is on, a tool's own switch still turns that one tool off.
 
-| Service                                                   | **Allow writes** starts |
+| Service                                                   | **Allow tools that make changes** starts |
 | --------------------------------------------------------- | ----------------------- |
 | Calendar, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
 | Notes (creating notes and folders), Messages (sending)    | Off                     |
@@ -262,11 +271,17 @@ The services that gain write tools later
 start off too.
 
 Sending something to another person needs one more step.
-Even with **Allow writes** on,
+Even with **Allow tools that make changes** on,
 a tool that sends a message or an email
 (`messages_send` today; Mail's send tool arrives with its service)
 shows a window with the client's name, the recipient's exact handles, the service, and the full text,
 and sends only after you click its button.
+When a verified code signature admitted the connection,
+through a trusted signature or the approval dialog for a verified client,
+the window names the signing identifier that the approval dialog showed.
+When a trusted credential admitted it, even for a signed client,
+or when iMCP couldn't verify the client's signature,
+the window gives the name that the client reports.
 The window waits 50 seconds and then cancels,
 shows one request at a time,
 and has no "always allow",
@@ -276,35 +291,86 @@ the Phone app asks you to confirm before dialing.
 
 ### Approve connections
 
-<img align="right" width="372" src="/Assets/imcp-screenshot-approve-connection.png" alt="Screenshot of the iMCP Connection Request dialog with Deny and Allow buttons" />
+<img align="right" width="372" src="/Assets/imcp-screenshot-approve-connection.png" alt="Screenshot of the iMCP dialog that asks whether to allow an app to connect, with Don't Allow and Allow buttons" />
 
 The first time an AI app connects,
-iMCP shows a "Client Connection Request" dialog
-with the name the app reports
-and the services that the app can use.
-Click "Allow" to connect.
+iMCP asks whether to allow it to connect
+and names the services that the app can use.
+Click "Allow" to connect, or "Don't Allow" to refuse.
 "Allow" turns on a second after the dialog opens,
 and pressing Return doesn't click it,
 so that a click or a key press meant for another window
 doesn't approve a client as the dialog opens.
 If you don't answer within two minutes, iMCP denies the connection.
-After you deny a client that presents a credential,
-iMCP denies connections with that credential
+After you deny a client that presents a credential
+or that iMCP identifies by its code signature,
+iMCP denies connections from that client
 without asking for 30 seconds.
 iMCP shows up to three dialogs at once,
 and refuses connections while "Enable MCP Server" is off.
 
 Any app can report any name,
 so iMCP doesn't trust a client by its name.
-Instead, iMCP trusts a client that presents a credential iMCP created for it.
+Instead, iMCP trusts a client by the code signature of the app that started it,
+such as Claude Code, Claude, or Codex,
+and trusts other clients by a credential that iMCP created for them.
+
+For a client that passes the signature checks,
+the dialog names the signing identifier
+and the publisher that iMCP verified,
+or the team when the certificate names no organization;
+the team is in the publisher's tooltip.
+To skip the dialog next time, select "Always allow this app".
+iMCP stores the client's signing identifier and team in your Keychain,
+and trusts later versions of the same app.
+You don't need to add anything to the client's settings.
+`imcp-server` finds the app that started it
+and the app that holds the other ends of its standard input and output,
+and iMCP accepts only an app whose running code matches a valid signature
+from a certificate that Apple issued to a team,
+with the hardened runtime and without entitlements for debugging
+or for loading libraries named in its environment.
+iMCP refuses parts of macOS, interpreters and shells by their signing identifiers,
+and Electron apps whose fuses let them run as Node.js
+or load code from outside their checked `app.asar`.
+iMCP checks the signature each time the client connects.
+A client that updated on disk but hasn't restarted
+gets the credential flow until it restarts.
+If iMCP can't verify a client's signature,
+the dialog asks about an unverified app and offers a credential instead.
+The reason is in iMCP's log.
+The dialog gives the name that the app reports,
+or, if the app presents a credential that you haven't approved yet,
+the name of the client that iMCP created the credential for;
+for a credential that iMCP didn't create or has removed, it says so.
+
+> [!IMPORTANT]
+> A command-line client such as Claude Code or Codex
+> runs the MCP servers in its settings for whatever program starts it,
+> so any app on your Mac that can start that client can use iMCP through it
+> after you trust the client.
+> For an app such as Claude,
+> other software that runs as you outside App Sandbox
+> can use iMCP through the app's signature.
+> The approval dialog says so for each client that iMCP verifies.
+> A credential has the same limit,
+> because such an app can also read the client's settings.
+> Trust by signature saves you from copying a secret
+> and shows you which team made the client.
+> It doesn't protect iMCP from other software that runs as you
+> outside App Sandbox.
+
+Clients that don't pass, such as an MCP server started from a terminal
+or by a script, present a credential.
 `imcp-server` reads the credential from the `IMCP_CLIENT_CREDENTIAL`
 environment variable in the client's MCP settings,
 and sends it to iMCP after it checks that iMCP is genuine.
 iMCP stores only a hash of each credential, in your Keychain.
 
-To skip the dialog next time, select "Always trust this client".
+To skip the dialog next time, select "Always allow this client".
 If the client already presents a credential,
-for example because iMCP [set up Claude Desktop](#connect-to-claude-desktop),
+for example because an earlier version of iMCP
+[set up Claude Desktop](#connect-to-claude-desktop),
 iMCP trusts that credential.
 Otherwise, iMCP creates a credential and shows it once.
 Click "Copy Value"
@@ -314,12 +380,14 @@ iMCP then shows a notification each time the client connects.
 You can remove trusted clients in
 <img style="display: inline" width="20" height="16" src="/Assets/icon.svg" />
 \> "Settings" > "Clients",
-which revokes their credentials and closes their connections.
+which revokes their credentials or signatures and closes their connections.
 
 > [!NOTE]
 > Earlier versions of iMCP trusted clients by name.
 > Those clients need your approval again;
-> select "Always trust this client" to give each one a credential.
+> select "Always allow this app" to trust each one by its code signature,
+> or "Always allow this client" to trust it by a credential
+> if iMCP can't verify its signature.
 
 <br clear="all">
 
@@ -363,12 +431,14 @@ To share only some,
 click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg" />
 \> "Settings", click Calendar in the sidebar,
 and then turn off the calendars to keep private.
-Calendars are grouped by account.
+Click an account to show its calendars;
+each account says how many of its calendars are on.
 
 Clients can't list, search, or create events in a calendar that you turn off,
 and they can't change or delete its events.
 A request that names such a calendar returns an error that says so.
-"Show new calendars automatically" controls what happens to calendars you add later:
+"Show new calendars automatically", below the list of calendars,
+controls what happens to calendars you add later:
 when it's off, iMCP keeps new calendars private until you turn them on.
 
 ### Mail access and search
@@ -448,11 +518,11 @@ click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg"
 and then click "Set Up".
 
 iMCP adds or updates its entry in the configuration file
-so that Claude Desktop starts the `imcp-server` executable in the app,
-with a credential that identifies Claude Desktop to iMCP.
-iMCP keeps the other MCP servers in the file.
+so that Claude Desktop starts the `imcp-server` executable in the app.
+iMCP keeps the other MCP servers in the file,
+and keeps a credential that an earlier version of iMCP wrote there.
 The first time Claude Desktop connects, iMCP still asks you to approve it;
-select "Always trust this client" to trust its credential.
+select "Always allow this app" to trust it by its code signature.
 
 <details>
 <summary>Configure Claude Desktop manually</summary>
@@ -603,6 +673,38 @@ If you've already configured Claude Desktop, you can import its MCP servers:
 
 ```console
 claude mcp add-from-claude-desktop
+```
+
+</details>
+
+#### [Codex][codex]
+
+To add iMCP for all of your projects, run this command:
+
+```console
+codex mcp add iMCP -- /Applications/iMCP.app/Contents/MacOS/imcp-server
+```
+
+Codex saves the server in `~/.codex/config.toml`,
+which the ChatGPT desktop app also uses.
+If you already [added iMCP in ChatGPT](#connect-to-the-chatgpt-desktop-app),
+Codex has it too.
+
+The first time Codex starts iMCP,
+iMCP asks you to [approve the connection](#approve-connections).
+When the dialog shows a verified publisher,
+select "Always allow this app"
+so that Codex can connect without the dialog from then on.
+You don't need to add a credential to Codex's settings.
+
+<details>
+<summary>Or edit the configuration file</summary>
+
+Add this table to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.iMCP]
+command = "/Applications/iMCP.app/Contents/MacOS/imcp-server"
 ```
 
 </details>
@@ -795,11 +897,65 @@ See [`LocalSocket`](/CLI/LocalSocket.swift)
 and [`StdioProxy`](/CLI/StdioProxy.swift)
 for implementation details.
 
+Before it sends its hello,
+`imcp-server` looks for the client in its process tree.
+The client must be the only process of the user
+that holds the other ends of `stdin` and `stdout`,
+which must be pipes or Unix domain sockets.
+It must be the parent of `imcp-server`,
+or its grandparent through one known helper of the same team,
+such as Claude's `disclaimer`.
+`imcp-server` sends the audit tokens of the client and the helper,
+with the facts that the sandboxed app can't read itself:
+entitlements, a static validation of the bundle on disk,
+and the fuses of an Electron app.
+The app checks the client's token against a requirement
+through its signature service (see below),
+which pins Apple's certificate, the identifier, and the team,
+and the publisher when the certificate names one
+that iMCP can put in a requirement.
+It checks the helper's token against a requirement
+that pins the helper's identifier and team under Apple's certificate.
+It checks the parent process IDs,
+and then checks the rules in
+[`ClientSignaturePolicy`](/CLI/ClientSignature.swift):
+hardened runtime, no `get-task-allow`,
+no `allow-dyld-environment-variables`, no platform binary,
+no interpreter or shell,
+and, for Electron, `RunAsNode` off with asar integrity and
+`OnlyLoadAppFromAsar` on.
+A process that runs as the same user outside App Sandbox can still
+start a trusted client with commands of its choice,
+so this check identifies the client but doesn't stop such a process.
+
+The app bundle contains an XPC service,
+`Contents/XPCServices/SignatureService.xpc`,
+that runs outside App Sandbox
+and checks each client's audit token against a requirement for the app.
+It also reads the client's code-signing status,
+and returns the results without making any decision.
+Inside App Sandbox, the same check failed with `EPERM`
+for a process whose code signature was larger than about 1 MB,
+such as Codex:
+in tests on macOS 27.0, a code directory of 819,688 bytes passed
+and one of 1,229,288 bytes failed.
+That limit is observed behavior, not documented behavior.
+Every client goes through the service.
+It accepts connections only from code that satisfies the app's requirement,
+and the app accepts only a service signed by the same team
+with the identifier `co.dododo.iMCP.SignatureService`.
+If the app can't reach the service or gets no answer in 3 seconds,
+the client is unverified and gets the approval dialog,
+unless it presents a trusted credential,
+which approves it without the service.
+See [`SignatureService`](/App/Controllers/SignatureService.swift).
+
 Debug builds made with `CODE_SIGNING_ALLOWED=NO` are signed ad hoc,
 so they have no team to check and no App Sandbox entitlement.
 In Debug builds only,
 each side also accepts a peer that has the expected identifier
-(`imcp-server`, or `iMCP` or `co.dododo.iMCP` for the app),
+(`imcp-server`, `iMCP` or `co.dododo.iMCP` for the app,
+or `SignatureService` or `co.dododo.iMCP.SignatureService` for the service),
 and an unsandboxed app listens at
 `~/Library/Caches/co.dododo.iMCP/imcp.sock`,
 which the Debug CLI tries after the container path.
@@ -926,7 +1082,7 @@ Reading, listing, and searching are always allowed:
   and says when it did.
   It reads only text files up to 2 MB, and never follows a link out of a folder.
 
-Changing files needs the service's **Allow writes** setting
+Changing files needs the service's **Allow tools that make changes** setting
 in the Files settings, where it is off by default.
 While it is off, clients aren't offered these tools,
 and one that calls them anyway is refused.
@@ -989,7 +1145,7 @@ Every `notes_fetch` call, whatever its filters, examines at most 2,000 notes,
 and returns a `nextCursor` to continue when it stops before filling the page.
 
 The Notes service can also change notes and folders,
-but only after you turn on **Allow writes**
+but only after you turn on **Allow tools that make changes**
 in iMCP's Notes settings, where it is off by default.
 These tools ask the Notes app to do the work with its own scripting interface,
 so Notes stores the result as it stores anything else that it makes.
@@ -1041,7 +1197,7 @@ so they can store what scripting drops:
 so tags, tables, links, and checklists stay),
 `notes_create_markdown` (Notes' own Markdown importer),
 and `notes_structure` (pinned state, paragraph styles, checklist state, tables, links).
-Changing a note also needs **Allow writes**.
+Changing a note also needs **Allow tools that make changes**.
 Every change is read back through a second Core Data context
 and the result says `verified: true` or `false`.
 They use the Notes folder access that the Notes service already asks for,
@@ -1224,7 +1380,7 @@ and signs them with the app's identity.
 A build without that directory carries Home only.
 
 The engine tools follow the same switches as every other tool:
-the service, "Allow writes", and the per-tool switches.
+the service, "Allow tools that make changes", and the per-tool switches.
 The helper still accepts only iMCP, signed by the helper's own team.
 
 The engines need macOS permissions that you grant once:
@@ -1441,6 +1597,7 @@ This project is not affiliated with, endorsed, or sponsored by Apple Inc.
 [chatgpt-app]: https://chatgpt.com/download
 [claude-app]: https://claude.ai/download
 [claude-code]: https://claude.com/product/claude-code
+[codex]: https://github.com/openai/codex
 [companion]: https://github.com/mattt/Companion
 [companion-download]: https://github.com/mattt/Companion/releases/latest/download/Companion.zip
 [contacts-framework]: https://developer.apple.com/documentation/contacts

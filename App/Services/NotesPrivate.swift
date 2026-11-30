@@ -12,7 +12,7 @@ enum NotesPrivate {
     /// The setting that turns the private tools on. Off until the person chooses.
     ///
     /// It covers their reads too, because every one of them goes through the unsupported
-    /// NotesShared framework. Changes also need "Allow writes".
+    /// NotesShared framework. Changes also need "Allow tools that make changes".
     static let settingKey = "notesPrivateEnabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -23,7 +23,7 @@ enum NotesPrivate {
         "Private Notes features are off. Turn on \"Private Notes features\" in iMCP Settings under Notes. They use Apple's unsupported NotesShared framework, which can change in any macOS update."
 
     static let writesDisabledMessage =
-        "Changing notes is turned off. Turn on \"Allow writes\" in iMCP's Notes settings to use this."
+        "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP's Notes settings to use this."
 
     /// An input or bridge error with a stable code.
     struct Failure: LocalizedError, CustomStringConvertible, Equatable {

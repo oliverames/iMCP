@@ -33,9 +33,9 @@ struct AppleNotesScriptRunner: NotesScriptRunning {
 /// The tools that create notes and folders.
 ///
 /// They only add to the Notes app: nothing they do changes or removes what is already there.
-/// The Notes service's "Allow writes" setting decides whether clients are offered them (see `NotesService.writesEnabledByDefault`).
+/// The Notes service's "Allow tools that make changes" setting decides whether clients are offered them (see `NotesService.writesEnabledByDefault`).
 enum NotesWriteTools {
-    /// The Notes-only setting that "Allow writes" replaced. `ServiceWrites.migrateLegacySettings` moves it.
+    /// The Notes-only setting that "Allow tools that make changes" replaced. `ServiceWrites.migrateLegacySettings` moves it.
     static let settingKey = ServiceWrites.legacyNotesKey
 
     static let toolNames: Set<String> = ["notes_create", "notes_create_folder"]
@@ -44,12 +44,12 @@ enum NotesWriteTools {
         writesEnabled(in: .standard)
     }
 
-    /// Whether "Allow writes" is on for Notes in `defaults`.
+    /// Whether "Allow tools that make changes" is on for Notes in `defaults`.
     static func writesEnabled(in defaults: UserDefaults) -> Bool {
         ServiceWrites.isEnabled(serviceID: ServiceWrites.notesServiceID, defaultValue: false, defaults: defaults)
     }
 
-    /// Turns "Allow writes" for Notes on or off in `defaults`. Used by tests and the DEBUG self-test.
+    /// Turns "Allow tools that make changes" for Notes on or off in `defaults`. Used by tests and the DEBUG self-test.
     static func setWritesEnabled(_ isEnabled: Bool, in defaults: UserDefaults) {
         ServiceWrites.setEnabled(isEnabled, serviceID: ServiceWrites.notesServiceID, defaults: defaults)
     }
@@ -59,7 +59,7 @@ enum NotesWriteTools {
         guard isEnabled else { throw NotesWriteError.writesDisabled }
     }
 
-    /// The tools. They run only while the service's "Allow writes" setting is on, which `Service.call` checks.
+    /// The tools. They run only while the service's "Allow tools that make changes" setting is on, which `Service.call` checks.
     static func tools(
         runner: any NotesScriptRunning,
         mapper: any NotesIDMapping
@@ -68,7 +68,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create",
                 description:
-                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow writes\" is on in iMCP's Notes settings.",
+                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "title": .string(
@@ -141,7 +141,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create_folder",
                 description:
-                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier is the folder's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id. Allowed only while \"Allow writes\" is on in iMCP's Notes settings.",
+                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier is the folder's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(

@@ -33,7 +33,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         super.init()
     }
 
-    /// Sending reaches another person, so it stays off until the person turns on "Allow writes",
+    /// Sending reaches another person, so it stays off until the person turns on "Allow tools that make changes",
     /// and each send is confirmed in a window whether or not it is on, unless Unattended is on.
     var writesEnabledByDefault: Bool { false }
 
@@ -1083,17 +1083,17 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         alert.messageText = "Messages Database Access Required"
         if upgrading {
             alert.informativeText = """
-                iMCP can currently read `chat.db` alone. Messages writes new messages to a log \
+                iMCP can currently read "chat.db" alone. Messages writes new messages to a log \
                 next to it first, so the latest ones stay invisible for hours.
 
-                Next, select the `Messages` folder and click "Grant Access".
+                Next, select the "Messages" folder and click "Grant Access".
                 """
         } else {
             alert.informativeText = """
                 To read your Messages history, iMCP needs access to your Messages folder: the \
                 database and the log Messages writes new messages to.
 
-                Next, select the `Messages` folder and click "Grant Access".
+                Next, select the "Messages" folder and click "Grant Access".
                 """
         }
         alert.alertStyle = .informational

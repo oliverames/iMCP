@@ -1,5 +1,19 @@
 # Worklog
 
+## 2026-11-30 - Merged upstream 1.9.0 (through #406)
+
+**What changed**: Merged `upstream/main` (`7afac26`, 12 commits) on `sync/upstream-2026-11-30`: the Photos service and photo picker (#340, #353), calendar selection (#373) and Files (#385) as merged upstream, trust by code signature through the new SignatureService XPC service (#399, #400), the "Allow tools that make changes" rename and settings regrouping (#401), and 1.9.0 (build 30).
+
+**Decisions made**: Client trust is now Mattt's, as AGENTS.md planned: `ResponsibleApp`, `TrustedAppTests` and the unused automatic CLI credential are gone, and Claude Code setup writes no credential (an existing one is kept). iPhone approvals, the access-token path, activity history, Unattended, engines, and the fork's Settings window sit on top. SignatureService is `com.amesconsulting.imcp.mac.SignatureService`, team 84M4ZF255G.
+
+**Verified**: app and test targets build in Xcode; 1104 of 1105 tests passed, and `testPairingKeepsListeningForTheDevice` failed once with "Address already in use" and passed on rerun; `swift format lint --strict --recursive .` clean.
+
+**Not verified**: not installed, so the signature dialog, the XPC service in a signed Release, and the new Settings layout haven't been seen live. Photos was not turned on or run.
+
+**Expect after install**: clients trusted by signature in the old fork format ask once more, and their old rows can remain in Settings > Clients until removed.
+
+---
+
 ## 2026-11-30 - imcp.dev and a primary/fallback Mac (failover)
 
 **What changed**: `d09b9a9`, `ebaa73b`, `2625382` on main. imcp.dev is the shared public address (`https://imcp.dev/mcp`, `wss://imcp.dev/mobile`); each Mac also gets `<node>.imcp.dev`. Each Mac runs its own Cloudflare tunnel and both accept imcp.dev. The primary (`macbook-pro`) points imcp.dev's CNAME at its tunnel; the fallback (`home-server`) checks `https://macbook-pro.imcp.dev/.well-known/imcp-peer/status` every 15 s with HMAC-signed requests, takes imcp.dev after 3 misses and lets go after the primary answers twice while serving. The Macs share OAuth grants (refresh token hashes, tombstones; a refresh token rotated on both Macs ends the grant; retired list raised to 64). The public endpoint serves the iOS app icon (`/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`) and a page at `/` without a token. Settings → Remote Access → Cloudflare has a Failover section and an "Old address" row. Code: `MacFailover.swift`, `PublicSite.swift`, `CloudflareTunnel` (node host, DNS claim modes, ingress-only old hostnames), `RemoteAccess` (alias hosts), `OAuthAuthority` (peer snapshot and merge), `DevBootstrap` (migration and failover seed).

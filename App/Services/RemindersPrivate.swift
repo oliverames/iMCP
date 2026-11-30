@@ -9,7 +9,7 @@ import Foundation
 enum RemindersPrivate {
     /// The setting that turns the private tools on. Off until the person chooses.
     ///
-    /// The private tools carry their own switch, in addition to the per-service "Allow writes"
+    /// The private tools carry their own switch, in addition to the per-service "Allow tools that make changes"
     /// and the per-tool switches (see `governingSwitch`). It covers their reads too,
     /// because every one of them goes through the unsupported ReminderKit API.
     static let settingKey = "remindersPrivateEnabled"
