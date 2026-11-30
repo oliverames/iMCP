@@ -1297,8 +1297,15 @@ so a build of iMCP carries the helper only when it is signed
 with a team that has the HomeKit capability (`EMBED_HOME_HELPER = YES`).
 The helper lives inside iMCP at `Contents/Helpers/iMCP Helper.app`,
 next to a launch agent plist at `Contents/Library/LaunchAgents`.
-It shows nothing: it never starts a UIKit application,
-so it has no window and never appears in the Dock or the app switcher.
+It is a background app (`LSUIElement`),
+so it stays out of the Dock and the app switcher.
+It has nothing to look at and no settings.
+It keeps one window for HomeKit's sake
+(see [HomeKit refusals](#homekit-refusals)),
+which is fully transparent, ignores clicks,
+and is set to stay out of Mission Control and window cycling.
+The helper does this through the Objective-C runtime
+with AppKit window classes, which a macOS update can break.
 It runs until launchd ends it, and answers iMCP over XPC.
 
 macOS is asked for Home access only when you press **Allow**,
@@ -1355,15 +1362,36 @@ with a five-second timeout and at most four outstanding HomeKit reads.
 After a lost connection, read-only calls retry once.
 Writes are not repeated, because HomeKit may have applied them already;
 the error asks the caller to inspect the home before retrying.
-HomeKit sometimes refuses characteristic reads, accessory identification,
-and scene action edits with "Missing entitlement for API" or "Request not handled".
-Those refusals happened with the older helper that iMCP called through Apple Events.
-They stopped after the helper moved to XPC, which is how this build works,
-but other things changed at the same time, so the cause isn't confirmed.
-The error keeps HomeKit's description, domain, and code.
 With Home turned on in iMCP,
 `uv run Scripts/check-home.py <path-to-imcp-server>` runs a read-only
 integration check through iMCP.
+It reads the inventory and one live temperature, humidity, or light value
+from an accessory that is only a sensor or thermostat,
+and never reads a lock, door, camera, or security device.
+It fails if HomeKit refuses that read or no accessory qualifies.
+
+#### HomeKit refusals
+
+HomeKit can refuse a request with "Missing entitlement for API"
+(`HMErrorDomain` 80) or "Request not handled" (`HMFErrorDomain` 14).
+The error keeps HomeKit's description, domain, and code.
+
+What is known:
+
+- On 2026-11-30, on macOS 27.3, a helper that had no window
+  listed homes and accessories,
+  but HomeKit refused every item of a thermostat value read with code 80,
+  and refused accessory identification with "Request not handled".
+- A likely cause, from reading macOS 27.3's HomeKit daemon, is that HomeKit
+  counts a process without a visible window scene as running in the background,
+  and refuses those requests from it.
+  Apple doesn't document this.
+- The helper now keeps the concealed window described above.
+  Whether HomeKit accepts requests from it isn't confirmed.
+  Refusals were also reported earlier with a helper window open,
+  which hasn't been checked, so a window may not be enough.
+- With this window, no read, write, identification, or scene change has been tried,
+  and neither has a sleeping display or a locked screen.
 
 #### Building the helper
 

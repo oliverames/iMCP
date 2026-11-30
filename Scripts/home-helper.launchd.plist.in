@@ -30,7 +30,8 @@
 	<key>RunAtLoad</key>
 	<false/>
 
-	<!-- macOS shows permission prompts, and the engines send Apple events, only in a graphical login session. -->
+	<!-- The helper has a window, macOS shows permission prompts, and the engines send Apple events,
+	     so it runs only in a graphical login session. -->
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 
