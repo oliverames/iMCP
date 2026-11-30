@@ -83,10 +83,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     ///
     /// The Mail engine can attach a file on this Mac to a draft by its path. iMCP Helper reads files
     /// with Full Disk Access, and the client could then read the copy back from the draft,
-    /// so a remote client sends the file's bytes instead.
+    /// so a remote client sends the file's bytes instead. Only that form passes, whatever
+    /// the engine would make of any other.
     static func remoteRefusal(of arguments: [String: Value]) -> String? {
-        let attachments = arguments["attachments"]?.arrayValue ?? []
-        guard attachments.contains(where: { $0.objectValue?["path"] != nil }) else { return nil }
+        guard let attachments = arguments["attachments"], !attachments.isNull else { return nil }
+        let byBytes: Set<String> = ["name", "payload"]
+        if let items = attachments.arrayValue,
+            items.allSatisfy({ item in item.objectValue.map { byBytes.isSuperset(of: $0.keys) } ?? false })
+        {
+            return nil
+        }
         return "A client connected from another device can't attach a file on this Mac by its path. "
             + "Send each attachment's name and payload instead. Nothing was changed."
     }
