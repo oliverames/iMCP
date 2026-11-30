@@ -50,6 +50,12 @@
 
 **Decisions made**: Per-tool "Use iMCP's permissions", off by default, which disclaims TCC responsibility with the private `responsibility_spawnattrs_setdisclaim` (Oliver chose this). "Allow writes" starts off; tools that change things ask before each run through `OutboundConfirmation`, so Unattended approves them.
 
+**Verified**: Nothing has been built or run. `swift format lint --strict` was clean on the new files. An independent read-only review type-checked parts of the first version with `swiftc` and found three compile errors, an option-injection hole and smaller defects; all were fixed afterwards, and the fixes aren't compiled. An automated security review led to running only the program path saved with each tool. Its other finding, an incomplete list of refused programs, is left on purpose: the owner picks each program, interpreters are legitimate tools, and the README says what that allows.
+
+**Not verified**: Build, tests and live behavior, held for one combined pass over all branches (Oliver, 2026-11-30). Live checks are in oliverames/iMCP#13.
+
+**Left off at**: `d451941` is merged into `sync/upstream-2026-11-30` (`d491faa`). The integrator renames "Allow writes" in the Terminal files, runs the combined build and tests, pushes main and arranges the install. Not pushed or installed from this session.
+
 ---
 
 ## 2026-11-30 - imcp.dev and a primary/fallback Mac (failover)
