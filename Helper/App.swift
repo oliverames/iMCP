@@ -6,9 +6,19 @@ import UIKit
 struct HelperApp: App {
     @UIApplicationDelegateAdaptor(HelperAppDelegate.self) private var delegate
 
+    init() {
+        // Before UIKit makes the window, so that it never shows.
+        HelperWindow.concealEveryWindow()
+    }
+
     var body: some Scene {
         WindowGroup {
-            HelperView(runtime: .shared)
+            // HomeKit has refused calls while the helper had no window on screen,
+            // so there is one, which nobody can see or click. iMCP's Settings show the helper's status.
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+                .onAppear { HelperWindow.shrinkAndConceal() }
                 .task { HelperRuntime.shared.start() }
         }
         .windowResizability(.contentSize)
@@ -28,133 +38,9 @@ final class HelperAppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// A compact window with the helper's status.
-/// HomeKit has refused calls while the helper had no window on screen,
-/// so the window is also part of how the helper works.
-struct HelperView: View {
-    @ObservedObject var runtime: HelperRuntime
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label {
-                Text(runtime.status.text).textSelection(.enabled)
-            } icon: {
-                Image(systemName: runtime.status.symbol).foregroundStyle(runtime.status.tint)
-            }
-            Divider()
-            HelperPermissionsView()
-            Text("iMCP starts and stops this app. Keep the window open, behind other windows if you like.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if runtime.canRetry {
-                Button("Try Again") { runtime.retry() }
-                    .buttonStyle(.bordered)
-            }
-        }
-        .padding(20)
-        .frame(width: 380, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .onAppear {
-            // The window fits its content, so it has nothing to zoom or show in full screen.
-            for scene in UIApplication.shared.connectedScenes {
-                (scene as? UIWindowScene)?.sizeRestrictions?.allowsFullScreen = false
-            }
-        }
-    }
-}
-
-/// Each permission that the engines need, with a button to grant it.
-struct HelperPermissionsView: View {
-    @State private var permissions: [HelperPermission] = []
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(permissions, id: \.id) { permission in
-                HStack(alignment: .firstTextBaseline) {
-                    Image(systemName: symbol(permission.state))
-                        .foregroundStyle(permission.state == .granted ? .green : .secondary)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(permission.name)
-                        if let detail = permission.detail {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityValue(value(permission.state))
-                    Spacer()
-                    if permission.state == .denied || permission.state == .notDetermined {
-                        Button(permission.state == .denied ? "Open Settings" : "Allow") {
-                            Task {
-                                await HelperPermissions.request(permission.id)
-                                permissions = HelperPermissions.current()
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
-        }
-        // A grant made in System Settings shows when the person comes back, without a restart.
-        // The helper runs all day, so it doesn't check while it's in the background.
-        .task {
-            permissions = HelperPermissions.current()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                if HelperWindow.isAppActive { permissions = HelperPermissions.current() }
-            }
-        }
-    }
-
-    private func symbol(_ state: HelperPermission.State) -> String {
-        switch state {
-        case .granted: "checkmark.circle.fill"
-        case .denied: "exclamationmark.circle"
-        case .notDetermined, .askedOnUse: "circle.dashed"
-        }
-    }
-
-    private func value(_ state: HelperPermission.State) -> String {
-        switch state {
-        case .granted: "Allowed"
-        case .denied: "Not allowed"
-        case .notDetermined: "Not asked yet"
-        case .askedOnUse: "macOS asks on first use"
-        }
-    }
-}
-
 @MainActor
-final class HelperRuntime: ObservableObject {
+final class HelperRuntime {
     static let shared = HelperRuntime()
-
-    struct Status {
-        let text: String
-        let symbol: String
-        let tint: Color
-
-        static let starting = Status(text: "Starting…", symbol: "hourglass", tint: .secondary)
-        static let waitingForHomeKit = Status(
-            text: "Waiting for HomeKit access…",
-            symbol: "house",
-            tint: .secondary
-        )
-        static let ready = Status(text: "HomeKit is ready.", symbol: "checkmark.circle.fill", tint: .green)
-        static func failed(_ error: Error) -> Status {
-            Status(
-                text: "iMCP Helper failed: \(homeErrorMessage(error))",
-                symbol: "exclamationmark.triangle.fill",
-                tint: .orange
-            )
-        }
-    }
-
-    @Published private(set) var homeKitStatus = Status.starting
-    /// Why the XPC listener stopped, which the window shows instead of the HomeKit status.
-    @Published private(set) var listenerFailure: Status?
-    var status: Status { listenerFailure ?? homeKitStatus }
-    @Published private(set) var canRetry = false
 
     private let homeKit = HomeKitBackend()
     /// The backend that XPC calls reach: HomeKit, after the helper's window is on screen.
@@ -163,6 +49,7 @@ final class HelperRuntime: ObservableObject {
     private var homeKitLoad: Task<Void, Never>?
     /// What `status()` over XPC reports.
     private let published = HelperPublishedStatus()
+    private let log = Logger.service("helper")
 
     func start() {
         if listener == nil {
@@ -170,51 +57,31 @@ final class HelperRuntime: ObservableObject {
                 let listener = try HelperXPCListener(backend: backend, status: published)
                 listener.resume()
                 self.listener = listener
-                listenerFailure = nil
             } catch {
-                listenerFailure = .failed(error)
-                canRetry = true
+                // Without a listener iMCP can't ask, and says that the helper didn't answer.
+                log.error("iMCP Helper failed: \(homeErrorMessage(error), privacy: .public)")
             }
         }
         loadHomeKit()
     }
 
-    func retry() {
-        canRetry = false
-        start()
-    }
-
+    /// Loads HomeKit, and keeps trying, so that access allowed later is picked up.
+    /// The reason that it isn't ready goes into the status that iMCP's Settings show.
     private func loadHomeKit() {
         guard homeKitLoad == nil else { return }
         homeKitLoad = Task {
-            homeKitStatus = .waitingForHomeKit
             published.set(ready: false, detail: "Waiting for HomeKit access.")
-            do {
-                try await homeKit.store.ensureLoaded()
-                homeKitStatus = .ready
-                published.set(ready: true, detail: nil)
-            } catch {
-                homeKitStatus = .failed(error)
-                published.set(ready: false, detail: homeErrorMessage(error))
-                canRetry = true
-                homeKitLoad = nil
-                // The helper has no Dock icon, so it shows itself only when it needs the person.
-                bringToFront()
+            while !Task.isCancelled {
+                do {
+                    try await homeKit.store.ensureLoaded()
+                    published.set(ready: true, detail: nil)
+                    log.info("HomeKit is ready.")
+                    return
+                } catch {
+                    published.set(ready: false, detail: homeErrorMessage(error))
+                }
+                try? await Task.sleep(for: .seconds(10))
             }
-            print(homeKitStatus.text)
-            fflush(stdout)
         }
-    }
-
-    /// Brings the window to the front, so the person sees why Home isn't ready.
-    /// UIKit on Mac Catalyst can't activate the app, so this asks AppKit's shared application.
-    private func bringToFront() {
-        guard
-            let application = (NSClassFromString("NSApplication") as AnyObject?)?
-                .perform(NSSelectorFromString("sharedApplication"))?
-                .takeUnretainedValue() as? NSObject
-        else { return }
-        let activate = NSSelectorFromString("activate")
-        if application.responds(to: activate) { application.perform(activate) }
     }
 }

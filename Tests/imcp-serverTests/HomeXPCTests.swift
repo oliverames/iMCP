@@ -308,6 +308,17 @@ final class HomeServiceRegistrationTests: XCTestCase {
         XCTAssertEqual(service.state(), .registered)
     }
 
+    func testRestartingTheHelperUnregistersItAndRegistersItAgain() async throws {
+        let fixture = try Fixture(bundled: true)
+        defer { fixture.remove() }
+        let agent = FakeAgent(status: .enabled)
+        let service = fixture.service(agent: agent)
+        try await service.restartHelper()
+        XCTAssertEqual(agent.unregisterCalls, 1)
+        XCTAssertEqual(agent.registerCalls, 1)
+        XCTAssertEqual(service.state(), .registered)
+    }
+
     func testAnApprovalWaitingServiceTurnsHomeOffInsteadOfThrowing() async throws {
         let fixture = try Fixture(bundled: true)
         defer { fixture.remove() }

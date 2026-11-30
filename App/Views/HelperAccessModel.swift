@@ -1,0 +1,325 @@
+import Foundation
+import Observation
+
+/// A macOS permission that an engine in iMCP Helper needs.
+/// macOS credits what the helper does to the app that contains it,
+/// so iMCP checks and asks for these itself.
+enum EnginePermission: Hashable {
+    case fullDiskAccess
+    case reminders
+    case speechRecognition
+    case automation(AutomationTarget)
+
+    /// An app that iMCP controls with Apple events.
+    enum AutomationTarget: String {
+        case notes = "com.apple.Notes"
+        case reminders = "com.apple.reminders"
+
+        var appName: String {
+            switch self {
+            case .notes: "Notes"
+            case .reminders: "Reminders"
+            }
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .fullDiskAccess: "Full Disk Access"
+        case .reminders: "Reminders"
+        case .speechRecognition: "Speech Recognition"
+        case .automation(let target): "\(target.appName) Automation"
+        }
+    }
+
+    /// The Privacy & Security pane that lists the permission.
+    var settingsURL: URL {
+        let anchor =
+            switch self {
+            case .fullDiskAccess: "Privacy_AllFiles"
+            case .reminders: "Privacy_Reminders"
+            case .speechRecognition: "Privacy_SpeechRecognition"
+            case .automation: "Privacy_Automation"
+            }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!
+    }
+}
+
+enum PermissionState: Equatable {
+    case granted
+    case denied
+    case notDetermined
+    /// macOS answers for Automation only while the app being controlled runs.
+    case notChecked
+
+    /// What `AEDeterminePermissionToAutomateTarget` returned, or nil for another failure.
+    init?(automationStatus status: OSStatus) {
+        switch status {
+        case 0: self = .granted
+        case -1743: self = .denied  // errAEEventNotPermitted
+        case -1744: self = .notDetermined  // errAEEventWouldRequireUserConsent
+        case -600: self = .notChecked  // procNotFound
+        default: return nil
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .granted: "Allowed"
+        case .denied: "Not allowed"
+        case .notDetermined: "Not asked yet"
+        case .notChecked: "Not checked"
+        }
+    }
+}
+
+/// The engines that iMCP Helper runs, each of which adds tools to a service.
+enum HelperEngine: String, CaseIterable {
+    case notes
+    case reminders
+
+    /// The permissions that the engine needs, in the order Settings lists them.
+    var permissions: [EnginePermission] {
+        switch self {
+        case .notes: [.fullDiskAccess, .automation(.notes), .speechRecognition]
+        case .reminders: [.fullDiskAccess, .reminders, .automation(.reminders)]
+        }
+    }
+}
+
+/// What Settings shows for one engine: the permissions that it needs,
+/// whether iMCP Helper can run it, and what to do next.
+@MainActor
+@Observable
+final class HelperAccessModel {
+    /// What the model asks of macOS and iMCP Helper, which tests replace.
+    struct Client {
+        var permissionState: @MainActor (EnginePermission) async -> PermissionState
+        /// Asks macOS for the permission, which can show its prompt.
+        var requestPermission: @MainActor (EnginePermission) async throws -> Void
+        var helperState: @MainActor () -> HomeHelperLocator.State
+        var refreshTools: @MainActor () async throws -> Void
+        var register: @MainActor () async throws -> Void
+        var restart: @MainActor () async throws -> Void
+    }
+
+    struct Row: Equatable, Identifiable {
+        var permission: EnginePermission
+        var state: PermissionState
+
+        var id: EnginePermission { permission }
+
+        /// What the row's button does, if it has one.
+        var action: Action? {
+            switch state {
+            case .granted: nil
+            case .denied: .openSettings(permission.settingsURL)
+            case .notDetermined, .notChecked: .allow
+            }
+        }
+    }
+
+    enum Action: Equatable {
+        case allow
+        case openSettings(URL)
+    }
+
+    /// The line under the section.
+    struct Note: Equatable {
+        var text: String
+        var isError = false
+    }
+
+    /// Set while an engine may have started without Full Disk Access.
+    /// Stored, since granting it can make macOS reopen iMCP.
+    static let needsRestartKey = "helperNeedsRestartForFullDiskAccess"
+
+    private(set) var rows: [Row] = []
+    private(set) var helperState: HomeHelperLocator.State?
+    private(set) var isWorking = false
+    private(set) var needsRestart: Bool
+    /// Why the last action failed.
+    private var failure: String?
+
+    private let engine: HelperEngine
+    private let client: Client
+    private let defaults: UserDefaults
+
+    init(engine: HelperEngine, client: Client, defaults: UserDefaults = .standard) {
+        self.engine = engine
+        self.client = client
+        self.defaults = defaults
+        needsRestart = defaults.bool(forKey: Self.needsRestartKey)
+    }
+
+    var note: Note? {
+        if let failure { return Note(text: failure, isError: true) }
+        switch helperState {
+        case .notBundled:
+            return Note(text: "This build of iMCP doesn't include iMCP Helper.")
+        case .notRegistered:
+            return Note(text: "iMCP Helper isn't registered, so its tools can't run.")
+        case .needsApproval:
+            return Note(text: "Allow iMCP in System Settings > General > Login Items & Extensions.")
+        case .registered, nil:
+            break
+        }
+        if rows.contains(where: { $0.permission == .fullDiskAccess && $0.state != .granted }) {
+            return Note(text: "In Full Disk Access, turn on iMCP. Then restart iMCP Helper.")
+        }
+        return needsRestart && !rows.isEmpty ? Note(text: "Restart iMCP Helper to apply Full Disk Access.") : nil
+    }
+
+    /// Reads everything again, such as when the person comes back from System Settings.
+    /// It asks for nothing and doesn't start the helper.
+    func check() async {
+        guard !isWorking else { return }
+        await read()
+    }
+
+    func allow(_ permission: EnginePermission) async {
+        await perform { try await self.client.requestPermission(permission) }
+    }
+
+    /// Asks the helper for the engine's tools.
+    func refresh() async {
+        await perform { try await self.refreshTools() }
+    }
+
+    func register() async {
+        await perform {
+            try await self.client.register()
+            try await self.refreshTools()
+        }
+    }
+
+    /// Restarts the helper, which ends its engines, so that the next ones start with the permissions it has now.
+    func restart() async {
+        await perform {
+            try await self.client.restart()
+            self.setNeedsRestart(false)
+            try await self.refreshTools()
+        }
+    }
+
+    private func perform(_ action: () async throws -> Void) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        failure = nil
+        var actionFailure: String?
+        do { try await action() } catch HomeService.SetupError.needsApproval {
+            // The note says so, and the section offers Login Items.
+        } catch {
+            actionFailure = Self.message(for: error)
+        }
+        await read()
+        failure = actionFailure
+    }
+
+    /// Asks only a registered helper, since a request registers it, which can open Login Items.
+    private func refreshTools() async throws {
+        guard client.helperState() == .registered else { return }
+        do { try await client.refreshTools() } catch let error as EngineError {
+            throw EngineError("Couldn't list the tools. \(error.message)")
+        }
+    }
+
+    private func read() async {
+        helperState = client.helperState()
+        var next: [Row] = []
+        for permission in engine.permissions {
+            next.append(Row(permission: permission, state: await client.permissionState(permission)))
+        }
+        rows = next
+        if next.contains(where: { $0.permission == .fullDiskAccess && $0.state != .granted }) {
+            setNeedsRestart(true)
+        }
+    }
+
+    private func setNeedsRestart(_ value: Bool) {
+        needsRestart = value
+        defaults.set(value, forKey: Self.needsRestartKey)
+    }
+
+    /// The error in words that fit any service's pane. Some of Home's messages are about HomeKit.
+    static func message(for error: Error) -> String {
+        switch error as? HomeService.SetupError {
+        case .notReady: "iMCP Helper isn't answering."
+        case .outdatedHelper: "iMCP Helper is from another version of iMCP. Restart it."
+        case .unsignedBuild: "This build of iMCP isn't signed with a developer team, so it can't use iMCP Helper."
+        default: error.localizedDescription
+        }
+    }
+}
+
+/// Whether HomeKit is ready in iMCP Helper, which only the helper knows.
+@MainActor
+@Observable
+final class HomeKitStatusModel {
+    struct Client {
+        var status: @MainActor () async throws -> HomeXPCStatus
+        var restart: @MainActor () async throws -> Void
+        /// Waits before the status is read again.
+        var pause: @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
+    }
+
+    enum Status: Equatable {
+        case checking
+        case ready
+        case notReady(String)
+    }
+
+    private(set) var status = Status.checking
+    private(set) var isWorking = false
+
+    private let client: Client
+    private let attempts: Int
+
+    init(client: Client, attempts: Int = 15) {
+        self.client = client
+        self.attempts = attempts
+    }
+
+    func check() async {
+        guard !isWorking else { return }
+        await read()
+    }
+
+    /// Restarts the helper, which loads HomeKit again.
+    func restart() async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        status = .checking
+        do { try await client.restart() } catch {
+            status = .notReady(HelperAccessModel.message(for: error))
+            return
+        }
+        await read()
+    }
+
+    /// Reads until HomeKit is ready, for a while, since the helper loads it after it starts.
+    private func read() async {
+        for attempt in 1 ... attempts {
+            do {
+                let reply = try await client.status()
+                status = reply.homeKitReady ? .ready : .notReady(reply.detail ?? "HomeKit is still loading.")
+            } catch {
+                status = .notReady(HelperAccessModel.message(for: error))
+                return
+            }
+            if status == .ready || attempt == attempts { return }
+            do { try await client.pause() } catch { return }
+        }
+    }
+}
+
+extension HomeService {
+    /// Stops iMCP Helper, which ends the engines that it runs, and registers it again.
+    /// The next request starts it.
+    func restartHelper() async throws {
+        try await unregister()
+        try register()
+    }
+}

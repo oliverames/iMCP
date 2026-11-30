@@ -1103,6 +1103,11 @@ The helper lives inside iMCP at `Contents/Helpers/iMCP Helper.app`,
 next to a launch agent plist at `Contents/Library/LaunchAgents`.
 It is a background app (`LSUIElement`),
 so it never appears in the Dock or the app switcher.
+It has nothing to look at:
+HomeKit has refused calls from an app with no window on screen,
+so it keeps one that is fully transparent, ignores clicks,
+and stays out of Mission Control and window cycling.
+Settings > Home in iMCP shows whether HomeKit is ready in the helper.
 
 When you turn on Home, iMCP registers that agent with `SMAppService`.
 macOS can ask you to allow iMCP in System Settings > General > Login Items & Extensions;
@@ -1154,7 +1159,7 @@ and they still happened with the helper's window open,
 so the window was not the cause.
 The fix was to bundle the helper and reach it over XPC,
 which is how this build works: the helper runs as a launch agent
-with no window of its own, so nothing appears on screen while the home is controlled.
+with no window that you can see, so nothing appears on screen while the home is controlled.
 The error keeps HomeKit's description, domain, and code.
 With Home turned on in iMCP,
 `uv run Scripts/check-home.py <path-to-imcp-server>` runs a read-only
@@ -1232,7 +1237,9 @@ Full Disk Access in System Settings > Privacy & Security,
 and Reminders, Automation, and Speech Recognition when macOS asks.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP, not the helper.
-The helper's window shows which of them it has.
+The Notes and Reminders panes in iMCP's Settings show which of them iMCP has,
+ask for them, and open the matching System Settings pane.
+After you turn on Full Disk Access, restart the helper from the same pane.
 
 ### iMCP for iPhone and iPad
 

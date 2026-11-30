@@ -12,10 +12,10 @@ extension HomeError {
     /// because iMCP Helper had no window on screen.
     ///
     /// The message keeps HomeKit's description, domain, and code,
-    /// and suggests showing iMCP Helper's window as a possible workaround.
+    /// and suggests restarting iMCP Helper as a possible workaround.
     static func possibleWindowRefusal(_ error: NSError) -> HomeError {
         HomeError(
-            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit sometimes refuses this call while iMCP Helper has no window on screen. Showing iMCP Helper's window and retrying may help; the window can stay behind other windows."
+            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit sometimes refuses this call while iMCP Helper has no window on screen. Restarting iMCP Helper in iMCP's Home settings and retrying may help, because that opens iMCP Helper's window again, out of sight."
         )
     }
 
