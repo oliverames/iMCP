@@ -8,7 +8,7 @@ import Security
 /// The helper is a per-user launchd agent that iMCP registers with `SMAppService`.
 /// It owns HomeKit, which native macOS apps can't use,
 /// and it runs the engines that need permissions the sandboxed app can't have.
-/// Each call carries JSON in `Data`, so the interface stays three methods
+/// Each call carries JSON in `Data`, so the interface stays four methods
 /// however many tools there are.
 /// Both ends validate the other's code signature, so no pairing code or shared key exists.
 @objc(HomeHelperXPC)
@@ -21,6 +21,8 @@ protocol HomeHelperXPC {
     func callTool(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
     /// Takes a JSON-encoded `EngineRequest` and replies with a JSON-encoded `EngineResponse`.
     func engine(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+    /// Takes a JSON-encoded `TerminalRequest` and replies with a JSON-encoded `TerminalResponse`.
+    func terminal(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
 }
 
 struct HomeXPCRequest: Codable, Equatable, Sendable {
@@ -51,7 +53,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 5
+    static let protocolVersion = 6
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 

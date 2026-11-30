@@ -54,7 +54,14 @@ struct ServiceSettingsView: View {
                 PrivateRemindersSection()
             }
 
-            let sections = ServiceToolSections(tools: config.service.tools)
+            // Terminal's tools are the person's own, so its list also adds and edits them,
+            // and only the switch for tools that make changes is shown apart from it.
+            let isTerminal = config.service is TerminalService
+            if isTerminal {
+                TerminalToolsSection(serverController: serverController, isOn: isOn)
+            }
+
+            let sections = ServiceToolSections(tools: isTerminal ? [] : config.service.tools)
 
             if !sections.readTools.isEmpty {
                 Section {
@@ -76,7 +83,7 @@ struct ServiceSettingsView: View {
                 .animation(.default, value: isOn)
             }
 
-            if !sections.writeTools.isEmpty {
+            if !sections.writeTools.isEmpty || (isTerminal && config.service.hasWriteTools) {
                 WritesSection(
                     serverController: serverController,
                     service: config.service,

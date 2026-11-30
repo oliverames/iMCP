@@ -91,6 +91,9 @@ to `mattt/iMCP`:
   `Shared/Engines/`, `EngineCatalog`, `HelperPermissions`, the engine tools
   appended to Notes and Reminders, `Scripts/assemble-reminders-engine.sh` and
   `Scripts/embed-engines.sh`.
+- **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
+  `TerminalSettingsView`. They run in the unsandboxed helper and use a private
+  call to keep iMCP's permissions away from a program.
 - **Approvals**: the **Unattended** switch (`Unattended`) is the one approval
   pattern that is fork-only. Allow tools that make changes and the shared confirmation window
   are Mattt's design and are upstream (#377).

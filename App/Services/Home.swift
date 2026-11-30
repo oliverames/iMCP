@@ -330,6 +330,27 @@ actor HomeService: Service, HomeBackend {
         return response
     }
 
+    // MARK: - Terminal
+
+    /// Asks the helper to find or run one of the person's own command-line tools.
+    func terminal(_ request: TerminalRequest) async throws -> TerminalResponse {
+        let link = try await openLink()
+        let data = try JSONEncoder().encode(request)
+        let reply: Data
+        do {
+            reply = try await Self.ask(link) { proxy, reply in proxy.terminal(data, reply: reply) }
+        } catch is ConnectionLost {
+            drop(link)
+            // A lost response does not prove that a command didn't run. Never send it again.
+            throw TerminalError(
+                "The iMCP Helper connection was lost. The command may have run. Check before trying again."
+            )
+        }
+        do { return try JSONDecoder().decode(TerminalResponse.self, from: reply) } catch {
+            throw TerminalError("iMCP Helper returned an unreadable response.")
+        }
+    }
+
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
     /// launchd starts the helper on the first message, and HomeKit may need the user to allow access first.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {
