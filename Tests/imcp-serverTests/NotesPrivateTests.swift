@@ -112,7 +112,7 @@ final class NotesPrivateTests: XCTestCase {
 
     // MARK: "Allow writes" off
 
-    private struct PrivateNotes: Service {
+    private struct PrivateNotes: Service, @unchecked Sendable {
         let defaults: UserDefaults
         var tools: [Tool] { return NotesPrivateTools.all(defaults: defaults) }
         var writesEnabledByDefault: Bool { false }
@@ -138,7 +138,8 @@ final class NotesPrivateTests: XCTestCase {
     private func outcome(
         _ tool: Tool,
         _ arguments: [String: Value],
-        in service: PrivateNotes
+        in service: PrivateNotes,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async -> String {
         do {
             _ = try await ToolCallApproval.execute(
@@ -146,9 +147,12 @@ final class NotesPrivateTests: XCTestCase {
                 in: service,
                 arguments: arguments,
                 clientName: nil,
-                defaults: service.defaults
+                defaults: service.defaults,
+                isToolAllowed: isToolAllowed
             )
             return "ran"
+        } catch is ToolNotAllowedError {
+            return "not_allowed"
         } catch is WritesDisabledError {
             return "refused"
         } catch let error as NotesPrivate.Failure {
@@ -254,6 +258,27 @@ final class NotesPrivateTests: XCTestCase {
         setWrites(false, for: service)
         let result = await outcome(writer, arguments, in: service)
         XCTAssertEqual(result, "refused")
+    }
+
+    func testAReadOnlyTokenCannotWriteWhenWritesAreTurnedOnMidCall() async throws {
+        let service = privateNotes(writes: false)
+        let turnsWritesOnMidCall: @Sendable (Tool) async -> Bool = { tool in
+            let isAllowed = ToolPermissions.readOnly.allows(tool)
+            NotesWriteTools.setWritesEnabled(true, in: service.defaults)
+            ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: service.defaults)
+            return isAllowed
+        }
+        for (name, arguments) in writeCalls where NotesPrivate.readActions[name] != nil {
+            setWrites(false, for: service)
+            let tool = try XCTUnwrap(service.tools.first { $0.name == name })
+            let result = await outcome(tool, arguments, in: service, isToolAllowed: turnsWritesOnMidCall)
+            XCTAssertEqual(result, "refused", "\(name) \(arguments)")
+
+            // Writes are on now, so the token is not offered the definition that can write.
+            let writer = try XCTUnwrap(service.tools.first { $0.name == name })
+            let later = await outcome(writer, arguments, in: service) { ToolPermissions.readOnly.allows($0) }
+            XCTAssertEqual(later, "not_allowed", "\(name) \(arguments)")
+        }
     }
 
     // MARK: Bridge rules
