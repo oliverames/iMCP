@@ -3,6 +3,7 @@ import OSLog
 import os
 import SQLite3
 import iMessage
+import UniformTypeIdentifiers
 
 private let log = Logger.service("messages")
 private let messagesDirectoryPath = FileManager.userHomeDirectoryURL.appendingPathComponent("Library/Messages").path
@@ -156,24 +157,117 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     var tools: [Tool] {
         Tool(
+            name: "messages_chats",
+            description:
+                """
+                List Messages conversations, newest activity first: one-to-one and group chats, \
+                each with its @id (the chatId that the other Messages tools take), name, isGroup, participants, \
+                service (iMessage, SMS, or RCS), unreadCount, and last message. \
+                Participants have a contact name when iMCP can read Contacts.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "query": .string(
+                        description:
+                            "Only conversations whose name, participant handle, or participant contact name contains this text"
+                    ),
+                    "service": .string(
+                        description: "Only conversations on this service",
+                        enum: SendService.allCases.map { .string($0.rawValue) }
+                    ),
+                    "isGroup": .boolean(
+                        description: "If true, only group chats; if false, only one-to-one chats; if omitted, both"
+                    ),
+                    "unreadOnly": .boolean(
+                        description: "Only conversations with unread messages",
+                        default: false
+                    ),
+                    "limit": .integer(
+                        description: "Maximum conversations to return",
+                        default: .int(defaultLimit)
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Conversations",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.activate(offeringUpgrade: false)
+            let query = arguments["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let service = arguments["service"]?.stringValue
+            let isGroup = arguments["isGroup"]?.boolValue
+            let unreadOnly = arguments["unreadOnly"]?.boolValue ?? false
+            let limit = max(1, min(arguments["limit"]?.intValue ?? defaultLimit, 500))
+            let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
+
+            let chats = try self.withStore { store in try store.snapshot { try store.chats() } }
+            var results: [Value] = []
+            for chat in chats {
+                guard results.count < limit else { break }
+                if unreadOnly, chat.unreadCount == 0 { continue }
+                if let isGroup, chat.isGroup != isGroup { continue }
+                if let service, chat.service?.caseInsensitiveCompare(service) != .orderedSame { continue }
+                if let query, !query.isEmpty {
+                    let haystack =
+                        [chat.displayName, chat.identifier].compactMap { $0 } + chat.participants
+                        + chat.participants.compactMap { names?.name(for: $0) }
+                    guard haystack.contains(where: { $0.lowercased().contains(query) }) else { continue }
+                }
+                var object = Self.conversationObject(chat, names: names)
+                object["unreadCount"] = .int(chat.unreadCount)
+                if chat.isArchived { object["isArchived"] = true }
+                if let last = chat.lastMessage {
+                    let body = last.body
+                    var message: [String: Value] = [
+                        "@id": .string(last.guid),
+                        "sender": Self.person(last.senderHandle, isFromMe: last.isFromMe, names: names),
+                        "text": .string(MessagesDecoding.displayText(body.text)),
+                    ]
+                    if let date = last.date { message["createdAt"] = .string(date.formatted(.iso8601)) }
+                    if last.hasAttachments { message["hasAttachment"] = true }
+                    object["lastMessage"] = .object(message)
+                }
+                results.append(.object(object))
+            }
+            log.debug("Listed \(results.count) conversations")
+            let result: Value = [
+                "@context": "https://schema.org",
+                "@graph": .array(results),
+            ]
+            return result
+        }
+
+        Tool(
             name: "messages_fetch",
             description:
                 """
-                Fetch messages from the Messages app. Each message names the conversation it belongs to (isPartOf). \
-                The first message from each conversation includes its name and participants; later messages give only its @id. \
+                Fetch messages from the Messages app, newest first: from one conversation (chatId), \
+                with people (participants), in a date range, or matching a search over the whole history. \
+                Each message has its sender (me, or a handle with a contact name when known), isFromMe, \
+                service (iMessage, SMS, or RCS), text, createdAt, isRead, and dateRead. \
                 When available, messages whose sender is me include isDelivered, \
-                deliveredAt if recorded, and error if nonzero.
+                deliveredAt if recorded, and error if nonzero. \
+                When present, a message also has: reaction (tapbacks, including emoji and sticker tapbacks, with who reacted), \
+                replyTo and replyCount (threaded replies), dateModified and editHistory (edits), unsent, \
+                effect (such as Loud), mention, url and linkPreview, isAudioMessage and transcript, \
+                and attachmentCount or, with attachments=true, attachment. \
+                Each message names the conversation it belongs to (isPartOf). \
+                The first message from each conversation includes its name and participants; later messages give only its @id.
                 """,
             inputSchema: .object(
                 properties: [
                     "participants": .array(
                         description:
-                            "Participant handles (phone or email). Phone numbers should use E.164 format",
+                            "Phone numbers (E.164 preferred), email addresses, or contact names. Fetches their messages and mine in conversations with them",
                         items: .string()
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id, as reported in a message's isPartOf. Fetches only messages in that conversation"
+                            "Conversation @id from messages_chats or a message's isPartOf. Fetches only messages in that conversation"
                     ),
                     "start": .string(
                         description:
@@ -186,10 +280,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         format: .dateTime
                     ),
                     "query": .string(
-                        description: "Search term to filter messages by content"
+                        description: "Text to search for in messages, case-insensitively, across the whole history"
                     ),
                     "isRead": .boolean(
                         description: "If true, fetch read messages; if false, unread incoming; if omitted, fetch all"
+                    ),
+                    "isFromMe": .boolean(
+                        description: "If true, only my messages; if false, only others'; if omitted, both"
                     ),
                     "limit": .integer(
                         description: "Maximum messages to return",
@@ -197,7 +294,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "attachments": .boolean(
                         description:
-                            "List each message's attachments (attachment: name, encodingFormat, contentSize, @id for messages_attachment_read) and include messages that carry attachments but no text",
+                            "List each message's attachments (attachment: name, encodingFormat, contentSize, @id for messages_attachment_read)",
                         default: false
                     ),
                 ],
@@ -212,17 +309,22 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             log.debug("Starting message fetch with arguments: \(arguments)")
             try await self.activate(offeringUpgrade: false)
 
-            let participants =
-                arguments["participants"]?.arrayValue?.compactMap({
-                    $0.stringValue
-                }) ?? []
+            var participants: [String] = []
+            if let value = arguments["participants"], !value.isNull {
+                guard let items = value.arrayValue else {
+                    throw ArgumentError.invalid("participants must be an array of strings")
+                }
+                participants = items.compactMap(\.stringValue)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
 
-            var requestedChatID: Chat.ID?
+            var requestedChatID: String?
             if let value = arguments["chatId"], !value.isNull {
                 guard let string = value.stringValue else {
                     throw ArgumentError.invalid("chatId has the wrong type")
                 }
-                requestedChatID = Chat.ID(rawValue: string)
+                requestedChatID = string.trimmingCharacters(in: .whitespacesAndNewlines)
             }
 
             // Either bound may be given alone; the other stays open.
@@ -252,149 +354,59 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 dateRange = lowerBound ..< max(lowerBound, upperBound)
             }
 
-            let searchTerm = arguments["query"]?.stringValue
-            let isReadFilter = arguments["isRead"]?.boolValue
-            let limit = arguments["limit"]?.intValue
+            let limit = max(1, min(arguments["limit"]?.intValue ?? defaultLimit, 500))
             let includeAttachments = arguments["attachments"]?.boolValue ?? false
+            let names = MessagesContactNames.isAuthorized ? MessagesContactNames.shared : nil
 
-            // The grant must stay open until the last read: SQLite opens the write-ahead log lazily.
-            let access = try self.openDatabase()
-            defer { access.stop() }
-            let db = access.database
-            var messages: [[String: Value]] = []
+            var filter = MessagesStore.MessageFilter()
+            if let requestedChatID { filter.chatGUIDs = [requestedChatID] }
+            filter.dateRange = dateRange
+            filter.search = arguments["query"]?.stringValue
+            filter.isRead = arguments["isRead"]?.boolValue
+            filter.isFromMe = arguments["isFromMe"]?.boolValue
 
-            log.debug("Fetching handles for participants: \(participants)")
-            let handles = try db.fetchParticipant(matching: participants)
-
-            log.debug(
-                "Fetching messages with date range: \(String(describing: dateRange)), limit: \(limit ?? -1)"
-            )
-            // Match the old fetchMessages(with:in:limit:) semantics:
-            // no participant filter when no handles matched.
-            var predicates: [MessagePredicate] = []
-            if !handles.isEmpty {
-                predicates.append(.participantHandles(Set(handles)))
-            }
-            if let requestedChatID {
-                predicates.append(.chatID(requestedChatID))
-            }
-            if let dateRange {
-                predicates.append(.dateRange(dateRange))
-            }
-            let request = FetchRequest<Message>(
-                predicate: .and(predicates),
-                limit: max(limit ?? defaultLimit, 1024)
-            )
-
-            let fetched = try db.fetch(request)
-            // Attachments are listed in one query per page (chat.db joins them by message rowid).
-            let attachmentsByMessage: [String: [[String: Value]]] =
-                includeAttachments
-                ? try self.attachments(ofMessages: fetched.map { $0.id.rawValue }, in: access)
-                : [:]
-            // Include delivery status for the user's messages when available.
-            // A failed status query does not prevent fetching messages.
-            var deliveryByMessage: [String: [String: Value]] = [:]
-            do {
-                deliveryByMessage = try self.deliveryStatus(
-                    ofMessages: fetched.filter(\.isFromMe).map { $0.id.rawValue },
-                    in: access
-                )
-            } catch {
-                log.error("Could not read delivery status: \(error.localizedDescription, privacy: .public)")
-            }
-
-            // Each chat is looked up once. The first message in a chat includes
-            // the chat's details, and later messages refer to the chat by its @id.
-            var conversations: Set<Chat.ID> = []
-
-            for message in fetched {
-                guard messages.count < (limit ?? defaultLimit) else { break }
-                let attachments = attachmentsByMessage[message.id.rawValue] ?? []
-                // An attachment-only message has no text, or just the U+FFFC placeholder
-                // Messages stores where the attachment sits in the body.
-                // Madrid also renders an attachment placeholder as its guid (`at_0_<UUID>`) on its
-                // own line, alone or after the real text: those lines are dropped too.
-                let attachmentIDs = Set(attachments.compactMap { $0["@id"]?.stringValue })
-                let text =
-                    includeAttachments
-                    ? message.text.replacingOccurrences(of: "\u{FFFC}", with: "")
-                        .split(separator: "\n", omittingEmptySubsequences: false)
-                        .map { String($0) }
-                        .filter { line in
-                            let t = line.trimmingCharacters(in: .whitespaces)
-                            return !(attachmentIDs.contains(t) || Self.isAttachmentGUID(t))
+            let parts: [[String: Value]]? = try self.withStore { store -> [[String: Value]]? in
+                try store.snapshot { () -> [[String: Value]]? in
+                    if !participants.isEmpty {
+                        // A name that isn't a phone number or email address is looked up in Contacts.
+                        let aliases = participants.flatMap { participant in
+                            SendRequest.normalizedRecipient(participant) != nil
+                                ? [participant] : (names?.handles(forName: participant) ?? [])
                         }
-                        .joined(separator: "\n")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    : message.text
-                guard !text.isEmpty || !attachments.isEmpty else { continue }
-
-                if let isReadFilter {
-                    if isReadFilter {
-                        guard message.isRead else { continue }
-                    } else {
-                        guard !message.isFromMe, !message.isRead else { continue }
+                        filter.handles = try store.handles(matching: aliases)
+                        guard !filter.handles.isEmpty else { return nil }
                     }
-                }
-
-                let sender: String
-                if message.isFromMe {
-                    sender = "me"
-                } else if message.sender == nil {
-                    sender = "unknown"
-                } else {
-                    sender = message.sender!.rawValue
-                }
-
-                if let searchTerm {
-                    guard text.localizedCaseInsensitiveContains(searchTerm) else {
-                        continue
+                    let rows = try store.messages(filter, limit: limit) { row in
+                        !MessagesDecoding.displayText(row.body.text).isEmpty || row.hasAttachments
+                            || row.dateRetracted != nil || row.balloonBundleID != nil || row.summaryInfo != nil
                     }
+                    return try Self.describe(rows, in: store, includeAttachments: includeAttachments, names: names)
                 }
-
-                var object: [String: Value] = [
-                    "@id": .string(message.id.description),
-                    "sender": [
-                        "@id": .string(sender)
-                    ],
-                    "text": .string(text),
-                    "createdAt": .string(message.date.formatted(.iso8601)),
-                    "isRead": .bool(message.isRead),
-                ]
-                if let readAt = message.readAt {
-                    object["dateRead"] = .string(readAt.formatted(.iso8601))
-                }
-                if !attachments.isEmpty {
-                    object["attachment"] = .array(attachments.map { .object($0) })
-                }
-                if let delivery = deliveryByMessage[message.id.rawValue] {
-                    object.merge(delivery) { _, new in new }
-                }
-
-                if let chatID = message.chatID {
-                    if conversations.insert(chatID).inserted {
-                        object["isPartOf"] = .object(try self.conversation(for: chatID, in: db))
-                    } else {
-                        object["isPartOf"] = ["@id": .string(chatID.rawValue)]
-                    }
-                }
-
-                messages.append(object)
             }
 
-            log.debug("Successfully fetched \(messages.count) messages")
-            return [
+            var result: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "Conversation",
-                "hasPart": Value.array(messages.map({ .object($0) })),
+                "hasPart": .array((parts ?? []).map { .object($0) }),
             ]
+            if parts == nil {
+                result["description"] = .string(
+                    "No one in the Messages database matches the participants given. Pass a phone number, an email address, or a contact name."
+                )
+            }
+            log.debug("Successfully fetched \(parts?.count ?? 0) messages")
+            return result
         }
 
         Tool(
             name: "messages_attachment_read",
             description:
-                "Read one attachment of a message, by the @id messages_fetch lists with attachments=true: the file, base64-encoded, with its name, type and size",
+                """
+                Read one attachment of a message, by the @id that messages_fetch lists with attachments=true: \
+                the file, base64-encoded, with its name, type, and size. \
+                HEIC, HEIF, and TIFF images come back as JPEG unless convert is false. \
+                With output=content, an image or audio file comes back as MCP image or audio content instead.
+                """,
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The attachment @id"),
@@ -403,6 +415,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         default: .int(defaultAttachmentMaxBytes),
                         minimum: 1,
                         maximum: maxAttachmentMaxBytes
+                    ),
+                    "convert": .boolean(
+                        description: "Return HEIC, HEIF, and TIFF images as JPEG",
+                        default: true
+                    ),
+                    "output": .string(
+                        description:
+                            "object: a MediaObject with base64 content. content: an image or audio file as MCP content (other files fall back to object)",
+                        default: "object",
+                        enum: ["object", "content"]
                     ),
                 ],
                 required: ["id"],
@@ -438,7 +460,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             guard maxBytes >= 1, maxBytes <= maxAttachmentMaxBytes else {
                 throw AttachmentError.invalidMaxBytes(maxBytes, maxAttachmentMaxBytes)
             }
-            return try self.readAttachment(id: id, maxBytes: maxBytes)
+            let output = arguments["output"]?.stringValue ?? "object"
+            guard output == "object" || output == "content" else {
+                throw ArgumentError.invalid("output must be object or content")
+            }
+            return try self.readAttachment(
+                id: id,
+                maxBytes: maxBytes,
+                convert: arguments["convert"]?.boolValue ?? true,
+                asContent: output == "content"
+            )
         }
 
         Tool(
@@ -447,9 +478,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 """
                 Send a text message with the Messages app. \
                 Give exactly one destination: recipient (phone number or email) with an optional service, \
-                or chatId (the conversation @id in messages_fetch's isPartOf) without service. \
+                or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Unattended, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
+                Messages offers other apps no supported way to send a tapback or a threaded reply, \
+                so iMCP sends neither: the message goes to the conversation, not to a thread. \
                 Success means Messages accepted the message, not that it was delivered. \
                 When iMCP finds the sent message in the Messages database, \
                 the result's object has its @id, createdAt, and conversation (isPartOf). \
@@ -467,7 +500,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "chatId": .string(
                         description:
-                            "Conversation @id from messages_fetch's isPartOf. Give either recipient or chatId"
+                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
                     ),
                     "text": .string(description: "The message text, sent exactly as given"),
                     "service": .string(
@@ -516,100 +549,264 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 }
             )
         }
-    }
 
-    /// The attachments of the given messages (by guid), keyed by message guid, in chat.db
-    /// order. Hidden attachments (Messages' own plug-in payloads) are left out.
-    /// `at_<n>_<UUID>`: the attachment guid Madrid leaves in place of a placeholder.
-    private static func isAttachmentGUID(_ s: String) -> Bool {
-        s.range(of: #"^at_\d+_[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$"#, options: .regularExpression) != nil
-    }
-
-    private func attachments(
-        ofMessages guids: [String],
-        in access: DatabaseAccess
-    ) throws -> [String: [[String: Value]]] {
-        var result: [String: [[String: Value]]] = [:]
-        guard !guids.isEmpty else { return result }
-        let raw = try RawDatabase(access)
-        defer { raw.close() }
-        let chunks = stride(from: 0, to: guids.count, by: 500)
-            .map { Array(guids[$0 ..< min($0 + 500, guids.count)]) }
-        for chunk in chunks {
-            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let sql = """
-                SELECT m.guid, a.guid, a.filename, a.transfer_name, a.mime_type, a.total_bytes, a.is_sticker
-                FROM message m
-                JOIN message_attachment_join j ON j.message_id = m.ROWID
-                JOIN attachment a ON a.ROWID = j.attachment_id
-                WHERE m.guid IN (\(placeholders)) AND a.hide_attachment = 0
-                ORDER BY m.ROWID, a.ROWID
+        Tool(
+            name: "messages_send_attachment",
+            description:
                 """
-            try raw.query(sql, bindings: chunk) { stmt in
-                guard let messageGuid = RawDatabase.text(stmt, 0), let id = RawDatabase.text(stmt, 1)
-                else { return }
-                var part: [String: Value] = ["@id": .string(id)]
-                let filename = RawDatabase.text(stmt, 2)
-                if let name = RawDatabase.text(stmt, 3) ?? filename.map({ ($0 as NSString).lastPathComponent }),
-                    !name.isEmpty
-                {
-                    part["name"] = .string(name)
-                }
-                if let mime = RawDatabase.text(stmt, 4), !mime.isEmpty {
-                    part["encodingFormat"] = .string(mime)
-                }
-                part["contentSize"] = .int(Int(sqlite3_column_int64(stmt, 5)))
-                if sqlite3_column_int(stmt, 6) != 0 {
-                    part["sticker"] = .bool(true)
-                }
-                result[messageGuid, default: []].append(part)
+                Send a file (a photo, video, audio file, or document) with the Messages app. \
+                Give the file as name and base64; iMCP doesn't read files on this Mac by path. \
+                Give exactly one destination, as for messages_send: recipient (phone number or email) with an optional service, \
+                or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
+                Unless the user has turned on Unattended, they must confirm the recipient, service, file name, type, and size in iMCP. \
+                Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
+                Success means Messages accepted the file, not that it was delivered. \
+                When iMCP finds the sent message in the Messages database, the result's object has its @id and conversation. \
+                iMCP keeps the file in ~/Library/Messages/Attachments/iMCP, where Messages reads it from.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "recipient": .string(
+                        description:
+                            "Phone number (prefer E.164) or email address. Give either recipient or chatId"
+                    ),
+                    "chatId": .string(
+                        description:
+                            "Conversation @id from messages_chats or messages_fetch. Give either recipient or chatId"
+                    ),
+                    "service": .string(
+                        description:
+                            "Service for recipient; defaults to iMessage. SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
+                        enum: SendService.allCases.map { .string($0.rawValue) }
+                    ),
+                    "name": .string(description: "The file name, with its extension, such as photo.jpg"),
+                    "base64": .string(description: "The file's contents, base64-encoded"),
+                ],
+                required: ["name", "base64"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Send Message Attachment",
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: true
+            )
+        ) { arguments in
+            let request = try AttachmentSendRequest(arguments: arguments)
+            let approvedChat = try self.chatDetails(for: request.destinationRequest)
+            let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
+            try self.automationCheck()
+            return try await self.confirmer.approve(
+                Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName)
+            ) {
+                try await self.deliverAttachment(request, approvedChat: approvedChat)
             }
+        }
+    }
+
+    /// Runs `body` with a read-only store on the granted database.
+    /// The grant stays open until the last read: SQLite opens the write-ahead log lazily.
+    private func withStore<T>(_ body: (MessagesStore) throws -> T) throws -> T {
+        let access = try openDatabase()
+        defer { access.stop() }
+        let store = try MessagesStore(path: access.path, immutable: access.immutable)
+        defer { store.close() }
+        return try body(store)
+    }
+
+    /// A person in a result: `me`, or a handle with its contact name when known.
+    static func person(_ handle: String?, isFromMe: Bool, names: MessagesContactNames?) -> Value {
+        if isFromMe { return ["@id": "me"] }
+        guard let handle, !handle.isEmpty else { return ["@id": "unknown"] }
+        var object: [String: Value] = ["@id": .string(handle)]
+        if let name = names?.name(for: handle) { object["name"] = .string(name) }
+        return .object(object)
+    }
+
+    /// A conversation's identity: its @id, name, whether it is a group, service, and participants.
+    static func conversationObject(_ chat: MessagesStore.ChatRow, names: MessagesContactNames?) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(chat.guid),
+            "@type": "Conversation",
+            "isGroup": .bool(chat.isGroup),
+            "participant": .array(chat.participants.map { person($0, isFromMe: false, names: names) }),
+        ]
+        if let name = chat.displayName { object["name"] = .string(name) }
+        if let service = chat.service { object["service"] = .string(service) }
+        return object
+    }
+
+    /// An attachment as `messages_fetch` lists it. Its file path is never included:
+    /// clients read the bytes with `messages_attachment_read`.
+    static func attachmentObject(_ attachment: MessagesStore.AttachmentRow) -> Value {
+        var object: [String: Value] = [
+            "@id": .string(attachment.guid),
+            "contentSize": .int(Int(attachment.totalBytes)),
+        ]
+        if let name = attachment.name, !name.isEmpty { object["name"] = .string(name) }
+        if let mime = attachment.mimeType, !mime.isEmpty {
+            object["encodingFormat"] = .string(mime)
+        } else if let uti = attachment.uti, let mime = UTType(uti)?.preferredMIMEType {
+            object["encodingFormat"] = .string(mime)
+        }
+        if attachment.isSticker { object["sticker"] = true }
+        if let created = attachment.createdAt { object["uploadDate"] = .string(created.formatted(.iso8601)) }
+        return .object(object)
+    }
+
+    /// Describes a page of messages, with what takes more queries: reactions, reply counts,
+    /// the messages that replies answer, attachments, and the conversations.
+    static func describe(
+        _ rows: [MessagesStore.MessageRow],
+        in store: MessagesStore,
+        includeAttachments: Bool,
+        names: MessagesContactNames?
+    ) throws -> [[String: Value]] {
+        let guids = rows.map(\.guid)
+        let reactions = MessagesDecoding.currentReactions(try store.reactions(to: guids))
+        let replyCounts = try store.replyCounts(of: guids)
+        var originals = Dictionary(rows.map { ($0.guid, $0) }, uniquingKeysWith: { first, _ in first })
+        let missingOriginals = Set(rows.compactMap(\.threadOriginatorGUID)).subtracting(originals.keys)
+        for row in try store.messages(guids: Array(missingOriginals)) { originals[row.guid] = row }
+        let attachments = try store.attachments(ofMessages: rows.map(\.rowID))
+        let chats = Dictionary(
+            try store.chatRows(guids: Array(Set(rows.compactMap(\.chatGUID)))).values.map { ($0.guid, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        func date(_ date: Date?) -> Value? { date.map { .string($0.formatted(.iso8601)) } }
+
+        var described: Set<String> = []
+        var result: [[String: Value]] = []
+        for row in rows {
+            let body = row.body
+            let rowAttachments = attachments[row.rowID] ?? []
+            let attachmentGUIDs = Set(rowAttachments.map(\.guid) + body.attachmentGUIDs)
+            var object: [String: Value] = [
+                "@id": .string(row.guid),
+                "sender": person(row.senderHandle, isFromMe: row.isFromMe, names: names),
+                "isFromMe": .bool(row.isFromMe),
+                "text": .string(MessagesDecoding.displayText(body.text, attachmentGUIDs: attachmentGUIDs)),
+                "isRead": .bool(row.dateRead != nil || (!row.isFromMe && row.isRead)),
+            ]
+            object["createdAt"] = date(row.date)
+            object["dateRead"] = date(row.dateRead)
+            if let service = row.serviceName { object["service"] = .string(service) }
+            if row.isFromMe {
+                object["isDelivered"] = .bool(row.isDelivered)
+                object["deliveredAt"] = date(row.dateDelivered)
+                if row.error != 0 { object["error"] = .int(row.error) }
+            }
+
+            let edits = row.summaryInfo.flatMap(MessagesDecoding.editInfo(summaryInfo:))
+            object["dateModified"] = date(row.dateEdited)
+            if let edits, !edits.edits.isEmpty {
+                object["editHistory"] = .array(
+                    edits.edits.map { edit in
+                        var version: [String: Value] = ["text": .string(edit.text)]
+                        if body.partCount > 1 || edit.part != 0 { version["part"] = .int(edit.part) }
+                        version["createdAt"] = date(edit.date)
+                        return .object(version)
+                    }
+                )
+            }
+            let unsentParts = edits?.unsentParts ?? []
+            if row.dateRetracted != nil || !unsentParts.isEmpty {
+                object["unsent"] = true
+                object["unsentAt"] = date(row.dateRetracted)
+                if !unsentParts.isEmpty, body.partCount > 1 || unsentParts != [0] {
+                    object["unsentParts"] = .array(unsentParts.map { .int($0) })
+                }
+            }
+
+            if let effect = MessagesDecoding.effectName(row.expressiveStyle) { object["effect"] = .string(effect) }
+            if !body.mentions.isEmpty {
+                object["mention"] = .array(
+                    body.mentions.map { mention in
+                        var value: [String: Value] = ["@id": .string(mention.handle), "text": .string(mention.text)]
+                        if let name = names?.name(for: mention.handle) { value["name"] = .string(name) }
+                        return .object(value)
+                    }
+                )
+            }
+            if !body.links.isEmpty { object["url"] = .array(body.links.map { .string($0) }) }
+            if row.balloonBundleID == MessagesDecoding.urlBalloonBundleID {
+                if let preview = row.payloadData.flatMap(MessagesDecoding.linkPreview(payload:)) {
+                    var value: [String: Value] = [:]
+                    if let url = preview.url { value["url"] = .string(url) }
+                    if let title = preview.title { value["name"] = .string(title) }
+                    if let summary = preview.summary { value["description"] = .string(summary) }
+                    if let site = preview.siteName { value["publisher"] = .string(site) }
+                    object["linkPreview"] = .object(value)
+                }
+            } else if let app = row.balloonBundleID {
+                object["app"] = .string(app)
+            }
+            if row.isAudioMessage { object["isAudioMessage"] = true }
+            if !body.transcriptions.isEmpty {
+                object["transcript"] = .string(body.transcriptions.joined(separator: "\n"))
+            }
+
+            if let originator = row.threadOriginatorGUID {
+                var reply: [String: Value] = ["@id": .string(originator)]
+                if let part = MessagesDecoding.threadPart(row.threadOriginatorPart), part != 0 {
+                    reply["part"] = .int(part)
+                }
+                if let original = originals[originator] {
+                    let text = MessagesDecoding.displayText(original.body.text)
+                    reply["text"] = .string(text.count > 280 ? String(text.prefix(280)) + "…" : text)
+                    reply["sender"] = person(original.senderHandle, isFromMe: original.isFromMe, names: names)
+                }
+                object["replyTo"] = .object(reply)
+            }
+            if let count = replyCounts[row.guid], count > 0 { object["replyCount"] = .int(count) }
+
+            if let reactions = reactions[row.guid], !reactions.isEmpty {
+                object["reaction"] = .array(
+                    reactions.map { reaction in
+                        var value: [String: Value] = [
+                            "kind": .string(reaction.tapback.kind),
+                            "agent": person(
+                                reaction.sender == "me" ? nil : reaction.sender,
+                                isFromMe: reaction.sender == "me",
+                                names: names
+                            ),
+                        ]
+                        if let emoji = reaction.tapback.emoji { value["emoji"] = .string(emoji) }
+                        if reaction.part != 0 { value["part"] = .int(reaction.part) }
+                        value["createdAt"] = date(reaction.date)
+                        return .object(value)
+                    }
+                )
+            }
+
+            if !rowAttachments.isEmpty {
+                if includeAttachments {
+                    object["attachment"] = .array(rowAttachments.map(attachmentObject))
+                } else {
+                    object["attachmentCount"] = .int(rowAttachments.count)
+                }
+            }
+
+            if let chatGUID = row.chatGUID {
+                if described.insert(chatGUID).inserted, let chat = chats[chatGUID] {
+                    object["isPartOf"] = .object(conversationObject(chat, names: names))
+                } else {
+                    object["isPartOf"] = ["@id": .string(chatGUID)]
+                }
+            }
+            result.append(object)
         }
         return result
     }
 
-    /// Delivery status keyed by message guid: isDelivered,
-    /// deliveredAt if recorded, and error if nonzero.
-    private func deliveryStatus(
-        ofMessages guids: [String],
-        in access: DatabaseAccess
-    ) throws -> [String: [String: Value]] {
-        var result: [String: [String: Value]] = [:]
-        guard !guids.isEmpty else { return result }
-        let raw = try RawDatabase(access)
-        defer { raw.close() }
-        let chunks = stride(from: 0, to: guids.count, by: 500)
-            .map { Array(guids[$0 ..< min($0 + 500, guids.count)]) }
-        for chunk in chunks {
-            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let sql = """
-                SELECT guid, is_delivered, date_delivered, error
-                FROM message
-                WHERE guid IN (\(placeholders))
-                """
-            try raw.query(sql, bindings: chunk) { stmt in
-                guard let guid = RawDatabase.text(stmt, 0) else { return }
-                var status: [String: Value] = ["isDelivered": .bool(sqlite3_column_int(stmt, 1) != 0)]
-                // chat.db stores dates as nanoseconds since 2001.
-                let deliveredAt = sqlite3_column_int64(stmt, 2)
-                if deliveredAt > 0 {
-                    let date = Date(timeIntervalSinceReferenceDate: Double(deliveredAt) / 1_000_000_000)
-                    status["deliveredAt"] = .string(date.formatted(.iso8601))
-                }
-                let error = sqlite3_column_int(stmt, 3)
-                if error != 0 {
-                    status["error"] = .int(Int(error))
-                }
-                result[guid] = status
-            }
-        }
-        return result
-    }
-
-    /// Reads one attachment file and returns it base64-encoded. The file sits under
-    /// `~/Library/Messages/Attachments`, which the sandbox hides from the Messages folder
-    /// grant, so the read goes through the Attachments grant's own scope.
-    private func readAttachment(id: String, maxBytes: Int) throws -> [String: Value] {
+    /// Reads one attachment file and returns it base64-encoded, or as MCP content when
+    /// `asContent` is set and it is an image or audio file. With `convert`, HEIC, HEIF, and TIFF
+    /// images become JPEG. The file sits under `~/Library/Messages/Attachments`, which the
+    /// sandbox hides from the Messages folder grant, so the read goes through the Attachments
+    /// grant's own scope. Only bytes are returned, never the file's path on this Mac.
+    private func readAttachment(id: String, maxBytes: Int, convert: Bool, asContent: Bool) throws -> Value {
         let access = try openDatabase()
         defer { access.stop() }
         let raw = try RawDatabase(access)
@@ -686,20 +883,40 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             return (data, url.lastPathComponent)
         }
+        var content = data
+        var name = found.name ?? resolvedName
+        var mime =
+            found.mime.flatMap { $0.isEmpty ? nil : $0 }
+            ?? UTType(filenameExtension: (resolvedName as NSString).pathExtension)?.preferredMIMEType
+        var convertedFrom: String?
+        if convert, MessagesDecoding.needsImageConversion(mimeType: mime, name: name),
+            let jpeg = MessagesDecoding.jpegData(fromImage: data)
+        {
+            convertedFrom = mime ?? (name as NSString).pathExtension
+            content = jpeg
+            mime = "image/jpeg"
+            name = ((name as NSString).deletingPathExtension) + ".jpg"
+        }
+        if asContent, let mime, mime.hasPrefix("image/") || mime.hasPrefix("audio/") {
+            return .data(mimeType: mime, content)
+        }
         var part: [String: Value] = [
             "@type": "MediaObject",
             "@id": .string(id),
-            "contentSize": .int(data.count),
+            "contentSize": .int(content.count),
             "encoding": "base64",
-            "content": .string(data.base64EncodedString()),
+            "content": .string(content.base64EncodedString()),
         ]
-        if let name = found.name ?? Optional(resolvedName), !name.isEmpty {
+        if !name.isEmpty {
             part["name"] = .string(name)
         }
-        if let mime = found.mime, !mime.isEmpty {
+        if let mime {
             part["encodingFormat"] = .string(mime)
         }
-        return part
+        if let convertedFrom {
+            part["description"] = .string("Converted to JPEG from \(convertedFrom)")
+        }
+        return .object(part)
     }
 
     /// The path of the file that an open handle refers to,
@@ -880,29 +1097,6 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         static func text(_ stmt: OpaquePointer, _ column: Int32) -> String? {
             sqlite3_column_text(stmt, column).map { String(cString: $0) }
         }
-    }
-
-    /// Describes the chat a message belongs to:
-    /// its identifier, its display name (group chats) and its participants.
-    private func conversation(
-        for chatID: Chat.ID,
-        in db: iMessage.Database
-    ) throws -> [String: Value] {
-        var conversation: [String: Value] = [
-            "@id": .string(chatID.rawValue)
-        ]
-
-        let request = FetchRequest<Chat>(predicate: .id(chatID), limit: 1)
-        if let chat = try db.fetch(request).first {
-            if let name = chat.displayName, !name.isEmpty {
-                conversation["name"] = .string(name)
-            }
-            conversation["participant"] = .array(
-                chat.participants.map { .object(["@id": .string($0.rawValue)]) }
-            )
-        }
-
-        return conversation
     }
 
     private var canAccessDatabaseAtDefaultPath: Bool {
@@ -1274,6 +1468,20 @@ extension MessageService {
                 throw SendError.invalidArgument("text is required and must not be blank")
             }
 
+            self.init(destination: try SendRequest.destination(from: arguments), text: text)
+        }
+
+        /// Where a send goes: `recipient` with an optional `service`, or `chatId` without one.
+        /// Validates the arguments because the server does not enforce the schema.
+        static func destination(from arguments: [String: Value]) throws -> Destination {
+            func string(_ name: String) throws -> String? {
+                guard let value = arguments[name], !value.isNull else { return nil }
+                guard let string = value.stringValue else {
+                    throw SendError.invalidArgument("\(name) must be a string")
+                }
+                return string
+            }
+
             let recipient = try string("recipient")
             let chatID = try string("chatId")
             let service = try string("service")
@@ -1301,7 +1509,7 @@ extension MessageService {
                     }
                     sendService = match
                 }
-                self.init(destination: .recipient(handle, sendService), text: text)
+                return .recipient(handle, sendService)
             case (nil, let chatID?):
                 guard service == nil else {
                     throw SendError.invalidArgument(
@@ -1316,7 +1524,7 @@ extension MessageService {
                         "chatId must be a conversation @id from messages_fetch, such as iMessage;-;+15551234567"
                     )
                 }
-                self.init(destination: .chat(chatID), text: text)
+                return .chat(chatID)
             }
         }
 
@@ -1426,6 +1634,19 @@ extension MessageService {
                 send messageText to chat id chatID
             end tell
         end sendToChat
+
+        on sendFileToParticipant(theFile, recipientHandle, serviceType)
+            tell application id "\(messagesBundleIdentifier)"
+                set targetAccount to first account whose service type is serviceType
+                send theFile to participant recipientHandle of targetAccount
+            end tell
+        end sendFileToParticipant
+
+        on sendFileToChat(theFile, chatID)
+            tell application id "\(messagesBundleIdentifier)"
+                send theFile to chat id chatID
+            end tell
+        end sendFileToChat
         """
 
     /// Sends a message only after the person approves `confirmation`.
@@ -1910,6 +2131,7 @@ extension MessageService {
         case chatUnresolved(String)
         case chatChanged(String)
         case noAccountOrRecipient(String, SendService)
+        case stagingFailed(String)
         case appleScript(number: Int?, message: String)
 
         /// Describes an error that AppleScript reports for a send.
@@ -1945,11 +2167,241 @@ extension MessageService {
             case .noAccountOrRecipient(let handle, let service):
                 return
                     "Messages couldn't find a signed-in \(service.rawValue) account or recipient \(handle). Nothing was sent."
+            case .stagingFailed(let reason):
+                return
+                    "iMCP couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). iMCP needs Full Disk Access for this. Nothing was sent."
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
                 return "Messages reported a send error: \(message)\(code)"
             }
         }
+    }
+}
+
+// MARK: - Sending files
+
+extension MessageService {
+    /// A validated `messages_send_attachment` call: where the file goes and the file itself.
+    /// The file arrives as bytes, never as a path on this Mac.
+    struct AttachmentSendRequest: Equatable, Sendable {
+        let destination: SendRequest.Destination
+        /// A file name without any folder.
+        let name: String
+        let content: Data
+
+        init(destination: SendRequest.Destination, name: String, content: Data) {
+            self.destination = destination
+            self.name = name
+            self.content = content
+        }
+
+        /// Validates the arguments because the server does not enforce the schema.
+        init(arguments: [String: Value]) throws {
+            func string(_ name: String) throws -> String? {
+                guard let value = arguments[name], !value.isNull else { return nil }
+                guard let string = value.stringValue else {
+                    throw SendError.invalidArgument("\(name) must be a string")
+                }
+                return string
+            }
+            guard let rawName = try string("name"), let name = Self.fileName(rawName) else {
+                throw SendError.invalidArgument("name is required and must be a file name, such as photo.jpg")
+            }
+            guard let encoded = try string("base64"),
+                let content = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+                !content.isEmpty
+            else {
+                throw SendError.invalidArgument("base64 is required and must be the file's bytes in base64")
+            }
+            guard content.count <= maxAttachmentMaxBytes else {
+                throw SendError.invalidArgument(
+                    "the file is \(content.count) bytes, more than the \(maxAttachmentMaxBytes) allowed"
+                )
+            }
+            self.init(destination: try SendRequest.destination(from: arguments), name: name, content: content)
+        }
+
+        /// The last path component of `raw`, without characters a file name can't hold,
+        /// or `nil` when nothing usable is left.
+        static func fileName(_ raw: String) -> String? {
+            let last = raw.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
+            let cleaned = last.replacingOccurrences(of: ":", with: "-")
+                .filter {
+                    !$0.isNewline && $0.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+                }
+                .trimmingCharacters(in: .whitespaces)
+            guard !cleaned.isEmpty, cleaned != ".", cleaned != "..", !cleaned.hasPrefix("."),
+                cleaned.utf8.count <= 255
+            else { return nil }
+            return cleaned
+        }
+
+        /// The file's type, from its extension.
+        var mimeType: String? {
+            UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType
+        }
+
+        /// The destination as a text send, for the checks that look only at where a message goes.
+        var destinationRequest: SendRequest {
+            SendRequest(destination: destination, text: name)
+        }
+
+        /// The call to a file handler in ``MessageService/sendScriptSource``.
+        func subroutine(file: URL) -> NSAppleScript.Subroutine {
+            switch destination {
+            case .recipient(let handle, let service):
+                return NSAppleScript.Subroutine(
+                    "sendFileToParticipant",
+                    [.file(file), .string(handle), .enumCode(service.serviceTypeCode)]
+                )
+            case .chat(let id):
+                return NSAppleScript.Subroutine("sendFileToChat", [.file(file), .string(id)])
+            }
+        }
+    }
+
+    /// What the person is asked to approve for a file: the recipients, the service,
+    /// and the file's name, type, and size.
+    static func confirmation(
+        for request: AttachmentSendRequest,
+        target: SendTarget,
+        clientName: String?
+    ) -> OutboundConfirmationRequest {
+        var details: [OutboundConfirmationRequest.Detail] = [
+            .init(label: "To", value: target.recipient, maxLength: 4000)
+        ]
+        if let conversationID = target.conversationID {
+            details.append(.init(label: "Conversation", value: conversationID, isIdentifier: true, maxLength: 200))
+        }
+        details.append(.init(label: "Service", value: target.service))
+        details.append(.init(label: "File", value: request.name, maxLength: 255))
+        if let mime = request.mimeType {
+            details.append(.init(label: "Type", value: mime))
+        }
+        details.append(
+            .init(
+                label: "Size",
+                value: ByteCountFormatter.string(fromByteCount: Int64(request.content.count), countStyle: .file)
+            )
+        )
+        return OutboundConfirmationRequest(action: "Send Attachment", clientName: clientName, details: details)
+    }
+
+    /// Where files wait for Messages to send them. Messages reads a file from its own
+    /// Attachments folder (BlueBubbles server, Apache-2.0, stages files the same way)
+    /// and keeps referring to it there, so the copies are not removed after sending.
+    static var attachmentStagingDirectory: URL {
+        URL(fileURLWithPath: messagesDirectoryPath, isDirectory: true)
+            .appendingPathComponent("Attachments/iMCP", isDirectory: true)
+    }
+
+    /// Writes the file into a new folder of its own under `directory`.
+    static func stage(_ request: AttachmentSendRequest, in directory: URL) throws -> URL {
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent(request.name)
+            try request.content.write(to: url, options: .withoutOverwriting)
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw SendError.stagingFailed(error.localizedDescription)
+        }
+    }
+
+    /// The message that sent the staged file: mine, newer than the baseline, in the request's
+    /// conversation, with an attachment from the staged folder (or, failing that, with the
+    /// file's name). More than one candidate is ambiguous, so none is reported.
+    static func sentAttachmentMessage(
+        for request: AttachmentSendRequest,
+        staged: URL,
+        among candidates: [(message: MessagesStore.MessageRow, attachments: [MessagesStore.AttachmentRow])]
+    ) -> MessagesStore.MessageRow? {
+        let destination = request.destinationRequest
+        let inConversation = candidates.filter { destination.isDestination(ofChat: $0.message.chatGUID) }
+        let folder = staged.deletingLastPathComponent().lastPathComponent
+        let byFolder = inConversation.filter { candidate in
+            candidate.attachments.contains { $0.filename?.contains(folder) ?? false }
+        }
+        if byFolder.count == 1 { return byFolder[0].message }
+        let byName = inConversation.filter { candidate in
+            candidate.attachments.contains { $0.transferName == request.name }
+        }
+        return byName.count == 1 ? byName[0].message : nil
+    }
+
+    /// Stages the file, hands it to Messages, and looks for the message that sent it.
+    fileprivate func deliverAttachment(
+        _ request: AttachmentSendRequest,
+        approvedChat: ChatDetails?
+    ) async throws -> [String: Value] {
+        let destination = request.destinationRequest
+        let staged = try Self.stage(request, in: Self.attachmentStagingDirectory)
+        let baseline = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+        do {
+            _ = try await NSAppleScript.execute(Self.sendScriptSource, calling: request.subroutine(file: staged)) {
+                let rowID = try Self.prepareDelivery(
+                    for: destination,
+                    approvedChat: approvedChat,
+                    currentChat: { try self.chatDetails(for: destination) },
+                    baseline: { self.latestMessageRowID() }
+                )
+                baseline.withLock { $0 = rowID }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+            if let error = error as? NSAppleScript.ExecutionError {
+                throw SendError(error, request: destination)
+            }
+            throw error
+        }
+        log.notice("Messages accepted a file for sending")
+
+        var sent: MessagesStore.MessageRow?
+        if let rowID = baseline.withLock({ $0 }) {
+            let clock = ContinuousClock()
+            let deadline = clock.now + Self.sentMessageLookupTimeout
+            while sent == nil, clock.now < deadline, !Task.isCancelled {
+                let candidates = (try? self.withStore { try $0.outgoingAttachments(after: rowID) }) ?? []
+                sent = Self.sentAttachmentMessage(for: request, staged: staged, among: candidates)
+                if sent == nil { try? await Task.sleep(for: .milliseconds(250)) }
+            }
+        }
+
+        var object: [String: Value] = [
+            "@type": "Message",
+            "attachment": .object(
+                [
+                    "@type": "MediaObject",
+                    "name": .string(request.name),
+                    "contentSize": .int(request.content.count),
+                ].merging(request.mimeType.map { ["encodingFormat": Value.string($0)] } ?? [:]) { first, _ in first }
+            ),
+        ]
+        if let sent {
+            object["@id"] = .string(sent.guid)
+            if let date = sent.date { object["createdAt"] = .string(date.formatted(.iso8601)) }
+            if let chatID = sent.chatGUID { object["isPartOf"] = ["@type": "Conversation", "@id": .string(chatID)] }
+        }
+        var result: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "SendAction",
+            "actionStatus": "CompletedActionStatus",
+            "object": .object(object),
+        ]
+        if sent == nil {
+            result["description"] = .string(
+                "Messages accepted the file, but iMCP couldn't find the message in the Messages database within \(Self.sentMessageLookupTimeout.components.seconds) seconds, so it has no @id."
+            )
+        }
+        switch request.destination {
+        case .recipient(let handle, let service):
+            result["recipient"] = ["@id": .string(handle)]
+            result["instrument"] = ["name": .string(service.rawValue)]
+        case .chat(let id):
+            result["recipient"] = ["@type": "Conversation", "@id": .string(id)]
+        }
+        return result
     }
 }
 

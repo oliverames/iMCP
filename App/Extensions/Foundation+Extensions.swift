@@ -215,6 +215,8 @@ extension NSAppleScript {
             case strings([String])
             /// An enumerator of a scripting dictionary, by its four-character code.
             case enumCode(FourCharCode)
+            /// A file, as a file URL (`«class furl»`, what `POSIX file` gives in a script).
+            case file(URL)
         }
 
         /// The handler's name, as the script declares it.
@@ -344,6 +346,8 @@ extension NSAppleScript.Subroutine.Parameter {
             return list
         case .enumCode(let code):
             return NSAppleEventDescriptor(enumCode: code)
+        case .file(let url):
+            return NSAppleEventDescriptor(fileURL: url)
         }
     }
 }

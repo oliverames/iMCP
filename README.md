@@ -82,7 +82,9 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/messages.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Messages</strong></td>
-    <td>Read message history by participant and date, and confirm each send in iMCP.
+    <td>List conversations, and read and search messages with their reactions, threaded replies,
+    edits, unsent messages, effects, link previews, and attachments.
+    Send messages and files to people or group chats, confirming each send in iMCP.
     Sending requires Automation permission for Messages.</td>
   </tr>
   <tr>
@@ -279,7 +281,7 @@ start off too.
 Sending something to another person needs one more step.
 Even with **Allow tools that make changes** on,
 a tool that sends a message or an email
-(`messages_send` today; Mail's send tool arrives with its service)
+(`messages_send` and `messages_send_attachment` today; Mail's send tool arrives with its service)
 shows a window with the client's name, the recipient's exact handles, the service, and the full text,
 and sends only after you click its button.
 When a verified code signature admitted the connection,
@@ -1005,6 +1007,13 @@ declining leaves `messages_attachment_read` unable to read files,
 while everything else keeps working.
 If you granted the Messages folder before attachments were supported,
 switch Messages off and on in the iMCP menu to be asked for it.
+
+`messages_send_attachment` takes the file's bytes, never a path on your Mac,
+and writes them to `~/Library/Messages/Attachments/iMCP/` before asking Messages to send them,
+because Messages sends files from its own folder.
+Those copies stay there, since Messages keeps referring to them.
+Messages offers other apps no supported way to send a tapback or a threaded reply,
+so iMCP reads both but sends neither.
 
 But opening the iMessage database is just half the battle.
 Over the past few years,

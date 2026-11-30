@@ -93,6 +93,9 @@
 		A50000000000000000000030 /* Envelope in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000040 /* Envelope */; };
 		4D5347000000000000000020 /* MessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000010 /* MessagesTests.swift */; };
 		4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000011 /* ../../App/Services/Messages.swift */; };
+		4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */; };
+		4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000013 /* MessagesStoreTests.swift */; };
+		4D5347000000000000000050 /* TypedStream in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000051 /* TypedStream */; };
 		4D5347000000000000000030 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000040 /* iMessage */; };
 		B0D1DEADBEEF000000000002 /* BonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */; };
 		1A4EBB7CECB525CCC26EE438 /* ../../App/Services/MobileCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC3F2481A2BC3DA6FCD135F /* ../../App/Services/MobileCache.swift */; };
@@ -359,6 +362,8 @@
 		A50000000000000000000012 /* ../../App/Extensions/Foundation+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/Foundation+Extensions.swift"; sourceTree = "<group>"; };
 		4D5347000000000000000010 /* MessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000011 /* ../../App/Services/Messages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Messages.swift; sourceTree = "<group>"; };
+		4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesStore.swift; sourceTree = "<group>"; };
+		4D5347000000000000000013 /* MessagesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesStoreTests.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BonjourDiscovery.swift; path = ../../CLI/BonjourDiscovery.swift; sourceTree = "<group>"; };
 		09284CEAE710F67F75A9D584 /* ../../Shared/Mobile/MobileSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileSync.swift; sourceTree = "<group>"; };
 		273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileToolsTests.swift; sourceTree = "<group>"; };
@@ -600,6 +605,7 @@
 				D2E000000000000000000030 /* TopoText in Frameworks */,
 				D1E000000000000000000030 /* TopoText in Frameworks */,
 				4D5347000000000000000030 /* iMessage in Frameworks */,
+				4D5347000000000000000050 /* TypedStream in Frameworks */,
 				76F80A6E3EDBFB02048A6ED8 /* Cocoa.framework in Frameworks */,
 				826C0834A5B647F8A918E54D /* ServiceLifecycle in Frameworks */,
 				8DFCE9E4CBCBEB93A32E8560 /* ServiceLifecycleTestKit in Frameworks */,
@@ -810,6 +816,8 @@
 				A50000000000000000000012 /* ../../App/Extensions/Foundation+Extensions.swift */,
 				4D5347000000000000000010 /* MessagesTests.swift */,
 				4D5347000000000000000011 /* ../../App/Services/Messages.swift */,
+				4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */,
+				4D5347000000000000000013 /* MessagesStoreTests.swift */,
 				B13400000000000000000010 /* AppleScriptTests.swift */,
 				C0A7E00000000000000000B1 /* ConnectionApprovalGateTests.swift */,
 				C0A7E00000000000000000A1 /* ../../App/Controllers/ConnectionApprovalGate.swift */,
@@ -933,6 +941,7 @@
 				D2E000000000000000000040 /* TopoText */,
 				D1E000000000000000000040 /* TopoText */,
 				4D5347000000000000000040 /* iMessage */,
+				4D5347000000000000000051 /* TypedStream */,
 				1CD6B9E157EEC273F178543D /* ServiceLifecycleTestKit */,
 				48ABEE9E6903427DD79096A1 /* Logging */,
 			);
@@ -1369,6 +1378,8 @@
 				A50000000000000000000022 /* ../../App/Extensions/Foundation+Extensions.swift in Sources */,
 				4D5347000000000000000020 /* MessagesTests.swift in Sources */,
 				4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */,
+				4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */,
+				4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */,
 				B13400000000000000000020 /* AppleScriptTests.swift in Sources */,
 				A30000000000000000000020 /* HomeToolsTests.swift in Sources */,
 				E7C200000000000000000010 /* EngineTests.swift in Sources */,
@@ -2337,6 +2348,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = F809556C2D7888920055B911 /* XCRemoteSwiftPackageReference "Madrid" */;
 			productName = iMessage;
+		};
+		4D5347000000000000000051 /* TypedStream */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F809556C2D7888920055B911 /* XCRemoteSwiftPackageReference "Madrid" */;
+			productName = TypedStream;
 		};
 		4D5347000000000000000040 /* iMessage */ = {
 			isa = XCSwiftPackageProductDependency;

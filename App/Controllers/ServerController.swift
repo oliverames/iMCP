@@ -196,7 +196,8 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Messages",
-                summary: "Read your message history with specific people, including attachments.",
+                summary:
+                    "Read conversations and messages with their reactions, replies, edits, and attachments, and, if you allow it, send messages and files.",
                 iconName: "message.fill",
                 color: .green,
                 service: MessageService.shared,

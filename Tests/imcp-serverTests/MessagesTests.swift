@@ -910,7 +910,7 @@ final class MessagesTests: XCTestCase {
     func testMessagesWritesAreOffUntilTheUserTurnsThemOn() throws {
         let service = MessageService(confirmer: Answering(.approved), automationCheck: {})
         XCTAssertFalse(service.writesEnabledByDefault)
-        XCTAssertEqual(service.writeToolNames, ["messages_send"])
+        XCTAssertEqual(service.writeToolNames, ["messages_send", "messages_send_attachment"])
         XCTAssertFalse(service.areWritesEnabled(defaults: try writesDefaults(enabled: nil)))
         XCTAssertTrue(service.areWritesEnabled(defaults: try writesDefaults(enabled: true)))
     }
