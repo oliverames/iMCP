@@ -56,7 +56,7 @@ actor HomeService: Service, HomeBackend {
             case .outdatedHelper:
                 "iMCP Helper doesn't match this version of iMCP. Unregister it in Settings > Home, then register it again."
             case .notReady(let detail):
-                "HomeKit isn't ready in iMCP Helper: \(detail) If macOS asks to allow Home access for iMCP Helper, allow it, then turn Home on again."
+                "HomeKit isn't ready in iMCP Helper: \(detail) If macOS asks to allow Home access for iMCP, allow it, then turn Home on again."
             case .registrationFailed(let message):
                 "iMCP couldn't register iMCP Helper: \(message)"
             }
@@ -303,6 +303,18 @@ actor HomeService: Service, HomeBackend {
                 throw SetupError.notReady("it didn't answer. Check that it is signed with the same team as iMCP.")
             }
             try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// What iMCP Helper says about HomeKit now, without waiting for it to be ready.
+    func homeKitStatus() async throws -> HomeXPCStatus {
+        let link = try await openLink()
+        do {
+            let reply = try await Self.ask(link) { proxy, reply in proxy.status(reply: reply) }
+            return try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
+        } catch is ConnectionLost {
+            drop(link)
+            throw SetupError.notReady("it didn't answer.")
         }
     }
 

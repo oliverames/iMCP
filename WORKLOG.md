@@ -1,5 +1,11 @@
 # Worklog
 
+## 2026-11-30 - Helper access in iMCP's Settings, invisible helper
+
+**What changed**: iMCP's Settings show and grant the helper's access; the app asks for permissions itself; the helper has no visible UI (`feat/helper-access-settings`, `110893c`). Live checks are in oliverames/iMCP#13.
+
+---
+
 ## 2026-11-30 - Merged upstream 1.9.0 (through #406)
 
 **What changed**: Merged `upstream/main` (`7afac26`, 12 commits) on `sync/upstream-2026-11-30`: the Photos service and photo picker (#340, #353), calendar selection (#373) and Files (#385) as merged upstream, trust by code signature through the new SignatureService XPC service (#399, #400), the "Allow tools that make changes" rename and settings regrouping (#401), and 1.9.0 (build 30).

@@ -36,6 +36,17 @@ struct ServiceSettingsView: View {
                 HomeHelperSection(isHomeOn: isOn)
             }
 
+            if let engine = HelperEngine(service: config.service),
+                EngineCatalog.shared.isBundled(engine.rawValue)
+            {
+                HelperAccessSection(
+                    serverController: serverController,
+                    engine: engine,
+                    isOn: isOn,
+                    toolCount: EngineCatalog.shared.tools(for: engine.rawValue).count
+                )
+            }
+
             if config.service is FilesService {
                 FilesFoldersSection()
                     .disabled(!isOn)
@@ -344,8 +355,21 @@ private struct HomeHelperSection: View {
                 Text("iMCP Helper")
                 Text(description)
             }
+            // An approval given in Login Items shows when the person comes back.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                let current = HomeService.shared.state()
+                if current != state {
+                    state = current
+                    errorMessage = nil
+                }
+            }
+
+            if state == .registered {
+                HomeKitStatusRow(isHomeOn: isHomeOn)
+            }
         } footer: {
-            if let errorMessage {
+            // Once the helper is registered, the HomeKit row says what's wrong.
+            if let errorMessage, state != .registered {
                 Text(errorMessage)
                     .foregroundStyle(.red)
             } else if state == .notBundled {
@@ -370,7 +394,8 @@ private struct HomeHelperSection: View {
         } message: {
             Text("iMCP Helper stops, and Home tools stop working until you register it again or turn Home on.")
         }
-        .task {
+        // Turning Home on registers the helper, and turns Home off again if that fails.
+        .task(id: isHomeOn) {
             state = HomeService.shared.state()
             errorMessage = await HomeService.shared.lastFailure
         }

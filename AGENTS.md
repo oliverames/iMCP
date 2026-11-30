@@ -88,7 +88,8 @@ to `mattt/iMCP`:
   `HomeWindowPresence`). The helper app itself, `HomeBackend` and
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
-  `Shared/Engines/`, `EngineCatalog`, `HelperPermissions`, the engine tools
+  `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
+  `WindowConcealment`, the engine tools
   appended to Notes and Reminders, `Scripts/assemble-reminders-engine.sh` and
   `Scripts/embed-engines.sh`.
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and

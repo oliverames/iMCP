@@ -1,12 +1,13 @@
 import OSLog
 import UIKit
 
-/// Keeps iMCP Helper's window on screen while HomeKit calls run.
+/// Keeps iMCP Helper's window on screen while HomeKit calls run, where nobody can see or click it.
 ///
 /// HomeKit has refused calls while the helper was hidden, minimized, or had no window,
 /// and allowed them while a window was open, even behind other windows.
-/// The cause isn't confirmed, so this restores only what a user could have taken away,
-/// without activating the app or taking focus.
+/// The cause isn't confirmed, so the window stays open and counts as on screen,
+/// but `WindowConcealment` keeps it fully transparent and out of reach.
+/// This never activates the app or takes focus.
 /// UIKit on Mac Catalyst can't see the AppKit state, so this reads and changes it
 /// through the Objective-C runtime, like the rest of the helper's AppKit calls.
 @MainActor
@@ -40,10 +41,31 @@ enum HelperWindow {
         for _ in 0 ..< 10 where presence().visibleWindows == 0 {
             try? await Task.sleep(for: .milliseconds(100))
         }
+        shrinkAndConceal()
     }
 
-    /// Whether the helper is the app in front.
-    static var isAppActive: Bool { application.map { flag($0, "isActive") } ?? false }
+    /// Conceals every window that AppKit makes from now on, including one opened again.
+    static func concealEveryWindow() {
+        // `UINSWindow` is Mac Catalyst's window class, which can override what `NSWindow` does.
+        for name in ["NSWindow", "UINSWindow"] {
+            if let windowClass = NSClassFromString(name) {
+                WindowConcealment.install(on: windowClass)
+            } else {
+                log.error("Can't find \(name, privacy: .public) to conceal the helper's window.")
+            }
+        }
+    }
+
+    /// Makes the window as small as Mac Catalyst allows, and conceals the ones that exist.
+    static func shrinkAndConceal() {
+        for scene in UIApplication.shared.connectedScenes {
+            let restrictions = (scene as? UIWindowScene)?.sizeRestrictions
+            restrictions?.minimumSize = CGSize(width: 1, height: 1)
+            restrictions?.maximumSize = CGSize(width: 1, height: 1)
+            restrictions?.allowsFullScreen = false
+        }
+        for window in windows { WindowConcealment.conceal(window) }
+    }
 
     private static func presence() -> HelperPresence {
         // Only windows that can be the main window count: the helper also has utility windows.
