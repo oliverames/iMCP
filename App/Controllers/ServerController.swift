@@ -1135,7 +1135,7 @@ final class ServerController: ObservableObject {
                 await self?.connectionClosed(connectionID)
             }
             await networkManager.setConnectionApprovalHandler {
-                [weak self] connectionID, clientInfo, credential, pairing, verification in
+                [weak self] connectionID, clientInfo, credential, pairing, verification, clientApplicationURL in
                 guard let self = self else {
                     return nil
                 }
@@ -1157,6 +1157,7 @@ final class ServerController: ObservableObject {
                             credential: credential,
                             pairing: pairing,
                             verification: verification,
+                            clientApplicationURL: clientApplicationURL,
                             approve: { admission in
                                 Task { await resumeOnce(admission) }
                             },
@@ -1287,6 +1288,7 @@ final class ServerController: ObservableObject {
         credential: String?,
         pairing: PairingOffer?,
         verification: ClientVerification,
+        clientApplicationURL: URL?,
         approve: @escaping (ClientAdmission) -> Void,
         deny: @escaping () -> Void
     ) {
@@ -1311,7 +1313,8 @@ final class ServerController: ObservableObject {
             sendClientConnectionNotification(clientName: record.displayName)
 
             return
-        case .ask(let pendingRequest):
+        case .ask(var pendingRequest):
+            pendingRequest.clientApplicationURL = clientApplicationURL
             request = pendingRequest
             // Revoking the credential also closes a connection that waits for approval.
             if let record = pendingRequest.record {
@@ -1659,10 +1662,11 @@ actor ServerNetworkManager {
 
     /// Decides whether to approve a connection,
     /// given the client's reported info, the credential it presented, if any,
-    /// its pairing offer, if any, and what iMCP verified about its code signature.
+    /// its pairing offer, if any, what iMCP verified about its code signature,
+    /// and the app that started it, for the dialog's icon.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
     typealias ConnectionApprovalHandler =
-        @Sendable (UUID, MCP.Client.Info, String?, PairingOffer?, ClientVerification) async -> ClientAdmission?
+        @Sendable (UUID, MCP.Client.Info, String?, PairingOffer?, ClientVerification, URL?) async -> ClientAdmission?
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Called when a connection closes,
@@ -1841,8 +1845,9 @@ actor ServerNetworkManager {
         // Check the client's code signature before reading anything from it.
         let hello: LocalSocketHello
         let verification: ClientVerification
+        let clientApplicationURL: URL?
         do {
-            (hello, verification) = try await Self.admit(descriptor)
+            (hello, verification, clientApplicationURL) = try await Self.admit(descriptor)
         } catch {
             log.error(
                 "Rejected connection \(connectionID): \(String(describing: error), privacy: .public)"
@@ -1888,7 +1893,14 @@ actor ServerNetworkManager {
 
                 try await connectionManager.start { clientInfo in
                     await self.awaitApproval(for: connectionID) {
-                        await approvalHandler(connectionID, clientInfo, hello.credential, hello.pairing, verification)
+                        await approvalHandler(
+                            connectionID,
+                            clientInfo,
+                            hello.credential,
+                            hello.pairing,
+                            verification,
+                            clientApplicationURL
+                        )
                     }
                 }
 
@@ -1937,7 +1949,7 @@ actor ServerNetworkManager {
     /// The evidence is checked on every connection, not only at approval.
     private nonisolated static func admit(
         _ descriptor: Int32
-    ) async throws -> (hello: LocalSocketHello, verification: ClientVerification) {
+    ) async throws -> (hello: LocalSocketHello, verification: ClientVerification, clientApplicationURL: URL?) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(
@@ -1957,16 +1969,36 @@ actor ServerNetworkManager {
                         // `imcp-server` passed the signature check, so the app trusts its report.
                         // The app checks the process tree itself,
                         // and the tokens through the signature service outside App Sandbox.
+                        let serverProcessID = LocalSocket.processID(of: token)
                         let verification = ClientVerification.verify(
                             hello.evidence,
-                            serverProcessID: LocalSocket.processID(of: token),
+                            serverProcessID: serverProcessID,
                             using: SignatureServiceVerifier()
                         )
-                        return (hello, verification)
+                        return (hello, verification, clientApplication(serverProcessID: serverProcessID))
                     }
                 )
             }
         }
+    }
+
+    /// Fork-only: the nearest running app above `imcp-server` in the process tree, such as Claude
+    /// or the terminal that runs Claude Code, for the approval dialog's icon.
+    ///
+    /// The app reads the parents itself, so a client can't choose the icon by what it reports.
+    private nonisolated static func clientApplication(serverProcessID: pid_t) -> URL? {
+        var pid = serverProcessID
+        for _ in 0..<8 {
+            guard let parent = ProcessInspection.parentProcessID(of: pid), parent > 1 else { return nil }
+            // `NSRunningApplication` is safe to use off the main thread.
+            if let app = NSRunningApplication(processIdentifier: parent), app.activationPolicy != .prohibited,
+                let url = app.bundleURL
+            {
+                return url
+            }
+            pid = parent
+        }
+        return nil
     }
 
     /// Logs the signing facts of a connection's client, without paths, arguments, or environment.

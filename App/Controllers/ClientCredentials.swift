@@ -567,6 +567,11 @@ final class ClientCredentialStore {
         var pairing: Pairing?
         /// Why iMCP refused the client's pairing offer, for the log.
         var pairingFailure: PairingOffer.Failure?
+        /// The app that started the client, whose icon the dialog shows, or `nil` to show iMCP's. Fork-only.
+        ///
+        /// iMCP finds it by walking up from `imcp-server`'s parent process itself,
+        /// never from what the client reports, and shows only its icon, which proves nothing about the client.
+        var clientApplicationURL: URL?
 
         /// A client's offer to be trusted by the credential that `imcp-server` keeps for it.
         struct Pairing: Equatable {
