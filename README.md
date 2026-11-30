@@ -1101,6 +1101,8 @@ so a build of iMCP carries the helper only when it is signed
 with a team that has the HomeKit capability (`EMBED_HOME_HELPER = YES`).
 The helper lives inside iMCP at `Contents/Helpers/iMCP Helper.app`,
 next to a launch agent plist at `Contents/Library/LaunchAgents`.
+It is a background app (`LSUIElement`),
+so it never appears in the Dock or the app switcher.
 
 When you turn on Home, iMCP registers that agent with `SMAppService`.
 macOS can ask you to allow iMCP in System Settings > General > Login Items & Extensions;

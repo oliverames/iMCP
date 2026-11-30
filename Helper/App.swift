@@ -177,7 +177,6 @@ final class HelperRuntime: ObservableObject {
             }
         }
         loadHomeKit()
-        bringToFront()
     }
 
     func retry() {
@@ -199,13 +198,15 @@ final class HelperRuntime: ObservableObject {
                 published.set(ready: false, detail: homeErrorMessage(error))
                 canRetry = true
                 homeKitLoad = nil
+                // The helper has no Dock icon, so it shows itself only when it needs the person.
+                bringToFront()
             }
             print(homeKitStatus.text)
             fflush(stdout)
         }
     }
 
-    /// Brings the window to the front, so a HomeKit permission prompt is visible.
+    /// Brings the window to the front, so the person sees why Home isn't ready.
     /// UIKit on Mac Catalyst can't activate the app, so this asks AppKit's shared application.
     private func bringToFront() {
         guard

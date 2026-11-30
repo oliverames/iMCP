@@ -6,6 +6,9 @@
     <true/>
     <key>LSMultipleInstancesProhibited</key>
     <true/>
+    <!-- The helper serves iMCP in the background, so it never appears in the Dock or the app switcher. -->
+    <key>LSUIElement</key>
+    <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>iMCP Helper asks Notes and Reminders to make the changes that you allow in iMCP.</string>
     <key>NSContactsUsageDescription</key>
