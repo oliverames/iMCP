@@ -205,11 +205,19 @@
                     tool: "notes_checklist",
                     ["action": "add", "id": aID, "items": ["Buy milk", "Call dentist", "Pack bag"]]
                 )
-                await call("checklist get", tool: "notes_checklist", ["action": "get", "id": aID])
-                await call(
+                let got = await call("checklist get", tool: "notes_checklist", ["action": "get", "id": aID])
+                // Pass back the index get returned, which the note's title line must not shift.
+                let dentist = (got?["items"] as? [[String: Any]])?.first { $0["text"] as? String == "Call dentist" }
+                let dentistIndex = dentist?["index"] as? Int ?? -1
+                let set = await call(
                     "checklist set done by index",
                     tool: "notes_checklist",
-                    ["action": "set", "id": aID, "index": 1, "done": true]
+                    ["action": "set", "id": aID, "index": dentistIndex, "done": true]
+                )
+                check(
+                    "the index from get names the same item",
+                    (set?["item"] as? [String: Any])?["text"] as? String == "Call dentist",
+                    ["index": dentistIndex]
                 )
                 await call(
                     "checklist set done by text",
@@ -219,7 +227,7 @@
                 await call(
                     "checklist set undone",
                     tool: "notes_checklist",
-                    ["action": "set", "id": aID, "index": 1, "done": false]
+                    ["action": "set", "id": aID, "index": dentistIndex, "done": false]
                 )
                 await call(
                     "checklist add done item",

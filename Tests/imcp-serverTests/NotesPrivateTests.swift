@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 import XCTest
 
 final class NotesPrivateTests: XCTestCase {
@@ -96,6 +97,223 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_pin", arguments: [:]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_append_rich", arguments: [:]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_create_markdown", arguments: [:]))
+    }
+
+    func testUnknownAndPaddedActionsFailClosed() {
+        for tool in NotesPrivate.readActions.keys {
+            XCTAssertTrue(NotesPrivate.isWrite(tool: tool, arguments: [:]), tool)
+            XCTAssertTrue(NotesPrivate.isWrite(tool: tool, arguments: ["action": "delete"]), tool)
+            XCTAssertTrue(NotesPrivate.isWrite(tool: tool, arguments: ["action": 1]), tool)
+        }
+        // Validation trims and lowercases the action, so the write check has to as well.
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_checklist", arguments: ["action": " Set\n"]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_checklist", arguments: ["action": " Get\n"]))
+    }
+
+    // MARK: "Allow tools that make changes" off
+
+    private struct PrivateNotes: Service {
+        let defaults: UserDefaults
+        var tools: [Tool] { return NotesPrivateTools.all(defaults: defaults) }
+        var writesEnabledByDefault: Bool { false }
+    }
+
+    private func setWrites(_ isEnabled: Bool, for service: PrivateNotes) {
+        // The service's gate and the private tools' own check read the setting of `NotesService`.
+        // The stand-in service has another name, so set both.
+        NotesWriteTools.setWritesEnabled(isEnabled, in: service.defaults)
+        ServiceWrites.setEnabled(isEnabled, serviceID: service.serviceID, defaults: service.defaults)
+    }
+
+    /// Private features on, so a call that passes every gate ends at the bridge,
+    /// which is not in the test target.
+    private func privateNotes(writes: Bool) -> PrivateNotes {
+        let service = PrivateNotes(defaults: suite())
+        service.defaults.set(true, forKey: NotesPrivate.settingKey)
+        setWrites(writes, for: service)
+        return service
+    }
+
+    /// The code of the error that a call through the app's write gate ends with.
+    private func outcome(
+        _ tool: Tool,
+        _ arguments: [String: Value],
+        in service: PrivateNotes
+    ) async -> String {
+        do {
+            _ = try await ToolCallApproval.execute(
+                tool: tool,
+                in: service,
+                arguments: arguments,
+                clientName: nil,
+                defaults: service.defaults
+            )
+            return "ran"
+        } catch is WritesDisabledError {
+            return "refused"
+        } catch let error as NotesPrivate.Failure {
+            return error.code
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    private func actionNames(_ tool: Tool) throws -> [String]? {
+        let data = try JSONEncoder().encode(tool.inputSchema)
+        let schema = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let action = (schema?["properties"] as? [String: Any])?["action"] as? [String: Any]
+        return action?["enum"] as? [String]
+    }
+
+    private var writeCalls: [(String, [String: Value])] {
+        let note: Value = .string(id)
+        return [
+            ("notes_native_tags", ["action": "add", "id": note, "tags": ["a"]]),
+            ("notes_native_tags", ["action": "remove", "id": note, "tags": ["a"]]),
+            ("notes_native_tags", ["action": "replace", "id": note, "old": "a", "new": "b"]),
+            ("notes_checklist", ["action": "add", "id": note, "items": ["a"]]),
+            ("notes_checklist", ["action": "set", "id": note, "index": 0, "done": true]),
+            ("notes_checklist", ["action": " SET ", "id": note, "index": 0, "done": true]),
+            ("notes_table", ["action": "create", "id": note, "rows": [["a"]]]),
+            ("notes_link", ["action": "insert", "id": note, "target": .string(other)]),
+            ("notes_pin", ["id": note, "pinned": true]),
+            ("notes_append_rich", ["id": note, "content": "a"]),
+            ("notes_create_markdown", ["markdown": "a"]),
+        ]
+    }
+
+    func testWritesOffKeepsTheReadingActions() async throws {
+        let service = privateNotes(writes: false)
+        let listed = service.listedTools(defaults: service.defaults)
+        XCTAssertEqual(
+            Set(listed.map(\.name)),
+            Set(NotesPrivate.readActions.keys).union(["notes_structure"])
+        )
+        for tool in listed {
+            XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
+            XCTAssertEqual(try actionNames(tool), NotesPrivate.readActions[tool.name], tool.name)
+            for action in NotesPrivate.readActions[tool.name] ?? [] {
+                var arguments: [String: Value] = ["action": .string(action)]
+                if tool.name != "notes_native_tags" { arguments["id"] = .string(id) }
+                let result = await outcome(tool, arguments, in: service)
+                XCTAssertEqual(result, "bridge_missing", "\(tool.name) \(action)")
+            }
+        }
+    }
+
+    func testWritesOffRefusesEveryChange() async throws {
+        let service = privateNotes(writes: false)
+        let tools = Dictionary(uniqueKeysWithValues: service.tools.map { ($0.name, $0) })
+        var calls = writeCalls
+        for name in NotesPrivate.readActions.keys {
+            calls.append((name, ["id": .string(id)]))
+            calls.append((name, ["action": "delete", "id": .string(id)]))
+            calls.append((name, ["action": 1, "id": .string(id)]))
+        }
+        for (name, arguments) in calls {
+            let tool = try XCTUnwrap(tools[name])
+            let result = await outcome(tool, arguments, in: service)
+            XCTAssertEqual(result, "refused", "\(name) \(arguments)")
+        }
+    }
+
+    func testWritesOnOffersEveryAction() async throws {
+        let service = privateNotes(writes: true)
+        let listed = service.listedTools(defaults: service.defaults)
+        XCTAssertEqual(listed.count, 8)
+        let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
+        for (name, reads) in NotesPrivate.readActions {
+            let tool = try XCTUnwrap(tools[name])
+            XCTAssertEqual(tool.annotations.readOnlyHint, false, name)
+            let offered = try XCTUnwrap(try actionNames(tool))
+            XCTAssertGreaterThan(offered.count, reads.count, name)
+        }
+        for (name, arguments) in writeCalls {
+            let tool = try XCTUnwrap(tools[name])
+            let result = await outcome(tool, arguments, in: service)
+            XCTAssertEqual(result, "bridge_missing", "\(name) \(arguments)")
+        }
+    }
+
+    func testChangingTheSettingBetweenListingAndCallingNeverAllowsAWriteWhileOff() async throws {
+        let service = privateNotes(writes: false)
+        let arguments: [String: Value] = ["action": "set", "id": .string(id), "index": 0, "done": true]
+
+        // A definition made while writes were off stays a reader.
+        let reader = NotesPrivateTools.checklist(defaults: service.defaults)
+        setWrites(true, for: service)
+        do {
+            _ = try await reader(arguments)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "notes_checklist"))
+        }
+
+        // A definition made while writes were on is stopped by the gate once they are off.
+        let writer = NotesPrivateTools.checklist(defaults: service.defaults)
+        setWrites(false, for: service)
+        let result = await outcome(writer, arguments, in: service)
+        XCTAssertEqual(result, "refused")
+    }
+
+    // MARK: Bridge rules
+
+    /// Sends a message to the rules that `NotesSharedBridge.m` applies.
+    private func rules(_ selector: String, _ argument: Any) throws -> Any? {
+        let target = try XCTUnwrap(NSClassFromString("IMCPNotesRules")) as AnyObject
+        let reply = target.perform(Selector((selector)), with: argument)
+        return reply?.takeUnretainedValue()
+    }
+
+    func testChecklistIndexCountsChecklistItemsNotParagraphs() throws {
+        let blocks: [[String: Any]] = [
+            ["index": 0, "style": "title", "text": "Trip"],
+            ["index": 1, "style": "checklist", "text": "Buy milk", "done": false, "checklistItemId": "A"],
+            ["index": 2, "style": "body", "text": "Later"],
+            ["index": 3, "style": "checklist", "text": "Call dentist", "done": true],
+        ]
+        let reply = try rules("checklistItemsFromBlocks:", blocks)
+        let items = try XCTUnwrap(reply as? [[String: Any]])
+        // `index` is what `set` takes: the position among checklist items, whatever surrounds them.
+        XCTAssertEqual(items.map { $0["index"] as? Int }, [0, 1])
+        XCTAssertEqual(items.map { $0["paragraph"] as? Int }, [1, 3])
+        XCTAssertEqual(items.map { $0["text"] as? String }, ["Buy milk", "Call dentist"])
+        XCTAssertEqual(items.map { $0["done"] as? Bool }, [false, true])
+        XCTAssertEqual(items[0]["id"] as? String, "A")
+        XCTAssertTrue(items[1]["id"] is NSNull)
+    }
+
+    private final class StandInNoteData: NSObject {
+        @objc var data: Data?
+        init(_ data: Data?) { self.data = data }
+    }
+
+    private final class StandInNote: NSObject {
+        @objc var needsInitialFetchFromCloud: Bool
+        @objc var noteData: StandInNoteData?
+        init(needsInitialFetchFromCloud: Bool = false, noteData: StandInNoteData?) {
+            self.needsInitialFetchFromCloud = needsInitialFetchFromCloud
+            self.noteData = noteData
+        }
+    }
+
+    private func bodyProblem(_ note: NSObject) throws -> String? {
+        (try rules("bodyProblemForNote:", note) as? [String: String])?["code"]
+    }
+
+    func testANoteWithoutItsTextIsNotSaved() throws {
+        let text = StandInNoteData(Data([1]))
+        XCTAssertNil(try bodyProblem(StandInNote(noteData: text)))
+        for note in [
+            StandInNote(needsInitialFetchFromCloud: true, noteData: text),
+            StandInNote(noteData: nil),
+            StandInNote(noteData: StandInNoteData(nil)),
+            StandInNote(noteData: StandInNoteData(Data())),
+        ] {
+            XCTAssertEqual(try bodyProblem(note), "note_not_downloaded")
+        }
+        // If Apple removes what this reads, nothing is saved.
+        XCTAssertEqual(try bodyProblem(NSObject()), "notes_private_changed")
     }
 
     // MARK: Note ids

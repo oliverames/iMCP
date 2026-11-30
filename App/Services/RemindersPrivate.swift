@@ -503,15 +503,28 @@ enum RemindersPrivate {
         return out
     }
 
+    /// The actions that only read, for each private tool that also changes things.
+    /// They stay available while "Allow tools that make changes" is off.
+    static let readActions: [String: [String]] = [
+        "reminders_tags": ["list"],
+        "reminders_sections": ["list"],
+        "reminders_subtasks": ["list"],
+        "reminders_groups": ["list"],
+        "reminders_smart_lists": ["list"],
+        "reminders_templates": ["list"],
+    ]
+
     /// Which tool calls write. `list` and `get` style calls only read.
+    /// Anything else writes, so a missing or unknown action counts as a write.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        switch tool {
-        case "reminders_get_private": return false
-        case "reminders_tags", "reminders_sections", "reminders_subtasks", "reminders_groups", "reminders_smart_lists",
-            "reminders_templates":
-            return normalizedAction(args) != "list"
-        default: return true
-        }
+        if tool == "reminders_get_private" { return false }
+        guard let reads = readActions[tool], let action = normalizedAction(args) else { return true }
+        return !reads.contains(action)
+    }
+
+    /// Whether "Allow tools that make changes" is on for Reminders, which it is until the person turns it off.
+    static func writesEnabled(in defaults: UserDefaults) -> Bool {
+        ServiceWrites.isEnabled(serviceID: "RemindersService", defaultValue: true, defaults: defaults)
     }
 
     /// The action the way validation reads it: trimmed and lowercased.

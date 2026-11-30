@@ -1,5 +1,11 @@
 # Worklog
 
+## 2026-11-30 - Private Notes and Reminders tool fixes
+
+**What changed**: Checklist items carry their checklist number as `index` (paragraph index as `paragraph`), mixed private tools are offered read-only while writes are off, and private Notes writes are refused for a note that isn't downloaded (`fix/notes-private-defects`, `e240917`; #16 items 1 to 3, item 4 pending a two-device check).
+
+---
+
 ## 2026-11-30 - Helper access in iMCP's Settings, invisible helper
 
 **What changed**: iMCP's Settings show and grant the helper's access; the app asks for permissions itself; the helper has no visible UI (`feat/helper-access-settings`, `110893c`). Live checks are in oliverames/iMCP#13.
