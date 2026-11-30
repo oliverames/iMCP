@@ -213,7 +213,8 @@ final class OnboardingModel: ObservableObject {
     /// Turns a service on or off, and turns the server on with the first service.
     func setService(_ config: ServiceConfig, enabled: Bool) {
         if enabled { isEnabled.wrappedValue = true }
-        serverController.setService(config, enabled: enabled)
+        // The services screen has its own Allow for Home access.
+        serverController.setService(config, enabled: enabled, showsHomeSettings: false)
     }
 
     // MARK: iPhone and iPad

@@ -29,7 +29,7 @@ struct SMAppServiceAgent: HomeAgentControlling {
 /// so the helper runs as a separate Mac Catalyst app that iMCP embeds,
 /// and implements the same tool definitions from `HomeTools`.
 /// iMCP registers the helper as a per-user launch agent with `SMAppService`,
-/// so launchd starts it in the user's login session, where it can show a window,
+/// so launchd starts it in the user's login session, where macOS can show permission prompts,
 /// and connects to its Mach service with XPC.
 /// Each side requires the other's code signature (same team, expected identifier),
 /// so nothing has to be paired and no key is stored.
@@ -44,6 +44,11 @@ actor HomeService: Service, HomeBackend {
         case outdatedHelper
         case notReady(String)
         case registrationFailed(String)
+        case accessNotRequested
+        case accessDenied
+
+        /// Whether the person has to give Home access before Home can be turned on.
+        var needsHomeAccess: Bool { self == .accessNotRequested || self == .accessDenied }
 
         var errorDescription: String? {
             switch self {
@@ -59,6 +64,10 @@ actor HomeService: Service, HomeBackend {
                 "HomeKit isn't ready in iMCP Helper: \(detail) If macOS asks to allow Home access for iMCP, allow it, then turn Home on again."
             case .registrationFailed(let message):
                 "iMCP couldn't register iMCP Helper: \(message)"
+            case .accessNotRequested:
+                HomeAccessGate.notRequestedMessage
+            case .accessDenied:
+                "Turn on iMCP in System Settings > Privacy & Security > HomeKit, then turn Home on again."
             }
         }
     }
@@ -318,6 +327,19 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    /// Has iMCP Helper ask macOS for Home access, registering the helper first if needed.
+    /// Only Allow in iMCP calls this.
+    func requestHomeAccess() async throws -> HomeXPCStatus {
+        let link = try await openLink()
+        do {
+            let reply = try await Self.ask(link) { proxy, reply in proxy.requestHomeAccess(reply: reply) }
+            return try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
+        } catch is ConnectionLost {
+            drop(link)
+            throw SetupError.notReady("it didn't answer.")
+        }
+    }
+
     // MARK: - Engines
 
     /// Sends an engine request to the helper, which doesn't depend on HomeKit being allowed.
@@ -364,7 +386,7 @@ actor HomeService: Service, HomeBackend {
     }
 
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
-    /// launchd starts the helper on the first message, and HomeKit may need the user to allow access first.
+    /// It doesn't wait for access that nobody asked for, or that was refused.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(30)
@@ -377,6 +399,8 @@ actor HomeService: Service, HomeBackend {
                     throw SetupError.outdatedHelper
                 }
                 if status.homeKitReady { return }
+                if status.access == .notRequested { throw SetupError.accessNotRequested }
+                if status.access == .denied { throw SetupError.accessDenied }
                 detail = status.detail ?? "it is still loading."
             } catch is ConnectionLost {
                 // The helper may still be starting, or its signature failed the requirement.

@@ -182,60 +182,101 @@ final class HelperAccessModelTests: XCTestCase {
 }
 
 @MainActor
-final class HomeKitStatusModelTests: XCTestCase {
-    private func reply(_ ready: Bool, _ detail: String? = nil) -> HomeXPCStatus {
-        HomeXPCStatus(protocolVersion: HomeHelperIdentity.protocolVersion, homeKitReady: ready, detail: detail)
-    }
+final class HomeAccessModelTests: XCTestCase {
+    /// Stands in for iMCP Helper and records what the model asks of it.
+    @MainActor
+    private final class Fake {
+        var helperState = HomeHelperLocator.State.registered
+        /// What each read answers, in order. The last one repeats.
+        var replies: [HomeXPCStatus] = []
+        var allowError: Error?
+        var statusError: Error?
+        private(set) var requests: [String] = []
 
-    func testWaitsForHomeKitToLoad() async {
-        var replies = [reply(false, "Waiting for HomeKit access."), reply(true)]
-        let model = HomeKitStatusModel(
-            client: .init(status: { replies.removeFirst() }, restart: {}, pause: {})
-        )
-        await model.check()
-        XCTAssertEqual(model.status, .ready)
-        XCTAssertTrue(replies.isEmpty)
-    }
-
-    func testShowsWhyHomeKitIsNotReadyAndRestartAsksAgain() async {
-        var current = reply(false, "HomeKit access is not authorized.")
-        var reads = 0
-        var restarts = 0
-        let model = HomeKitStatusModel(
-            client: .init(
-                status: {
-                    reads += 1
-                    return current
-                },
-                restart: { restarts += 1 },
-                pause: {}
-            ),
-            attempts: 3
-        )
-        await model.check()
-        XCTAssertEqual(model.status, .notReady("HomeKit access is not authorized."))
-        XCTAssertEqual(reads, 3)
-
-        current = reply(true)
-        await model.restart()
-        XCTAssertEqual(restarts, 1)
-        XCTAssertEqual(model.status, .ready)
-    }
-
-    func testAHelperThatDoesNotAnswerIsNotAskedAgain() async {
-        var reads = 0
-        let model = HomeKitStatusModel(
-            client: .init(
-                status: {
-                    reads += 1
-                    throw HomeService.SetupError.notReady("it didn't answer.")
-                },
-                restart: {},
-                pause: {}
+        func model(attempts: Int = 5) -> HomeAccessModel {
+            HomeAccessModel(
+                client: .init(
+                    helperState: { self.helperState },
+                    status: {
+                        self.requests.append("status")
+                        if let error = self.statusError { throw error }
+                        return self.next()
+                    },
+                    allow: {
+                        self.requests.append("allow")
+                        if let error = self.allowError { throw error }
+                        return self.next()
+                    },
+                    restart: { self.requests.append("restart") },
+                    pause: {}
+                ),
+                attempts: attempts
             )
+        }
+
+        private func next() -> HomeXPCStatus {
+            replies.count > 1 ? replies.removeFirst() : replies[0]
+        }
+    }
+
+    private func reply(_ access: HomeAccess, ready: Bool = false, detail: String? = nil) -> HomeXPCStatus {
+        HomeXPCStatus(
+            protocolVersion: HomeHelperIdentity.protocolVersion,
+            homeKitReady: ready,
+            detail: detail,
+            access: access
         )
+    }
+
+    /// Only Allow may lead macOS to ask, and reading doesn't register the helper.
+    func testReadingAsksForNothing() async {
+        let fake = Fake()
+        fake.replies = [reply(.notRequested)]
+        let model = fake.model()
         await model.check()
-        XCTAssertEqual(model.status, .notReady("iMCP Helper isn't answering."))
-        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(model.status, .notAllowed)
+        XCTAssertEqual(fake.requests, ["status"])
+
+        fake.helperState = .notRegistered
+        await model.check()
+        XCTAssertEqual(model.status, .notAllowed)
+        XCTAssertEqual(fake.requests, ["status"])
+    }
+
+    func testAllowWaitsForTheAnswer() async {
+        let fake = Fake()
+        fake.replies = [reply(.checking), reply(.checking), reply(.allowed, ready: true)]
+        let model = fake.model()
+        await model.allow()
+        XCTAssertEqual(model.status, .allowed(problem: nil))
+        XCTAssertEqual(fake.requests, ["allow", "status", "status"])
+        XCTAssertFalse(model.isWorking)
+    }
+
+    func testARefusalOffersNothingMoreToWaitForAndRestartReadsAgain() async {
+        let fake = Fake()
+        fake.replies = [reply(.denied)]
+        let model = fake.model()
+        await model.allow()
+        XCTAssertEqual(model.status, .denied)
+        XCTAssertEqual(fake.requests, ["allow"])
+
+        fake.replies = [reply(.allowed, detail: "HomeKit did not load.")]
+        await model.restart()
+        XCTAssertEqual(model.status, .allowed(problem: "HomeKit did not load."))
+        XCTAssertEqual(fake.requests, ["allow", "restart"] + Array(repeating: "status", count: 5))
+    }
+
+    func testAHelperThatCannotBeAskedSaysWhy() async {
+        let fake = Fake()
+        fake.allowError = HomeService.SetupError.needsApproval
+        let model = fake.model()
+        await model.allow()
+        XCTAssertEqual(model.status, .notAllowed)
+
+        fake.statusError = HomeService.SetupError.notReady("it didn't answer.")
+        await model.check()
+        XCTAssertEqual(model.status, .unavailable("iMCP Helper isn't answering."))
+        XCTAssertEqual(fake.requests, ["allow", "status"])
     }
 }

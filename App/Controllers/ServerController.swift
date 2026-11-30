@@ -528,7 +528,9 @@ final class ServerController: ObservableObject {
         Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
-    func setService(_ config: ServiceConfig, enabled: Bool) {
+    /// Turns a service on or off. Home access is only asked for with Allow,
+    /// so turning Home on without it opens the Home settings, unless the caller shows Allow itself.
+    func setService(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
 
@@ -546,6 +548,13 @@ final class ServerController: ObservableObject {
                 } catch {
                     self.objectWillChange.send()
                     config.binding.wrappedValue = false
+                    if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
+                        UserDefaults.standard.set(
+                            SettingsPane.service(config.id).rawValue,
+                            forKey: "settingsPane"
+                        )
+                        SettingsWindowController.shared.show()
+                    }
                 }
                 // Settings stays behind other windows after a permission prompt closes,
                 // so bring iMCP back to the front.

@@ -121,6 +121,7 @@ struct ServicesScreen: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject var serverController: ServerController
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private let isHomeHelperBundled = HomeService.shared.state() != .notBundled
 
     var body: some View {
         let configs = serverController.computedServiceConfigs
@@ -159,6 +160,14 @@ struct ServicesScreen: View {
             }
             .padding(.horizontal, OnboardingSpacing.medium)
             .frame(maxWidth: .infinity)
+
+            if isHomeHelperBundled {
+                HomeAccessRow(
+                    isHomeOn: configs.contains { $0.service is HomeService && $0.binding.wrappedValue },
+                    hint: "Optional. Only the Home service needs it."
+                )
+                .padding(.horizontal, OnboardingSpacing.medium)
+            }
 
             Caption("macOS asks for permission when each service turns on. Home stays off until you turn it on.")
         }

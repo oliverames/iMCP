@@ -8,10 +8,23 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
     private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var activeReads: Set<UUID> = []
     private var reads: [UUID: CheckedContinuation<Value, Error>] = [:]
+    /// Called when macOS changes the app's Home access.
+    var onAccessChange: (@MainActor () -> Void)?
 
     var homes: [HMHome] { manager?.homes ?? [] }
 
+    /// What macOS says about Home access. Until HomeKit knows, it is still checking.
+    var access: HomeAccess {
+        guard let status = manager?.authorizationStatus else { return .checking }
+        if Self.isRefused(status) { return .denied }
+        return status.contains(.authorized) ? .allowed : .checking
+    }
+
     func ensureLoaded(timeout: Duration = .seconds(10)) async throws {
+        // Creating the manager makes macOS ask for access, which only Allow in iMCP may start.
+        guard HomeAccessGate.isRequested(in: .standard) else {
+            throw HomeError(HomeAccessGate.notRequestedMessage)
+        }
         if manager == nil {
             manager = HMHomeManager()
             manager?.delegate = self
@@ -41,11 +54,19 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
 
     private func checkAuthorization() throws {
         guard let status = manager?.authorizationStatus else { return }
-        if status.contains(.restricted) || (status.contains(.determined) && !status.contains(.authorized)) {
+        if Self.isRefused(status) {
             throw HomeError(
                 "HomeKit access is not authorized. Turn on iMCP in System Settings → Privacy & Security → HomeKit."
             )
         }
+    }
+
+    private static func isRefused(_ status: HMHomeManagerAuthorizationStatus) -> Bool {
+        status.contains(.restricted) || (status.contains(.determined) && !status.contains(.authorized))
+    }
+
+    nonisolated func homeManager(_ manager: HMHomeManager, didUpdate status: HMHomeManagerAuthorizationStatus) {
+        Task { @MainActor [weak self] in self?.onAccessChange?() }
     }
 
     nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {

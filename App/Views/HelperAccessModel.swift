@@ -257,12 +257,17 @@ final class HelperAccessModel {
     }
 }
 
-/// Whether HomeKit is ready in iMCP Helper, which only the helper knows.
+/// Home access, which only iMCP Helper knows about,
+/// and which macOS is asked for only when the person presses Allow.
 @MainActor
 @Observable
-final class HomeKitStatusModel {
+final class HomeAccessModel {
+    /// What the model asks of iMCP Helper, which tests replace.
     struct Client {
+        var helperState: @MainActor () -> HomeHelperLocator.State
         var status: @MainActor () async throws -> HomeXPCStatus
+        /// Registers the helper if it isn't, and has it ask macOS.
+        var allow: @MainActor () async throws -> HomeXPCStatus
         var restart: @MainActor () async throws -> Void
         /// Waits before the status is read again.
         var pause: @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }
@@ -270,8 +275,30 @@ final class HomeKitStatusModel {
 
     enum Status: Equatable {
         case checking
-        case ready
-        case notReady(String)
+        case notAllowed
+        /// Allowed, with why HomeKit isn't ready if it isn't.
+        case allowed(problem: String?)
+        case denied
+        /// iMCP Helper couldn't say.
+        case unavailable(String)
+
+        init(_ reply: HomeXPCStatus) {
+            switch reply.access {
+            case .notRequested: self = .notAllowed
+            case .denied: self = .denied
+            case .allowed:
+                self = .allowed(problem: reply.homeKitReady ? nil : reply.detail ?? "HomeKit is still loading.")
+            case .checking, nil: self = .checking
+            }
+        }
+
+        /// Whether a later read can answer differently with nothing for the person to do.
+        fileprivate var isSettling: Bool {
+            switch self {
+            case .checking, .allowed(problem: .some): true
+            default: false
+            }
+        }
     }
 
     private(set) var status = Status.checking
@@ -280,40 +307,59 @@ final class HomeKitStatusModel {
     private let client: Client
     private let attempts: Int
 
-    init(client: Client, attempts: Int = 15) {
+    init(client: Client, attempts: Int = 60) {
         self.client = client
         self.attempts = attempts
     }
 
+    /// Reads Home access. It asks macOS for nothing, and asks the helper only once it is registered.
     func check() async {
         guard !isWorking else { return }
-        await read()
+        guard client.helperState() == .registered else {
+            status = .notAllowed
+            return
+        }
+        await follow(client.status)
     }
 
-    /// Restarts the helper, which loads HomeKit again.
+    func allow() async {
+        await work(client.allow)
+    }
+
+    /// Restarts the helper, which picks up access that was turned on in System Settings.
     func restart() async {
+        await work {
+            try await self.client.restart()
+            return try await self.client.status()
+        }
+    }
+
+    private func work(_ first: @MainActor () async throws -> HomeXPCStatus) async {
         guard !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
         status = .checking
-        do { try await client.restart() } catch {
-            status = .notReady(HelperAccessModel.message(for: error))
-            return
-        }
-        await read()
+        await follow(first)
     }
 
-    /// Reads until HomeKit is ready, for a while, since the helper loads it after it starts.
-    private func read() async {
+    /// Reads until the answer settles, for a while, since the prompt and HomeKit take time.
+    private func follow(_ first: @MainActor () async throws -> HomeXPCStatus) async {
         for attempt in 1 ... attempts {
             do {
-                let reply = try await client.status()
-                status = reply.homeKitReady ? .ready : .notReady(reply.detail ?? "HomeKit is still loading.")
+                if attempt == 1 {
+                    status = Status(try await first())
+                } else {
+                    status = Status(try await client.status())
+                }
+            } catch HomeService.SetupError.needsApproval {
+                // Login Items is open. Allow works once the helper is approved there.
+                status = .notAllowed
+                return
             } catch {
-                status = .notReady(HelperAccessModel.message(for: error))
+                status = .unavailable(HelperAccessModel.message(for: error))
                 return
             }
-            if status == .ready || attempt == attempts { return }
+            guard status.isSettling, attempt < attempts else { return }
             do { try await client.pause() } catch { return }
         }
     }

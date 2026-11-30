@@ -2,15 +2,17 @@ import Foundation
 import OSLog
 import Security
 
-/// The status that iMCP reads over XPC, written by the helper's window as HomeKit loads.
+/// The status that iMCP reads over XPC, written as the helper loads HomeKit.
 final class HelperPublishedStatus: @unchecked Sendable {
     private let lock = NSLock()
+    private var access = HomeAccess.notRequested
     private var ready = false
-    private var detail: String? = "Starting."
+    private var detail: String?
 
-    func set(ready: Bool, detail: String?) {
+    func set(access: HomeAccess, ready: Bool, detail: String?) {
         lock.lock()
         defer { lock.unlock() }
+        self.access = access
         self.ready = ready
         self.detail = detail
     }
@@ -21,7 +23,8 @@ final class HelperPublishedStatus: @unchecked Sendable {
         return HomeXPCStatus(
             protocolVersion: HomeHelperIdentity.protocolVersion,
             homeKitReady: ready,
-            detail: detail
+            detail: detail,
+            access: access
         )
     }
 }
@@ -38,7 +41,11 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
     private let requirement: String?
     private let log = Logger.service("helper.xpc")
 
-    init(backend: any HomeBackend, status: HelperPublishedStatus) throws {
+    init(
+        backend: any HomeBackend,
+        status: HelperPublishedStatus,
+        requestHomeAccess: @escaping @Sendable () async -> Void
+    ) throws {
         guard let helperIdentifier = Bundle.main.bundleIdentifier else {
             throw HomeError("iMCP Helper has no bundle identifier.")
         }
@@ -46,7 +53,11 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         listener = Self.makeListener(
             machServiceName: HomeHelperIdentity.machServiceName(appBundleIdentifier: appIdentifier)
         )
-        exported = HelperXPCService(dispatcher: HomeToolDispatcher(backend: backend), status: status)
+        exported = HelperXPCService(
+            dispatcher: HomeToolDispatcher(backend: backend),
+            status: status,
+            requestHomeAccess: requestHomeAccess
+        )
         requirement = HomeHelperIdentity.ownTeamIdentifier()
             .flatMap { HomeHelperIdentity.clientRequirement(helperBundleIdentifier: helperIdentifier, team: $0) }
             .flatMap { Self.isParseable($0) ? $0 : nil }
@@ -97,14 +108,29 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
 final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     private let dispatcher: HomeToolDispatcher
     private let status: HelperPublishedStatus
+    private let onHomeAccessRequest: @Sendable () async -> Void
     private let engines = EngineHost(
         directory: (Bundle.main.resourceURL ?? Bundle.main.bundleURL)
             .appendingPathComponent("Engines", isDirectory: true)
     )
 
-    init(dispatcher: HomeToolDispatcher, status: HelperPublishedStatus) {
+    init(
+        dispatcher: HomeToolDispatcher,
+        status: HelperPublishedStatus,
+        requestHomeAccess: @escaping @Sendable () async -> Void
+    ) {
         self.dispatcher = dispatcher
         self.status = status
+        onHomeAccessRequest = requestHomeAccess
+    }
+
+    func requestHomeAccess(reply: @escaping @Sendable (Data) -> Void) {
+        let request = onHomeAccessRequest
+        let status = status
+        Task {
+            await request()
+            reply((try? JSONEncoder().encode(status.current)) ?? Data())
+        }
     }
 
     func engine(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {

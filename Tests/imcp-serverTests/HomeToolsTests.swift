@@ -83,13 +83,13 @@ final class HomeToolsTests: XCTestCase {
         }
     }
 
-    func testRecognizesPossibleWindowRefusals() {
-        XCTAssertTrue(HomeError.isPossibleWindowRefusal(NSError(domain: "HMErrorDomain", code: 80)))
-        XCTAssertTrue(HomeError.isPossibleWindowRefusal(NSError(domain: "HMFErrorDomain", code: 14)))
-        XCTAssertFalse(HomeError.isPossibleWindowRefusal(NSError(domain: "HMErrorDomain", code: 14)))
-        XCTAssertFalse(HomeError.isPossibleWindowRefusal(NSError(domain: "HMFErrorDomain", code: 80)))
-        XCTAssertFalse(HomeError.isPossibleWindowRefusal(NSError(domain: "HMErrorDomain", code: 4)))
-        XCTAssertFalse(HomeError.isPossibleWindowRefusal(NSError(domain: NSCocoaErrorDomain, code: 80)))
+    func testRecognizesUnexplainedRefusals() {
+        XCTAssertTrue(HomeError.isUnexplainedRefusal(NSError(domain: "HMErrorDomain", code: 80)))
+        XCTAssertTrue(HomeError.isUnexplainedRefusal(NSError(domain: "HMFErrorDomain", code: 14)))
+        XCTAssertFalse(HomeError.isUnexplainedRefusal(NSError(domain: "HMErrorDomain", code: 14)))
+        XCTAssertFalse(HomeError.isUnexplainedRefusal(NSError(domain: "HMFErrorDomain", code: 80)))
+        XCTAssertFalse(HomeError.isUnexplainedRefusal(NSError(domain: "HMErrorDomain", code: 4)))
+        XCTAssertFalse(HomeError.isUnexplainedRefusal(NSError(domain: NSCocoaErrorDomain, code: 80)))
     }
 
     func testKeepsHomeKitDescriptionDomainAndCodeInRefusals() {
@@ -98,37 +98,11 @@ final class HomeToolsTests: XCTestCase {
             code: 80,
             userInfo: [NSLocalizedDescriptionKey: "Missing entitlement for API."]
         )
-        let message = HomeError.possibleWindowRefusal(error).message
+        let message = HomeError.unexplainedRefusal(error).message
         XCTAssertTrue(message.contains("Missing entitlement for API."))
         XCTAssertTrue(message.contains("HMErrorDomain"))
         XCTAssertTrue(message.contains("80"))
-        XCTAssertTrue(message.contains("iMCP Helper's window"))
-    }
-
-    func testPresencePlansOnlyWhatIsMissing() {
-        typealias Presence = HelperPresence
-        XCTAssertEqual(Presence(isHidden: false, visibleWindows: 1, minimizedWindows: 0).actions, [])
-        // A window behind other windows is enough.
-        XCTAssertEqual(Presence(isHidden: false, visibleWindows: 1, minimizedWindows: 1).actions, [])
-        XCTAssertEqual(Presence(isHidden: true, visibleWindows: 1, minimizedWindows: 0).actions, [.unhide])
-        XCTAssertEqual(
-            Presence(isHidden: false, visibleWindows: 0, minimizedWindows: 1).actions,
-            [.restoreMinimizedWindow]
-        )
-        XCTAssertEqual(Presence(isHidden: false, visibleWindows: 0, minimizedWindows: 0).actions, [.openWindow])
-        XCTAssertEqual(
-            Presence(isHidden: true, visibleWindows: 0, minimizedWindows: 0).actions,
-            [.unhide, .openWindow]
-        )
-    }
-
-    func testWindowIsEnsuredBeforeEachHomeKitCall() async throws {
-        let events = EventLog()
-        let backend = WindowEnsuringBackend(base: LoggingBackend(events: events)) { await events.add("window") }
-        _ = try await backend.call("homes_list", [:])
-        _ = try await backend.call("rooms_list", [:])
-        let logged = await events.values
-        XCTAssertEqual(logged, ["window", "homes_list", "window", "rooms_list"])
+        XCTAssertTrue(message.contains("iMCP Helper"))
     }
 
     private func validate(_ name: String, _ input: [String: Value]) throws {
@@ -142,18 +116,5 @@ private actor HomeToolRecorder: HomeBackend {
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
         names.append(tool)
         return .object(input)
-    }
-}
-
-private actor EventLog {
-    var values: [String] = []
-    func add(_ value: String) { values.append(value) }
-}
-
-private struct LoggingBackend: HomeBackend {
-    let events: EventLog
-    func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
-        await events.add(tool)
-        return .null
     }
 }

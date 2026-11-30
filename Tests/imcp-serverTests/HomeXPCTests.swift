@@ -16,7 +16,12 @@ final class HomeXPCProtocolTests: XCTestCase {
                 response
             )
         }
-        let status = HomeXPCStatus(protocolVersion: 4, homeKitReady: false, detail: "Waiting for HomeKit access.")
+        let status = HomeXPCStatus(
+            protocolVersion: 4,
+            homeKitReady: false,
+            detail: "Waiting for HomeKit access.",
+            access: .checking
+        )
         XCTAssertEqual(try JSONDecoder().decode(HomeXPCStatus.self, from: JSONEncoder().encode(status)), status)
     }
 

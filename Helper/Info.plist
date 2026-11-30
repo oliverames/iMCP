@@ -6,7 +6,7 @@
     <true/>
     <key>LSMultipleInstancesProhibited</key>
     <true/>
-    <!-- The helper serves iMCP in the background, so it never appears in the Dock or the app switcher. -->
+    <!-- The helper shows nothing. This also keeps it out of the Dock and the app switcher. -->
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>

@@ -142,12 +142,17 @@ struct PermissionRow<Actions: View>: View {
     }
 }
 
-/// Whether HomeKit is ready in iMCP Helper. Asking starts the helper, which asks for Home access the first time.
-struct HomeKitStatusRow: View {
-    /// Changes when Home is turned on or off, which is a reason to ask again.
+/// Home access, which macOS asks for only when the person presses Allow here,
+/// in the Home settings or the setup window.
+struct HomeAccessRow: View {
+    /// Changes when Home is turned on or off, which is a reason to read access again.
     var isHomeOn: Bool
+    /// Said under the name while access wasn't asked for.
+    var hint: String?
+    /// Called after an action, which can register the helper.
+    var helperChanged: () -> Void = {}
 
-    @State private var model = HomeKitStatusModel(client: .live)
+    @State private var model = HomeAccessModel(client: .live)
 
     private static let settingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_HomeKit"
@@ -155,44 +160,73 @@ struct HomeKitStatusRow: View {
 
     var body: some View {
         PermissionRow(
-            name: "HomeKit",
+            name: "Home Access",
             status: status,
             kind: kind,
-            isGranted: model.status == .ready,
+            isGranted: model.status == .allowed(problem: nil),
             detail: detail
         ) {
-            if case .notReady = model.status {
+            switch model.status {
+            case .notAllowed:
+                Button("Allow") { run { await model.allow() } }
+                    .accessibilityLabel("Allow Home Access")
+            case .denied:
                 Button("Open Settings") { _ = NSWorkspace.shared.open(Self.settingsURL) }
-                    .accessibilityLabel("Open Settings for HomeKit")
-                Button("Restart") { Task { await model.restart() } }
-                    .accessibilityLabel("Restart iMCP Helper")
-                    .disabled(model.isWorking)
+                    .accessibilityLabel("Open Settings for Home Access")
+                restartButton
+            case .allowed(problem: .some), .unavailable:
+                restartButton
+            case .checking, .allowed(problem: .none):
+                EmptyView()
             }
         }
+        // Reading asks macOS for nothing.
         .task(id: isHomeOn) { await model.check() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.check() }
         }
     }
 
+    private var restartButton: some View {
+        Button("Restart") { run { await model.restart() } }
+            .accessibilityLabel("Restart iMCP Helper")
+            .disabled(model.isWorking)
+    }
+
+    private func run(_ action: @escaping @MainActor () async -> Void) {
+        Task {
+            await action()
+            helperChanged()
+            // iMCP stays behind other windows after a permission prompt closes.
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     private var status: String {
         switch model.status {
         case .checking: "Checking"
-        case .ready: "Ready"
-        case .notReady: "Not ready"
+        case .notAllowed: "Not allowed"
+        case .allowed: "Allowed"
+        case .denied: "Denied"
+        case .unavailable: "Unavailable"
         }
     }
 
     private var kind: StatusBadge.Kind {
         switch model.status {
-        case .checking: .neutral
-        case .ready: .good
-        case .notReady: .attention
+        case .checking, .notAllowed: .neutral
+        case .allowed: .good
+        case .denied, .unavailable: .attention
         }
     }
 
     private var detail: String? {
-        if case .notReady(let reason) = model.status { reason } else { nil }
+        switch model.status {
+        case .notAllowed: hint
+        case .allowed(let problem): problem
+        case .unavailable(let reason): reason
+        case .checking, .denied: nil
+        }
     }
 }
 
@@ -230,10 +264,12 @@ extension HelperAccessModel.Client {
     }
 }
 
-extension HomeKitStatusModel.Client {
+extension HomeAccessModel.Client {
     static var live: Self {
         Self(
+            helperState: { HomeService.shared.state() },
             status: { try await HomeService.shared.homeKitStatus() },
+            allow: { try await HomeService.shared.requestHomeAccess() },
             restart: { try await HomeService.shared.restartHelper() }
         )
     }

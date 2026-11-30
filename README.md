@@ -1263,20 +1263,25 @@ so a build of iMCP carries the helper only when it is signed
 with a team that has the HomeKit capability (`EMBED_HOME_HELPER = YES`).
 The helper lives inside iMCP at `Contents/Helpers/iMCP Helper.app`,
 next to a launch agent plist at `Contents/Library/LaunchAgents`.
-It is a background app (`LSUIElement`),
-so it never appears in the Dock or the app switcher.
-It has nothing to look at:
-HomeKit has refused calls from an app with no window on screen,
-so it keeps one that is fully transparent, ignores clicks,
-and stays out of Mission Control and window cycling.
-Settings > Home in iMCP shows whether HomeKit is ready in the helper.
+It shows nothing: it never starts a UIKit application,
+so it has no window and never appears in the Dock or the app switcher.
+It runs until launchd ends it, and answers iMCP over XPC.
+
+macOS is asked for Home access only when you press **Allow**,
+in iMCP's Home settings or in the setup window.
+Until then the helper doesn't create HomeKit's home manager,
+which is what shows the prompt,
+so the Notes, Reminders, and Mail tools can start the helper without one.
+The helper remembers that you asked and loads HomeKit at later starts.
+The Home settings show whether access is allowed or denied.
+Turning Home on without access opens those settings.
 
 When you turn on Home, iMCP registers that agent with `SMAppService`.
 macOS can ask you to allow iMCP in System Settings > General > Login Items & Extensions;
 iMCP opens that pane and turns Home off until you do.
 Once the agent is registered, launchd starts the helper in your login session
 the first time iMCP connects to its Mach service,
-so the helper can serve HomeKit calls without a window of its own.
+and the helper serves HomeKit calls from there.
 The prompt names iMCP, not the helper:
 macOS attributes the helper's HomeKit request to the app that contains it,
 which is why iMCP's own Info.plist carries `NSHomeKitUsageDescription`.
@@ -1316,12 +1321,9 @@ Writes are not repeated, because HomeKit may have applied them already;
 the error asks the caller to inspect the home before retrying.
 HomeKit sometimes refuses characteristic reads, accessory identification,
 and scene action edits with "Missing entitlement for API" or "Request not handled".
-Those refusals happened with the older helper that iMCP called through Apple Events,
-and they still happened with the helper's window open,
-so the window was not the cause.
-The fix was to bundle the helper and reach it over XPC,
-which is how this build works: the helper runs as a launch agent
-with no window that you can see, so nothing appears on screen while the home is controlled.
+Those refusals happened with the older helper that iMCP called through Apple Events.
+They stopped after the helper moved to XPC, which is how this build works,
+but other things changed at the same time, so the cause isn't confirmed.
 The error keeps HomeKit's description, domain, and code.
 With Home turned on in iMCP,
 `uv run Scripts/check-home.py <path-to-imcp-server>` runs a read-only

@@ -8,13 +8,16 @@ import Security
 /// The helper is a per-user launchd agent that iMCP registers with `SMAppService`.
 /// It owns HomeKit, which native macOS apps can't use,
 /// and it runs the engines that need permissions the sandboxed app can't have.
-/// Each call carries JSON in `Data`, so the interface stays four methods
+/// Each call carries JSON in `Data`, so the interface stays five methods
 /// however many tools there are.
 /// Both ends validate the other's code signature, so no pairing code or shared key exists.
 @objc(HomeHelperXPC)
 protocol HomeHelperXPC {
     /// Replies with a JSON-encoded `HomeXPCStatus`.
     func status(reply: @escaping @Sendable (Data) -> Void)
+    /// Asks macOS for Home access, which nothing else does, and replies with a JSON-encoded `HomeXPCStatus`.
+    /// The person's answer shows in later statuses.
+    func requestHomeAccess(reply: @escaping @Sendable (Data) -> Void)
     /// Takes a JSON-encoded `HomeXPCRequest` and replies with a JSON-encoded `HomeXPCResponse`.
     /// A failed tool call is a response with `error`, not an XPC error,
     /// so an XPC error always means that the connection failed.
@@ -46,6 +49,8 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
     var homeKitReady: Bool
     /// Why HomeKit isn't ready, or whether it is still loading.
     var detail: String?
+    /// Nil only from a helper with an older protocol, which the version check refuses.
+    var access: HomeAccess?
 }
 
 /// Names, versions, and code signing requirements that iMCP and iMCP Helper agree on.
@@ -53,7 +58,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 6
+    static let protocolVersion = 7
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 

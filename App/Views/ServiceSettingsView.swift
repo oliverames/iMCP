@@ -364,11 +364,12 @@ private struct HomeHelperSection: View {
                 }
             }
 
-            if state == .registered {
-                HomeKitStatusRow(isHomeOn: isHomeOn)
+            if state != .notBundled {
+                // Allow registers the helper if it isn't, so the row above is read again.
+                HomeAccessRow(isHomeOn: isHomeOn) { state = HomeService.shared.state() }
             }
         } footer: {
-            // Once the helper is registered, the HomeKit row says what's wrong.
+            // Once the helper is registered, the Home access row says what's wrong.
             if let errorMessage, state != .registered {
                 Text(errorMessage)
                     .foregroundStyle(.red)

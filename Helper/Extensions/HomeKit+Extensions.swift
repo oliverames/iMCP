@@ -90,7 +90,7 @@ func homeErrorMessage(_ error: Error) -> String {
     let error = error as NSError
     // userInfo can name homes and accessories, so log only the domain and code.
     homeErrorLog.error("HomeKit error \(error.domain, privacy: .public) \(error.code, privacy: .public)")
-    if HomeError.isPossibleWindowRefusal(error) { return HomeError.possibleWindowRefusal(error).message }
+    if HomeError.isUnexplainedRefusal(error) { return HomeError.unexplainedRefusal(error).message }
     guard error.domain == HMErrorDomain else { return error.localizedDescription }
     switch HMError.Code(rawValue: error.code) {
     case .homeAccessNotAuthorized:
