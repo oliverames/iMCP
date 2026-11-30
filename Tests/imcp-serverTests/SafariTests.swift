@@ -1,10 +1,11 @@
 import AppKit
 import Foundation
 import MCP
+import SQLite3
 import XCTest
 import os
 
-/// These tests read fixture text and send no Apple events to Safari.
+/// These tests read fixture text and databases that they build, and send no Apple events to Safari.
 final class SafariTests: XCTestCase {
     /// A file in the shape that Safari's File > Export > Bookmarks writes.
     private let export = """
@@ -138,13 +139,18 @@ final class SafariTests: XCTestCase {
 
     private final class FakeRunner: SafariScriptRunning, @unchecked Sendable {
         let isRunning: Bool
+        let result: NSAppleEventDescriptor
         let calls = OSAllocatedUnfairLock(initialState: [NSAppleScript.Subroutine]())
 
-        init(isRunning: Bool) { self.isRunning = isRunning }
+        init(isRunning: Bool, result: NSAppleEventDescriptor = .null()) {
+            self.isRunning = isRunning
+            self.result = result
+        }
 
-        func run(calling subroutine: NSAppleScript.Subroutine) async throws {
+        func run(calling subroutine: NSAppleScript.Subroutine) async throws -> NSAppleEventDescriptor {
             guard isRunning else { throw SafariError.notRunning }
             calls.withLock { $0.append(subroutine) }
+            return result
         }
     }
 
@@ -228,9 +234,288 @@ final class SafariTests: XCTestCase {
         XCTAssertTrue(script.compileAndReturnError(&errorInfo), String(describing: errorInfo))
     }
 
-    func testOnlyAddingToTheReadingListIsAWrite() {
+    // MARK: - Writes
+
+    func testTheWriteToolsAreExactlyTheOnesThatChangeSafari() {
         let tools = SafariService.shared.tools
-        XCTAssertEqual(tools.filter(\.isWrite).map(\.name), ["safari_reading_list_add"])
+        XCTAssertEqual(
+            Set(tools.filter(\.isWrite).map(\.name)),
+            ["safari_reading_list_add", "safari_open_url", "safari_close_tab", "safari_cloud_tabs_open"]
+        )
         XCTAssertFalse(SafariService.shared.writesEnabledByDefault)
+    }
+
+    func testWriteToolsAreRefusedWhileTheSwitchIsOff() async throws {
+        let suite = "SafariTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = SafariService.shared
+        XCTAssertFalse(service.areWritesEnabled(defaults: defaults))
+        for tool in service.tools where tool.isWrite {
+            do {
+                _ = try await ToolCallApproval.execute(
+                    tool: tool,
+                    in: service,
+                    arguments: ["url": "https://example.com/", "device": "x", "windowID": 1, "tabIndex": 1],
+                    clientName: nil,
+                    defaults: defaults
+                )
+                XCTFail("\(tool.name) ran while writes were off")
+            } catch {
+                XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: tool.name))
+            }
+        }
+        XCTAssertFalse(service.listedTools(defaults: defaults).contains(where: \.isWrite))
+    }
+
+    // MARK: - Tabs on this Mac
+
+    private func tabEntry(_ window: Int32, _ id: Int32, _ tab: Int32, _ current: Bool, _ title: String, _ url: String)
+        -> NSAppleEventDescriptor
+    {
+        let entry = NSAppleEventDescriptor.list()
+        entry.insert(NSAppleEventDescriptor(int32: window), at: 1)
+        entry.insert(NSAppleEventDescriptor(int32: id), at: 2)
+        entry.insert(NSAppleEventDescriptor(int32: tab), at: 3)
+        entry.insert(NSAppleEventDescriptor(boolean: current), at: 4)
+        entry.insert(NSAppleEventDescriptor(string: title), at: 5)
+        entry.insert(NSAppleEventDescriptor(string: url), at: 6)
+        return entry
+    }
+
+    func testTabsAreGroupedByWindowAndOddEntriesSkipped() async throws {
+        let list = NSAppleEventDescriptor.list()
+        list.insert(tabEntry(1, 501, 1, false, "Swift", "https://swift.org/"), at: 1)
+        list.insert(tabEntry(1, 501, 2, true, "Apple", "https://apple.com/"), at: 2)
+        list.insert(NSAppleEventDescriptor(string: "not a tab"), at: 3)
+        list.insert(tabEntry(2, 777, 1, true, "", ""), at: 4)
+
+        let tabs = SafariTab.list(from: list)
+        XCTAssertEqual(tabs.map(\.windowID), [501, 501, 777])
+        XCTAssertEqual(tabs.map(\.isCurrent), [false, true, true])
+
+        let value = try await SafariService.listTabs(runner: FakeRunner(isRunning: true, result: list))
+        let windows = try XCTUnwrap(value.objectValue?["windows"]?.arrayValue)
+        XCTAssertEqual(windows.count, 2)
+        XCTAssertEqual(windows[0].objectValue?["tabs"]?.arrayValue?.count, 2)
+        XCTAssertEqual(value.objectValue?["numberOfTabs"], 3)
+    }
+
+    func testClosingATabNamesItsAddressAndOpeningChecksAddresses() async throws {
+        let runner = FakeRunner(isRunning: true, result: NSAppleEventDescriptor(int32: 9))
+        _ = try await SafariService.closeTab(
+            ["windowID": 501, "tabIndex": 2, "url": "https://apple.com/"],
+            runner: runner
+        )
+        let close = try XCTUnwrap(runner.calls.withLock { $0.last })
+        XCTAssertEqual(close, SafariScripts.closeTab(windowID: 501, tabIndex: 2, expectedURL: "https://apple.com/"))
+
+        do {
+            _ = try await SafariService.closeTab(["windowID": 501, "tabIndex": 2], runner: runner)
+            XCTFail("a close without the tab's address must be refused")
+        } catch {
+            XCTAssertTrue(error is SafariError)
+        }
+
+        let opened = try await SafariService.openURL(["url": "https://swift.org/", "newWindow": true], runner: runner)
+        XCTAssertEqual(opened.objectValue?["windowID"], 9)
+        XCTAssertEqual(
+            runner.calls.withLock { $0.last },
+            SafariScripts.openURLs(["https://swift.org/"], inNewWindow: true)
+        )
+
+        do {
+            _ = try await SafariService.openURL(["url": "file:///etc/passwd"], runner: runner)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error is SafariError)
+        }
+        XCTAssertEqual(runner.calls.withLock { $0.count }, 2)
+    }
+
+    // MARK: - Safari's files
+
+    private func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "SafariTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    /// Builds a database in a temporary folder, the way Safari keeps one open:
+    /// in WAL mode, still open, and not checkpointed, so the rows are only in the log
+    /// and a copy without its log would have none.
+    private func database(_ name: String, _ sql: String) throws -> URL {
+        let url = try temporaryFolder().appending(path: name)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        addTeardownBlock { sqlite3_close(connection) }
+        XCTAssertEqual(
+            sqlite3_exec(connection, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;", nil, nil, nil),
+            SQLITE_OK
+        )
+        XCTAssertEqual(
+            sqlite3_exec(connection, sql, nil, nil, nil),
+            SQLITE_OK,
+            String(cString: sqlite3_errmsg(connection))
+        )
+        return url
+    }
+
+    func testBookmarksPlistGivesFoldersBookmarksAndTheReadingList() throws {
+        let added = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let plist: [String: Any] = [
+            "WebBookmarkType": "WebBookmarkTypeList",
+            "Children": [
+                ["WebBookmarkType": "WebBookmarkTypeProxy", "Title": "History"],
+                [
+                    "WebBookmarkType": "WebBookmarkTypeList", "Title": "BookmarksBar",
+                    "Children": [
+                        [
+                            "WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://swift.org/",
+                            "URIDictionary": ["title": "Swift"],
+                        ],
+                        [
+                            "WebBookmarkType": "WebBookmarkTypeList", "Title": "News",
+                            "Children": [
+                                ["WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://example.com/"]
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    "WebBookmarkType": "WebBookmarkTypeList", "Title": "com.apple.ReadingList",
+                    "Children": [
+                        [
+                            "WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://read.example/",
+                            "URIDictionary": ["title": "Later"],
+                            "ReadingList": ["DateAdded": added, "PreviewText": " First lines "],
+                        ],
+                        [
+                            "WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": "https://seen.example/",
+                            "ReadingList": ["DateAdded": added, "DateLastViewed": added],
+                        ],
+                    ],
+                ],
+                ["WebBookmarkType": "WebBookmarkTypeLeaf", "URLString": " "],
+            ],
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        let library = try SafariBookmarksPlist.parse(data)
+
+        XCTAssertEqual(library.bookmarks.bookmarks.map(\.title), ["Swift", "https://example.com/"])
+        XCTAssertEqual(library.bookmarks.bookmarks.map(\.folderPath), ["Favorites", "Favorites/News"])
+        XCTAssertEqual(library.bookmarks.folderPaths, ["Favorites", "Favorites/News"])
+        XCTAssertEqual(library.readingList.map(\.title), ["Later", "https://seen.example/"])
+        XCTAssertEqual(library.readingList.map(\.isUnread), [true, false])
+        XCTAssertEqual(library.readingList[0].previewText, "First lines")
+        XCTAssertEqual(library.readingList[0].addedDate, added)
+
+        XCTAssertThrowsError(try SafariBookmarksPlist.parse(Data("not a plist".utf8)))
+    }
+
+    func testCloudTabsAreReadFromACopyWithItsLogInDeviceOrder() throws {
+        let url = try database(
+            "CloudTabs.db",
+            """
+            CREATE TABLE cloud_tab_devices (device_uuid TEXT PRIMARY KEY, device_name TEXT, last_modified REAL);
+            CREATE TABLE cloud_tabs (tab_uuid TEXT PRIMARY KEY, device_uuid TEXT, position BLOB, title TEXT,
+                                     url TEXT, is_pinned INTEGER, is_showing_reader INTEGER);
+            INSERT INTO cloud_tab_devices VALUES ('D2', 'Chickadee', 700000000), ('D1', 'iPad', NULL);
+            INSERT INTO cloud_tabs VALUES
+              ('T2', 'D2', CAST('{"sortValues":[{"sortValue":2}]}' AS BLOB), 'Second', 'https://two.example/', 0, 1),
+              ('T1', 'D2', CAST('{"sortValues":[{"sortValue":1}]}' AS BLOB), '', 'https://one.example/', 1, 0),
+              ('T3', 'D1', NULL, 'Pad', 'https://pad.example/', 0, 0),
+              ('T4', 'D1', NULL, 'Blank', '', 0, 0);
+            """
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path + "-wal"))
+
+        let devices = try SafariDatabase.withCopy(of: url, SafariCloudTabs.read)
+        XCTAssertEqual(devices.map(\.name), ["Chickadee", "iPad"])
+        XCTAssertEqual(devices[0].tabs.map(\.id), ["T1", "T2"])
+        XCTAssertEqual(devices[0].tabs[0].title, "https://one.example/")
+        XCTAssertTrue(devices[0].tabs[0].isPinned)
+        XCTAssertTrue(devices[0].tabs[1].isShowingReader)
+        XCTAssertEqual(devices[0].lastModified, Date(timeIntervalSinceReferenceDate: 700_000_000))
+        XCTAssertEqual(devices[1].tabs.map(\.url), ["https://pad.example/"])
+    }
+
+    func testOpeningCloudTabsChecksTheDeviceAndTabIds() async throws {
+        let devices = [
+            SafariCloudDevice(
+                id: "D2",
+                name: "Chickadee",
+                lastModified: nil,
+                tabs: [
+                    SafariCloudTab(
+                        id: "T1",
+                        title: "One",
+                        url: "https://one.example/",
+                        isPinned: false,
+                        isShowingReader: false
+                    ),
+                    SafariCloudTab(id: "T2", title: "Note", url: "notes://x", isPinned: false, isShowingReader: false),
+                ]
+            )
+        ]
+        let runner = FakeRunner(isRunning: true, result: NSAppleEventDescriptor(int32: 4))
+        let result = try await SafariService.openCloudTabs(["device": "chickadee"], devices: devices, runner: runner)
+        XCTAssertEqual(result.objectValue?["opened"], 1)
+        XCTAssertEqual(result.objectValue?["skipped"], ["notes://x"])
+        XCTAssertEqual(
+            runner.calls.withLock { $0.last },
+            SafariScripts.openURLs(["https://one.example/"], inNewWindow: true)
+        )
+
+        for arguments: [String: Value] in [["device": "Toaster"], ["device": "D2", "tabIds": ["T9"]]] {
+            do {
+                _ = try await SafariService.openCloudTabs(arguments, devices: devices, runner: runner)
+                XCTFail("expected a refusal for \(arguments)")
+            } catch {
+                XCTAssertTrue(error is SafariError)
+            }
+        }
+        XCTAssertEqual(runner.calls.withLock { $0.count }, 1)
+    }
+
+    func testHistoryGroupsVisitsByPageNewestFirst() throws {
+        let url = try database(
+            "History.db",
+            """
+            CREATE TABLE history_items (id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);
+            CREATE TABLE history_visits (id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT);
+            INSERT INTO history_items VALUES (1, 'https://swift.org/blog', 3), (2, 'https://apple.com/', 1);
+            INSERT INTO history_visits VALUES
+              (1, 1, 100, 'Old title'), (2, 1, 300, 'Swift Blog'), (3, 1, 400, NULL),
+              (4, 2, 200, 'Apple');
+            """
+        )
+        try SafariDatabase.withCopy(of: url) { database in
+            var query = SafariHistoryQuery()
+            var (page, total) = try query.run(on: database)
+            XCTAssertEqual(total, 2)
+            XCTAssertEqual(page.map(\.url), ["https://swift.org/blog", "https://apple.com/"])
+            XCTAssertEqual(page[0].title, "Swift Blog")
+            XCTAssertEqual(page[0].lastVisited, Date(timeIntervalSinceReferenceDate: 400))
+            XCTAssertEqual(page[0].visitCount, 3)
+
+            query.text = "swift BLOG"
+            (page, total) = try query.run(on: database)
+            XCTAssertEqual(page.map(\.url), ["https://swift.org/blog"])
+
+            query.text = nil
+            query.before = Date(timeIntervalSinceReferenceDate: 250)
+            (page, total) = try query.run(on: database)
+            XCTAssertEqual(page.map(\.url), ["https://apple.com/", "https://swift.org/blog"])
+            XCTAssertEqual(page[1].lastVisited, Date(timeIntervalSinceReferenceDate: 100))
+
+            query.before = nil
+            query.limit = 1
+            query.offset = 1
+            (page, total) = try query.run(on: database)
+            XCTAssertEqual(total, 2)
+            XCTAssertEqual(page.map(\.url), ["https://apple.com/"])
+        }
     }
 }

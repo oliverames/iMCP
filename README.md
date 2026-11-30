@@ -123,7 +123,7 @@ and a [growing list of clients][mcp-clients] that support the
   <tr>
     <th width="48"></th>
     <td><strong>Safari</strong></td>
-    <td>Search and list the bookmarks in a file that you export from Safari with File &gt; Export &gt; Bookmarks. Safari has no scripting interface for bookmarks, so they can be read from that snapshot but not changed or removed. With "Allow tools that make changes" on, add pages to Safari's Reading List. Adding needs Automation permission for Safari.</td>
+    <td>List the tabs open in Safari on this Mac, and the tabs on your other devices from iCloud Tabs. Search Safari's bookmarks, Reading List, and History. Bookmarks, the Reading List, History, and iCloud Tabs are read from Safari's own files, which needs Full Disk Access for iMCP; without it, the bookmark tools read a file that you export with File &gt; Export &gt; Bookmarks. Bookmarks can't be changed or removed. With "Allow tools that make changes" on, open pages, close a tab, open another device's tabs on this Mac, and add pages to the Reading List. Tabs and the Reading List need Automation permission for Safari.</td>
   </tr>
   <tr>
     <th width="48">
