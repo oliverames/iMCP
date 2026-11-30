@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-/// What an engine adds to Notes or Reminders: the permissions that it needs,
+/// What an engine adds to Notes, Reminders, or Mail: the permissions that it needs,
 /// and how many tools iMCP Helper lists for it.
 struct HelperAccessSection: View {
     var isOn: Bool
@@ -202,6 +202,7 @@ extension HelperEngine {
         switch service {
         case is NotesService: self = .notes
         case is RemindersService: self = .reminders
+        case is MailService: self = .mail
         default: return nil
         }
     }

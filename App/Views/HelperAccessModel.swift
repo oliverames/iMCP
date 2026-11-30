@@ -14,11 +14,13 @@ enum EnginePermission: Hashable {
     enum AutomationTarget: String {
         case notes = "com.apple.Notes"
         case reminders = "com.apple.reminders"
+        case mail = "com.apple.mail"
 
         var appName: String {
             switch self {
             case .notes: "Notes"
             case .reminders: "Reminders"
+            case .mail: "Mail"
             }
         }
     }
@@ -77,12 +79,14 @@ enum PermissionState: Equatable {
 enum HelperEngine: String, CaseIterable {
     case notes
     case reminders
+    case mail
 
     /// The permissions that the engine needs, in the order Settings lists them.
     var permissions: [EnginePermission] {
         switch self {
         case .notes: [.fullDiskAccess, .automation(.notes), .speechRecognition]
         case .reminders: [.fullDiskAccess, .reminders, .automation(.reminders)]
+        case .mail: [.fullDiskAccess, .automation(.mail)]
         }
     }
 }

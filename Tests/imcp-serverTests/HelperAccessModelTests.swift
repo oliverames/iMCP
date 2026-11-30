@@ -56,6 +56,7 @@ final class HelperAccessModelTests: XCTestCase {
         for (engine, names) in [
             (HelperEngine.notes, ["Full Disk Access", "Notes Automation", "Speech Recognition"]),
             (.reminders, ["Full Disk Access", "Reminders", "Reminders Automation"]),
+            (.mail, ["Full Disk Access", "Mail Automation"]),
         ] {
             let model = fake.model(engine)
             await model.check()
@@ -63,7 +64,7 @@ final class HelperAccessModelTests: XCTestCase {
         }
         XCTAssertEqual(
             HelperEngine.allCases.map(\.rawValue),
-            [EngineCatalog.notesEngine, EngineCatalog.remindersEngine]
+            [EngineCatalog.notesEngine, EngineCatalog.remindersEngine, EngineCatalog.mailEngine]
         )
     }
 

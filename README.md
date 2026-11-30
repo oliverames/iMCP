@@ -1402,7 +1402,7 @@ Its tools that change things start off,
 and a client connected from another device can't attach a file on this Mac to a draft by its path.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP, not the helper.
-The Notes and Reminders panes in iMCP's Settings show which of them iMCP has,
+The Notes, Reminders, and Mail panes in iMCP's Settings show which of them iMCP has,
 ask for them, and open the matching System Settings pane.
 After you turn on Full Disk Access, restart the helper from the same pane.
 
