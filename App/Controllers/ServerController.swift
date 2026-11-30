@@ -548,6 +548,32 @@ final class ServerController: ObservableObject {
                 await MobileService.shared.servicesChanged()
             }
             await networkManager.updateServiceBindings(self.currentServiceBindings)
+            if enabled { self.refreshEngineTools() }
+        }
+    }
+
+    /// Asks iMCP Helper for the tools of the engines whose services are on,
+    /// and tells clients when they changed.
+    func refreshEngineTools() {
+        for config in computedServiceConfigs where config.binding.wrappedValue {
+            let engine: String
+            switch config.service {
+            case is NotesService: engine = EngineCatalog.notesEngine
+            case is RemindersService: engine = EngineCatalog.remindersEngine
+            default: continue
+            }
+            guard EngineCatalog.shared.isBundled(engine) else { continue }
+            Task {
+                do {
+                    guard try await EngineCatalog.shared.refresh(engine) else { return }
+                    objectWillChange.send()
+                    await networkManager.updateServiceBindings(self.currentServiceBindings)
+                } catch {
+                    log.error(
+                        "Couldn't list the \(engine, privacy: .public) engine's tools: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
         }
     }
 
@@ -1039,6 +1065,8 @@ final class ServerController: ObservableObject {
             }
             .store(in: &cloudflareCancellables)
 
+        EngineCatalog.shared.connect { try await HomeService.shared.engine($0) }
+
         Task { [self] in
             // Initialize bindings from AppStorage before the server starts.
             // The menu sends the enabled state only when its content first appears,
@@ -1046,6 +1074,7 @@ final class ServerController: ObservableObject {
             await networkManager.setEnabled(UserDefaults.standard.object(forKey: "isEnabled") as? Bool ?? true)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             await networkManager.updateDisabledTools(self.disabledTools, generation: 0)
+            self.refreshEngineTools()
 
             // Register the approval handler before listening on the socket.
             // Otherwise the first connection after launch is rejected
@@ -1937,7 +1966,7 @@ actor ServerNetworkManager {
                                 .init(
                                     name: tool.name,
                                     description: tool.description,
-                                    inputSchema: try Value(tool.inputSchema),
+                                    inputSchema: try tool.rawInputSchema ?? Value(tool.inputSchema),
                                     annotations: tool.annotations
                                 )
                             )

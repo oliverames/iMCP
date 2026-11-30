@@ -97,10 +97,38 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
 final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     private let dispatcher: HomeToolDispatcher
     private let status: HelperPublishedStatus
+    private let engines = EngineHost(
+        directory: (Bundle.main.resourceURL ?? Bundle.main.bundleURL)
+            .appendingPathComponent("Engines", isDirectory: true)
+    )
 
     init(dispatcher: HomeToolDispatcher, status: HelperPublishedStatus) {
         self.dispatcher = dispatcher
         self.status = status
+    }
+
+    func engine(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        let engines = engines
+        Task {
+            let response: EngineResponse
+            if let decoded = try? JSONDecoder().decode(EngineRequest.self, from: request) {
+                if decoded.operation == .permissions {
+                    response = EngineResponse(permissions: HelperPermissions.current())
+                } else {
+                    // The first use of the Reminders engine asks for access, rather than failing without it.
+                    if decoded.operation == .call, decoded.engine == "reminders" {
+                        await HelperPermissions.requestRemindersIfNeeded()
+                    }
+                    response = await engines.perform(decoded)
+                }
+            } else {
+                response = EngineResponse(error: "iMCP Helper couldn't read the request.")
+            }
+            let data =
+                (try? JSONEncoder().encode(response))
+                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+            reply(data)
+        }
     }
 
     func status(reply: @escaping @Sendable (Data) -> Void) {

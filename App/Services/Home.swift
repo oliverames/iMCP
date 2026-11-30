@@ -72,6 +72,9 @@ actor HomeService: Service, HomeBackend {
     private let agent: any HomeAgentControlling
     private var connection: NSXPCConnection?
     private var connecting: Task<Void, Error>?
+    private var linking: Task<Void, Error>?
+    /// Whether HomeKit was ready on this connection. The engines use the connection without it.
+    private var isHomeKitReady = false
     /// The last reason that Home couldn't start, for Settings.
     private(set) var lastFailure: String?
 
@@ -93,7 +96,7 @@ actor HomeService: Service, HomeBackend {
 
     nonisolated var tools: [Tool] { return HomeTools.tools(backend: self) }
 
-    var isActivated: Bool { connection != nil }
+    var isActivated: Bool { connection != nil && isHomeKitReady }
 
     func activate() async throws {
         if isActivated { return }
@@ -228,7 +231,31 @@ actor HomeService: Service, HomeBackend {
     }
 
     private func connect() async throws {
-        drop(connection)
+        let link = try await openLink()
+        // The connection stays open when HomeKit isn't ready, since the engines work without it.
+        try await waitUntilReady(over: link)
+        isHomeKitReady = true
+        log.info("Connected to iMCP Helper.")
+    }
+
+    /// The connection to the helper, opened and checked without waiting for HomeKit.
+    private func openLink() async throws -> NSXPCConnection {
+        if connection == nil {
+            if let linking {
+                try await linking.value
+            } else {
+                // The task keeps the connection in the actor, since a connection can't leave a task.
+                let task = Task { try await self.makeLink() }
+                linking = task
+                defer { linking = nil }
+                try await task.value
+            }
+        }
+        guard let connection else { throw HomeError("iMCP Helper is not connected.") }
+        return connection
+    }
+
+    private func makeLink() async throws {
         try register()
         let helperURL = HomeHelperLocator.embeddedHelperURL(in: bundleURL)
         guard let helperIdentifier = HomeHelperLocator.helperBundleIdentifier(at: helperURL),
@@ -248,13 +275,59 @@ actor HomeService: Service, HomeBackend {
         }
         newConnection.resume()
         do {
-            try await waitUntilReady(over: newConnection)
+            try await waitUntilAnswering(over: newConnection)
         } catch {
             newConnection.invalidate()
             throw error
         }
         connection = newConnection
-        log.info("Connected to iMCP Helper.")
+        isHomeKitReady = false
+    }
+
+    /// Reads the helper's status until it answers with this protocol version, for at most 30 seconds.
+    private func waitUntilAnswering(over connection: NSXPCConnection) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(30)
+        while true {
+            do {
+                let reply = try await Self.ask(connection) { proxy, reply in proxy.status(reply: reply) }
+                let status = try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
+                guard status.protocolVersion == HomeHelperIdentity.protocolVersion else {
+                    throw SetupError.outdatedHelper
+                }
+                return
+            } catch is ConnectionLost {
+                // The helper may still be starting, or its signature failed the requirement.
+            }
+            guard clock.now < deadline else {
+                throw SetupError.notReady("it didn't answer. Check that it is signed with the same team as iMCP.")
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    // MARK: - Engines
+
+    /// Sends an engine request to the helper, which doesn't depend on HomeKit being allowed.
+    func engine(_ request: EngineRequest) async throws -> EngineResponse {
+        let link = try await openLink()
+        let data = try JSONEncoder().encode(request)
+        let reply: Data
+        do {
+            reply = try await Self.ask(link) { proxy, reply in proxy.engine(data, reply: reply) }
+        } catch is ConnectionLost {
+            drop(link)
+            // A lost response does not prove that a write failed. Never send it again.
+            throw EngineError(
+                "The iMCP Helper connection was lost. A change may have completed. Check before trying again."
+            )
+        }
+        let response: EngineResponse
+        do { response = try JSONDecoder().decode(EngineResponse.self, from: reply) } catch {
+            throw EngineError("iMCP Helper returned an unreadable response.")
+        }
+        if let message = response.error { throw EngineError(message) }
+        return response
     }
 
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
@@ -282,12 +355,18 @@ actor HomeService: Service, HomeBackend {
     }
 
     private func connectionEnded(_ ended: NSXPCConnection) {
-        if connection === ended { connection = nil }
+        if connection === ended {
+            connection = nil
+            isHomeKitReady = false
+        }
     }
 
     private func drop(_ dropped: NSXPCConnection?) {
         guard let dropped else { return }
-        if connection === dropped { connection = nil }
+        if connection === dropped {
+            connection = nil
+            isHomeKitReady = false
+        }
         dropped.invalidate()
     }
 }

@@ -41,6 +41,8 @@ struct HelperView: View {
             } icon: {
                 Image(systemName: runtime.status.symbol).foregroundStyle(runtime.status.tint)
             }
+            Divider()
+            HelperPermissionsView()
             Text("iMCP starts and stops this app. Keep the window open, behind other windows if you like.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -58,6 +60,65 @@ struct HelperView: View {
             for scene in UIApplication.shared.connectedScenes {
                 (scene as? UIWindowScene)?.sizeRestrictions?.allowsFullScreen = false
             }
+        }
+    }
+}
+
+/// Each permission that the engines need, with a button to grant it.
+struct HelperPermissionsView: View {
+    @State private var permissions: [HelperPermission] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(permissions, id: \.id) { permission in
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: symbol(permission.state))
+                        .foregroundStyle(permission.state == .granted ? .green : .secondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(permission.name)
+                        if let detail = permission.detail {
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(value(permission.state))
+                    Spacer()
+                    if permission.state == .denied || permission.state == .notDetermined {
+                        Button(permission.state == .denied ? "Open Settings" : "Allow") {
+                            Task {
+                                await HelperPermissions.request(permission.id)
+                                permissions = HelperPermissions.current()
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        // A grant made in System Settings shows without a restart of the window.
+        .task {
+            while !Task.isCancelled {
+                permissions = HelperPermissions.current()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func symbol(_ state: HelperPermission.State) -> String {
+        switch state {
+        case .granted: "checkmark.circle.fill"
+        case .denied: "exclamationmark.circle"
+        case .notDetermined, .askedOnUse: "circle.dashed"
+        }
+    }
+
+    private func value(_ state: HelperPermission.State) -> String {
+        switch state {
+        case .granted: "Allowed"
+        case .denied: "Not allowed"
+        case .notDetermined: "Not asked yet"
+        case .askedOnUse: "macOS asks on first use"
         }
     }
 }

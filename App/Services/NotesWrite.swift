@@ -18,7 +18,8 @@ import Foundation
 /// (see `ServiceWrites`), which starts off.
 extension NotesService {
     var tools: [Tool] {
-        readTools
+        // `return` turns off the protocol's result builder.
+        return readTools
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper
@@ -30,6 +31,7 @@ extension NotesService {
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) }
             )
             + NotesPrivateTools.tools
+            + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 
     var writesEnabledByDefault: Bool { false }

@@ -1200,6 +1200,36 @@ xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
   HELPER_CODE_SIGNING_ALLOWED=NO build
 ```
 
+#### Engines (this fork)
+
+In this fork, iMCP Helper is the one privileged process.
+It isn't sandboxed, it keeps HomeKit,
+and it can carry engines: MCP servers that run as its child processes
+and add their tools to the Notes and Reminders services.
+The Reminders engine is [RemCTL](https://github.com/viticci/remctl).
+The Notes engine is assembled from local files that aren't part of this repository.
+
+Engines are read from `../engines/dist` next to this checkout
+(or `IMCP_ENGINES_DIR`), which holds a Python 3.13 runtime in `python`
+and one folder with an `engine.json` per engine:
+
+```console
+Scripts/assemble-reminders-engine.sh <remctl checkout> ../engines/dist
+```
+
+[`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper
+and signs them with the app's identity.
+A build without that directory carries Home only.
+
+The engine tools follow the same switches as every other tool:
+the service, "Allow writes", and the per-tool switches.
+The helper still accepts only iMCP, signed by the helper's own team.
+
+The engines need macOS permissions that you grant once:
+Full Disk Access in System Settings > Privacy & Security,
+and Reminders, Automation, and Speech Recognition when macOS asks.
+The helper's window shows which of them it has.
+
 ### iMCP for iPhone and iPad
 
 HealthKit and AlarmKit data stays on the iPhone or iPad,

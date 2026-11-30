@@ -63,6 +63,15 @@ mkdir -p "$(dirname "$helper_destination")"
 rm -rf "$helper_destination"
 ditto "$helper_product" "$helper_destination"
 
+# Fork only: the engines that run with the helper's permissions.
+# They're assembled on this Mac, outside the repository, and a build without them has Home only.
+engines_dir="${IMCP_ENGINES_DIR:-$SRCROOT/../engines/dist}"
+signing_identity=""
+if [[ "$helper_signing" == YES && "${CODE_SIGNING_ALLOWED:-NO}" == YES ]]; then
+    signing_identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+fi
+"$SRCROOT/Scripts/embed-engines.sh" "$helper_destination" "$engines_dir" "$signing_identity"
+
 # Write the launch agent that iMCP registers with SMAppService.
 # Its names derive from iMCP's bundle identifier, as HomeHelperIdentity does.
 agent_dir="$TARGET_BUILD_DIR/$WRAPPER_NAME/Contents/Library/LaunchAgents"

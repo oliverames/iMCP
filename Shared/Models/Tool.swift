@@ -7,6 +7,8 @@ public struct Tool: Sendable {
     let name: String
     let description: String
     let inputSchema: JSONSchema
+    /// The schema as clients get it, when it comes from elsewhere and `inputSchema` can't hold all of it.
+    let rawInputSchema: Value?
     let annotations: MCP.Tool.Annotations
     private let implementation: @Sendable ([String: Value]) async throws -> Value
 
@@ -14,12 +16,14 @@ public struct Tool: Sendable {
         name: String,
         description: String,
         inputSchema: JSONSchema,
+        rawInputSchema: Value? = nil,
         annotations: MCP.Tool.Annotations,
         implementation: @Sendable @escaping ([String: Value]) async throws -> T
     ) {
         self.name = name
         self.description = description
         self.inputSchema = inputSchema
+        self.rawInputSchema = rawInputSchema
         self.annotations = annotations
         self.implementation = { input in
             let result = try await implementation(input)

@@ -4,9 +4,16 @@
 <dict>
     <key>com.apple.developer.homekit</key>
     <true/>
-    <key>com.apple.security.app-sandbox</key>
+    <!--
+      The helper isn't sandboxed: its engines read the Notes and Reminders databases
+      with Full Disk Access and use Apple's private frameworks.
+      Only iMCP, signed by the same team, can reach it over XPC.
+    -->
+    <key>com.apple.security.automation.apple-events</key>
     <true/>
-    <key>com.apple.security.network.client</key>
+    <key>com.apple.security.personal-information.addressbook</key>
+    <true/>
+    <key>com.apple.security.personal-information.calendars</key>
     <true/>
 </dict>
 </plist>

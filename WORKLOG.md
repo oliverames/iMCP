@@ -1,5 +1,19 @@
 # Worklog
 
+## 2026-11-30 - One privileged helper with Notes and Reminders engines
+
+**What changed**: iMCP Helper is no longer sandboxed, keeps HomeKit, and runs engines as child processes: each is an MCP server whose tools iMCP lists under Notes or Reminders, behind the same service, "Allow writes", and per-tool switches (`Shared/Engines/`, `EngineCatalog`, XPC protocol 5). The Reminders engine is RemCTL 2.7.1; the Notes engine and the shared Python runtime are assembled from local files in `../engines`, outside this repository. The helper's window lists Full Disk Access, Reminders, Automation, and Speech Recognition. `Scripts/build-helper.sh` embeds and signs the engines.
+
+**Decisions made**: One privileged helper, Home included (Oliver). The engines are run rather than rewritten, so parity doesn't drift (made in session, open to change). Built-in Notes and Reminders tools are kept beside the engine tools. A Mac Catalyst process loads NotesShared, ReminderKit, HomeKit and AppleScript (probed on macOS 27.3), but the engines run as native child processes.
+
+**Verified**: 899 tests passed. A signed Debug build embeds both engines and verifies; the helper's signed entitlements have no sandbox.
+
+**Not verified**: Installed behavior, permission grants, and every engine tool against real data. See the entry above this one once they are.
+
+**Left off at**: Live checks are in oliverames/iMCP#13.
+
+---
+
 ## 2026-11-25 - Cloud sessions load iMCP's tools again (#14); #384 merged
 
 **What changed**: `alarms_create` had a bare `anyOf` as its input schema. MCP requires `"type": "object"` at the root, so the MCP TypeScript SDK rejected the whole `tools/list` result. It's an object schema now, and `MobileTools.checkAlarmSchedule` enforces the two forms on the Mac and the phone (`c133d9d`). Idle remote sessions are also swept when a session starts, because the node's loop doesn't run when Cloudflare Tunnel is the only route (`6685129`). Upstream's #384 is merged (`8ab0067`); the Notes create tools follow upstream's write gate, test and layout (`ef731b1`), and `NotesIDMapper` stays. The merge dropped `Package.resolved` by mistake; `05c63c9` restores it.

@@ -328,6 +328,11 @@ final class RemindersService: Service {
     }
 
     var tools: [Tool] {
+        // `return` turns off the protocol's result builder.
+        return builtInTools + EngineCatalog.shared.tools(for: EngineCatalog.remindersEngine)
+    }
+
+    @ToolBuilder private var builtInTools: [Tool] {
         Tool(
             name: "reminders_lists",
             description: "List available reminder lists",
