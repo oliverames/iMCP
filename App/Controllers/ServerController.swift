@@ -2143,7 +2143,7 @@ actor ServerNetworkManager {
 
             // A reference is a file on this Mac, which a remote client can't read,
             // and nothing removes the files that a remote session leaves behind.
-            if clientNameProvider != nil, params.name.hasPrefix("photos_"),
+            if clientNameProvider != nil, matchedService is PhotosService,
                 params.arguments?["output"]?.stringValue == "reference"
             {
                 log.notice("Tool call rejected: \(params.name) can't return a file reference to a remote client")
