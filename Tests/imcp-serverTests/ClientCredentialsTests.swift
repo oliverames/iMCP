@@ -604,6 +604,14 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(record.name, "Client")
     }
 
+    func testStorageSkipsAppRecordsFromEarlierForkBuilds() {
+        let app = #"{"id":"abc","isTrusted":true,"issuedAt":0,"name":"App","requirement":"anchor apple"}"#
+        XCTAssertNil(KeychainClientRecordStorage.record(from: Data(app.utf8)))
+
+        let credential = #"{"id":"abc","isTrusted":true,"issuedAt":0,"name":"Client"}"#
+        XCTAssertEqual(KeychainClientRecordStorage.record(from: Data(credential.utf8))?.name, "Client")
+    }
+
     // MARK: - Name in tool calls
 
     /// A tool call's confirmation or picker names a verified client by the identifier

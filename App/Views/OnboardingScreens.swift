@@ -269,7 +269,7 @@ struct ConnectAppsScreen: View {
             }
             .frame(maxWidth: OnboardingSpacing.column)
 
-            Caption("The first time an app connects, iMCP asks once: Allow Once or Always Allow.")
+            Caption("The first time an app connects, iMCP asks. Select “Always allow” so that it doesn’t ask again.")
         }
     }
 

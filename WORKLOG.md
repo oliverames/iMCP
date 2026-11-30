@@ -10,7 +10,9 @@
 
 **Not verified**: not installed, so the signature dialog, the XPC service in a signed Release, and the new Settings layout haven't been seen live. Photos was not turned on or run.
 
-**Expect after install**: clients trusted by signature in the old fork format ask once more, and their old rows can remain in Settings > Clients until removed.
+**Review fixes**: old fork app-trust Keychain items are no longer listed as trusted clients ("Remove All" still deletes them), remote clients are refused Photos file references, and the setup caption names the new dialog's checkbox. These were made after the build above and are unbuilt until the combined pass.
+
+**Expect after install**: clients trusted by signature in the old fork format ask once more.
 
 ---
 

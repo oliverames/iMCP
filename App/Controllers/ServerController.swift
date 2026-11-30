@@ -2128,6 +2128,25 @@ actor ServerNetworkManager {
                 }
             }
 
+            // A reference is a file on this Mac, which a remote client can't read,
+            // and nothing removes the files that a remote session leaves behind.
+            if clientNameProvider != nil, params.name.hasPrefix("photos_"),
+                params.arguments?["output"]?.stringValue == "reference"
+            {
+                log.notice("Tool call rejected: \(params.name) can't return a file reference to a remote client")
+                await record(.denied, detail: "File references are only for clients on this Mac")
+                return CallTool.Result(
+                    content: [
+                        .text(
+                            text: "A reference is a file on this Mac. Remote clients must set output to image.",
+                            annotations: nil,
+                            _meta: nil
+                        )
+                    ],
+                    isError: true
+                )
+            }
+
             for service in services {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)

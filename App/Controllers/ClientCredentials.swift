@@ -292,11 +292,24 @@ struct KeychainClientRecordStorage: ClientRecordStorage {
         guard status == errSecSuccess else { throw Error.status(status) }
 
         let items = result as? [[CFString: Any]] ?? []
-        let decoder = JSONDecoder()
         return items.compactMap { item in
-            guard let data = item[kSecAttrGeneric] as? Data else { return nil }
-            return try? decoder.decode(ClientRecord.self, from: data)
+            (item[kSecAttrGeneric] as? Data).flatMap(Self.record(from:))
         }
+    }
+
+    /// Returns the client record in a stored item,
+    /// or `nil` for an item that can't be read or no longer trusts anything.
+    ///
+    /// Earlier builds of this fork trusted an app by its designated requirement.
+    /// No credential or signature matches such an item,
+    /// so reading it would list as trusted a client that iMCP asks about again.
+    static func record(from data: Data) -> ClientRecord? {
+        struct RequirementItem: Decodable {
+            var requirement: String?
+        }
+        let decoder = JSONDecoder()
+        guard (try? decoder.decode(RequirementItem.self, from: data))?.requirement == nil else { return nil }
+        return try? decoder.decode(ClientRecord.self, from: data)
     }
 
     func save(_ record: ClientRecord) throws {
