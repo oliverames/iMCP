@@ -464,6 +464,9 @@ final class EngineGuardTests: XCTestCase {
             ],
         ]
         XCTAssertNotNil(spec.remoteRefusal(of: [:], tool: "fake_send", schema: listsPaths))
+        // The same arguments are refused even when the schema doesn't advertise them.
+        XCTAssertNotNil(refusal("fake_other", ["files": [["path": "/etc/hosts"]]]))
+        XCTAssertNotNil(refusal("fake_other", ["file": ["Path": "/etc/hosts"]]))
         XCTAssertNil(spec.remoteRefusal(of: ["attachments": .null], tool: "fake_draft", schema: listsPaths))
         // A description that says nothing about other devices lets none of them in.
         var silent = spec

@@ -336,6 +336,17 @@ extension EngineSpec {
         }
     }
 
+    /// Whether an argument is an object with a `path` key, or a list holding one,
+    /// whatever the schema says.
+    static func sendsPathObjects(_ arguments: [String: Value]) -> Bool {
+        func hasPath(_ value: Value) -> Bool {
+            value.objectValue?.keys.contains { $0.lowercased() == "path" } ?? false
+        }
+        return arguments.values.contains { value in
+            hasPath(value) || (value.arrayValue?.contains(where: hasPath) ?? false)
+        }
+    }
+
     /// Whether the schema has an argument that is a list of objects with a `path` key.
     static func listsPaths(_ schema: Value) -> Bool {
         let properties = schema.objectValue?["properties"]?.objectValue ?? [:]
@@ -354,7 +365,11 @@ extension EngineSpec {
         }
         let unchecked = EngineError("iMCP can't check what \(tool) would read.")
         // A list of objects that each may name a path, such as attachments, needs a rule for its keys.
-        if !remoteTools.contains(where: { $0.tool == tool }), Self.listsPaths(schema) { throw unchecked }
+        if !remoteTools.contains(where: { $0.tool == tool }),
+            Self.listsPaths(schema) || Self.sendsPathObjects(arguments)
+        {
+            throw unchecked
+        }
         let rules: EngineToolGuard?
         if let line = [readOnlyCommandLine, commandLine].compactMap({ $0 }).first(where: { $0.name == tool }) {
             guard let commands = line.commands else { throw unchecked }
