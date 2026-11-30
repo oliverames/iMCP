@@ -78,12 +78,13 @@ enum NotesPrivateTools {
     /// The tools as `defaults` has them. "Allow tools that make changes" decides what the mixed tools offer.
     static func all(defaults: UserDefaults) -> [Tool] {
         [
-            structure, tags(defaults: defaults), pin, checklist(defaults: defaults), table(defaults: defaults),
-            link(defaults: defaults), appendRich, createMarkdown,
+            structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
+            checklist(defaults: defaults), table(defaults: defaults), link(defaults: defaults),
+            appendRich(defaults: defaults), createMarkdown(defaults: defaults),
         ]
     }
 
-    static var structure: Tool {
+    static func structure(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_structure",
             title: "Read Note Structure",
@@ -94,7 +95,8 @@ enum NotesPrivateTools {
                 "blocks": .boolean(description: "Also return every paragraph as a typed block", default: false),
             ],
             required: ["id"],
-            readOnly: true
+            readOnly: true,
+            defaults: defaults
         )
     }
 
@@ -119,7 +121,7 @@ enum NotesPrivateTools {
         )
     }
 
-    static var pin: Tool {
+    static func pin(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_pin",
             title: "Pin or Unpin Note",
@@ -132,7 +134,8 @@ enum NotesPrivateTools {
                     description: "The pinned state you last read; the call is refused if it differs"
                 ),
             ],
-            required: ["id", "pinned"]
+            required: ["id", "pinned"],
+            defaults: defaults
         )
     }
 
@@ -195,7 +198,7 @@ enum NotesPrivateTools {
         )
     }
 
-    static var appendRich: Tool {
+    static func appendRich(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_append_rich",
             title: "Append to Note Without Rewriting It",
@@ -210,11 +213,12 @@ enum NotesPrivateTools {
                     enum: [.string("plaintext"), .string("markdown")]
                 ),
             ],
-            required: ["id", "content"]
+            required: ["id", "content"],
+            defaults: defaults
         )
     }
 
-    static var createMarkdown: Tool {
+    static func createMarkdown(defaults: UserDefaults) -> Tool {
         make(
             name: "notes_create_markdown",
             title: "Create Note From Markdown",
@@ -231,7 +235,8 @@ enum NotesPrivateTools {
                         "Account name, to choose among folders with the same name or the account for the default folder"
                 ),
             ],
-            required: ["markdown"]
+            required: ["markdown"],
+            defaults: defaults
         )
     }
 }

@@ -1452,7 +1452,7 @@ Each tool has these settings:
 - **Ask before each run**: on at first, for tools that change things.
   A window shows the program and every argument, with invisible characters
   written out, and the program runs only if you approve within 50 seconds.
-  **Unattended** approves these like iMCP's other confirmations.
+  **Approve automatically** approves these like iMCP's other confirmations.
 - **Use iMCP's permissions**: off at first. macOS then treats the program as
   responsible for its own protected requests. On, the program gets Full Disk
   Access and whatever else you allowed iMCP.

@@ -47,11 +47,11 @@ binaries, documentation, or tool descriptions here, in issues, or in pull reques
   `oliverames/iMCP#12` (fork tracking). Read both before starting.
 - `TopoText` is pinned to Mattt's 0.3.0 upstream release.
 - Approvals are Mattt's per-service **Allow tools that make changes** plus the single
-  **Unattended** switch. There are no global approval modes.
+  **Approve automatically** switch (`Unattended`). There are no global approval modes.
 - `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).
 - Keep on the fork: NotesPrivate, NotesShared, Notes editing, ReminderKit, the
   Home helper, the menu bar panel/status item, the iOS extras, and the
-  Unattended switch.
+  Approve automatically switch (`Unattended`).
 
 ## What stays on the fork
 
@@ -95,7 +95,7 @@ to `mattt/iMCP`:
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
   `TerminalSettingsView`. They run in the unsandboxed helper and use a private
   call to keep iMCP's permissions away from a program.
-- **Approvals**: the **Unattended** switch (`Unattended`) is the one approval
+- **Approvals**: the **Approve automatically** switch (`Unattended`) is the one approval
   pattern that is fork-only. Allow tools that make changes and the shared confirmation window
   are Mattt's design and are upstream (#377).
 - **Setup/onboarding**: `OnboardingFlow` and `RemoteAccessChecklist` stay here only
@@ -130,7 +130,7 @@ Waiting for upstream, then switch to Mattt's version:
   notes with checklists, tags or tables; switch to TopoText's edit engine
   once it writes.
 
-The Unattended switch stays fork-only and defaults to off for new installs.
+The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
 
 ## Working rules
 

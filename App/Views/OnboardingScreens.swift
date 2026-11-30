@@ -581,7 +581,7 @@ struct DoneScreen: View {
             .frame(maxWidth: OnboardingSpacing.column, alignment: .leading)
 
             Caption(
-                "Settings has the Unattended switch, which decides whether iMCP shows its own confirmation windows. Right now: \(Unattended.isEnabled() ? "on, so iMCP approves without showing a window." : "off, so confirmations open a window.")."
+                "Approve automatically, in Settings, skips iMCP's confirmation windows. It is \(Unattended.isEnabled() ? "on, so nothing waits for a click." : "off, so confirmations open a window.")"
             )
 
             Button("Go Through Setup Again") { model.reset(mode: .firstRun) }

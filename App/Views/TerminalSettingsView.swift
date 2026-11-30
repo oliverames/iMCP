@@ -219,7 +219,7 @@ struct TerminalToolEditor: View {
                             Text("Ask before each run")
                             Text(
                                 Unattended.isEnabled()
-                                    ? "Unattended is on in General, so iMCP approves these without asking."
+                                    ? "Approve automatically is on in General, so iMCP approves these without asking."
                                     : "Shows the exact arguments, and runs only if you approve."
                             )
                         }
