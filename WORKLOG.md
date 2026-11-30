@@ -1,5 +1,15 @@
 # Worklog
 
+## 2026-11-30 (evening) - Failover handoff to the combined pass; Development signing stays
+
+**Decisions made**: Oliver keeps Development signing on his two registered Macs (MacBook Pro and Home Server); no Developer ID or Mac App Store build ("it is honestly just for me"). Checked first: Apple strips HomeKit from Developer ID profiles. Developer ID profiles requested for `com.amesconsulting.imcp.mac.helper` (App ID has HomeKit) came back without `com.apple.developer.homekit`; both probe profiles were deleted.
+
+**State**: Home Server is registered in the developer account and Xcode on the MacBook Pro is signed in. The cached Xcode-managed profiles (`Mac Team Provisioning Profile: com.amesconsulting.imcp.mac` and `Mac Catalyst Team Provisioning Profile: com.amesconsulting.imcp.mac.helper` in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`) still list only the MacBook Pro; Xcode keeps using them until they are moved aside, after which the signed-in account should fetch profiles that include Home Server (not yet verified).
+
+**Left for the combined build pass**: (1) build Release with the Home helper, after moving those two cached profiles aside, and confirm both embedded profiles list `00008103-001568611A62001E`; (2) install on Home Server (first install; Oliver approves its macOS permission prompts over Screen Sharing); (3) live failover test: stop the MacBook Pro's tunnel or quit iMCP, check that Home Server points imcp.dev at its own tunnel within about 45 s, that a claude.ai connector keeps working (grants shared), and that imcp.dev returns to the MacBook Pro after it comes back; (4) move the claude.ai connector to `https://imcp.dev/mcp`, then Stop Serving imcp.amesvt.com.
+
+---
+
 ## 2026-11-30 - imcp.dev and a primary/fallback Mac (failover)
 
 **What changed**: `d09b9a9`, `ebaa73b`, `2625382` on main. imcp.dev is the shared public address (`https://imcp.dev/mcp`, `wss://imcp.dev/mobile`); each Mac also gets `<node>.imcp.dev`. Each Mac runs its own Cloudflare tunnel and both accept imcp.dev. The primary (`macbook-pro`) points imcp.dev's CNAME at its tunnel; the fallback (`home-server`) checks `https://macbook-pro.imcp.dev/.well-known/imcp-peer/status` every 15 s with HMAC-signed requests, takes imcp.dev after 3 misses and lets go after the primary answers twice while serving. The Macs share OAuth grants (refresh token hashes, tombstones; a refresh token rotated on both Macs ends the grant; retired list raised to 64). The public endpoint serves the iOS app icon (`/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`) and a page at `/` without a token. Settings → Remote Access → Cloudflare has a Failover section and an "Old address" row. Code: `MacFailover.swift`, `PublicSite.swift`, `CloudflareTunnel` (node host, DNS claim modes, ingress-only old hostnames), `RemoteAccess` (alias hosts), `OAuthAuthority` (peer snapshot and merge), `DevBootstrap` (migration and failover seed).
