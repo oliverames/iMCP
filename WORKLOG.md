@@ -1,5 +1,15 @@
 # Worklog
 
+## 2026-11-30 - Mac app uses the iOS Liquid Glass icon
+
+**What changed**: Replaced the `AppIcon` and `AppIconDev` PNG sets in `App/Assets.xcassets` with Icon Composer files (`App/AppIcon.icon`, `App/AppIconDev.icon`) built from `iOS/AppIcon.icon`. `AppIconDev` adds the DEV badge as its own layer.
+
+**Decisions made**: The Mac and iOS targets each keep their own copy of the icon; change both together.
+
+**Verified**: Both compile with `actool` for macOS (`Assets.car` and `.icns`), and `ictool` renders were checked by eye.
+
+**Not verified**: The installed app and Dock appearance, which wait on the next install.
+
 ## 2026-11-30 - One privileged helper with Notes and Reminders engines
 
 **What changed**: iMCP Helper is no longer sandboxed, keeps HomeKit, and runs engines as child processes: each is an MCP server whose tools iMCP lists under Notes or Reminders, behind the same service, "Allow writes", and per-tool switches (`Shared/Engines/`, `EngineCatalog`, XPC protocol 5). The Reminders engine is RemCTL 2.7.1; the Notes engine and the shared Python runtime are assembled from local files in `../engines`, outside this repository. The helper's window lists Full Disk Access, Reminders, Automation, and Speech Recognition. `Scripts/build-helper.sh` embeds and signs the engines.

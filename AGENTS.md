@@ -78,6 +78,8 @@ to `mattt/iMCP`:
 - **Menu bar**: the custom status item and panel (`MenuStructure`,
   `MenuBarPanel`, `MenuBarView`, `MenuBarController`). Mattt declined it in
   #382 because it collides with #316.
+- **Mac app icon**: `App/AppIcon.icon` and `App/AppIconDev.icon`, the iOS
+  Liquid Glass icon. Don't bring back upstream's `AppIcon.appiconset`.
 - **Home helper**: the bundled XPC helper (`HomeHelperXPC`,
   `HomeWindowPresence`). The helper app itself, `HomeBackend` and
   `HomeHelperLocator` are upstream.
