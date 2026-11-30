@@ -59,57 +59,66 @@ struct ServiceSettingsView: View {
                 PrivateRemindersSection()
             }
 
-            Section {
-                ForEach(config.service.tools, id: \.name) { tool in
-                    Toggle(isOn: toolBinding(tool.name)) {
-                        HStack(spacing: 6) {
-                            if let title = tool.annotations.title {
-                                Text(title)
-                            } else {
-                                // Without a title, show the name that clients call the tool by.
-                                Text(tool.name)
-                                    .monospaced()
-                            }
-                            if tool.isWrite, !config.service.areWritesEnabled() {
-                                Text("Writes off")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if tool.annotations.readOnlyHint == true {
-                                Text("Read-only")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(firstSentence(of: tool.description))
-                    }
-                    .controlSize(.mini)
-                    .help(tool.description)
-                    // While the service is off, its tools keep their own settings,
-                    // but a disabled switch alone still looks on, so dim the whole row.
-                    .disabled(!isOn)
-                    .opacity(isOn ? 1 : 0.5)
-                }
-            } header: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Tools")
-                    if !isOn {
-                        Text("Clients can't use these tools while \(config.name) is off.")
-                            .font(.subheadline)
-                            .fontWeight(.regular)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } footer: {
-                Text("Clients can't see or call the tools that you turn off.")
+            // Terminal's tools are the person's own, so its list also adds and edits them.
+            if config.service is TerminalService {
+                TerminalToolsSection(serverController: serverController, isOn: isOn)
+            } else {
+                toolsSection(isOn: isOn)
             }
-            .animation(.default, value: isOn)
         }
         .formStyle(.grouped)
         .navigationTitle(config.name)
+    }
+
+    private func toolsSection(isOn: Bool) -> some View {
+        Section {
+            ForEach(config.service.tools, id: \.name) { tool in
+                Toggle(isOn: toolBinding(tool.name)) {
+                    HStack(spacing: 6) {
+                        if let title = tool.annotations.title {
+                            Text(title)
+                        } else {
+                            // Without a title, show the name that clients call the tool by.
+                            Text(tool.name)
+                                .monospaced()
+                        }
+                        if tool.isWrite, !config.service.areWritesEnabled() {
+                            Text("Writes off")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        if tool.annotations.readOnlyHint == true {
+                            Text("Read-only")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(firstSentence(of: tool.description))
+                }
+                .controlSize(.mini)
+                .help(tool.description)
+                // While the service is off, its tools keep their own settings,
+                // but a disabled switch alone still looks on, so dim the whole row.
+                .disabled(!isOn)
+                .opacity(isOn ? 1 : 0.5)
+            }
+        } header: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Tools")
+                if !isOn {
+                    Text("Clients can't use these tools while \(config.name) is off.")
+                        .font(.subheadline)
+                        .fontWeight(.regular)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Text("Clients can't see or call the tools that you turn off.")
+        }
+        .animation(.default, value: isOn)
     }
 
     // Delegate to ServerController so toggling activates the service (permission
@@ -224,6 +233,10 @@ private struct WritesSection: View {
         if service is NotesService {
             text +=
                 " In Notes they can create, edit, move, and delete notes and folders. Deleted notes go to Recently Deleted. An edit replaces a note's text and is refused if the note changed since the client read it. The first time, macOS asks whether iMCP may control Notes."
+        }
+        if service is TerminalService {
+            return
+                "Lets clients run the tools that can change things. Tools marked as only reading are always available."
         }
         if service is MusicService {
             text +=

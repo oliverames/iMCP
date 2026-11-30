@@ -1,5 +1,13 @@
 # Worklog
 
+## 2026-11-30 - Terminal: the person's own command-line tools as MCP tools
+
+**What changed**: New Terminal service (off by default) with Settings > Terminal, where a command line with placeholders becomes a `terminal_<name>` tool with a typed schema (`App/Services/TerminalCommand.swift`, `Terminal.swift`, `App/Views/TerminalSettingsView.swift`). Programs run in iMCP Helper without a shell (`Shared/Terminal/`) through a new XPC method, `terminal` (protocol 6). Modeled on MacRemote's custom tools, simplified: no CLI discovery, library, or MCP server import. Fork only.
+
+**Decisions made**: Per-tool "Use iMCP's permissions", off by default, which disclaims TCC responsibility with the private `responsibility_spawnattrs_setdisclaim` (Oliver chose this). "Allow writes" starts off; tools that change things ask before each run through `OutboundConfirmation`, so Unattended approves them.
+
+---
+
 ## 2026-11-30 - imcp.dev and a primary/fallback Mac (failover)
 
 **What changed**: `d09b9a9`, `ebaa73b`, `2625382` on main. imcp.dev is the shared public address (`https://imcp.dev/mcp`, `wss://imcp.dev/mobile`); each Mac also gets `<node>.imcp.dev`. Each Mac runs its own Cloudflare tunnel and both accept imcp.dev. The primary (`macbook-pro`) points imcp.dev's CNAME at its tunnel; the fallback (`home-server`) checks `https://macbook-pro.imcp.dev/.well-known/imcp-peer/status` every 15 s with HMAC-signed requests, takes imcp.dev after 3 misses and lets go after the primary answers twice while serving. The Macs share OAuth grants (refresh token hashes, tombstones; a refresh token rotated on both Macs ends the grant; retired list raised to 64). The public endpoint serves the iOS app icon (`/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`) and a page at `/` without a token. Settings → Remote Access → Cloudflare has a Failover section and an "Old address" row. Code: `MacFailover.swift`, `PublicSite.swift`, `CloudflareTunnel` (node host, DNS claim modes, ingress-only old hostnames), `RemoteAccess` (alias hosts), `OAuthAuthority` (peer snapshot and merge), `DevBootstrap` (migration and failover seed).

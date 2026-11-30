@@ -126,6 +126,11 @@ and a [growing list of clients][mcp-clients] that support the
     <td>List and run shortcuts on your Mac, with optional text input.</td>
   </tr>
   <tr>
+    <th width="48"></th>
+    <td><strong>Terminal</strong></td>
+    <td>This fork only. Offer <a href="#terminal-tools-this-fork">your own command-line tools</a> to AI apps, each with typed arguments, without a shell.</td>
+  </tr>
+  <tr>
     <th width="48">
       <img src="Assets/voice-memos.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
@@ -251,6 +256,7 @@ when **Allow writes** is on.
 | --------------------------------------------------------- | ----------------------- |
 | Calendar, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
 | Notes (creating notes and folders), Messages (sending)    | Off                     |
+| Terminal (your tools that can change things)              | Off                     |
 
 The services in the first row already had write tools
 before this switch existed,
@@ -1233,6 +1239,69 @@ and Reminders, Automation, and Speech Recognition when macOS asks.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP, not the helper.
 The helper's window shows which of them it has.
+
+### Terminal tools (this fork)
+
+Settings > Terminal turns command-line programs on your Mac into MCP tools.
+Choose **Add Tool…**, type the command,
+and say what it does, so that AI apps know when to use it.
+Clients see each tool as `terminal_<name>`.
+
+The command is written like the usage lines that programs print:
+
+```
+rg [--ignore-case] [--max-count {limit:integer}] {pattern} {folder}
+```
+
+| In the command                    | What the client gets                                  |
+| --------------------------------- | ----------------------------------------------------- |
+| `{name}`                          | A required text argument                              |
+| `{name:integer}`, `{name:number}` | A required number                                     |
+| `{name...}`                       | A list, where each item is one argument               |
+| `[--limit {limit}]`               | An optional argument, passed with the words around it |
+| `[--all]`                         | A Boolean switch named `all`                          |
+| `'%{http_code}'`                  | Literal text: single quotes turn placeholders off     |
+
+No shell reads the command or the values.
+Each word becomes exactly one argument,
+so wildcards, pipes, and `$` have no effect,
+and `~/` means your home folder only where you typed it.
+A value that starts with `-` is refused,
+so a client can't turn it into an option,
+except after `--`, in a list, as a number, or attached to your own text.
+Shells, `env`, `sudo`, `su`, and `doas` are refused as programs.
+A program given by name is looked for in
+`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`,
+and the system folders, which are also the program's `PATH`.
+
+Each tool has these settings:
+
+- **Only reads**: off at first. A tool that changes things is listed only while
+  Terminal's **Allow writes** is on. A command with a `{name...}` list that doesn't
+  follow `--` can't be read-only, since the client can add options.
+- **Ask before each run**: on at first, for tools that change things.
+  A window shows the program and every argument, with invisible characters
+  written out, and the program runs only if you approve within 50 seconds.
+  **Unattended** approves these like iMCP's other confirmations.
+- **Use iMCP's permissions**: off at first. macOS then treats the program as
+  responsible for its own protected requests. On, the program gets Full Disk
+  Access and whatever else you allowed iMCP.
+- **Folder** and **Stop after**: where the program starts, and how long it may run
+  (60 seconds at first, 10 minutes at most). Many clients stop waiting sooner.
+
+Output past 100 KB is cut, nothing can be typed into the program,
+and a program that exits with an error returns its output as a tool error.
+
+Think about what a tool lets a client do before you add it.
+Interpreters such as `python3`, and many programs' own options,
+can run any command, so a `{name...}` list on them is as good as a shell,
+and an AI app, including one that connects over the internet, can call it.
+
+The programs run in [iMCP Helper](#imcp-helper), because anything that the
+sandboxed app starts would be sandboxed too. A build without the helper
+can't add or run Terminal tools.
+Turning off **Use iMCP's permissions** relies on a private macOS function;
+if a macOS update removes it, those tools refuse to run.
 
 ### iMCP for iPhone and iPad
 

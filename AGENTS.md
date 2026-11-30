@@ -88,6 +88,9 @@ to `mattt/iMCP`:
   `Shared/Engines/`, `EngineCatalog`, `HelperPermissions`, the engine tools
   appended to Notes and Reminders, `Scripts/assemble-reminders-engine.sh` and
   `Scripts/embed-engines.sh`.
+- **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
+  `TerminalSettingsView`. They run in the unsandboxed helper and use a private
+  call to keep iMCP's permissions away from a program.
 - **Trust by code signature**: `ResponsibleApp` and the trusted-app tests.
   Mattt is doing trust by code signature himself.
 - **Approvals**: the **Unattended** switch (`Unattended`) is the one approval

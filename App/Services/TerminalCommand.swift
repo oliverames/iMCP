@@ -1,0 +1,396 @@
+import Foundation
+import JSONSchema
+import MCP
+
+/// A command line that the person typed, with places for what the client fills in.
+///
+/// The syntax follows the usage lines that command-line tools print:
+///
+///     rg [--ignore-case] [--max-count {limit:integer}] {pattern} {folder}
+///
+/// - `{name}` is text that the client must give. `{name:integer}` and `{name:number}` are numbers.
+/// - `{name...}` is a list, where each item is one argument.
+/// - `[ ... ]` is optional. A group without a placeholder is a switch, named after its first word.
+/// - Quotes keep spaces in one argument. Nothing inside single quotes is read as a placeholder.
+///
+/// No shell reads the line or the values:
+/// each word becomes one argument, whatever characters it holds.
+struct TerminalCommand: Equatable, Sendable {
+    struct Parameter: Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
+            case text
+            case integer
+            case number
+            case list
+            case flag
+        }
+
+        let name: String
+        let kind: Kind
+        let isRequired: Bool
+    }
+
+    enum Segment: Equatable, Sendable {
+        case literal(String)
+        case placeholder(String)
+    }
+
+    struct Word: Equatable, Sendable {
+        var segments: [Segment]
+    }
+
+    enum Part: Equatable, Sendable {
+        case word(Word)
+        /// Words that are passed together or not at all.
+        /// `flag` names the switch that adds them when they hold no placeholder.
+        case optional([Word], flag: String?)
+    }
+
+    let program: String
+    let parts: [Part]
+    let parameters: [Parameter]
+    /// Whether a client can pass options of its own, through a list that doesn't follow `--`.
+    /// Such a tool can't be called read-only, since an option can change what the program does.
+    let acceptsOptions: Bool
+
+    init(_ line: String) throws {
+        var words = try Self.split(line)
+        guard !words.isEmpty else { throw TerminalError("Type a command.") }
+        guard case .word(let first) = words.removeFirst(),
+            first.segments.count == 1, case .literal(let program) = first.segments[0]
+        else { throw TerminalError("The command must start with a program, without braces or brackets.") }
+        if let refusal = TerminalProgramPolicy.refusal(forProgramAt: program) { throw TerminalError(refusal) }
+        self.program = program
+
+        var parameters: [Parameter] = []
+        var parts: [Part] = []
+        var acceptsOptions = false
+        var optionsEnded = false
+
+        func add(_ parameter: Parameter) throws {
+            guard !parameters.contains(where: { $0.name == parameter.name }) else {
+                throw TerminalError("\(parameter.name) is used twice. Give each placeholder its own name.")
+            }
+            parameters.append(parameter)
+        }
+
+        /// Records a word's placeholders, whose declarations are still in `name:type` form.
+        func declare(_ word: Word, isRequired: Bool) throws -> Word {
+            var segments: [Segment] = []
+            for segment in word.segments {
+                guard case .placeholder(let declaration) = segment else {
+                    segments.append(segment)
+                    continue
+                }
+                let (name, kind) = try Self.parse(declaration: declaration)
+                if kind == .list {
+                    guard word.segments.count == 1 else {
+                        throw TerminalError("{\(declaration)} must be a word of its own.")
+                    }
+                    if !optionsEnded { acceptsOptions = true }
+                }
+                try add(Parameter(name: name, kind: kind, isRequired: isRequired))
+                segments.append(.placeholder(name))
+            }
+            return Word(segments: segments)
+        }
+
+        for part in words {
+            switch part {
+            case .word(let word):
+                parts.append(.word(try declare(word, isRequired: true)))
+                if word.segments == [.literal("--")] { optionsEnded = true }
+            case .optional(let group, _):
+                let hasPlaceholder = group.contains { word in
+                    word.segments.contains { if case .placeholder = $0 { true } else { false } }
+                }
+                if hasPlaceholder {
+                    // A `--` in the group protects what follows it there, and nothing after the group,
+                    // which may be left out.
+                    let outside = optionsEnded
+                    let declared = try group.map { word in
+                        let declared = try declare(word, isRequired: false)
+                        if word.segments == [.literal("--")] { optionsEnded = true }
+                        return declared
+                    }
+                    optionsEnded = outside
+                    parts.append(.optional(declared, flag: nil))
+                } else {
+                    let name = try Self.flagName(for: group)
+                    try add(Parameter(name: name, kind: .flag, isRequired: false))
+                    parts.append(.optional(group, flag: name))
+                }
+            }
+        }
+        self.parts = parts
+        self.parameters = parameters
+        self.acceptsOptions = acceptsOptions
+    }
+
+    // MARK: - Reading the line
+
+    /// Splits the line into words and optional groups, honoring quotes and backslashes.
+    private static func split(_ line: String) throws -> [Part] {
+        let characters = Array(line)
+        var parts: [Part] = []
+        var group: [Word]?
+        var segments: [Segment] = []
+        var literal = ""
+        // Quotes can make a word that is empty, which still counts.
+        var hasWord = false
+        var quote: Character?
+        var index = 0
+
+        func endLiteral() {
+            if !literal.isEmpty {
+                segments.append(.literal(literal))
+                literal = ""
+            }
+        }
+        func endWord() {
+            endLiteral()
+            if hasWord {
+                let word = Word(segments: segments.isEmpty ? [.literal("")] : segments)
+                if group != nil { group?.append(word) } else { parts.append(.word(word)) }
+            }
+            segments = []
+            hasWord = false
+        }
+
+        while index < characters.count {
+            let character = characters[index]
+            let next = index + 1 < characters.count ? characters[index + 1] : nil
+
+            if quote == "'" {
+                if character == "'" { quote = nil } else { literal.append(character) }
+            } else if character == "\\", let next,
+                quote == nil || next == "\"" || next == "\\" || next == "{"
+            {
+                literal.append(next)
+                hasWord = true
+                index += 1
+            } else if character == "{", let end = characters[(index + 1)...].firstIndex(of: "}"),
+                isPlaceholder(String(characters[(index + 1) ..< end]))
+            {
+                endLiteral()
+                segments.append(.placeholder(String(characters[(index + 1) ..< end])))
+                hasWord = true
+                index = end
+            } else if character == "\"" {
+                quote = quote == nil ? "\"" : nil
+                hasWord = true
+            } else if quote != nil {
+                literal.append(character)
+            } else if character == "'" {
+                quote = "'"
+                hasWord = true
+            } else if character.isWhitespace {
+                endWord()
+            } else if character == "[", !hasWord {
+                guard group == nil else { throw TerminalError("Optional groups can't hold other groups.") }
+                group = []
+            } else if character == "]", group != nil, next?.isWhitespace ?? true {
+                endWord()
+                guard let words = group, !words.isEmpty else { throw TerminalError("An optional group is empty.") }
+                parts.append(.optional(words, flag: nil))
+                group = nil
+            } else {
+                literal.append(character)
+                hasWord = true
+            }
+            index += 1
+        }
+        guard quote == nil else { throw TerminalError("A quote isn't closed.") }
+        endWord()
+        guard group == nil else {
+            throw TerminalError("An optional group isn't closed with ]. Put a literal [ in quotes.")
+        }
+        return parts
+    }
+
+    /// Whether the text between braces declares a placeholder.
+    /// Other braces, such as `{}` or a JSON filter, are ordinary characters.
+    private static func isPlaceholder(_ text: String) -> Bool {
+        text.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]{0,63}(\.\.\.|:[a-z]+)?/) != nil
+    }
+
+    private static func parse(declaration: String) throws -> (String, Parameter.Kind) {
+        if declaration.hasSuffix("...") { return (String(declaration.dropLast(3)), .list) }
+        let pieces = declaration.split(separator: ":", maxSplits: 1).map(String.init)
+        guard pieces.count == 2 else { return (declaration, .text) }
+        switch pieces[1] {
+        case "text", "string": return (pieces[0], .text)
+        case "integer": return (pieces[0], .integer)
+        case "number": return (pieces[0], .number)
+        default:
+            throw TerminalError("{\(declaration)} has an unknown type. Use text, integer, or number.")
+        }
+    }
+
+    private static func flagName(for group: [Word]) throws -> String {
+        let first = group[0].segments.reduce(into: "") { text, segment in
+            if case .literal(let value) = segment { text += value }
+        }
+        let name = first.drop { $0 == "-" }
+            .prefix { $0 != "=" }
+            .map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }
+            .joined()
+        guard !name.isEmpty, name.contains(where: { $0 != "_" }) else {
+            throw TerminalError("iMCP can't name the switch [\(first)]. Start the group with an option.")
+        }
+        return String(name.prefix(64))
+    }
+
+    // MARK: - Filling in the line
+
+    /// The program's arguments for what a client gave.
+    ///
+    /// A value that could be read as an option is refused,
+    /// except after `--`, in a list, as a number, or attached to text that the person typed.
+    func arguments(for values: [String: Value], home: String) throws -> [String] {
+        let names = Set(parameters.map(\.name))
+        if let unknown = values.keys.sorted().first(where: { !names.contains($0) }) {
+            throw TerminalError("Unknown argument: \(unknown)")
+        }
+        let given = values.filter { $0.value != .null }
+        for parameter in parameters where parameter.isRequired && given[parameter.name] == nil {
+            throw TerminalError("Missing argument: \(parameter.name)")
+        }
+        var result: [String] = []
+        var optionsEnded = false
+
+        func append(_ word: Word) throws {
+            if word.segments.count == 1, case .placeholder(let name) = word.segments[0],
+                parameters.contains(where: { $0.name == name && $0.kind == .list })
+            {
+                guard case .array(let items) = given[name] else { throw TerminalError("\(name) must be a list.") }
+                for item in items {
+                    guard case .string(let text) = item, !text.contains("\0") else {
+                        throw TerminalError("Every item of \(name) must be text.")
+                    }
+                    result.append(text)
+                }
+                return
+            }
+            var argument = ""
+            for (position, segment) in word.segments.enumerated() {
+                switch segment {
+                case .literal(let text):
+                    // The person's own `~/` means their home folder. A client's never does.
+                    argument += position == 0 && text.hasPrefix("~/") ? home + text.dropFirst() : text
+                case .placeholder(let name):
+                    let kind = parameters.first { $0.name == name }?.kind ?? .text
+                    let text = try Self.text(given[name], kind: kind, name: name)
+                    if argument.isEmpty, kind == .text, !optionsEnded, text.utf8.first == UInt8(ascii: "-") {
+                        throw TerminalError(
+                            "\(name) can't start with \"-\", because the program would read it as an option."
+                        )
+                    }
+                    argument += text
+                }
+            }
+            result.append(argument)
+        }
+
+        for part in parts {
+            switch part {
+            case .word(let word):
+                try append(word)
+                if word.segments == [.literal("--")] { optionsEnded = true }
+            case .optional(let words, let flag):
+                if let flag {
+                    switch given[flag] {
+                    case nil, .bool(false): continue
+                    case .bool(true): for word in words { try append(word) }
+                    default: throw TerminalError("\(flag) must be true or false.")
+                    }
+                } else {
+                    let needed = words.flatMap(\.segments).compactMap { segment -> String? in
+                        if case .placeholder(let name) = segment { name } else { nil }
+                    }
+                    // An empty list adds nothing, so its option mustn't be passed either.
+                    let present = needed.filter { given[$0] != nil && given[$0] != .array([]) }
+                    if present.isEmpty { continue }
+                    guard present.count == needed.count else {
+                        throw TerminalError("Give \(needed.joined(separator: " and ")) together, or neither.")
+                    }
+                    let outside = optionsEnded
+                    for word in words {
+                        try append(word)
+                        if word.segments == [.literal("--")] { optionsEnded = true }
+                    }
+                    optionsEnded = outside
+                }
+            }
+        }
+        return result
+    }
+
+    private static func text(_ value: Value?, kind: Parameter.Kind, name: String) throws -> String {
+        switch (kind, value) {
+        case (.text, .string(let text)) where !text.contains("\0"):
+            return text
+        case (.integer, .int(let number)):
+            return String(number)
+        case (.number, .int(let number)):
+            return String(number)
+        case (.number, .double(let number)) where number.isFinite:
+            return String(number)
+        case (.integer, _):
+            throw TerminalError("\(name) must be a whole number.")
+        case (.number, _):
+            throw TerminalError("\(name) must be a number.")
+        default:
+            throw TerminalError("\(name) must be text.")
+        }
+    }
+
+    // MARK: - Schema
+
+    /// The tool's input schema, using `descriptions` for the parameters that have one.
+    func inputSchema(descriptions: [String: String]) -> Value {
+        var properties: [String: Value] = [:]
+        for parameter in parameters {
+            var property: [String: Value] = [:]
+            switch parameter.kind {
+            case .text: property["type"] = "string"
+            case .integer: property["type"] = "integer"
+            case .number: property["type"] = "number"
+            case .flag: property["type"] = "boolean"
+            case .list:
+                property["type"] = "array"
+                property["items"] = ["type": "string"]
+            }
+            let written = descriptions[parameter.name]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var description = written
+            if description.isEmpty {
+                switch parameter.kind {
+                case .flag: description = "Adds \(usage(ofFlag: parameter.name)) to the command."
+                case .list: description = "Arguments, one per item."
+                default: break
+                }
+            }
+            if !description.isEmpty { property["description"] = .string(description) }
+            properties[parameter.name] = .object(property)
+        }
+        return .object([
+            "type": "object",
+            "properties": .object(properties),
+            "required": .array(parameters.filter(\.isRequired).map { .string($0.name) }),
+            "additionalProperties": false,
+        ])
+    }
+
+    private func usage(ofFlag name: String) -> String {
+        for part in parts {
+            if case .optional(let words, let flag) = part, flag == name {
+                return words.map { word in
+                    word.segments.reduce(into: "") { text, segment in
+                        if case .literal(let value) = segment { text += value }
+                    }
+                }.joined(separator: " ")
+            }
+        }
+        return name
+    }
+}

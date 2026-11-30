@@ -74,6 +74,7 @@ enum ServiceRegistry {
             RemindersService.shared,
             SafariService.shared,
             ShortcutsService.shared,
+            TerminalService.shared,
             UtilitiesService.shared,
             VoiceMemosService.shared,
         ]
@@ -104,6 +105,7 @@ enum ServiceRegistry {
         remindersEnabled: Binding<Bool>,
         safariEnabled: Binding<Bool>,
         shortcutsEnabled: Binding<Bool>,
+        terminalEnabled: Binding<Bool>,
         utilitiesEnabled: Binding<Bool>,
         voiceMemosEnabled: Binding<Bool>,
         voicemailEnabled: Binding<Bool>,
@@ -247,6 +249,14 @@ enum ServiceRegistry {
                 binding: shortcutsEnabled
             ),
             ServiceConfig(
+                name: "Terminal",
+                summary: "Offer your own command-line tools to AI apps.",
+                iconName: "apple.terminal.fill",
+                color: .gray.mix(with: .black, by: 0.5),
+                service: TerminalService.shared,
+                binding: terminalEnabled
+            ),
+            ServiceConfig(
                 name: "Voice Memos",
                 summary: "Fetch recordings from Voice Memos, with their transcripts and audio.",
                 iconName: "waveform",
@@ -300,6 +310,7 @@ enum ServiceRegistry {
         case is PhoneService: return "Phone"
         case is RemindersService: return "Reminders"
         case is ShortcutsService: return "Shortcuts"
+        case is TerminalService: return "Terminal"
         case is UtilitiesService: return "Utilities"
         case is VoiceMemosService: return "Voice Memos"
         case is VoicemailService: return "Voicemail"
@@ -347,6 +358,7 @@ final class ServerController: ObservableObject {
     @AppStorage("remindersEnabled") private var remindersEnabled = false
     @AppStorage("safariEnabled") private var safariEnabled = false
     @AppStorage("shortcutsEnabled") private var shortcutsEnabled = false
+    @AppStorage("terminalEnabled") private var terminalEnabled = false
     @AppStorage("utilitiesEnabled") private var utilitiesEnabled = true  // Default enabled
     @AppStorage("voiceMemosEnabled") private var voiceMemosEnabled = false
     @AppStorage("voicemailEnabled") private var voicemailEnabled = false
@@ -401,6 +413,7 @@ final class ServerController: ObservableObject {
             remindersEnabled: $remindersEnabled,
             safariEnabled: $safariEnabled,
             shortcutsEnabled: $shortcutsEnabled,
+            terminalEnabled: $terminalEnabled,
             utilitiesEnabled: $utilitiesEnabled,
             voiceMemosEnabled: $voiceMemosEnabled,
             voicemailEnabled: $voicemailEnabled,
@@ -2205,6 +2218,7 @@ actor ServerNetworkManager {
         case is PhoneService: return "Phone"
         case is RemindersService: return "Reminders"
         case is ShortcutsService: return "Shortcuts"
+        case is TerminalService: return "Terminal"
         case is UtilitiesService: return "Utilities"
         case is VoiceMemosService: return "Voice Memos"
         default:

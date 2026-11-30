@@ -131,6 +131,21 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         }
     }
 
+    func terminal(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        Task {
+            let response: TerminalResponse
+            if let decoded = try? JSONDecoder().decode(TerminalRequest.self, from: request) {
+                response = await TerminalRunner().perform(decoded)
+            } else {
+                response = TerminalResponse(error: "iMCP Helper couldn't read the request.")
+            }
+            let data =
+                (try? JSONEncoder().encode(response))
+                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+            reply(data)
+        }
+    }
+
     func status(reply: @escaping @Sendable (Data) -> Void) {
         reply((try? JSONEncoder().encode(status.current)) ?? Data())
     }
