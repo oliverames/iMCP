@@ -375,6 +375,8 @@ final class ServerController: ObservableObject {
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
     let cloudflareTunnel = CloudflareTunnelController()
+    /// Primary and fallback Macs that share one public Cloudflare hostname.
+    private(set) lazy var failover = FailoverController(tunnel: cloudflareTunnel)
     private var cloudflareCancellables: Set<AnyCancellable> = []
     /// Applies remote access settings in the order that they change.
     private var remoteAccessConfigurationTask: Task<Void, Never>?
@@ -760,6 +762,7 @@ final class ServerController: ObservableObject {
             hostname: remoteAccessHostname,
             funnelEnabled: remoteAccessFunnelEnabled,
             cloudflareHostname: cloudflareTunnel.activeHostname,
+            cloudflareAliasHostnames: cloudflareTunnel.activeAliasHostnames,
             mobilePort: mobilePort
         )
         afterRemoteAccessConfiguration { await $0.configure(configuration) }
@@ -1055,6 +1058,11 @@ final class ServerController: ObservableObject {
             self?.applyRemoteAccessConfiguration()
         }
         cloudflareTunnel.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cloudflareCancellables)
+        failover.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }

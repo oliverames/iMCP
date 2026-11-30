@@ -460,11 +460,23 @@ struct CloudflareAPIClient: Sendable {
         )
     }
 
+    /// How provisioning treats a hostname's DNS record.
+    enum DNSClaim: Sendable, Equatable {
+        /// Create the record, or keep it if it already points at this tunnel. Refuse any other record.
+        case createOnly
+        /// Like `createOnly`, but also move a record that points at another Cloudflare tunnel to this one.
+        /// For a hostname that two Macs share for failover.
+        case takeOverTunnel
+        /// Leave DNS alone: the other Mac holds the hostname for now.
+        case skip
+    }
+
     @discardableResult
     func ensureProxiedCNAME(
         zoneID: String,
         hostname: String,
-        tunnelID: String
+        tunnelID: String,
+        takeOverTunnelTarget: Bool = false
     ) async throws -> CloudflareDNSRecord {
         let normalized = FunnelPolicy.normalizedHost(hostname)
         let target = "\(tunnelID).cfargotunnel.com"
@@ -474,6 +486,16 @@ struct CloudflareAPIClient: Sendable {
             let existingTarget = FunnelPolicy.normalizedHost(cname.content)
             if existingTarget == target {
                 if cname.proxied == true { return cname }
+                return try await updateDNSRecord(
+                    zoneID: zoneID,
+                    recordID: cname.id,
+                    name: normalized,
+                    content: target,
+                    proxied: true
+                )
+            }
+            // A failover hostname moves between the two Macs' tunnels; anything else is never overwritten.
+            if takeOverTunnelTarget, existingTarget.hasSuffix(".cfargotunnel.com") {
                 return try await updateDNSRecord(
                     zoneID: zoneID,
                     recordID: cname.id,
@@ -495,12 +517,20 @@ struct CloudflareAPIClient: Sendable {
 
     /// Creates or adopts the per-Mac tunnel, configures its ingress to `http://127.0.0.1:<localPort>`,
     /// ensures the proxied DNS CNAME record points to the tunnel, and returns the tunnel run token.
+    ///
+    /// - Parameters:
+    ///   - dnsClaim: How to treat `hostname`'s DNS record. A failover hostname uses `.takeOverTunnel` on the Mac
+    ///     that serves it now and `.skip` on the other.
+    ///   - nodeHostname: This Mac's own address when failover is on, served by the same tunnel.
     func provisionTunnel(
         accountID: String,
         zoneID: String,
         hostname: String,
         tunnelName: String,
-        localPort: UInt16
+        localPort: UInt16,
+        dnsClaim: DNSClaim = .createOnly,
+        nodeHostname: (hostname: String, zoneID: String)? = nil,
+        ingressOnlyHostnames: [String] = []
     ) async throws -> CloudflareProvisionedTunnel {
         let normalizedHost = FunnelPolicy.normalizedHost(hostname)
         guard !normalizedHost.isEmpty else { throw CloudflareError.invalidHostname }
@@ -519,7 +549,36 @@ struct CloudflareAPIClient: Sendable {
             hostname: normalizedHost,
             serviceURL: "http://127.0.0.1:\(localPort)"
         )
-        try await ensureProxiedCNAME(zoneID: zoneID, hostname: normalizedHost, tunnelID: tunnel.id)
+        let node = nodeHostname.map { (FunnelPolicy.normalizedHost($0.hostname), $0.zoneID) }
+        if let (nodeHost, _) = node, !nodeHost.isEmpty, nodeHost != normalizedHost {
+            try await configureTunnelIngress(
+                accountID: accountID,
+                tunnelID: tunnel.id,
+                hostname: nodeHost,
+                serviceURL: "http://127.0.0.1:\(localPort)"
+            )
+        }
+        // Old addresses keep their DNS record (in a zone this token may not reach); only the port moves.
+        for extra in ingressOnlyHostnames.map(FunnelPolicy.normalizedHost)
+        where !extra.isEmpty && extra != normalizedHost {
+            try await configureTunnelIngress(
+                accountID: accountID,
+                tunnelID: tunnel.id,
+                hostname: extra,
+                serviceURL: "http://127.0.0.1:\(localPort)"
+            )
+        }
+        if dnsClaim != .skip {
+            try await ensureProxiedCNAME(
+                zoneID: zoneID,
+                hostname: normalizedHost,
+                tunnelID: tunnel.id,
+                takeOverTunnelTarget: dnsClaim == .takeOverTunnel
+            )
+        }
+        if let (nodeHost, nodeZoneID) = node, !nodeHost.isEmpty, nodeHost != normalizedHost {
+            try await ensureProxiedCNAME(zoneID: nodeZoneID, hostname: nodeHost, tunnelID: tunnel.id)
+        }
         let runToken = try await tunnelToken(accountID: accountID, tunnelID: tunnel.id)
 
         return CloudflareProvisionedTunnel(
@@ -963,6 +1022,7 @@ final class CloudflareTunnelController: ObservableObject {
         static let tunnelID = "cloudflareTunnelID"
         static let tunnelName = "cloudflareTunnelName"
         static let signedInWithToken = "cloudflareSignedInWithToken"
+        static let legacyHostnames = "cloudflareLegacyHostnames"
     }
 
     @Published private(set) var state: State = .off
@@ -993,6 +1053,114 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Notified whenever the desired public Cloudflare hostname becomes active or nil.
     var onActiveHostnameChanged: ((String?) -> Void)?
+
+    /// How this Mac treats the configured hostname's DNS record. See `FailoverController`.
+    enum SharedHostnamePolicy: Equatable, Sendable {
+        /// No failover: create the record, never move one that points elsewhere.
+        case exclusive
+        /// Failover, serving now: point the record at this Mac's tunnel, moving it from the other Mac's.
+        case claim
+        /// Failover, standing by: accept the hostname in the tunnel's ingress but leave DNS to the other Mac.
+        case serveOnly
+
+        var dnsClaim: CloudflareAPIClient.DNSClaim {
+            switch self {
+            case .exclusive: .createOnly
+            case .claim: .takeOverTunnel
+            case .serveOnly: .skip
+            }
+        }
+    }
+
+    /// This Mac's own address while failover is on, such as `macbook-pro.imcp.dev`. Served by the same tunnel.
+    @Published private(set) var nodeHostname: String?
+    @Published private(set) var sharedPolicy: SharedHostnamePolicy = .exclusive
+    /// Why the last attempt to point the shared hostname at this Mac failed, or `nil`.
+    @Published private(set) var lastSharedHostnameError: String?
+
+    /// Addresses that this Mac served before, kept working until the owner stops them.
+    /// Only their ingress is updated; their DNS records stay as they are.
+    @Published private(set) var legacyHostnames: [String] = []
+
+    /// Stops serving an old address. Its DNS record and ingress rule stay in Cloudflare but lead nowhere.
+    func stopServingLegacyHostname(_ host: String) {
+        legacyHostnames.removeAll { $0 == host }
+        defaults.set(legacyHostnames, forKey: DefaultsKey.legacyHostnames)
+        onActiveHostnameChanged?(activeHostname)
+    }
+
+    /// Every other address that the tunnel serves for this Mac: its own failover address and old addresses.
+    var activeAliasHostnames: [String] {
+        guard isEnabled, account != nil else { return [] }
+        return ([activeNodeHostname].compactMap { $0 } + legacyHostnames.map(FunnelPolicy.normalizedHost))
+            .filter { !$0.isEmpty && $0 != activeHostname }
+    }
+
+    /// This Mac's own address, while the tunnel is meant to be up.
+    var activeNodeHostname: String? {
+        guard isEnabled, account != nil, let nodeHostname else { return nil }
+        let normalized = FunnelPolicy.normalizedHost(nodeHostname)
+        return normalized.isEmpty || normalized == activeHostname ? nil : normalized
+    }
+
+    /// Sets this Mac's own address and how it treats the shared hostname's DNS record.
+    /// A new address or a move to or from failover provisions the tunnel again; a switch between
+    /// claiming and standing by only changes what `assertSharedHostname()` and the next provisioning do.
+    func configureFailover(nodeHostname: String?, sharedPolicy: SharedHostnamePolicy) {
+        let normalized = nodeHostname.map(FunnelPolicy.normalizedHost).flatMap { $0.isEmpty ? nil : $0 }
+        let nodeChanged = normalized != self.nodeHostname
+        let modeChanged = (sharedPolicy == .exclusive) != (self.sharedPolicy == .exclusive)
+        guard nodeChanged || sharedPolicy != self.sharedPolicy else { return }
+        self.nodeHostname = normalized
+        self.sharedPolicy = sharedPolicy
+        if nodeChanged { onActiveHostnameChanged?(activeHostname) }
+        if (nodeChanged || modeChanged), isEnabled, let port = currentLoopbackPort {
+            connectTask?.cancel()
+            connectTask = Task { [weak self] in await self?.connect(localPort: port) }
+        }
+    }
+
+    /// Points the shared hostname's DNS record at this Mac's tunnel, moving it from the other Mac's tunnel.
+    /// Returns whether the record points here afterwards.
+    func assertSharedHostname() async -> Bool {
+        guard isEnabled, let account, let host = activeHostname else {
+            lastSharedHostnameError = "Cloudflare Tunnel isn't on."
+            return false
+        }
+        guard let tunnelID = defaults.string(forKey: DefaultsKey.tunnelID), !tunnelID.isEmpty else {
+            lastSharedHostnameError = "The tunnel hasn't been set up yet."
+            return false
+        }
+        guard let zone = zoneForActiveHostname() else {
+            lastSharedHostnameError = "No Cloudflare domain holds \(host)."
+            return false
+        }
+        let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
+        do {
+            try await client.ensureProxiedCNAME(
+                zoneID: zone.id,
+                hostname: host,
+                tunnelID: tunnelID,
+                takeOverTunnelTarget: true
+            )
+            lastSharedHostnameError = nil
+            return true
+        } catch {
+            log.error(
+                "Pointing \(host, privacy: .public) at this Mac failed: \(error.localizedDescription, privacy: .public)"
+            )
+            lastSharedHostnameError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func zoneContaining(_ host: String) -> CloudflareZone? {
+        let host = FunnelPolicy.normalizedHost(host)
+        return zones.first { zone in
+            let zoneName = FunnelPolicy.normalizedHost(zone.name)
+            return host == zoneName || host.hasSuffix(".\(zoneName)")
+        }
+    }
 
     /// The normalized hostname currently configured for public traffic when enabled.
     var activeHostname: String? {
@@ -1039,6 +1207,15 @@ final class CloudflareTunnelController: ObservableObject {
 
         if defaults === UserDefaults.standard && certSearchURLs == nil {
             DevBootstrap.seedMacDefaultsAndCertIfNeeded(defaults: defaults, containerCertURL: containerCertURL)
+            // The bootstrap moved to a new hostname and account: replace the account saved for the old one.
+            if defaults.bool(forKey: DevBootstrap.macReplaceCloudflareAccountKey) {
+                if let data = DevBootstrap.cloudflareCertData,
+                    let account = try? CloudflareAccount.parseCertPEM(data: data)
+                {
+                    try? secretStorage.save(account)
+                }
+                defaults.removeObject(forKey: DevBootstrap.macReplaceCloudflareAccountKey)
+            }
             if let token = DevBootstrap.cloudflareTunnelToken,
                 let keychain = secretStorage as? KeychainCloudflareSecretStorage,
                 (try? keychain.loadRunToken()) == nil
@@ -1055,6 +1232,7 @@ final class CloudflareTunnelController: ObservableObject {
         self.isBinaryAvailable = processRunner.findBinary() != nil
 
         self.isSignedInWithToken = defaults.bool(forKey: DefaultsKey.signedInWithToken)
+        self.legacyHostnames = defaults.stringArray(forKey: DefaultsKey.legacyHostnames) ?? []
         restoreInitialState()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -1492,12 +1670,16 @@ final class CloudflareTunnelController: ObservableObject {
 
         let client = CloudflareAPIClient(apiToken: account.apiToken, transport: httpTransport)
         do {
+            let node = nodeHostname.flatMap { host in zoneContaining(host).map { (hostname: host, zoneID: $0.id) } }
             let provisioned = try await client.provisionTunnel(
                 accountID: accountID,
                 zoneID: zone.id,
                 hostname: targetHost,
                 tunnelName: defaultTunnelName,
-                localPort: localPort
+                localPort: localPort,
+                dnsClaim: sharedPolicy.dnsClaim,
+                nodeHostname: node,
+                ingressOnlyHostnames: legacyHostnames
             )
             guard current == generation, !Task.isCancelled, isEnabled else { return }
 

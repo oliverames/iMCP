@@ -55,6 +55,7 @@ struct RemoteAccessSettingsView: View {
                 tailscaleSection(selection)
             case .cloudflare:
                 cloudflareSection
+                FailoverSettingsSection(failover: serverController.failover, cloudflare: cloudflare)
             }
 
             if let url = serverController.activePublicURLs.first?.url {
@@ -148,6 +149,16 @@ struct RemoteAccessSettingsView: View {
         Section {
             CloudflareChecklistView(cloudflare: cloudflare, compact: true)
 
+            ForEach(cloudflare.legacyHostnames, id: \.self) { host in
+                LabeledContent {
+                    Button("Stop Serving") { cloudflare.stopServingLegacyHostname(host) }
+                } label: {
+                    RowLabel(title: "Old address", subtitle: "\(host) still works for connectors set up with it") {
+                        SettingsIcon(symbol: "clock.arrow.circlepath", color: .gray)
+                    }
+                }
+            }
+
             if cloudflare.account != nil {
                 HStack {
                     if case .connected = cloudflare.state, isHostnameDirty {
@@ -211,5 +222,123 @@ private struct FunnelACLGuidanceView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Primary and fallback Macs that share the Cloudflare hostname.
+private struct FailoverSettingsSection: View {
+    @ObservedObject var failover: FailoverController
+    @ObservedObject var cloudflare: CloudflareTunnelController
+    @State private var keyDraft = ""
+    @State private var keyRejected = false
+    // Names apply on Return, so a half-typed name never provisions a DNS record.
+    @State private var ownDraft = ""
+    @State private var peerDraft = ""
+    @State private var domainDraft = ""
+
+    var body: some View {
+        Section {
+            Picker(selection: Binding(get: { failover.role }, set: { failover.setRole($0) })) {
+                ForEach(FailoverRole.allCases) { role in
+                    Text(role.title).tag(role)
+                }
+            } label: {
+                RowLabel(title: "This Mac", subtitle: roleCaption) {
+                    SettingsIcon(symbol: "server.rack", color: .indigo)
+                }
+            }
+            .pickerStyle(.menu)
+
+            if failover.role != .off {
+                LabeledContent("This Mac's name") {
+                    TextField("macbook-pro", text: $ownDraft)
+                        .onSubmit { failover.ownNode = ownDraft }
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 220)
+                }
+                LabeledContent("Other Mac's name") {
+                    TextField("home-server", text: $peerDraft)
+                        .onSubmit { failover.peerNode = peerDraft }
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 220)
+                }
+                LabeledContent("Domain for each Mac") {
+                    TextField("imcp.dev", text: $domainDraft)
+                        .onSubmit { failover.nodeDomain = domainDraft }
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 220)
+                }
+                if let own = failover.ownHost {
+                    LabeledContent("This Mac's address", value: own)
+                }
+                if !failover.hasKey {
+                    LabeledContent("Shared key") {
+                        HStack {
+                            SecureField("Base64, same on both Macs", text: $keyDraft)
+                                .frame(maxWidth: 220)
+                            Button("Save") {
+                                keyRejected = !failover.setKey(base64: keyDraft)
+                                if !keyRejected { keyDraft = "" }
+                            }
+                            .disabled(keyDraft.isEmpty)
+                        }
+                    }
+                    if keyRejected {
+                        Text("The key must be base64 and at least 16 bytes.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                LabeledContent("Other Mac") {
+                    HStack(spacing: 6) {
+                        Text(peerSummary).foregroundStyle(.secondary)
+                        Button("Check Now") { failover.checkNow() }
+                            .disabled(!failover.isReady)
+                    }
+                }
+                LabeledContent(
+                    "Serving \(cloudflare.configuredHostname.isEmpty ? "the shared address" : cloudflare.configuredHostname)"
+                ) {
+                    Text(failover.isServingShared ? "This Mac" : "Other Mac")
+                        .foregroundStyle(.secondary)
+                }
+                if let synced = failover.lastGrantSync {
+                    LabeledContent("Connected apps shared", value: synced.formatted(date: .omitted, time: .shortened))
+                }
+                if let error = failover.lastError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
+        } header: {
+            Text("Failover")
+                .onAppear {
+                    ownDraft = failover.ownNode
+                    peerDraft = failover.peerNode
+                    domainDraft = failover.nodeDomain
+                }
+        } footer: {
+            Text(
+                "Run iMCP on two Macs with the same Cloudflare address. The primary serves it. The fallback takes over when the primary stops answering, and hands it back when the primary returns. Connected apps carry over."
+            )
+        }
+    }
+
+    private var roleCaption: String {
+        switch failover.role {
+        case .off: "Only this Mac serves the address"
+        case .primary: "Serves the address first"
+        case .fallback: "Takes over when the primary is away"
+        }
+    }
+
+    private var peerSummary: String {
+        switch failover.peerState {
+        case .unknown:
+            return failover.isReady ? "Checking…" : "Not set up"
+        case .reachable(_, let at):
+            return "Reachable, \(at.formatted(date: .omitted, time: .shortened))"
+        case .unreachable(let failures, let since, _):
+            return "Not answering since \(since.formatted(date: .omitted, time: .shortened)) (\(failures)×)"
+        }
     }
 }

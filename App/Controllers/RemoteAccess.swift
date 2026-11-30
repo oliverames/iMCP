@@ -259,6 +259,8 @@ actor RemoteAccessServer {
         var funnelEnabled = false
         /// The public hostname served through Cloudflare Tunnel, when Cloudflare Tunnel is enabled.
         var cloudflareHostname: String? = nil
+        /// More hostnames that the same Cloudflare tunnel serves, such as this Mac's own failover address.
+        var cloudflareAliasHostnames: [String] = []
         /// Optional TCP port on the tailnet address for direct iPhone/iPad connections.
         var mobilePort: UInt16? = nil
     }
@@ -292,6 +294,8 @@ actor RemoteAccessServer {
     private let makeLocalListener: @Sendable () async throws -> any LocalForwardListener
     /// The OAuth authorization server for public access.
     private let oauthEndpoints: OAuthEndpoints
+    /// Answers the failover peer Mac.
+    private let failoverPeer: FailoverPeerService
 
     private var configuration = Configuration(isEnabled: false, port: defaultPort, hostname: "")
     private var stateHandler: (@Sendable (State) -> Void)?
@@ -327,6 +331,8 @@ actor RemoteAccessServer {
     private var tailscaleFunnelHost: String?
     /// The public hostname served through Cloudflare Tunnel, while Cloudflare Tunnel is on.
     private var cloudflareHost: String?
+    /// More hostnames served through Cloudflare Tunnel, while it's on.
+    private var cloudflareAliasHosts: Set<String> = []
     private var funnelState: Funnel = .off
     /// Whether this node start already turned Funnel on or decided not to.
     private var funnelConfigured = false
@@ -355,9 +361,11 @@ actor RemoteAccessServer {
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
             try await LoopbackListener.start()
         },
-        oauth: OAuthAuthority = .shared
+        oauth: OAuthAuthority = .shared,
+        failoverPeer: FailoverPeerService = .shared
     ) {
         self.oauthEndpoints = OAuthEndpoints(authority: oauth)
+        self.failoverPeer = failoverPeer
         self.tokenStore = tokenStore
         self.stateDirectory = stateDirectory
         self.makeNode = makeNode
@@ -420,6 +428,10 @@ actor RemoteAccessServer {
             .map(FunnelPolicy.normalizedHost)
             .flatMap { $0.isEmpty ? nil : $0 }
         cloudflareHost = normalizedCloudflare
+        cloudflareAliasHosts =
+            normalizedCloudflare == nil
+            ? []
+            : Set(configuration.cloudflareAliasHostnames.map(FunnelPolicy.normalizedHost).filter { !$0.isEmpty })
 
         if tailscaleChanged {
             if configuration.isEnabled {
@@ -437,6 +449,7 @@ actor RemoteAccessServer {
         var off = configuration
         off.isEnabled = false
         off.cloudflareHostname = nil
+        off.cloudflareAliasHostnames = []
         await configure(off)
     }
 
@@ -862,7 +875,7 @@ actor RemoteAccessServer {
         }
         let normalizedHost = message.header("Host").map(FunnelPolicy.normalizedHost)
         let transportMode: MobileTransportMode =
-            (normalizedHost != nil && normalizedHost == cloudflareHost) ? .cloudflare : .tailscaleFunnel
+            normalizedHost.map(isCloudflareHost) == true ? .cloudflare : .tailscaleFunnel
         let wire = MobileServerWebSocketWire(stream: connection, initialBuffer: leftover)
         await handler(wire, transportMode)
         return true
@@ -1116,7 +1129,13 @@ actor RemoteAccessServer {
         var hosts: Set<String> = []
         if let tailscaleFunnelHost { hosts.insert(tailscaleFunnelHost) }
         if let cloudflareHost { hosts.insert(cloudflareHost) }
+        hosts.formUnion(cloudflareAliasHosts)
         return hosts
+    }
+
+    /// Whether a normalized host is one that Cloudflare Tunnel serves.
+    func isCloudflareHost(_ host: String) -> Bool {
+        host == cloudflareHost || cloudflareAliasHosts.contains(host)
     }
 
     /// The loopback port the shared public listener is listening on, if active.
@@ -1146,7 +1165,7 @@ actor RemoteAccessServer {
     /// then ignored and every sender shares one count.
     /// An IPv6 sender counts as its /64, because one subscriber holds a whole /64.
     func senderAddress(of message: HTTPRequestMessage, matchedHost: String?) -> String {
-        guard tailscaleFunnelHost == nil, let matchedHost, matchedHost == cloudflareHost,
+        guard tailscaleFunnelHost == nil, let matchedHost, isCloudflareHost(matchedHost),
             let value = message.header("CF-Connecting-IP")?.trimmingCharacters(in: .whitespaces)
         else { return "" }
         var v4 = in_addr()
@@ -1163,6 +1182,17 @@ actor RemoteAccessServer {
         let hosts = publicHosts
         guard !hosts.isEmpty else { return (.mcp(Self.unavailableResponse), false) }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
+
+        // The icon and the peer Mac's signed requests need no token, but still need a host that iMCP serves.
+        if PublicSite.handles(path: message.path) || FailoverPeerService.handles(path: message.path) {
+            guard FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) != nil else {
+                return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
+            }
+            if FailoverPeerService.handles(path: message.path) {
+                return (failoverPeer.respond(to: message), false)
+            }
+            if let site = PublicSite.response(for: message) { return (site, false) }
+        }
         let request = MCP.HTTPRequest(
             method: message.method,
             headers: message.headers,

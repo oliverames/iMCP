@@ -156,6 +156,7 @@
 		485454500000000000000051 /* ../../App/Controllers/OAuthAuthority.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000031 /* ../../App/Controllers/OAuthAuthority.swift */; };
 		485454500000000000000052 /* ../../App/Controllers/OAuthEndpoints.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000032 /* ../../App/Controllers/OAuthEndpoints.swift */; };
 		485454500000000000000053 /* ../../App/Controllers/ClientMetadataFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000033 /* ../../App/Controllers/ClientMetadataFetcher.swift */; };
+		FA1100000000000000000F12 /* MacFailoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacFailoverTests.swift */; };
 		485454500000000000000054 /* OAuthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000034 /* OAuthTests.swift */; };
 		E1A000000000000000000011 /* ../../Shared/Mobile/MobileApprovals.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000010 /* ../../Shared/Mobile/MobileApprovals.swift */; };
 		E1A000000000000000000021 /* ../../App/Services/RemoteApprovals.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000020 /* ../../App/Services/RemoteApprovals.swift */; };
@@ -164,6 +165,8 @@
 		B19900000000000000000002 /* TestDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = B19900000000000000000001 /* TestDefaults.swift */; };
 		B13800000000000000000021 /* ../../Shared/Models/Unattended.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13800000000000000000020 /* ../../Shared/Models/Unattended.swift */; };
 		485454500000000000000055 /* ../../App/Controllers/CloudflareTunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */; };
+		FA1100000000000000000011 /* ../../App/Controllers/MacFailover.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */; };
+		FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */; };
 		F1A000000000000000000011 /* ../../Shared/Mobile/MobileActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000010 /* ../../Shared/Mobile/MobileActivity.swift */; };
 		F1A000000000000000000021 /* MobileActivityAndTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000020 /* MobileActivityAndTransportTests.swift */; };
 		F1B000000000000000000011 /* ../../Shared/Mobile/DevBootstrap.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B000000000000000000010 /* ../../Shared/Mobile/DevBootstrap.swift */; };
@@ -354,6 +357,7 @@
 		485454500000000000000031 /* ../../App/Controllers/OAuthAuthority.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/OAuthAuthority.swift; sourceTree = "<group>"; };
 		485454500000000000000032 /* ../../App/Controllers/OAuthEndpoints.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/OAuthEndpoints.swift; sourceTree = "<group>"; };
 		485454500000000000000033 /* ../../App/Controllers/ClientMetadataFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ClientMetadataFetcher.swift; sourceTree = "<group>"; };
+		FA1100000000000000000F02 /* MacFailoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFailoverTests.swift; sourceTree = "<group>"; };
 		485454500000000000000034 /* OAuthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OAuthTests.swift; sourceTree = "<group>"; };
 		E1A000000000000000000010 /* ../../Shared/Mobile/MobileApprovals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileApprovals.swift; sourceTree = "<group>"; };
 		E1A000000000000000000020 /* ../../App/Services/RemoteApprovals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemoteApprovals.swift; sourceTree = "<group>"; };
@@ -362,6 +366,8 @@
 		B19900000000000000000001 /* TestDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDefaults.swift; sourceTree = "<group>"; };
 		B13800000000000000000020 /* ../../Shared/Models/Unattended.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Models/Unattended.swift; sourceTree = "<group>"; };
 		485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/CloudflareTunnel.swift; sourceTree = "<group>"; };
+		FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/MacFailover.swift; sourceTree = "<group>"; };
+		FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/PublicSite.swift; sourceTree = "<group>"; };
 		F1A000000000000000000010 /* ../../Shared/Mobile/MobileActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileActivity.swift; sourceTree = "<group>"; };
 		F1A000000000000000000020 /* MobileActivityAndTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileActivityAndTransportTests.swift; sourceTree = "<group>"; };
 		F1B000000000000000000010 /* ../../Shared/Mobile/DevBootstrap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/DevBootstrap.swift; sourceTree = "<group>"; };
@@ -730,8 +736,11 @@
 				485454500000000000000031 /* ../../App/Controllers/OAuthAuthority.swift */,
 				485454500000000000000032 /* ../../App/Controllers/OAuthEndpoints.swift */,
 				485454500000000000000033 /* ../../App/Controllers/ClientMetadataFetcher.swift */,
+				FA1100000000000000000F02 /* MacFailoverTests.swift */,
 				485454500000000000000034 /* OAuthTests.swift */,
 				485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */,
+				FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */,
+				FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */,
 				B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */,
 				5EC5A1E70000000000000001 /* LocalSocket.swift */,
 				5EC5A1E70000000000000004 /* LocalSocketTests.swift */,
@@ -1235,8 +1244,11 @@
 				485454500000000000000051 /* ../../App/Controllers/OAuthAuthority.swift in Sources */,
 				485454500000000000000052 /* ../../App/Controllers/OAuthEndpoints.swift in Sources */,
 				485454500000000000000053 /* ../../App/Controllers/ClientMetadataFetcher.swift in Sources */,
+				FA1100000000000000000F12 /* MacFailoverTests.swift in Sources */,
 				485454500000000000000054 /* OAuthTests.swift in Sources */,
 				485454500000000000000055 /* ../../App/Controllers/CloudflareTunnel.swift in Sources */,
+				FA1100000000000000000011 /* ../../App/Controllers/MacFailover.swift in Sources */,
+				FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */,
 				5EC5A1E70000000000000002 /* LocalSocket.swift in Sources */,
 				5EC5A1E70000000000000005 /* LocalSocketTests.swift in Sources */,
 				5EC5A1E70000000000000007 /* SocketTransport.swift in Sources */,

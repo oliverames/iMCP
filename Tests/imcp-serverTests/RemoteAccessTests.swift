@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import JSONSchema
 import MCP
@@ -1188,6 +1189,85 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         return Data((head.joined(separator: "\r\n") + "\r\n\r\n").utf8)
     }
 
+    // MARK: Failover public routes
+
+    private func publicMessage(_ path: String, host: String, method: String = "GET") -> HTTPRequestMessage {
+        HTTPRequestMessage(method: method, path: path, headers: ["Host": host], body: Data(), keepAlive: false)
+    }
+
+    func testPeerAndIconPathsNeedAServedHostButNoToken() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore()
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        await server.configure(
+            .init(
+                isEnabled: false,
+                port: 4627,
+                hostname: "mac-imcp",
+                funnelEnabled: false,
+                cloudflareHostname: "imcp.amesvt.com",
+                cloudflareAliasHostnames: ["mac-a.imcp.dev"]
+            )
+        )
+        try await waitUntil { await server.publicHosts.count == 2 }
+
+        for path in [FailoverPeerService.statusPath, FailoverPeerService.grantsPath, "/favicon.ico", "/"] {
+            let wrong = await server.respondPublic(to: publicMessage(path, host: "evil.example.com"))
+            XCTAssertEqual(wrong.statusCode, 421, path)
+        }
+        // On the alias host the icon path is answered without a token. The icon files belong to the app bundle,
+        // so under test it may be missing: 404 or 200, never the 401 challenge.
+        let icon = await server.respondPublic(to: publicMessage("/favicon.ico", host: "mac-a.imcp.dev"))
+        XCTAssertTrue([200, 404].contains(icon.statusCode), "\(icon.statusCode)")
+        let home = await server.respondPublic(to: publicMessage("/", host: "mac-a.imcp.dev"))
+        XCTAssertEqual(home.statusCode, 200)
+        // Failover is off by default, so the peer path shows nothing even on a served host.
+        let peer = await server.respondPublic(to: publicMessage(FailoverPeerService.statusPath, host: "mac-a.imcp.dev"))
+        XCTAssertEqual(peer.statusCode, 404)
+        await server.stop()
+    }
+
+    func testAliasHostAnswersSignedPeerRequestsThroughTheServer() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore()
+        let local = FakeLocalListener()
+        let key = SymmetricKey(data: Data(repeating: 3, count: 32))
+        let service = FailoverPeerService(oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()))
+        service.update(.init(key: key, node: "mac-a", role: .primary, servingShared: true))
+        let server = RemoteAccessServer(
+            tokenStore: store,
+            stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
+            makeNode: { _ in node },
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            makeLocalListener: { local },
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            failoverPeer: service
+        )
+        await server.configure(
+            .init(
+                isEnabled: false,
+                port: 4627,
+                hostname: "mac-imcp",
+                cloudflareHostname: "imcp.amesvt.com",
+                cloudflareAliasHostnames: ["mac-a.imcp.dev"]
+            )
+        )
+        try await waitUntil { await server.publicHosts.count == 2 }
+
+        let path = FailoverPeerService.statusPath
+        let headers = FailoverPeerAuth.requestHeaders(method: "GET", path: path, node: "mac-b", key: key, now: Date())
+        var signed = publicMessage(path, host: "mac-a.imcp.dev")
+        signed.headers.merge(headers) { $1 }
+        let ok = await server.respondPublic(to: signed)
+        XCTAssertEqual(ok.statusCode, 200)
+        var wrongHost = signed
+        wrongHost.headers["Host"] = "evil.example.com"
+        let refused = await server.respondPublic(to: wrongHost)
+        XCTAssertEqual(refused.statusCode, 421)
+        await server.stop()
+    }
+
     func testAnonymousRequestsKeepTheChallengeAndOnlyBadTokensAreCounted() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, _) = try makeStore()
@@ -2165,6 +2245,148 @@ final class CloudflareTunnelTests: XCTestCase {
         )
         XCTAssertEqual(putRecord.jsonBody?["content"] as? String, "tun_existing.cfargotunnel.com")
         XCTAssertEqual(putRecord.jsonBody?["proxied"] as? Bool, true)
+    }
+
+    // MARK: Failover DNS claims
+
+    private func dnsRecordTransport(existingContent: String) -> MockCloudflareTransport {
+        MockCloudflareTransport { request in
+            let method = request.httpMethod ?? ""
+            let path = request.url?.path ?? ""
+            let record: [String: Any] = [
+                "id": "rec_shared", "type": "CNAME", "name": "imcp.amesvt.com",
+                "content": existingContent, "proxied": true,
+            ]
+            switch (method, path) {
+            case ("GET", "/client/v4/zones/zone_1/dns_records"):
+                return (status: 200, json: ["success": true, "result": [record]])
+            case ("PUT", "/client/v4/zones/zone_1/dns_records/rec_shared"):
+                var updated = record
+                updated["content"] = "tun_mine.cfargotunnel.com"
+                return (status: 200, json: ["success": true, "result": updated])
+            default:
+                XCTFail("Unexpected \(method) \(path)")
+                return (status: 404, json: ["success": false])
+            }
+        }
+    }
+
+    func testEnsureProxiedCNAMETakesOverAnotherTunnelsRecordWhenAsked() async throws {
+        let recorder = dnsRecordTransport(existingContent: "tun_other.cfargotunnel.com")
+        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
+        let record = try await client.ensureProxiedCNAME(
+            zoneID: "zone_1",
+            hostname: "imcp.amesvt.com",
+            tunnelID: "tun_mine",
+            takeOverTunnelTarget: true
+        )
+        XCTAssertEqual(record.content, "tun_mine.cfargotunnel.com")
+        let put = try XCTUnwrap(recorder.calls.first { $0.method == "PUT" })
+        XCTAssertEqual(put.jsonBody?["content"] as? String, "tun_mine.cfargotunnel.com")
+        XCTAssertEqual(put.jsonBody?["proxied"] as? Bool, true)
+    }
+
+    func testEnsureProxiedCNAMEWithoutTakeoverRefusesAnotherTunnelsRecord() async {
+        let recorder = dnsRecordTransport(existingContent: "tun_other.cfargotunnel.com")
+        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
+        do {
+            _ = try await client.ensureProxiedCNAME(zoneID: "zone_1", hostname: "imcp.amesvt.com", tunnelID: "tun_mine")
+            XCTFail("Expected conflictingDNSRecord")
+        } catch let error as CloudflareError {
+            guard case .conflictingDNSRecord = error else { return XCTFail("Got \(error)") }
+        } catch {
+            XCTFail("Got \(error)")
+        }
+        XCTAssertFalse(recorder.calls.contains { $0.method == "PUT" })
+    }
+
+    func testEnsureProxiedCNAMETakeoverStillRefusesANonTunnelTarget() async {
+        let recorder = dnsRecordTransport(existingContent: "www.example.com")
+        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
+        do {
+            _ = try await client.ensureProxiedCNAME(
+                zoneID: "zone_1",
+                hostname: "imcp.amesvt.com",
+                tunnelID: "tun_mine",
+                takeOverTunnelTarget: true
+            )
+            XCTFail("Expected conflictingDNSRecord")
+        } catch let error as CloudflareError {
+            guard case .conflictingDNSRecord = error else { return XCTFail("Got \(error)") }
+        } catch {
+            XCTFail("Got \(error)")
+        }
+        XCTAssertFalse(recorder.calls.contains { $0.method == "PUT" })
+    }
+
+    func testProvisionTunnelSkippingTheSharedHostnameLeavesItsDNSAloneButServesBoth() async throws {
+        let recorder = MockCloudflareTransport { request in
+            let method = request.httpMethod ?? ""
+            let path = request.url?.path ?? ""
+            switch (method, path) {
+            case ("GET", "/client/v4/accounts/acc_1/cfd_tunnel"):
+                return (
+                    status: 200,
+                    json: [
+                        "success": true,
+                        "result": [
+                            [
+                                "id": "tun_mine",
+                                "name": "imcp-mac",
+                                "status": "healthy",
+                                "config_src": "cloudflare",
+                            ]
+                        ],
+                    ]
+                )
+            case ("GET", "/client/v4/accounts/acc_1/cfd_tunnel/tun_mine/configurations"):
+                return (status: 200, json: ["success": true, "result": ["config": ["ingress": []]]])
+            case ("PUT", "/client/v4/accounts/acc_1/cfd_tunnel/tun_mine/configurations"):
+                return (status: 200, json: ["success": true, "result": [:]])
+            case ("GET", "/client/v4/zones/zone_1/dns_records"):
+                return (status: 200, json: ["success": true, "result": []])
+            case ("POST", "/client/v4/zones/zone_1/dns_records"):
+                return (
+                    status: 200,
+                    json: [
+                        "success": true,
+                        "result": [
+                            "id": "dns_node", "type": "CNAME", "name": "mac-a.imcp.dev",
+                            "content": "tun_mine.cfargotunnel.com", "proxied": true,
+                        ],
+                    ]
+                )
+            case ("GET", "/client/v4/accounts/acc_1/cfd_tunnel/tun_mine/token"):
+                return (status: 200, json: ["success": true, "result": "run_token"])
+            default:
+                XCTFail("Unexpected \(method) \(path)")
+                return (status: 404, json: ["success": false])
+            }
+        }
+        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
+        let result = try await client.provisionTunnel(
+            accountID: "acc_1",
+            zoneID: "zone_1",
+            hostname: "imcp.amesvt.com",
+            tunnelName: "imcp-mac",
+            localPort: 60000,
+            dnsClaim: .skip,
+            nodeHostname: (hostname: "mac-a.imcp.dev", zoneID: "zone_1")
+        )
+        XCTAssertEqual(result.hostname, "imcp.amesvt.com")
+
+        let dnsCalls = recorder.calls.filter { $0.path.hasSuffix("/dns_records") || $0.path.contains("/dns_records/") }
+        XCTAssertFalse(dnsCalls.contains { ($0.query ?? "").contains("imcp.amesvt.com") })
+        XCTAssertEqual(dnsCalls.filter { $0.method == "POST" }.count, 1)
+        XCTAssertEqual(dnsCalls.first { $0.method == "POST" }?.jsonBody?["name"] as? String, "mac-a.imcp.dev")
+        XCTAssertFalse(dnsCalls.contains { $0.method == "PUT" })
+
+        let hostnames = recorder.calls
+            .filter { $0.method == "PUT" && $0.path.hasSuffix("/configurations") }
+            .compactMap { ($0.jsonBody?["config"] as? [String: Any])?["ingress"] as? [[String: Any]] }
+            .flatMap { $0.compactMap { $0["hostname"] as? String } }
+        XCTAssertTrue(hostnames.contains("imcp.amesvt.com"), "\(hostnames)")
+        XCTAssertTrue(hostnames.contains("mac-a.imcp.dev"), "\(hostnames)")
     }
 
     @MainActor

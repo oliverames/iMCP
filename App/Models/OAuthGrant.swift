@@ -22,12 +22,32 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// Digests of refresh tokens that rotation replaced.
     /// A client that presents one has leaked it or lost track of its tokens, so the grant ends.
     var retiredRefreshHashes: [Data] = []
+    /// When the refresh token last rotated, so that two Macs that share grants can tell which copy is newer.
+    /// `nil` for a grant that never rotated (or was saved before this field existed).
+    var rotatedAt: Date? = nil
+
+    /// When this copy of the grant last changed.
+    var revisedAt: Date { rotatedAt ?? createdAt }
+}
+
+/// What two Macs that share a public hostname exchange, so that each one honors the grants the other made.
+struct OAuthPeerSnapshot: Codable, Equatable, Sendable {
+    var grants: [OAuthGrant]
+    var tombstones: [UUID: Date]
 }
 
 /// Storage for the complete list of grants.
 protocol OAuthGrantStorage {
     func load() throws -> [OAuthGrant]
     func save(_ grants: [OAuthGrant]) throws
+    /// Grants that ended, by ID, with when they ended, so that a Mac that shares grants doesn't bring them back.
+    func loadTombstones() throws -> [UUID: Date]
+    func saveTombstones(_ tombstones: [UUID: Date]) throws
+}
+
+extension OAuthGrantStorage {
+    func loadTombstones() throws -> [UUID: Date] { [:] }
+    func saveTombstones(_ tombstones: [UUID: Date]) throws {}
 }
 
 /// Stores grants in memory, for tests.
@@ -41,16 +61,22 @@ final class InMemoryOAuthGrantStorage: OAuthGrantStorage {
         if failsToSave { throw KeychainClientRecordStorage.Error.status(errSecIO) }
         self.grants = grants
     }
+
+    var tombstones: [UUID: Date] = [:]
+    func loadTombstones() throws -> [UUID: Date] { tombstones }
+    func saveTombstones(_ tombstones: [UUID: Date]) throws { self.tombstones = tombstones }
 }
 
 /// Stores the grant list as password data in its own Keychain item,
 /// with the same protection as the access token list.
 struct KeychainOAuthGrantStorage: OAuthGrantStorage {
-    private var baseQuery: [CFString: Any] {
+    private var baseQuery: [CFString: Any] { query(account: "remote-access-oauth-grants") }
+
+    private func query(account: String) -> [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: "\(Bundle.main.bundleIdentifier ?? LocalSocket.appBundleIdentifier).oauth-grants",
-            kSecAttrAccount: "remote-access-oauth-grants",
+            kSecAttrAccount: account,
         ]
         if KeychainClientRecordStorage.usesDataProtectionKeychain {
             query[kSecUseDataProtectionKeychain] = true
@@ -76,6 +102,34 @@ struct KeychainOAuthGrantStorage: OAuthGrantStorage {
         let data = try JSONEncoder().encode(grants)
         let attributes: [CFString: Any] = [kSecValueData: data]
         var item = baseQuery
+        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            item.merge(attributes) { $1 }
+            if KeychainClientRecordStorage.usesDataProtectionKeychain {
+                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+
+    func loadTombstones() throws -> [UUID: Date] {
+        var request = query(account: "remote-access-oauth-tombstones")
+        request[kSecMatchLimit] = kSecMatchLimitOne
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return [:] }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw KeychainClientRecordStorage.Error.status(status == errSecSuccess ? errSecDecode : status)
+        }
+        return try JSONDecoder().decode([UUID: Date].self, from: data)
+    }
+
+    func saveTombstones(_ tombstones: [UUID: Date]) throws {
+        let data = try JSONEncoder().encode(tombstones)
+        let attributes: [CFString: Any] = [kSecValueData: data]
+        var item = query(account: "remote-access-oauth-tombstones")
         var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             item.merge(attributes) { $1 }

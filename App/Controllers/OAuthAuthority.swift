@@ -99,6 +99,8 @@ final class OAuthAuthority: @unchecked Sendable {
     static let refreshPrefix = "imcprt_"
     static let clientPrefix = "imcpc_"
     static let scope = "mcp"
+    /// How long iMCP remembers a grant that ended, for sharing grants with a peer Mac.
+    static let tombstoneLifetime: TimeInterval = 60 * 60 * 24 * 30
 
     typealias MetadataFetch = @Sendable (URL) async throws -> Data
 
@@ -160,6 +162,8 @@ final class OAuthAuthority: @unchecked Sendable {
     private let lock = NSLock()
 
     private var grants: [OAuthGrant] = []
+    /// Grants that ended, so that a peer Mac's copy doesn't bring them back. Pruned after `tombstoneLifetime`.
+    private var tombstones: [UUID: Date] = [:]
     private var loadError: (any Error)?
     /// Grants whose revocation iMCP couldn't save. They stay unusable until a save succeeds.
     private var suspended: Set<UUID> = []
@@ -603,6 +607,7 @@ final class OAuthAuthority: @unchecked Sendable {
             changed.append(grant)
             try save(changed)
             for old in replaced { dropAccessTokens(for: old.id) }
+            if !replaced.isEmpty { recordTombstones(replaced.map(\.id), at: time) }
             usedCodes[digest] = (grant.id, time.addingTimeInterval(Self.usedCodeMemory))
             return OAuthTokens(
                 accessToken: issueAccessToken(for: grant, at: time),
@@ -641,6 +646,7 @@ final class OAuthAuthority: @unchecked Sendable {
             rotated.retiredRefreshHashes = Array(rotated.retiredRefreshHashes.suffix(Self.maximumRetiredRefreshTokens))
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
+            rotated.rotatedAt = time
             var changed = grants
             changed[index] = rotated
             try save(changed)
@@ -701,6 +707,69 @@ final class OAuthAuthority: @unchecked Sendable {
         try lock.withLock { try revokeLocked(id) }
     }
 
+    // MARK: Sharing with a peer Mac
+
+    /// The grants and tombstones that a peer Mac merges, so that an app approved on one Mac keeps working on the other.
+    /// Grants hold only hashes of refresh tokens, never the tokens.
+    func peerSnapshot() -> OAuthPeerSnapshot {
+        lock.withLock {
+            _ = try? loadIfNeeded()
+            let time = now()
+            let live = tombstones.filter { time.timeIntervalSince($0.value) < Self.tombstoneLifetime }
+            return OAuthPeerSnapshot(grants: grants.filter { !suspended.contains($0.id) }, tombstones: live)
+        }
+    }
+
+    /// Merges a peer Mac's snapshot. The newer copy of each grant wins, and a tombstone on either Mac ends the grant.
+    /// Returns whether anything changed.
+    @discardableResult
+    func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot) throws -> Bool {
+        let changed: Bool = try lock.withLock {
+            try loadIfNeeded()
+            let time = now()
+            var mergedTombstones = tombstones
+            for (id, date) in snapshot.tombstones where time.timeIntervalSince(date) < Self.tombstoneLifetime {
+                mergedTombstones[id] = max(mergedTombstones[id] ?? date, date)
+            }
+            let merged = Self.mergeGrants(local: grants, peer: snapshot.grants, tombstones: mergedTombstones)
+            let tombstonesChanged = mergedTombstones != tombstones
+            let grantsChanged = merged != grants
+            guard grantsChanged || tombstonesChanged else { return false }
+            if grantsChanged {
+                let ended = Set(grants.map(\.id)).subtracting(merged.map(\.id))
+                try save(merged)
+                for id in ended { dropAccessTokens(for: id) }
+            }
+            if tombstonesChanged {
+                tombstones = mergedTombstones
+                try? storage.saveTombstones(tombstones)
+            }
+            return grantsChanged
+        }
+        if changed { notifyChange() }
+        return changed
+    }
+
+    /// The pure merge rule, for tests: drop tombstoned grants, add the peer's new ones,
+    /// and for a grant that both have, keep the copy whose refresh token rotated last.
+    static func mergeGrants(local: [OAuthGrant], peer: [OAuthGrant], tombstones: [UUID: Date]) -> [OAuthGrant] {
+        var result = local.filter { tombstones[$0.id] == nil }
+        for theirs in peer where tombstones[theirs.id] == nil {
+            if let index = result.firstIndex(where: { $0.id == theirs.id }) {
+                let ours = result[index]
+                guard theirs.clientID == ours.clientID, theirs.resource == ours.resource else { continue }
+                if theirs.revisedAt > ours.revisedAt {
+                    var newer = theirs
+                    newer.lastUsedAt = [ours.lastUsedAt, theirs.lastUsedAt].compactMap { $0 }.max()
+                    result[index] = newer
+                }
+            } else {
+                result.append(theirs)
+            }
+        }
+        return result
+    }
+
     // MARK: Internals
 
     private func issueAccessToken(for grant: OAuthGrant, at time: Date) -> String {
@@ -726,6 +795,17 @@ final class OAuthAuthority: @unchecked Sendable {
         try loadIfNeeded()
         try save(grants.filter { $0.id != id })
         suspended.remove(id)
+        recordTombstones([id], at: now())
+    }
+
+    private func recordTombstones(_ ids: [UUID], at time: Date) {
+        for id in ids { tombstones[id] = time }
+        tombstones = tombstones.filter { time.timeIntervalSince($0.value) < Self.tombstoneLifetime }
+        do {
+            try storage.saveTombstones(tombstones)
+        } catch {
+            log.error("Failed to save OAuth grant tombstones: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// Saves the list, and keeps it only if the save works.
@@ -743,6 +823,7 @@ final class OAuthAuthority: @unchecked Sendable {
         guard force || loadError != nil else { return }
         do {
             grants = try storage.load()
+            tombstones = (try? storage.loadTombstones()) ?? tombstones
             loadError = nil
         } catch {
             if loadError == nil {

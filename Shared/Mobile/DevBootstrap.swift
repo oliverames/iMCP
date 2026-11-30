@@ -29,6 +29,11 @@ enum DevBootstrap {
     static let macUnpairedDeviceIDsKey = "devBootstrap.macUnpairedDeviceIDs"
     static let macUnattendedSeededKey = "devBootstrap.macApprovalModeSeeded"
     static let macCloudflareSeededKey = "devBootstrap.macCloudflareSeeded"
+    /// Set once a Mac that was seeded with the old hostname has moved to the bootstrap's current one.
+    static let macCloudflareHostMigratedKey = "devBootstrap.macCloudflareHostMigrated.v2"
+    /// Asks `CloudflareTunnelController` to replace its saved account with the bootstrap's `cert.pem`.
+    static let macReplaceCloudflareAccountKey = "devBootstrap.replaceCloudflareAccount"
+    static let macFailoverSeededKey = "devBootstrap.macFailoverSeeded"
 
     static var deviceID: String {
         DevBootstrapSecrets.mobileDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,6 +114,46 @@ enum DevBootstrap {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    /// The hostname that earlier bootstraps seeded, which a Mac moves off of once.
+    static var cloudflareLegacyHostname: String? {
+        let trimmed = DevBootstrapSecrets.cloudflareLegacyHostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The domain under which each Mac gets its own address for failover, such as `imcp.dev`.
+    static var cloudflareNodeDomain: String? {
+        let trimmed = DevBootstrapSecrets.cloudflareNodeDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The node name (sanitized computer name) of the Mac that serves the shared hostname first.
+    static var failoverPrimary: String? {
+        let trimmed = DevBootstrapSecrets.failoverPrimary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed.lowercased()
+    }
+
+    /// The node name of the Mac that takes over while the primary is away.
+    static var failoverFallback: String? {
+        let trimmed = DevBootstrapSecrets.failoverFallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed.lowercased()
+    }
+
+    static var failoverSecretBase64: String? {
+        let trimmed = DevBootstrapSecrets.failoverSecretBase64.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// This Mac's failover role and peer from the bootstrap, matched by node name.
+    static func failoverAssignment(node: String) -> (role: String, peer: String)? {
+        guard isEnabled, let primary = failoverPrimary, let fallback = failoverFallback, primary != fallback else {
+            return nil
+        }
+        let node = node.lowercased()
+        if node == primary { return ("primary", fallback) }
+        if node == fallback { return ("fallback", primary) }
+        return nil
+    }
+
     static var cloudflareCertData: Data? {
         guard !DevBootstrapSecrets.cloudflareCertPEMBase64.isEmpty,
             let data = Data(base64Encoded: DevBootstrapSecrets.cloudflareCertPEMBase64),
@@ -129,6 +174,19 @@ enum DevBootstrap {
             containerCertURL: URL
         ) {
             guard isConfigured else { return }
+
+            // The fallback Mac is reached through Cloudflare only; its own Tailscale node and Funnel stay off
+            // (Funnel is granted only to the primary's node).
+            if let node = Host.current().localizedName.flatMap(RemoteAccessServer.sanitizedHostname),
+                failoverAssignment(node: node)?.role == "fallback"
+            {
+                if defaults.object(forKey: "remoteAccessEnabled") == nil {
+                    defaults.set(false, forKey: "remoteAccessEnabled")
+                }
+                if defaults.object(forKey: "remoteAccessFunnelEnabled") == nil {
+                    defaults.set(false, forKey: "remoteAccessFunnelEnabled")
+                }
+            }
 
             if let certData = cloudflareCertData,
                 !FileManager.default.fileExists(atPath: containerCertURL.path)
@@ -222,7 +280,10 @@ enum DevBootstrap {
                     defaults.set(tsHost, forKey: "mobileTailnetHost")
                 }
                 defaults.set(true, forKey: macCloudflareSeededKey)
+                defaults.set(true, forKey: macCloudflareHostMigratedKey)
             }
+
+            migrateLegacyCloudflareHostIfNeeded(defaults: defaults, containerCertURL: containerCertURL)
 
             if defaults.object(forKey: "remoteAccessEnabled") == nil {
                 defaults.set(true, forKey: "remoteAccessEnabled")
@@ -265,6 +326,63 @@ enum DevBootstrap {
                 }
                 defaults.set(true, forKey: macUnattendedSeededKey)
             }
+        }
+
+        /// Moves a Mac that the old bootstrap seeded (or that has no hostname) to the bootstrap's current hostname,
+        /// mobile URL, and Cloudflare account. A hostname the owner chose is left alone.
+        static func migrateLegacyCloudflareHostIfNeeded(defaults: UserDefaults, containerCertURL: URL) {
+            guard isConfigured, !defaults.bool(forKey: macCloudflareHostMigratedKey) else { return }
+            defer { defaults.set(true, forKey: macCloudflareHostMigratedKey) }
+            guard let host = cloudflareHostname else { return }
+            let current = (defaults.string(forKey: "cloudflareTunnelHostname") ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let legacy = cloudflareLegacyHostname?.lowercased()
+            guard current.isEmpty || current == legacy, current != host.lowercased() else { return }
+
+            defaults.set(host, forKey: "cloudflareTunnelHostname")
+            defaults.removeObject(forKey: "cloudflareTunnelZoneID")
+            // Connectors set up with the old address keep working until the owner moves them.
+            if !current.isEmpty {
+                var legacy = defaults.stringArray(forKey: "cloudflareLegacyHostnames") ?? []
+                if !legacy.contains(current) { legacy.append(current) }
+                defaults.set(legacy, forKey: "cloudflareLegacyHostnames")
+            }
+            let mobile = (defaults.string(forKey: "mobileCloudflareURL") ?? "").lowercased()
+            if let cfMobile = cloudflareMobileURL,
+                mobile.isEmpty || legacy.map({ mobile.contains($0) }) == true
+            {
+                defaults.set(cfMobile, forKey: "mobileCloudflareURL")
+            }
+            if let certData = cloudflareCertData {
+                let dir = containerCertURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(
+                    at: dir,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                try? certData.write(to: containerCertURL, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: containerCertURL.path)
+                defaults.set(true, forKey: macReplaceCloudflareAccountKey)
+            }
+        }
+
+        /// Seeds this Mac's failover role, peer, address domain, and shared key from the bootstrap, once.
+        static func seedFailoverIfNeeded(defaults: UserDefaults, computerName: String?, saveKey: (String) -> Void) {
+            guard isConfigured, !defaults.bool(forKey: macFailoverSeededKey) else { return }
+            defer { defaults.set(true, forKey: macFailoverSeededKey) }
+            guard let domain = cloudflareNodeDomain,
+                let node = computerName.flatMap(RemoteAccessServer.sanitizedHostname),
+                let assignment = failoverAssignment(node: node)
+            else { return }
+            if defaults.string(forKey: "failoverRole") == nil { defaults.set(assignment.role, forKey: "failoverRole") }
+            if defaults.string(forKey: "failoverPeerNode") == nil {
+                defaults.set(assignment.peer, forKey: "failoverPeerNode")
+            }
+            if defaults.string(forKey: "failoverOwnNode") == nil { defaults.set(node, forKey: "failoverOwnNode") }
+            if defaults.string(forKey: "failoverNodeDomain") == nil {
+                defaults.set(domain, forKey: "failoverNodeDomain")
+            }
+            if let secret = failoverSecretBase64 { saveKey(secret) }
         }
 
         static func isMacDeviceUnpaired(_ id: String, defaults: UserDefaults = .standard) -> Bool {

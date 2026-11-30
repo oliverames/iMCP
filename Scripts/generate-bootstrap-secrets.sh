@@ -73,6 +73,11 @@ cf_mobile_url = fields.get("cloudflare_mobile_url", "")
 cf_tunnel_id = fields.get("cloudflare_tunnel_id", "")
 cf_tunnel_token = fields.get("cloudflare_tunnel_token", "")
 cf_tunnel_name = fields.get("cloudflare_tunnel_name", "") or "imcp-macbook-pro"
+cf_legacy_hostname = fields.get("legacy_cloudflare_hostname", "")
+cf_node_domain = fields.get("cloudflare_node_domain", "")
+failover_primary = fields.get("failover_primary", "")
+failover_fallback = fields.get("failover_fallback", "")
+failover_secret = fields.get("failover_secret", "")
 
 is_configured = "true" if (device_id and device_key) else "false"
 
@@ -96,6 +101,11 @@ enum DevBootstrapSecrets {{
     static let cloudflareTunnelName: String = "{swift_escape(cf_tunnel_name)}"
     static let cloudflareTunnelToken: String = "{swift_escape(cf_tunnel_token)}"
     static let cloudflareCertPEMBase64: String = "{swift_escape(cf_pem_b64)}"
+    static let cloudflareLegacyHostname: String = "{swift_escape(cf_legacy_hostname)}"
+    static let cloudflareNodeDomain: String = "{swift_escape(cf_node_domain)}"
+    static let failoverPrimary: String = "{swift_escape(failover_primary)}"
+    static let failoverFallback: String = "{swift_escape(failover_fallback)}"
+    static let failoverSecretBase64: String = "{swift_escape(failover_secret)}"
 }}
 """
 
@@ -131,6 +141,11 @@ enum DevBootstrapSecrets {
     static let cloudflareTunnelName: String = ""
     static let cloudflareTunnelToken: String = ""
     static let cloudflareCertPEMBase64: String = ""
+    static let cloudflareLegacyHostname: String = ""
+    static let cloudflareNodeDomain: String = ""
+    static let failoverPrimary: String = ""
+    static let failoverFallback: String = ""
+    static let failoverSecretBase64: String = ""
 }
 EOF
 chmod 600 "$OUTPUT_PATH"

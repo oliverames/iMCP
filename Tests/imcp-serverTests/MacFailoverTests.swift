@@ -1,0 +1,655 @@
+import CryptoKit
+import Foundation
+import XCTest
+
+private let testNow = Date(timeIntervalSince1970: 1_800_000_000)
+private let testKey = SymmetricKey(data: Data(repeating: 7, count: 32))
+private let otherKey = SymmetricKey(data: Data(repeating: 9, count: 32))
+
+private func message(
+    method: String = "GET",
+    path: String,
+    headers: [String: String] = [:]
+) -> HTTPRequestMessage {
+    HTTPRequestMessage(method: method, path: path, headers: headers, body: Data(), keepAlive: false)
+}
+
+private func signedRequest(
+    method: String = "GET",
+    path: String,
+    node: String = "mac-a",
+    key: SymmetricKey = testKey,
+    at date: Date = testNow
+) -> HTTPRequestMessage {
+    message(
+        method: method,
+        path: path,
+        headers: FailoverPeerAuth.requestHeaders(method: method, path: path, node: node, key: key, now: date)
+    )
+}
+
+private func makeGrant(
+    id: UUID = UUID(),
+    clientID: String = "client-1",
+    created: TimeInterval = 100,
+    rotated: TimeInterval? = nil,
+    hash: UInt8 = 1
+) -> OAuthGrant {
+    OAuthGrant(
+        id: id,
+        clientID: clientID,
+        clientName: "Claude",
+        redirectHost: "claude.ai",
+        resource: "https://mac.example.com/mcp",
+        permissions: .readOnly,
+        createdAt: Date(timeIntervalSince1970: created),
+        lastUsedAt: nil,
+        refreshHash: Data([hash]),
+        retiredRefreshHashes: [],
+        rotatedAt: rotated.map { Date(timeIntervalSince1970: $0) }
+    )
+}
+
+private func makeService(
+    role: FailoverRole = .primary,
+    key: SymmetricKey? = testKey,
+    node: String = "mac-b",
+    servingShared: Bool = true,
+    oauth: OAuthAuthority = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+) -> FailoverPeerService {
+    let service = FailoverPeerService(oauth: oauth, now: { testNow })
+    service.update(.init(key: key, node: node, role: role, servingShared: servingShared))
+    return service
+}
+
+/// A transport that hands each request straight to a peer service, optionally altering the answer.
+private func bridge(
+    _ service: FailoverPeerService,
+    tamper: @escaping @Sendable (Data, [String: String]) -> (Data, [String: String]) = { ($0, $1) }
+) -> FailoverPeerClient.Transport {
+    { request in
+        guard let url = request.url else { throw URLError(.badURL) }
+        let incoming = message(
+            method: request.httpMethod ?? "GET",
+            path: url.path,
+            headers: request.allHTTPHeaderFields ?? [:]
+        )
+        guard case .raw(let status, let headers, let body) = service.respond(to: incoming) else {
+            throw URLError(.badServerResponse)
+        }
+        let (data, finalHeaders) = tamper(body, headers)
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: finalHeaders
+        )!
+        return (data, response)
+    }
+}
+
+private func makeClient(
+    key: SymmetricKey = testKey,
+    peerNode: String = "mac-b",
+    transport: @escaping FailoverPeerClient.Transport
+) -> FailoverPeerClient {
+    FailoverPeerClient(
+        key: key,
+        ownNode: "mac-a",
+        peerNode: peerNode,
+        peerHost: "mac-b.imcp.dev",
+        transport: transport,
+        now: { testNow }
+    )
+}
+
+final class FailoverPeerAuthTests: XCTestCase {
+    func testSignedRequestVerifiesAndNamesTheSender() {
+        let request = signedRequest(path: FailoverPeerService.statusPath)
+        XCTAssertEqual(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow), "mac-a")
+    }
+
+    func testWrongKeyFails() {
+        let request = signedRequest(path: FailoverPeerService.statusPath, key: otherKey)
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow))
+    }
+
+    func testFreshnessWindowIsOneHundredTwentySecondsEitherWay() {
+        let request = signedRequest(path: FailoverPeerService.statusPath)
+        XCTAssertNotNil(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow.addingTimeInterval(120)))
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow.addingTimeInterval(121)))
+        XCTAssertNotNil(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow.addingTimeInterval(-120)))
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: request, key: testKey, now: testNow.addingTimeInterval(-121)))
+    }
+
+    func testTamperedPathMethodOrNodeFails() {
+        let headers = FailoverPeerAuth.requestHeaders(
+            method: "GET",
+            path: FailoverPeerService.statusPath,
+            node: "mac-a",
+            key: testKey,
+            now: testNow
+        )
+        let otherPath = message(path: FailoverPeerService.grantsPath, headers: headers)
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: otherPath, key: testKey, now: testNow))
+        let otherMethod = message(method: "POST", path: FailoverPeerService.statusPath, headers: headers)
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: otherMethod, key: testKey, now: testNow))
+        var renamed = headers
+        renamed[FailoverPeerAuth.nodeHeader] = "mac-evil"
+        let otherNode = message(path: FailoverPeerService.statusPath, headers: renamed)
+        XCTAssertNil(FailoverPeerAuth.verifiedNode(of: otherNode, key: testKey, now: testNow))
+    }
+
+    func testMissingHeadersFail() {
+        XCTAssertNil(
+            FailoverPeerAuth.verifiedNode(of: message(path: FailoverPeerService.statusPath), key: testKey, now: testNow)
+        )
+    }
+
+    func testResponseSignatureCoversTheBody() {
+        let path = FailoverPeerService.statusPath
+        let signature = FailoverPeerAuth.sign(
+            FailoverPeerAuth.responseMessage(path: path, time: 5, node: "mac-b", body: Data("{}".utf8)),
+            key: testKey
+        )
+        XCTAssertTrue(
+            FailoverPeerAuth.isValid(
+                signature,
+                for: FailoverPeerAuth.responseMessage(path: path, time: 5, node: "mac-b", body: Data("{}".utf8)),
+                key: testKey
+            )
+        )
+        XCTAssertFalse(
+            FailoverPeerAuth.isValid(
+                signature,
+                for: FailoverPeerAuth.responseMessage(path: path, time: 5, node: "mac-b", body: Data("{ }".utf8)),
+                key: testKey
+            )
+        )
+        XCTAssertFalse(
+            FailoverPeerAuth.isValid(
+                signature,
+                for: FailoverPeerAuth.responseMessage(path: path, time: 6, node: "mac-b", body: Data("{}".utf8)),
+                key: testKey
+            )
+        )
+    }
+}
+
+final class FailoverPeerServiceTests: XCTestCase {
+    func testRoleOffAnswers404() {
+        let service = makeService(role: .off)
+        XCTAssertEqual(service.respond(to: signedRequest(path: FailoverPeerService.statusPath)).statusCode, 404)
+    }
+
+    func testNoKeyAnswers404() {
+        let service = makeService(key: nil)
+        XCTAssertEqual(service.respond(to: signedRequest(path: FailoverPeerService.statusPath)).statusCode, 404)
+    }
+
+    func testUnsignedAnswers404() {
+        let service = makeService()
+        XCTAssertEqual(service.respond(to: message(path: FailoverPeerService.statusPath)).statusCode, 404)
+        let wrongKey = signedRequest(path: FailoverPeerService.statusPath, key: otherKey)
+        XCTAssertEqual(service.respond(to: wrongKey).statusCode, 404)
+    }
+
+    func testRequestFromItsOwnNodeAnswers404() {
+        let service = makeService(node: "mac-b")
+        let request = signedRequest(path: FailoverPeerService.statusPath, node: "mac-b")
+        XCTAssertEqual(service.respond(to: request).statusCode, 404)
+    }
+
+    func testNonGetAndUnknownPathsAnswer404() {
+        let service = makeService()
+        XCTAssertEqual(
+            service.respond(to: signedRequest(method: "POST", path: FailoverPeerService.statusPath)).statusCode,
+            404
+        )
+        XCTAssertEqual(service.respond(to: signedRequest(path: "/.well-known/imcp-peer/other")).statusCode, 404)
+    }
+
+    func testSignedStatusRequestGetsASignedJSONStatus() throws {
+        let service = makeService(role: .fallback, servingShared: false)
+        let served = service.respond(to: signedRequest(path: FailoverPeerService.statusPath))
+        guard case .raw(let status, let headers, let body) = served else { return XCTFail("Expected raw") }
+        XCTAssertEqual(status, 200)
+        XCTAssertEqual(headers["Content-Type"], "application/json")
+        let decoded = try FailoverPeerClient.decoder.decode(FailoverPeerStatus.self, from: body)
+        XCTAssertEqual(decoded, FailoverPeerStatus(node: "mac-b", role: "fallback", servingShared: false))
+        let time = try XCTUnwrap(Int(try XCTUnwrap(headers[FailoverPeerAuth.timeHeader])))
+        let signature = try XCTUnwrap(headers[FailoverPeerAuth.signatureHeader])
+        XCTAssertTrue(
+            FailoverPeerAuth.isValid(
+                signature,
+                for: FailoverPeerAuth.responseMessage(
+                    path: FailoverPeerService.statusPath,
+                    time: time,
+                    node: "mac-b",
+                    body: body
+                ),
+                key: testKey
+            )
+        )
+    }
+
+    func testGrantsPathReturnsTheOAuthSnapshot() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let grant = makeGrant(created: 1_799_999_000, rotated: 1_799_999_500)
+        storage.grants = [grant]
+        let tombstoned = UUID()
+        storage.tombstones = [tombstoned: testNow.addingTimeInterval(-60)]
+        let service = makeService(oauth: OAuthAuthority(storage: storage, now: { testNow }))
+        let served = service.respond(to: signedRequest(path: FailoverPeerService.grantsPath))
+        guard case .raw(let status, _, let body) = served else { return XCTFail("Expected raw") }
+        XCTAssertEqual(status, 200)
+        let snapshot = try FailoverPeerClient.decoder.decode(OAuthPeerSnapshot.self, from: body)
+        XCTAssertEqual(snapshot.grants, [grant])
+        XCTAssertEqual(snapshot.tombstones[tombstoned], testNow.addingTimeInterval(-60))
+    }
+}
+
+final class FailoverPeerClientTests: XCTestCase {
+    func testStatusRoundTripsThroughTheService() async throws {
+        let service = makeService(role: .primary, servingShared: true)
+        let status = try await makeClient(transport: bridge(service)).status()
+        XCTAssertEqual(status, FailoverPeerStatus(node: "mac-b", role: "primary", servingShared: true))
+    }
+
+    func testGrantsRoundTripThroughTheService() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let grant = makeGrant(created: 1_799_999_000)
+        storage.grants = [grant]
+        let service = makeService(oauth: OAuthAuthority(storage: storage, now: { testNow }))
+        let snapshot = try await makeClient(transport: bridge(service)).grants()
+        XCTAssertEqual(snapshot.grants, [grant])
+    }
+
+    func testAnswerFromAnotherNodeThrowsWrongNode() async {
+        let service = makeService(node: "mac-b")
+        let client = makeClient(peerNode: "mac-c", transport: bridge(service))
+        do {
+            _ = try await client.status()
+            XCTFail("Expected wrongNode")
+        } catch {
+            XCTAssertEqual(error as? FailoverPeerClient.PeerError, .wrongNode("mac-b"))
+        }
+    }
+
+    func testTamperedBodyThrowsBadSignature() async {
+        let service = makeService()
+        let transport = bridge(service) { _, headers in
+            (Data(#"{"node":"mac-b","role":"primary","servingShared":false,"version":1}"#.utf8), headers)
+        }
+        do {
+            _ = try await makeClient(transport: transport).status()
+            XCTFail("Expected badSignature")
+        } catch {
+            XCTAssertEqual(error as? FailoverPeerClient.PeerError, .badSignature)
+        }
+    }
+
+    func testMissingSignatureThrowsBadSignature() async {
+        let service = makeService()
+        let transport = bridge(service) { body, headers in
+            var headers = headers
+            headers.removeValue(forKey: FailoverPeerAuth.signatureHeader)
+            return (body, headers)
+        }
+        do {
+            _ = try await makeClient(transport: transport).status()
+            XCTFail("Expected badSignature")
+        } catch {
+            XCTAssertEqual(error as? FailoverPeerClient.PeerError, .badSignature)
+        }
+    }
+
+    func testPeerRefusingTheRequestThrowsBadStatus() async {
+        // The service holds a different key, so it answers 404 to the client's signature.
+        let service = makeService(key: otherKey)
+        do {
+            _ = try await makeClient(transport: bridge(service)).status()
+            XCTFail("Expected badStatus")
+        } catch {
+            XCTAssertEqual(error as? FailoverPeerClient.PeerError, .badStatus(404))
+        }
+    }
+}
+
+final class FailoverPolicyTests: XCTestCase {
+    private let up = FailoverPeerStatus(node: "mac-a", role: "primary", servingShared: true)
+    private let upNotServing = FailoverPeerStatus(node: "mac-a", role: "primary", servingShared: false)
+
+    func testClaimsOnlyOnTheThirdFailureInARow() {
+        var policy = FailoverPolicy()
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .claim)
+        // It keeps asserting while the primary stays away.
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: true), .claim)
+    }
+
+    func testASuccessResetsTheFailureCount() {
+        var policy = FailoverPolicy()
+        _ = policy.fallbackStep(peer: nil, isServingShared: false)
+        _ = policy.fallbackStep(peer: nil, isServingShared: false)
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: false), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: false), .claim)
+    }
+
+    func testReleasesOnlyAfterTwoSuccessesWhilePeerReportsServingShared() {
+        var policy = FailoverPolicy()
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: true), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: true), .release)
+    }
+
+    func testDoesNotReleaseWhilePeerIsNotServingSharedOrThisMacIsNot() {
+        var policy = FailoverPolicy()
+        for _ in 0 ..< 4 {
+            XCTAssertEqual(policy.fallbackStep(peer: upNotServing, isServingShared: true), .none)
+        }
+        var idle = FailoverPolicy()
+        for _ in 0 ..< 4 {
+            XCTAssertEqual(idle.fallbackStep(peer: up, isServingShared: false), .none)
+        }
+    }
+
+    func testAFailureResetsTheSuccessCountBeforeRelease() {
+        var policy = FailoverPolicy()
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: true), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: nil, isServingShared: true), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: true), .none)
+        XCTAssertEqual(policy.fallbackStep(peer: up, isServingShared: true), .release)
+    }
+}
+
+@MainActor
+final class FailoverControllerHelperTests: XCTestCase {
+    func testHostJoinsNodeAndDomain() {
+        XCTAssertEqual(FailoverController.host(node: "mac-a", domain: "imcp.dev"), "mac-a.imcp.dev")
+        XCTAssertEqual(
+            FailoverController.host(node: "Oliver's MacBook Pro", domain: "IMCP.dev"),
+            "olivers-macbook-pro.imcp.dev"
+        )
+        XCTAssertNil(FailoverController.host(node: "", domain: "imcp.dev"))
+        XCTAssertNil(FailoverController.host(node: "mac-a", domain: ""))
+    }
+
+    func testSharedPolicyByRoleAndState() {
+        typealias C = FailoverController
+        XCTAssertEqual(C.sharedPolicy(role: .off, active: false, servingShared: false), .exclusive)
+        XCTAssertEqual(C.sharedPolicy(role: .primary, active: true, servingShared: true), .claim)
+        XCTAssertEqual(C.sharedPolicy(role: .fallback, active: true, servingShared: false), .serveOnly)
+        XCTAssertEqual(C.sharedPolicy(role: .fallback, active: true, servingShared: true), .claim)
+        // Not ready (no key or no peer): the primary still serves the address, the fallback stands by.
+        XCTAssertEqual(C.sharedPolicy(role: .primary, active: false, servingShared: true), .claim)
+        XCTAssertEqual(C.sharedPolicy(role: .primary, active: false, servingShared: false), .claim)
+        XCTAssertEqual(C.sharedPolicy(role: .fallback, active: false, servingShared: true), .serveOnly)
+        XCTAssertEqual(C.sharedPolicy(role: .off, active: false, servingShared: true), .exclusive)
+    }
+}
+
+final class OAuthPeerMergeTests: XCTestCase {
+    private let host = "mac-imcp.example.ts.net"
+    private var resource: String { "https://\(host)/mcp" }
+    private let redirect = "https://claude.ai/api/mcp/auth_callback"
+    private let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    private let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date = testNow
+        var now: Date { lock.withLock { date } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
+    }
+
+    private func makeAuthority(
+        storage: InMemoryOAuthGrantStorage = InMemoryOAuthGrantStorage(),
+        clock: Clock
+    ) -> OAuthAuthority {
+        OAuthAuthority(storage: storage, fetchMetadata: { _ in throw URLError(.cannotFindHost) }, now: { clock.now })
+    }
+
+    /// Registers an app, approves it, and exchanges the code, as one Mac would.
+    private func connect(_ authority: OAuthAuthority, client existing: OAuthClient? = nil) throws -> (
+        OAuthClient, OAuthTokens
+    ) {
+        let client = try existing ?? authority.register(name: "Claude", redirectURIs: [redirect])
+        let request = try XCTUnwrap(
+            authority.beginPending(
+                client: client,
+                redirectURI: redirect,
+                state: "s",
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        let secret = authority.takePollSecret(forPending: request.id)
+        authority.setDecision(.approved(readOnly: true), for: request.id)
+        guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+            throw XCTSkip("Not approved")
+        }
+        let tokens = try authority.exchange(
+            code: code,
+            clientID: client.id,
+            redirectURI: redirect,
+            verifier: verifier,
+            resource: nil,
+            host: host
+        )
+        return (client, tokens)
+    }
+
+    // MARK: Pure merge rule
+
+    func testPeerGrantThisMacLacksIsAdded() {
+        let theirs = makeGrant()
+        let merged = OAuthAuthority.mergeGrants(local: [], peer: [theirs], tombstones: [:])
+        XCTAssertEqual(merged, [theirs])
+    }
+
+    func testSharedGrantTakesTheCopyThatRotatedLast() {
+        let id = UUID()
+        let older = makeGrant(id: id, created: 100, rotated: 200, hash: 1)
+        let newer = makeGrant(id: id, created: 100, rotated: 300, hash: 2)
+        XCTAssertEqual(
+            OAuthAuthority.mergeGrants(local: [older], peer: [newer], tombstones: [:]).map(\.refreshHash),
+            [Data([2])]
+        )
+        XCTAssertEqual(
+            OAuthAuthority.mergeGrants(local: [newer], peer: [older], tombstones: [:]).map(\.refreshHash),
+            [Data([2])]
+        )
+        // A copy that never rotated loses to one that did.
+        let never = makeGrant(id: id, created: 100, rotated: nil, hash: 0)
+        XCTAssertEqual(
+            OAuthAuthority.mergeGrants(local: [never], peer: [older], tombstones: [:]).map(\.refreshHash),
+            [Data([1])]
+        )
+    }
+
+    func testTombstoneOnEitherSideRemovesTheGrant() {
+        let local = makeGrant()
+        let peer = makeGrant()
+        let tombstones = [local.id: testNow, peer.id: testNow]
+        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: tombstones), [])
+    }
+
+    func testSameIDForAnotherClientIsNotAdopted() {
+        let id = UUID()
+        let ours = makeGrant(id: id, clientID: "a", rotated: 200, hash: 1)
+        let theirs = makeGrant(id: id, clientID: "b", rotated: 900, hash: 2)
+        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:]), [ours])
+    }
+
+    // MARK: Tombstones
+
+    func testRevokeRecordsATombstoneInThePeerSnapshot() throws {
+        let clock = Clock()
+        let storage = InMemoryOAuthGrantStorage()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        _ = try connect(authority)
+        let id = try XCTUnwrap(authority.allGrants.first).id
+        XCTAssertTrue(authority.peerSnapshot().tombstones.isEmpty)
+
+        clock.advance(10)
+        try authority.revoke(id: id)
+        let snapshot = authority.peerSnapshot()
+        XCTAssertEqual(snapshot.tombstones[id], clock.now)
+        XCTAssertTrue(snapshot.grants.isEmpty)
+        XCTAssertEqual(storage.tombstones[id], clock.now)
+    }
+
+    func testReconnectingAppTombstonesItsEarlierGrant() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        let (client, _) = try connect(authority)
+        let first = try XCTUnwrap(authority.allGrants.first).id
+        clock.advance(10)
+        _ = try connect(authority, client: client)
+
+        let snapshot = authority.peerSnapshot()
+        XCTAssertEqual(snapshot.grants.count, 1)
+        XCTAssertNotEqual(snapshot.grants.first?.id, first)
+        XCTAssertEqual(snapshot.tombstones[first], clock.now)
+    }
+
+    func testOldTombstonesAreLeftOutOfTheSnapshot() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        _ = try connect(authority)
+        let id = try XCTUnwrap(authority.allGrants.first).id
+        try authority.revoke(id: id)
+        clock.advance(OAuthAuthority.tombstoneLifetime + 1)
+        XCTAssertNil(authority.peerSnapshot().tombstones[id])
+    }
+
+    // MARK: Between two Macs
+
+    func testGrantApprovedOnOneMacWorksOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        // Merging the same snapshot again changes nothing.
+        XCTAssertFalse(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        let onB = try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
+    }
+
+    func testRefreshOnOneMacLetsTheOtherAcceptTheRotatedToken() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, first) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+
+        clock.advance(60)
+        let rotated = try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+        XCTAssertEqual(macA.allGrants.first?.rotatedAt, clock.now)
+
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        let onB = try macB.refresh(
+            refreshToken: rotated.refreshToken,
+            clientID: client.id,
+            resource: nil,
+            host: host
+        )
+        XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
+    }
+
+    func testRevokeOnOneMacEndsTheGrantOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        XCTAssertEqual(macB.allGrants.count, 1)
+
+        clock.advance(5)
+        try macA.revoke(id: try XCTUnwrap(macA.allGrants.first).id)
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        XCTAssertThrowsError(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+        // The revoked grant doesn't come back when B's snapshot returns to A, or A's again to B.
+        try macA.mergePeerSnapshot(macB.peerSnapshot())
+        XCTAssertTrue(macA.allGrants.isEmpty)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        XCTAssertTrue(macB.allGrants.isEmpty)
+    }
+
+    func testReconnectOnOneMacReplacesTheGrantOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, _) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        let old = try XCTUnwrap(macB.allGrants.first).id
+
+        clock.advance(30)
+        _ = try connect(macA, client: client)
+        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        XCTAssertEqual(macB.allGrants.count, 1)
+        XCTAssertNotEqual(macB.allGrants.first?.id, old)
+    }
+}
+
+final class PublicSiteTests: XCTestCase {
+    /// The test bundle doesn't hold the app icons, which belong to the app bundle.
+    private var bundleWithoutIcons: Bundle { Bundle(for: PublicSiteTests.self) }
+
+    private func body(_ served: ServedResponse?) -> (status: Int, headers: [String: String], body: Data)? {
+        guard case .raw(let status, let headers, let body)? = served else { return nil }
+        return (status, headers, body)
+    }
+
+    func testHomePageIsHTMLThatLinksTheFavicon() throws {
+        let served = try XCTUnwrap(
+            body(PublicSite.response(for: message(path: "/"), bundle: bundleWithoutIcons))
+        )
+        XCTAssertEqual(served.status, 200)
+        XCTAssertTrue(try XCTUnwrap(served.headers["Content-Type"]).hasPrefix("text/html"))
+        let html = String(decoding: served.body, as: UTF8.self)
+        XCTAssertTrue(html.contains(#"href="/favicon.ico""#))
+    }
+
+    func testHeadReturnsHeadersWithoutABody() throws {
+        let served = try XCTUnwrap(
+            body(PublicSite.response(for: message(method: "HEAD", path: "/"), bundle: bundleWithoutIcons))
+        )
+        XCTAssertEqual(served.status, 200)
+        XCTAssertTrue(served.body.isEmpty)
+    }
+
+    func testOtherMethodsGet405() throws {
+        for path in ["/", "/favicon.ico"] {
+            let served = try XCTUnwrap(
+                body(PublicSite.response(for: message(method: "POST", path: path), bundle: bundleWithoutIcons))
+            )
+            XCTAssertEqual(served.status, 405, path)
+            XCTAssertEqual(served.headers["Allow"], "GET, HEAD")
+        }
+    }
+
+    func testIconPathsAnswer404WhenTheBundleLacksTheFile() throws {
+        XCTAssertNil(bundleWithoutIcons.url(forResource: "imcp-favicon", withExtension: "ico"))
+        for path in PublicSite.iconFiles.keys {
+            let served = try XCTUnwrap(
+                body(PublicSite.response(for: message(path: path), bundle: bundleWithoutIcons)),
+                path
+            )
+            XCTAssertEqual(served.status, 404, path)
+        }
+    }
+
+    func testOtherPathsAreNotHandled() {
+        XCTAssertFalse(PublicSite.handles(path: "/mcp"))
+        XCTAssertNil(PublicSite.response(for: message(path: "/mcp"), bundle: bundleWithoutIcons))
+    }
+}
