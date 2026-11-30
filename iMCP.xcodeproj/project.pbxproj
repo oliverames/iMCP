@@ -17,6 +17,8 @@
 		E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */; };
 		E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000070 /* HelperAccessModelTests.swift */; };
 		E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000090 /* HomeAccessGateTests.swift */; };
+		E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */; };
+		E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000E0 /* WindowConcealmentTests.swift */; };
 		B2C4D6E80000000000000012 /* ../../Shared/Mobile/MobileConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */; };
 		B2C4D6E80000000000000014 /* MobileConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */; };
 		B15000000000000000000022 /* ../../App/Models/RemoteAccessChecklist.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15000000000000000000021 /* ../../App/Models/RemoteAccessChecklist.swift */; };
@@ -49,6 +51,7 @@
 		A30000000000000000000021 /* ../../Shared/Home/HomeBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */; };
 		A30000000000000000000022 /* ../../Shared/Home/HomeError.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */; };
 		A30000000000000000000027 /* ../../Shared/Home/HomeAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */; };
+		A30000000000000000000028 /* ../../Shared/Home/HomeWindowPresence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000018 /* ../../Shared/Home/HomeWindowPresence.swift */; };
 		A60000000000000000000021 /* ../../Shared/Home/HomeHelperXPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */; };
 		A30000000000000000000024 /* ../../Shared/Home/HomeTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */; };
 		A30000000000000000000025 /* ../../Shared/Models/Tool.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000015 /* ../../Shared/Models/Tool.swift */; };
@@ -300,6 +303,8 @@
 		E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperAccessModel.swift; sourceTree = "<group>"; };
 		E7C100000000000000000070 /* HelperAccessModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperAccessModelTests.swift; sourceTree = "<group>"; };
 		E7C100000000000000000090 /* HomeAccessGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAccessGateTests.swift; sourceTree = "<group>"; };
+		E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/WindowConcealment.swift; sourceTree = "<group>"; };
+		E7C1000000000000000000E0 /* WindowConcealmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowConcealmentTests.swift; sourceTree = "<group>"; };
 		B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileConfiguration.swift; sourceTree = "<group>"; };
 		B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileConfigurationTests.swift; sourceTree = "<group>"; };
 		B15000000000000000000021 /* ../../App/Models/RemoteAccessChecklist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Models/RemoteAccessChecklist.swift; sourceTree = "<group>"; };
@@ -322,6 +327,7 @@
 		A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeBackend.swift; sourceTree = "<group>"; };
 		A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeError.swift; sourceTree = "<group>"; };
 		A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeAccess.swift; sourceTree = "<group>"; };
+		A30000000000000000000018 /* ../../Shared/Home/HomeWindowPresence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeWindowPresence.swift; sourceTree = "<group>"; };
 		A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeHelperXPC.swift; sourceTree = "<group>"; };
 		A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeTools.swift; sourceTree = "<group>"; };
 		A30000000000000000000015 /* ../../Shared/Models/Tool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Models/Tool.swift; sourceTree = "<group>"; };
@@ -511,6 +517,7 @@
 				Home/HomeHelperXPC.swift,
 				Home/HomeTools.swift,
 				Home/HomeAccess.swift,
+				Home/HomeWindowPresence.swift,
 				Engines/EngineGuard.swift,
 				Engines/EngineHost.swift,
 				Engines/EngineModels.swift,
@@ -830,11 +837,14 @@
 				E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */,
 				E7C100000000000000000070 /* HelperAccessModelTests.swift */,
 				E7C100000000000000000090 /* HomeAccessGateTests.swift */,
+				E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */,
+				E7C1000000000000000000E0 /* WindowConcealmentTests.swift */,
 				E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */,
 				E7C1000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift */,
 				A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */,
 				A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */,
 				A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */,
+				A30000000000000000000018 /* ../../Shared/Home/HomeWindowPresence.swift */,
 				A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */,
 				A30000000000000000000013 /* ../../Shared/Models/ToolInput.swift */,
 				A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */,
@@ -1390,11 +1400,14 @@
 				E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */,
 				E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */,
 				E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */,
+				E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */,
+				E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */,
 				E7C2000000000000000000C0 /* ../../App/Services/EngineCompanions.swift in Sources */,
 				E7C2000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift in Sources */,
 				A30000000000000000000021 /* ../../Shared/Home/HomeBackend.swift in Sources */,
 				A30000000000000000000022 /* ../../Shared/Home/HomeError.swift in Sources */,
 				A30000000000000000000027 /* ../../Shared/Home/HomeAccess.swift in Sources */,
+				A30000000000000000000028 /* ../../Shared/Home/HomeWindowPresence.swift in Sources */,
 				A60000000000000000000021 /* ../../Shared/Home/HomeHelperXPC.swift in Sources */,
 				A30000000000000000000023 /* ../../Shared/Models/ToolInput.swift in Sources */,
 				A30000000000000000000024 /* ../../Shared/Home/HomeTools.swift in Sources */,
@@ -1539,6 +1552,7 @@
 				HELPER_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac.helper;
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "iMCP uses HomeKit to inspect and organize your homes, accessories, scenes, and automations.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1576,6 +1590,7 @@
 				HELPER_BUNDLE_IDENTIFIER = com.amesconsulting.imcp.mac.helper;
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_NSHomeKitUsageDescription = "iMCP uses HomeKit to inspect and organize your homes, accessories, scenes, and automations.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (

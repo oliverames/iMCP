@@ -1,5 +1,23 @@
 # Worklog
 
+## 2026-11-30 - iMCP Helper gets one concealed window back
+
+**What changed** (branch `fix/home-concealed-window`, cut from `main` at `45760a5`):
+- The helper is a UIKit app again with one window that is transparent, ignores clicks, and stays out of Mission Control and window cycling (`HelperWindow`, `WindowConcealment`, `HomeWindowPresence`, ported from `110893c`). `LSUIElement` stays. The window has no content or settings.
+- Kept from the later work: the XPC listener, engines, and Terminal tools start before UIKit does; Home access only on Allow (`HomeAccessGate`) and its carry-over; XPC protocol 7.
+- New: `HomeKitStore` creates `HMHomeManager` only once a window scene exists. Concurrent window restores share one attempt. The window classes are concealed again at launch, in case one wasn't loaded yet.
+- The refusal text and README now say what is known. `Scripts/check-home.py` reads one live value from an accessory that is only a sensor or thermostat.
+
+**Why**: A live probe of the installed windowless build (`45760a5`), run by the build session, found that `homes_list` and `accessories_list` work, a thermostat value read fails with `HMErrorDomain` 80 on every item, and `accessories_identify` returns "Request not handled". That the missing window is the cause is inferred.
+
+**Options left out** (try only if the concealed window is still refused): floating window level, joining all Spaces, opting out of App Nap.
+
+**Verified**: `swift format lint --strict --recursive .` and `plutil -lint` on the project file and the helper's Info.plist.
+
+**Not verified**: Nothing is built, tested, installed, or pushed, and neither HomeKit nor `check-home.py` was run. Live checks: the helper stays invisible (Dock, Mission Control, window cycling, focus) as it starts; the value read, a light write, identify, and a throwaway scene work, also after 30 idle minutes, with another app full screen, with the display asleep, and with the screen locked; the Allow prompt appears on a Mac with no grant.
+
+**Left off at**: Committed on `fix/home-concealed-window`, waiting for a build and the live checks. `AGENTS.md` still says the Home helper runs without a window.
+
 ## 2026-11-30 - Messages: conversations, reactions, replies, edits, attachments
 
 **What changed** (branch `feat/messages-full`, cut from `sync/upstream-2026-11-30` at `cf2a8c0`):

@@ -6,7 +6,7 @@
     <true/>
     <key>LSMultipleInstancesProhibited</key>
     <true/>
-    <!-- The helper shows nothing. This also keeps it out of the Dock and the app switcher. -->
+    <!-- Keeps the helper out of the Dock and the app switcher. Its one window is concealed. -->
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>

@@ -26,8 +26,15 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
             throw HomeError(HomeAccessGate.notRequestedMessage)
         }
         if manager == nil {
-            manager = HMHomeManager()
-            manager?.delegate = self
+            // A Mac Catalyst app that made its manager before it had any scene has been reported to abort.
+            guard await HelperWindow.ensureScene() else {
+                throw HomeError("iMCP Helper's window isn't open yet, so HomeKit can't load. Retry in a few seconds.")
+            }
+            // Another call may have made the manager while this one waited.
+            if manager == nil {
+                manager = HMHomeManager()
+                manager?.delegate = self
+            }
         }
         try checkAuthorization()
         if !loaded {

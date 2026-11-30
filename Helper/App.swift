@@ -1,16 +1,51 @@
-import Foundation
 import OSLog
+import SwiftUI
+import UIKit
 
-/// iMCP Helper shows nothing. It never starts a UIKit application,
-/// so it has no scene, window, or Dock icon.
-/// launchd starts it for its Mach service, and it answers iMCP over XPC until launchd ends it.
 @main
 enum HelperMain {
     @MainActor
     static func main() {
+        // Before UIKit starts, so that status, the engines, and the Terminal tools
+        // don't wait for a window scene.
         HelperRuntime.shared.start()
-        // HomeKit's callbacks and the main actor's work arrive on the main run loop, which this never leaves.
-        RunLoop.main.run()
+        HelperApp.main()
+    }
+}
+
+/// iMCP Helper is a UIKit app with one window that nobody can see or click.
+/// HomeKit refused a value read and accessory identification from a helper that had no window,
+/// likely because it counts a process without a visible scene as running in the background.
+/// Whether this window changes that isn't confirmed.
+/// iMCP's Settings show the helper's status, so the window shows nothing.
+/// launchd starts the helper for its Mach service, and it answers iMCP over XPC until launchd ends it.
+struct HelperApp: App {
+    @UIApplicationDelegateAdaptor(HelperAppDelegate.self) private var delegate
+
+    init() {
+        // Before UIKit makes the window, so that it never shows.
+        HelperWindow.concealEveryWindow()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+                .onAppear { HelperWindow.shrinkAndConceal() }
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+/// Tells `HelperWindow` when UIKit has launched.
+final class HelperAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        HelperWindow.applicationDidLaunch()
+        return true
     }
 }
 
@@ -29,9 +64,11 @@ final class HelperRuntime {
         homeKit.store.onAccessChange = { [weak gate] in gate?.accessChanged() }
         // Before the listener, so that the first status that iMCP reads is right.
         gate.start()
+        // Home calls reach HomeKit after the helper's window is on screen.
+        let backend = WindowEnsuringBackend(base: homeKit) { await HelperWindow.ensureOnScreen() }
         do {
             // The listener keeps the gate, which asks for Home access when iMCP says that the person did.
-            let listener = try HelperXPCListener(backend: homeKit, status: published) { await gate.request() }
+            let listener = try HelperXPCListener(backend: backend, status: published) { await gate.request() }
             listener.resume()
             self.listener = listener
         } catch {

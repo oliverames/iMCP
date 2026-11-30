@@ -11,10 +11,10 @@ extension HomeError {
     /// Returns the error for a call that HomeKit refused without a usable reason.
     ///
     /// The message keeps HomeKit's description, domain, and code,
-    /// and suggests restarting iMCP Helper as a possible workaround.
+    /// and says what is known about the cause.
     static func unexplainedRefusal(_ error: NSError) -> HomeError {
         HomeError(
-            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit sometimes refuses this call without saying why. Unregistering iMCP Helper in iMCP's Home settings, registering it again, and retrying may help."
+            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit refused this call. It has refused an iMCP Helper that had no window, likely because it counted the helper as running in the background. Whether the helper's hidden window prevents this isn't confirmed."
         )
     }
 
@@ -23,8 +23,10 @@ extension HomeError {
     /// HomeKit reports them as `HMErrorDomain` code 80
     /// ("Missing entitlement for API.")
     /// or as code 14 in the private `HMFErrorDomain` ("Request not handled.").
-    /// It has refused characteristic reads, accessory identification,
-    /// and scene action edits this way, and the cause isn't confirmed.
+    /// A helper with no window got code 80 for a characteristic read
+    /// and "Request not handled" for accessory identification.
+    /// Scene action edits have been reported to fail the same way.
+    /// That the missing window is the cause is an inference.
     /// The domains are matched by name,
     /// because `HMFErrorDomain` is private
     /// and native macOS targets can't use HomeKit's `HMErrorDomain` constant.
