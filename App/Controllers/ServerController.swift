@@ -568,6 +568,7 @@ final class ServerController: ObservableObject {
             switch config.service {
             case is NotesService: engine = EngineCatalog.notesEngine
             case is RemindersService: engine = EngineCatalog.remindersEngine
+            case is MailService: engine = EngineCatalog.mailEngine
             default: continue
             }
             guard EngineCatalog.shared.isBundled(engine) else { continue }
@@ -1433,7 +1434,8 @@ extension RemoteAccessServer {
                     tokenStore.token(id: tokenID)?.name
                         ?? OAuthAuthority.shared.grant(id: tokenID)?.clientName
                         ?? initialClientName
-                }
+                },
+                isRemote: true
             ) { tool in
                 // A session belongs to an access token or to an OAuth grant.
                 // Read current permissions so that revoking or editing applies at once.
@@ -2030,12 +2032,14 @@ actor ServerNetworkManager {
     /// so that no request reaches a tool before approval.
     /// `isToolAllowed` narrows the tools that iMCP's settings allow,
     /// such as for a remote client's access token.
+    /// `isRemote` marks a client connected from another device, which can't name files on this Mac.
     func registerHandlers(
         for server: MCP.Server,
         connectionID: UUID,
         client: ToolCallClient,
         gate: ConnectionApprovalGate,
         clientNameProvider: (@Sendable () -> String)? = nil,
+        isRemote: Bool = false,
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async {
         // The engines' prompts, resources, and completions go to a client
@@ -2190,7 +2194,7 @@ actor ServerNetworkManager {
 
             // A reference is a file on this Mac, which a remote client can't read,
             // and nothing removes the files that a remote session leaves behind.
-            if clientNameProvider != nil, matchedService is PhotosService,
+            if isRemote, matchedService is PhotosService,
                 params.arguments?["output"]?.stringValue == "reference"
             {
                 log.notice("Tool call rejected: \(params.name) can't return a file reference to a remote client")
@@ -2203,6 +2207,17 @@ actor ServerNetworkManager {
                             _meta: nil
                         )
                     ],
+                    isError: true
+                )
+            }
+
+            if isRemote, matchedService is MailService,
+                let refusal = MailService.remoteRefusal(of: params.arguments ?? [:])
+            {
+                log.notice("Tool call rejected: \(params.name) names a file on this Mac")
+                await record(.denied, detail: "File path from a remote client")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
                 )
             }
@@ -2379,6 +2394,7 @@ actor ServerNetworkManager {
         switch service {
         case is NotesService: return EngineCatalog.notesEngine
         case is RemindersService: return EngineCatalog.remindersEngine
+        case is MailService: return EngineCatalog.mailEngine
         default: return nil
         }
     }

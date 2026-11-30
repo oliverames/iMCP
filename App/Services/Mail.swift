@@ -68,7 +68,36 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
     }
 
+    /// The engine's write tools are new, so they start off.
+    /// A build without the engine keeps `mail_compose` on, as it was.
+    var writesEnabledByDefault: Bool {
+        !EngineCatalog.shared.isBundled(EngineCatalog.mailEngine)
+    }
+
     var tools: [Tool] {
+        // `return` turns off the protocol's result builder.
+        return builtInTools + EngineCatalog.shared.tools(for: EngineCatalog.mailEngine)
+    }
+
+    /// Why a call from a client connected from another device doesn't run, or `nil` when it can.
+    ///
+    /// The Mail engine can attach a file on this Mac to a draft by its path. iMCP Helper reads files
+    /// with Full Disk Access, and the client could then read the copy back from the draft,
+    /// so a remote client sends the file's bytes instead. Only that form passes, whatever
+    /// the engine would make of any other.
+    static func remoteRefusal(of arguments: [String: Value]) -> String? {
+        guard let attachments = arguments["attachments"], !attachments.isNull else { return nil }
+        let byBytes: Set<String> = ["name", "payload"]
+        if let items = attachments.arrayValue,
+            items.allSatisfy({ item in item.objectValue.map { byBytes.isSuperset(of: $0.keys) } ?? false })
+        {
+            return nil
+        }
+        return "A client connected from another device can't attach a file on this Mac by its path. "
+            + "Send each attachment's name and payload instead. Nothing was changed."
+    }
+
+    @ToolBuilder private var builtInTools: [Tool] {
         Tool(
             name: "mail_mailboxes_list",
             description:
@@ -430,6 +459,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
         return isMailDirectory(url)
     }
+}
+
+extension EngineCatalog {
+    /// The engine whose tools iMCP offers under the Mail service.
+    static let mailEngine = "mail"
 }
 
 enum MailError: LocalizedError, CustomStringConvertible, Equatable {

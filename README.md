@@ -1374,9 +1374,9 @@ xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
 In this fork, iMCP Helper is the one privileged process.
 It isn't sandboxed, it keeps HomeKit,
 and it can carry engines: MCP servers that run as its child processes
-and add their tools to the Notes and Reminders services.
+and add their tools to the Notes, Reminders, and Mail services.
 The Reminders engine is [RemCTL](https://github.com/viticci/remctl).
-The Notes engine is assembled from local files that aren't part of this repository.
+The Notes and Mail engines are assembled from local files that aren't part of this repository.
 
 Engines are read from `../engines/dist` next to this checkout
 (or `IMCP_ENGINES_DIR`), which holds a Python 3.13 runtime in `python`
@@ -1397,6 +1397,9 @@ The helper still accepts only iMCP, signed by the helper's own team.
 The engines need macOS permissions that you grant once:
 Full Disk Access in System Settings > Privacy & Security,
 and Reminders, Automation, and Speech Recognition when macOS asks.
+Mail's engine reads with Full Disk Access and needs Automation for Mail to change anything.
+Its tools that change things start off,
+and a client connected from another device can't attach a file on this Mac to a draft by its path.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP, not the helper.
 The Notes and Reminders panes in iMCP's Settings show which of them iMCP has,

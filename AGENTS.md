@@ -26,10 +26,10 @@ Oliver wants one privileged iMCP helper that holds every permission iMCP needs,
 Home included, bundled inside `iMCP.app` (2026-11-30). New protected work goes
 into that helper, not into another helper app.
 
-Full Notes and Reminders control comes from engines that the helper runs as
-child processes. They are assembled outside the repository, in `../engines`.
-**The Notes engine's source isn't public.** Never commit its code, binaries,
-documentation, or tool descriptions here, in issues, or in pull requests.
+Full Notes, Reminders, and Mail control comes from engines that the helper runs
+as child processes. They are assembled outside the repository, in `../engines`.
+**The Notes and Mail engines' sources aren't public.** Never commit their code,
+binaries, documentation, or tool descriptions here, in issues, or in pull requests.
 
 ## Other invariants
 
@@ -90,7 +90,7 @@ to `mattt/iMCP`:
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
   `WindowConcealment`, the engine tools
-  appended to Notes and Reminders, `Scripts/assemble-reminders-engine.sh` and
+  appended to Notes, Reminders, and Mail, `Scripts/assemble-reminders-engine.sh` and
   `Scripts/embed-engines.sh`.
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
   `TerminalSettingsView`. They run in the unsandboxed helper and use a private
