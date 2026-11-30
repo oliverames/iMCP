@@ -21,8 +21,13 @@ final class ClientCredentialsTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
+    private static let epoch = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// The time that ``makeStore()`` reads, which pairing tests move forward.
+    private var now = epoch
+
     private func makeStore() -> ClientCredentialStore {
-        ClientCredentialStore(storage: storage, defaults: defaults, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+        ClientCredentialStore(storage: storage, defaults: defaults, now: { [unowned self] in self.now })
     }
 
     // MARK: - Format
@@ -162,22 +167,236 @@ final class ClientCredentialsTests: XCTestCase {
 
     // MARK: - Always trust
 
-    func testAlwaysTrustWithoutCredentialIssuesOne() throws {
+    func testAlwaysTrustWithoutCredentialOrPairingFailsClosed() throws {
         let store = makeStore()
         guard case .ask(let request) = store.evaluate(credential: nil, claimedName: "Cursor") else {
             return XCTFail("A connection without a credential must ask")
         }
 
-        let credential = try XCTUnwrap(try store.alwaysTrust(request).credential)
-        guard case .approve(let record) = store.evaluate(credential: credential, claimedName: "Cursor") else {
-            return XCTFail("The issued credential must approve")
+        // Fork-only: iMCP no longer issues a credential to copy, so the client can only be allowed once.
+        XCTAssertFalse(request.canAlwaysAllow)
+        XCTAssertNil(request.displayedPairingCode)
+        XCTAssertThrowsError(try store.alwaysTrust(request)) { error in
+            XCTAssertEqual(error as? PairingOffer.Failure, .malformed)
         }
-        XCTAssertEqual(record.name, "Cursor")
+        XCTAssertTrue(store.records.isEmpty)
+    }
 
+    // MARK: - Pairing (fork-only)
+
+    func testConfirmationCodesAreSixDigits() {
+        for _ in 0..<200 {
+            let code = ConfirmationCode.random()
+            XCTAssertTrue(ConfirmationCode.isWellFormed(code), code)
+        }
+        XCTAssertEqual(ConfirmationCode.digits(42), "000042")
+        XCTAssertEqual(ConfirmationCode.digits(4_294_967_295), "967295")
+        XCTAssertEqual(ConfirmationCode.grouped("042917"), "042 917")
+        for malformed in ["", "12345", "1234567", "12345a", "１２３４５６", "12 456"] {
+            XCTAssertFalse(ConfirmationCode.isWellFormed(malformed), malformed)
+        }
+    }
+
+    func testPairingOfferCodeDependsOnCredentialNonceAndTime() throws {
+        let credential = PairingCredentialFile.generateCredential()
+        XCTAssertNotNil(ClientCredential.identifier(for: credential))
+
+        let offer = PairingOffer.make(credential: credential, now: Self.epoch)
+        XCTAssertTrue(ConfirmationCode.isWellFormed(offer.code))
+        XCTAssertEqual(try offer.verify(credential: credential, now: Self.epoch), offer.code)
+        // The same inputs give the same code, so iMCP can check it.
+        XCTAssertEqual(PairingOffer.code(credential: credential, nonce: offer.nonce, issuedAt: offer.issuedAt), offer.code)
+
+        let another = PairingOffer.make(credential: credential, now: Self.epoch)
+        XCTAssertNotEqual(another.nonce, offer.nonce)
+    }
+
+    func testPairingOfferMismatchAndExpiryFailClosed() {
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: Self.epoch)
+
+        func failure(_ offer: PairingOffer, credential: String, at date: Date) -> PairingOffer.Failure? {
+            do {
+                _ = try offer.verify(credential: credential, now: date)
+                return nil
+            } catch {
+                return error
+            }
+        }
+
+        // Another credential, or a changed code, nonce or time, doesn't match.
+        XCTAssertEqual(failure(offer, credential: PairingCredentialFile.generateCredential(), at: Self.epoch), .mismatch)
+        var wrongCode = offer
+        wrongCode.code = offer.code == "000000" ? "000001" : "000000"
+        XCTAssertEqual(failure(wrongCode, credential: credential, at: Self.epoch), .mismatch)
+        var laterTime = offer
+        laterTime.issuedAt += 1
+        XCTAssertEqual(failure(laterTime, credential: credential, at: Self.epoch), .mismatch)
+
+        var badNonce = offer
+        badNonce.nonce = "short"
+        XCTAssertEqual(failure(badNonce, credential: credential, at: Self.epoch), .malformed)
+        var badCode = offer
+        badCode.code = "12345"
+        XCTAssertEqual(failure(badCode, credential: credential, at: Self.epoch), .malformed)
+
+        // The offer works for its lifetime, then stops.
+        let lifetime = PairingOffer.lifetime
+        XCTAssertNil(failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(lifetime)))
+        XCTAssertEqual(failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(lifetime + 1)), .expired)
+        // An offer from the future beyond the allowed skew fails too.
+        XCTAssertEqual(
+            failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(-PairingOffer.allowedClockSkew - 1)),
+            .expired
+        )
+    }
+
+    func testPairingTrustsTheOfferedCredential() throws {
+        let store = makeStore()
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: now)
+
+        guard case .ask(let request) = store.evaluate(credential: credential, pairing: offer, claimedName: "Cursor")
+        else { return XCTFail("An unpaired client must ask") }
+        XCTAssertEqual(request.pairing?.code, offer.code)
+        XCTAssertEqual(request.displayedPairingCode, ConfirmationCode.grouped(offer.code))
+        XCTAssertTrue(request.canAlwaysAllow)
+        XCTAssertFalse(request.hasUnrecognizedCredential)
+        XCTAssertEqual(request.identityNote, "iMCP can’t verify the app that calls itself “Cursor”.")
+        XCTAssertEqual(request.alwaysAllowNote, "Allow only if the client’s iMCP log shows this code.")
+        XCTAssertEqual(request.approvalKey(connectionID: UUID()), "credential:\(request.pairing!.credentialID)")
+
+        now += 30
+        let record = try store.alwaysTrust(request).record
+        XCTAssertEqual(record.name, "Cursor")
+        XCTAssertNil(record.signature)
+        XCTAssertEqual(record.id, ClientCredential.identifier(for: credential))
+
+        // The next connection presents the same credential and connects without a dialog.
+        let next = PairingOffer.make(credential: credential, now: now)
+        XCTAssertEqual(store.evaluate(credential: credential, pairing: next, claimedName: "Other"), .approve(record))
+        XCTAssertEqual(makeStore().evaluate(credential: credential, claimedName: "Cursor"), .approve(record))
         // The approval applies to the credential, not to the name.
         guard case .ask = store.evaluate(credential: nil, claimedName: "Cursor") else {
             return XCTFail("Another connection with the same name must ask")
         }
+    }
+
+    func testPairingOfferWorksOnce() throws {
+        let store = makeStore()
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: now)
+
+        guard case .ask(let first) = store.evaluate(credential: credential, pairing: offer, claimedName: "Client"),
+            case .ask(let replay) = store.evaluate(credential: credential, pairing: offer, claimedName: "Client")
+        else { return XCTFail("An unpaired client must ask") }
+        XCTAssertNotNil(first.pairing)
+        XCTAssertNil(replay.pairing)
+        XCTAssertEqual(replay.pairingFailure, .replayed)
+        XCTAssertFalse(replay.canAlwaysAllow)
+        XCTAssertThrowsError(try store.alwaysTrust(replay))
+    }
+
+    func testPairingFailuresLeaveClientUnpaired() throws {
+        let store = makeStore()
+        let credential = PairingCredentialFile.generateCredential()
+
+        var mismatched = PairingOffer.make(credential: credential, now: now)
+        mismatched.code = mismatched.code == "999999" ? "999998" : "999999"
+        guard case .ask(let mismatch) = store.evaluate(credential: credential, pairing: mismatched, claimedName: "C")
+        else { return XCTFail("Must ask") }
+        XCTAssertEqual(mismatch.pairingFailure, .mismatch)
+        XCTAssertNil(mismatch.pairing)
+        XCTAssertFalse(mismatch.canAlwaysAllow)
+        XCTAssertEqual(mismatch.alwaysAllowNote, "This client can’t pair with iMCP, so iMCP asks again next time.")
+
+        let stale = PairingOffer.make(credential: credential, now: now.addingTimeInterval(-PairingOffer.lifetime - 1))
+        guard case .ask(let expired) = store.evaluate(credential: credential, pairing: stale, claimedName: "C")
+        else { return XCTFail("Must ask") }
+        XCTAssertEqual(expired.pairingFailure, .expired)
+
+        let other = PairingOffer.make(credential: PairingCredentialFile.generateCredential(), now: now)
+        guard case .ask(let stolen) = store.evaluate(credential: credential, pairing: other, claimedName: "C")
+        else { return XCTFail("Must ask") }
+        XCTAssertEqual(stolen.pairingFailure, .mismatch)
+
+        XCTAssertThrowsError(try store.alwaysTrust(mismatch))
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
+    func testPairingThatExpiresWhileTheDialogIsOpenIsNotTrusted() throws {
+        let store = makeStore()
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: now)
+        guard case .ask(let request) = store.evaluate(credential: credential, pairing: offer, claimedName: "C")
+        else { return XCTFail("Must ask") }
+
+        now += PairingOffer.lifetime + 1
+        XCTAssertThrowsError(try store.alwaysTrust(request)) { error in
+            XCTAssertEqual(error as? PairingOffer.Failure, .expired)
+        }
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
+    func testVerifiedClientIgnoresPairingOffer() throws {
+        let store = makeStore()
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: now)
+        guard
+            case .ask(let request) = store.evaluate(
+                credential: credential,
+                pairing: offer,
+                verification: Self.verified(),
+                claimedName: "claude"
+            )
+        else { return XCTFail("An untrusted signature must ask") }
+
+        XCTAssertNil(request.pairing)
+        XCTAssertNil(request.displayedPairingCode)
+        let trust = try store.alwaysTrust(request)
+        XCTAssertEqual(trust.record.signature, Self.claudeCode)
+        XCTAssertNil(store.record(for: credential))
+    }
+
+    func testHelloCarriesPairingOffer() throws {
+        let credential = PairingCredentialFile.generateCredential()
+        let hello = LocalSocketHello(credential: credential, pairing: PairingOffer.make(credential: credential))
+        let data = try hello.encodedWithinLimit()
+        XCTAssertLessThanOrEqual(data.count - 1, LocalSocketHello.maximumLength)
+        XCTAssertEqual(try LocalSocketHello.decode(data.dropLast()), hello)
+
+        // An offer in a form this build doesn't know leaves the client unpaired instead of refusing the hello.
+        let line = Data(#"{"version":1,"credential":"imcp_abc","pairing":{"nonce":1}}"#.utf8)
+        let decoded = try LocalSocketHello.decode(line)
+        XCTAssertNil(decoded.pairing)
+        XCTAssertEqual(decoded.credential, "imcp_abc")
+    }
+
+    func testCredentialFileIsCreatedOnceAndPrivate() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-pairing-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = PairingCredentialFile(directory: directory)
+
+        let first = try file.credential(forClient: "com.example.client")
+        XCTAssertTrue(PairingCredentialFile.isWellFormed(first))
+        XCTAssertEqual(try file.credential(forClient: "com.example.client"), first)
+        XCTAssertNotEqual(try file.credential(forClient: nil), first)
+
+        let path = directory.appendingPathComponent("com.example.client.credential").path
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        // A file that others can read isn't trusted, and is replaced.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        let replaced = try file.credential(forClient: "com.example.client")
+        XCTAssertNotEqual(replaced, first)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+
+        XCTAssertEqual(PairingCredentialFile.fileName(forClient: "../../etc/passwd"), "....etcpasswd.credential")
+        XCTAssertEqual(PairingCredentialFile.fileName(forClient: ".."), "default.credential")
+        XCTAssertEqual(PairingCredentialFile.fileName(forClient: nil), "default.credential")
     }
 
     func testUntrustedCredentialIsTrustedOnlyAfterApproval() throws {
@@ -190,7 +409,7 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(request.record?.name, "Claude Desktop")
         XCTAssertTrue(store.trustedRecords.isEmpty)
 
-        XCTAssertNil(try store.alwaysTrust(request).credential)
+        _ = try store.alwaysTrust(request)
         guard case .approve(let record) = store.evaluate(credential: credential, claimedName: "Claude") else {
             return XCTFail("An approved credential must approve")
         }
@@ -254,7 +473,9 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(formerlyTrusted.legacyNameNote, "iMCP no longer trusts clients by name.")
         XCTAssertEqual(unknown.identityNote, "It has a credential that iMCP didn’t create or has removed.")
         XCTAssertEqual(unknown.alwaysAllowLabel, "Always allow this client")
-        XCTAssertEqual(unknown.alwaysAllowNote, "iMCP gives you a credential to add to the client’s settings.")
+        // Fork-only: without a pairing offer, the client can only be allowed once.
+        XCTAssertFalse(unknown.canAlwaysAllow)
+        XCTAssertEqual(unknown.alwaysAllowNote, "This client can’t pair with iMCP, so iMCP asks again next time.")
     }
 
     func testDialogTextForKnownCredential() throws {
@@ -326,7 +547,6 @@ final class ClientCredentialsTests: XCTestCase {
         else { return XCTFail("An untrusted signature must ask") }
 
         let trust = try store.alwaysTrust(request)
-        XCTAssertNil(trust.credential)
         XCTAssertEqual(trust.record.signature, Self.claudeCode)
         XCTAssertEqual(trust.record.name, "claude")
         XCTAssertEqual(trust.record.id, "signature:Q6L2SF6YDW:com.anthropic.claude-code")
@@ -387,7 +607,8 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(request.title, "Allow an unverified app to connect to iMCP?")
         XCTAssertEqual(request.identityNote, "iMCP can’t verify the app that calls itself “Code”.")
         XCTAssertNil(request.verifiedClient)
-        XCTAssertNotNil(try store.alwaysTrust(request).credential)
+        XCTAssertFalse(request.canAlwaysAllow)
+        XCTAssertThrowsError(try store.alwaysTrust(request))
     }
 
     func testTrustedCredentialAndTrustedSignatureTogether() throws {
@@ -433,7 +654,6 @@ final class ClientCredentialsTests: XCTestCase {
         else { return XCTFail("An untrusted credential must ask") }
 
         let trust = try store.alwaysTrust(request)
-        XCTAssertNil(trust.credential)
         XCTAssertNotNil(trust.record.signature)
         XCTAssertFalse(store.record(for: credential)?.isTrusted ?? true)
     }
@@ -732,12 +952,15 @@ final class ClientCredentialsTests: XCTestCase {
         let store = makeStore()
         XCTAssertEqual(store.legacyTrustedNames, ["Claude", "Cursor"])
 
-        guard case .ask(let request) = store.evaluate(credential: nil, claimedName: "Claude") else {
+        let credential = PairingCredentialFile.generateCredential()
+        let offer = PairingOffer.make(credential: credential, now: now)
+        guard case .ask(let request) = store.evaluate(credential: credential, pairing: offer, claimedName: "Claude")
+        else {
             return XCTFail("A name trusted by an earlier version must not approve")
         }
         XCTAssertTrue(request.wasTrustedByName)
 
-        let credential = try XCTUnwrap(try store.alwaysTrust(request).credential)
+        _ = try store.alwaysTrust(request)
         XCTAssertEqual(store.legacyTrustedNames, ["Cursor"])
         guard case .approve = store.evaluate(credential: credential, claimedName: "Claude") else {
             return XCTFail("The re-enrolled client's credential must approve")

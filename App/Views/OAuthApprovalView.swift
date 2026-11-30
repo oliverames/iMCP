@@ -30,7 +30,7 @@ struct OAuthApprovalView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Allow \"\(request.clientName)\" to use iMCP over the internet?")
                 VStack(spacing: 2) {
-                    Text(request.verificationCode)
+                    Text(ConfirmationCode.grouped(request.verificationCode))
                         .font(.system(size: 34, weight: .semibold, design: .monospaced))
                         .textSelection(.enabled)
                     Text(request.confirmationPrompt)

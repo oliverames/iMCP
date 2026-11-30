@@ -69,7 +69,7 @@ struct OAuthApprovalRequest: Equatable, Sendable {
 
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
     var confirmationPrompt: String {
-        "Allow only if your browser is waiting on iMCP and shows the code \(verificationCode)."
+        "Allow only if your browser is waiting on iMCP and shows the code \(ConfirmationCode.grouped(verificationCode))."
     }
 }
 
@@ -540,19 +540,9 @@ final class OAuthAuthority: @unchecked Sendable {
         lock.withLock { pollSecrets.removeValue(forKey: id) }
     }
 
-    static let verificationAlphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")  // 31 symbols, no 0 O 1 I L
-
-    /// Six characters from an alphabet without look-alikes, drawn without bias.
+    /// Six random digits, the same kind of code that local pairing shows. Fork-only.
     static func makeVerificationCode() -> String {
-        var code = ""
-        var bytes = [UInt8](repeating: 0, count: 1)
-        while code.count < 6 {
-            let status = SecRandomCopyBytes(kSecRandomDefault, 1, &bytes)
-            precondition(status == errSecSuccess, "SecRandomCopyBytes failed: \(status)")
-            // 248 is the largest multiple of 31 that fits in a byte, so larger values are redrawn.
-            if bytes[0] < 248 { code.append(verificationAlphabet[Int(bytes[0]) % verificationAlphabet.count]) }
-        }
-        return code
+        ConfirmationCode.random()
     }
 
     // MARK: Tokens

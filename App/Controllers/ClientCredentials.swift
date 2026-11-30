@@ -392,6 +392,8 @@ final class ClientCredentialStore {
     private let defaults: UserDefaults
     private let now: () -> Date
     private(set) var records: [String: ClientRecord] = [:]
+    /// The pairing offers that iMCP accepted, so that each one works once. Fork-only.
+    private var pairingLedger = PairingLedger()
 
     init(
         storage: any ClientRecordStorage,
@@ -561,6 +563,20 @@ final class ClientCredentialStore {
         var wasTrustedByName: Bool
         /// What iMCP found out about the client's code signature.
         var verification: ClientVerification = .unidentified
+        /// The pairing that "Always allow" completes, if the client made a valid offer. Fork-only.
+        var pairing: Pairing?
+        /// Why iMCP refused the client's pairing offer, for the log.
+        var pairingFailure: PairingOffer.Failure?
+
+        /// A client's offer to be trusted by the credential that `imcp-server` keeps for it.
+        struct Pairing: Equatable {
+            /// The six digits that the window and `imcp-server` both show.
+            var code: String
+            /// The identifier of the offered credential, from ``ClientCredential/identifier(for:)``.
+            var credentialID: String
+            /// When the offer stops working, so that a late "Always allow" fails.
+            var expiresAt: Date
+        }
 
         /// The client whose signature iMCP verified, if it passes every check.
         var verifiedClient: VerifiedClient? {
@@ -581,6 +597,7 @@ final class ClientCredentialStore {
         private var clientKey: String? {
             if let verifiedClient { return ClientRecord.id(for: verifiedClient.signature) }
             if let record { return "credential:\(record.id)" }
+            if let pairing { return "credential:\(pairing.credentialID)" }
             return nil
         }
 
@@ -682,12 +699,27 @@ final class ClientCredentialStore {
             verifiedClient != nil ? "Always allow this app" : "Always allow this client"
         }
 
-        /// What the person must do after choosing the checkbox, or `nil` if nothing.
+        /// Whether the dialog can offer to always allow the client:
+        /// by its verified signature, the credential that iMCP knows, or a valid pairing offer.
         ///
-        /// iMCP issues a credential only for an unverified client without one that iMCP knows.
+        /// Fork-only: upstream issues a credential for the person to copy into the client's settings.
+        /// Here an unverified client without a valid offer can only be allowed once.
+        var canAlwaysAllow: Bool {
+            verifiedClient != nil || record != nil || pairing != nil
+        }
+
+        /// The pairing code with a space in the middle, or `nil` if the client isn't pairing.
+        var displayedPairingCode: String? {
+            pairing.map { ConfirmationCode.grouped($0.code) }
+        }
+
+        /// The sentence under the pairing code, or why the client can't be always allowed.
         var alwaysAllowNote: String? {
-            guard verifiedClient == nil, record == nil else { return nil }
-            return "iMCP gives you a credential to add to the client’s settings."
+            if pairing != nil {
+                return "Allow only if the client’s iMCP log shows this code."
+            }
+            guard !canAlwaysAllow else { return nil }
+            return "This client can’t pair with iMCP, so iMCP asks again next time."
         }
 
         /// The sentence that names the services that the client can use.
@@ -711,6 +743,7 @@ final class ClientCredentialStore {
     /// The claimed name never does, even if an earlier version trusted it.
     func evaluate(
         credential: String?,
+        pairing offer: PairingOffer? = nil,
         verification: ClientVerification = .unidentified,
         claimedName reportedName: String
     ) -> Decision {
@@ -722,23 +755,50 @@ final class ClientCredentialStore {
         if let client = verification.verifiedClient, let trusted = self.record(for: client.signature) {
             return .approve(trusted)
         }
+        // A verified client keeps its signature path, and a known credential its record,
+        // so only an unknown credential pairs.
+        var pairing: Request.Pairing?
+        var pairingFailure: PairingOffer.Failure?
+        if verification.verifiedClient == nil, record == nil, let credential, let offer {
+            switch checkPairing(offer, credential: credential) {
+            case .success(let accepted): pairing = accepted
+            case .failure(let failure): pairingFailure = failure
+            }
+        }
         return .ask(
             Request(
                 claimedName: claimedName,
                 record: record,
-                hasUnrecognizedCredential: credential != nil && record == nil,
+                hasUnrecognizedCredential: credential != nil && record == nil && pairing == nil,
                 wasTrustedByName: legacyTrustedNames.contains(claimedName),
-                verification: verification
+                verification: verification,
+                pairing: pairing,
+                pairingFailure: pairingFailure
             )
         )
+    }
+
+    /// Accepts a pairing offer once, if its code matches the credential and it hasn't expired.
+    private func checkPairing(
+        _ offer: PairingOffer,
+        credential: String
+    ) -> Result<Request.Pairing, PairingOffer.Failure> {
+        let now = now()
+        guard let credentialID = ClientCredential.identifier(for: credential) else { return .failure(.malformed) }
+        let code: String
+        do {
+            code = try offer.verify(credential: credential, now: now)
+        } catch {
+            return .failure(error)
+        }
+        guard pairingLedger.claim(offer, now: now) else { return .failure(.replayed) }
+        return .success(Request.Pairing(code: code, credentialID: credentialID, expiresAt: offer.expiresAt))
     }
 
     /// The result of ``alwaysTrust(_:)``.
     struct Trust: Equatable {
         /// The record that now approves the client.
         var record: ClientRecord
-        /// A new credential for the person to add to the client's settings, if iMCP issued one.
-        var credential: String?
     }
 
     /// Records that the person approved `request` and chose to always trust the client.
@@ -746,18 +806,28 @@ final class ClientCredentialStore {
     /// If the client passes the signature checks, iMCP trusts its signature.
     /// Otherwise, if the connection presented a credential that iMCP issued,
     /// that credential becomes trusted.
-    /// Otherwise iMCP issues a trusted credential
-    /// for the person to add to the client's settings.
+    /// Otherwise, if the client made a pairing offer that hasn't expired,
+    /// iMCP trusts the credential that `imcp-server` keeps for the client.
+    ///
+    /// - Throws: ``PairingOffer/Failure/expired`` if the offer expired while the dialog was open,
+    ///   or ``PairingOffer/Failure/malformed`` if nothing can identify the client next time.
     func alwaysTrust(_ request: Request) throws -> Trust {
-        removeLegacyTrustedName(request.claimedName)
         if let client = request.verifiedClient {
+            removeLegacyTrustedName(request.claimedName)
             return Trust(record: try trust(client.signature, name: request.claimedName))
         }
         if let record = request.record {
+            removeLegacyTrustedName(request.claimedName)
             try trust(id: record.id)
             return Trust(record: records[record.id] ?? record)
         }
-        let (credential, record) = try issue(name: request.claimedName, trusted: true)
-        return Trust(record: record, credential: credential)
+        // Fork-only: upstream issues a credential here for the person to copy into the client's settings.
+        guard let pairing = request.pairing else { throw PairingOffer.Failure.malformed }
+        guard now() <= pairing.expiresAt else { throw PairingOffer.Failure.expired }
+        removeLegacyTrustedName(request.claimedName)
+        let record = ClientRecord(id: pairing.credentialID, name: request.claimedName, issuedAt: now(), isTrusted: true)
+        try storage.save(record)
+        records[record.id] = record
+        return Trust(record: record)
     }
 }

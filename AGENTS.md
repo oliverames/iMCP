@@ -98,6 +98,19 @@ to `mattt/iMCP`:
 - **Approvals**: the **Approve automatically** switch (`Unattended`) is the one approval
   pattern that is fork-only. Allow tools that make changes and the shared confirmation window
   are Mattt's design and are upstream (#377).
+- **Client pairing** (Oliver, 2026-11-30): replaces upstream 1.9.0's "Always allow this
+  client" credential flow, where iMCP showed an `IMCP_CLIENT_CREDENTIAL` value to copy into
+  the client's settings. `imcp-server` now keeps its own credential per client app in
+  `~/Library/Application Support/imcp-server/clients/` (0600) and sends it with a
+  single-use six-digit pairing code (`CLI/ClientPairing.swift`: `ConfirmationCode`,
+  `PairingOffer`, `PairingLedger`, `PairingCredentialFile`). The approval window shows the
+  code, `imcp-server` writes it to the client's MCP log, and "Always allow" trusts that
+  credential. A missing, mismatched, replayed or expired offer fails closed (allow once
+  only). Signed clients keep upstream's signature path, and credentials already in a
+  client's settings keep working. The OAuth consent page and window use the same six-digit
+  codes. The approval window is restyled as a macOS 26+ alert panel. When merging upstream
+  changes to `ClientCredentials.swift`, `ConnectionApprovalView.swift` or the hello, keep
+  these and drop upstream's `showNewCredential` window.
 - **Setup/onboarding**: `OnboardingFlow` and `RemoteAccessChecklist` stay here only
   until Mattt merges his own Setup Assistant (he is building on #387); then the
   fork takes his.

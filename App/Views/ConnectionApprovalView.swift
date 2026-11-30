@@ -52,15 +52,30 @@ struct ConnectionApprovalView: View {
                 }
             }
 
+            // Fork-only: the pairing code replaces upstream's credential to copy.
+            if let code = request.displayedPairingCode {
+                VStack(spacing: 2) {
+                    Text(code)
+                        .font(.system(size: 34, weight: .semibold, design: .monospaced))
+                        .accessibilityLabel("Pairing code \(code)")
+                    Text("Pairing code")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+            }
+
             VStack(alignment: .leading, spacing: 2) {
-                Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
-                    .toggleStyle(.checkbox)
+                if request.canAlwaysAllow {
+                    Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
+                        .toggleStyle(.checkbox)
+                }
                 if let note = request.alwaysAllowNote {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 20)
+                        .padding(.leading, request.canAlwaysAllow ? 20 : 0)
                 }
             }
 
@@ -73,7 +88,7 @@ struct ConnectionApprovalView: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button("Allow") {
-                    onApprove(alwaysAllow)
+                    onApprove(alwaysAllow && request.canAlwaysAllow)
                 }
                 .disabled(!canAllow)
             }
@@ -309,6 +324,22 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
             hasUnrecognizedCredential: false,
             wasTrustedByName: false,
             verification: .failed(.debuggable)
+        ),
+        enabledServiceNames: ["Calendar", "Contacts", "Reminders"],
+        onApprove: { _ in },
+        onDeny: {}
+    )
+}
+
+#Preview("Pairing") {
+    ConnectionApprovalView(
+        request: .init(
+            claimedName: "orchestrator-livecheck",
+            record: nil,
+            hasUnrecognizedCredential: false,
+            wasTrustedByName: false,
+            verification: .unidentified,
+            pairing: .init(code: "042917", credentialID: "abc", expiresAt: .now.addingTimeInterval(120))
         ),
         enabledServiceNames: ["Calendar", "Contacts", "Reminders"],
         onApprove: { _ in },
