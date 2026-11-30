@@ -10,6 +10,18 @@
 
 **Still coming**: feat/messages-full (session "iMCP Messages: full iMessage and RCS support"). feat/links-and-safe-edits (Notes session). Both get replayed onto this history, never merged from the pre-rewrite tip.
 
+## 2026-11-30 - Paragraph links and retry-safe changes
+
+**What changed**: On `feat/links-and-safe-edits`, iMCP makes `imcp-notes://` links to single paragraphs of notes, finds the paragraph again after edits, repairs its hidden identifier through NotesShared (two new bridge actions), and opens clicked links (`NotesParagraphLinks.swift`). New Notes tools `notes_paragraph_links` and `notes_paragraph_link`. Engine descriptions gain `relays`: a tool that carries out other tools' changes passes only mapped changes that the client may make with those tools. The Reminders description offers `remctl_workspace_mutate` that way.
+
+**Decisions made**: The app does the links, so they need no engine and no other app, and they use iMCP's own scheme (made in session, open to change). A clicked link needs Notes and Private Notes features, not "Allow tools that make changes", though it can give the paragraph a new identifier (open to change). The records stay on this Mac. The Reminders `manage_*` and reviewed-import changes stay unmapped, so they don't pass.
+
+**Verified**: `swift format lint --strict` on changed files. The `ICTTParagraphStyle` `uuid` and `setUuid:` selectors exist on this Mac (macOS 27.3, runtime check only). No app on this Mac claims `imcp-notes`.
+
+**Not verified**: Nothing is built or tested. No paragraph was read or written, no link was clicked, and neither engine's change tool has run.
+
+**Left off at**: Waiting on the combined build and test pass. Live checks: make a link, edit and move its paragraph, click it, confirm Notes shows the right paragraph right after a repair, and retry one Reminders change with the same operation identifier. The Notes engine's change tool needs its local assembly script updated.
+
 ## 2026-11-30 - Safari tabs, iCloud Tabs, live bookmarks, Reading List, History
 
 **What changed**: The Safari service (fork-only; upstream has none) grows from three tools to ten. Read-only: `safari_tabs_list` (every window and tab on this Mac, with window id, tab index, and current tab), `safari_cloud_tabs` (each other device's name and tabs from `CloudTabs.db`), `safari_reading_list`, `safari_history_search` (`History.db`), and the two bookmark tools, which now read `~/Library/Safari/Bookmarks.plist` first and fall back to the exported file. Writes, behind Allow writes: `safari_open_url`, `safari_close_tab` (refuses unless the tab still shows the named address), `safari_cloud_tabs_open`, and the existing `safari_reading_list_add`. New files `SafariLibrary.swift` (file readers) and `SafariTabs.swift` (scripting-only tab model); the settings caption, README row, and Apple Events usage string say what the service now does.
