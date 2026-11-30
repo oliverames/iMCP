@@ -117,7 +117,7 @@
                                 Label {
                                     Text(config.name)
                                 } icon: {
-                                    ServiceIcon(config: config, isOn: config.binding.wrappedValue)
+                                    ServiceIcon(config: config, isOn: config.binding.wrappedValue, size: 24)
                                 }
                                 .tag(SettingsPane.service(config.id))
                             }

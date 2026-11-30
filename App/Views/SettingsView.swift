@@ -37,7 +37,8 @@ struct SettingsView: View {
                         Label {
                             Text(config.name)
                         } icon: {
-                            ServiceIcon(config: config, isOn: config.binding.wrappedValue)
+                            // The colored circles fill the same box as the app tabs' symbols above them.
+                            ServiceIcon(config: config, isOn: config.binding.wrappedValue, size: 24)
                         }
                         .accessibilityValue(config.binding.wrappedValue ? "On" : "Off")
                         .tag(SettingsPane.service(config.id))
