@@ -156,6 +156,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opens the paragraph links that iMCP made, which arrive from wherever the person clicked one.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where NotesParagraphLinks.isLink(url) {
+            Task { @MainActor in
+                do {
+                    if let refusal = NotesParagraphLinkTools.clickRefusal(defaults: .standard) {
+                        throw NotesParagraphLinks.failure("unavailable", refusal)
+                    }
+                    _ = try await NotesParagraphLinkService.shared.open(url.absoluteString)
+                } catch {
+                    let alert = NSAlert()
+                    alert.messageText = "iMCP couldn't open the paragraph"
+                    alert.informativeText = error.localizedDescription
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // Reopening the app must work even when the menu bar item is absent.
         shouldOpenSettings = true

@@ -640,3 +640,248 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNil(read["warning"])
     }
 }
+
+/// A note held in memory, which records every change that iMCP asks Notes for.
+private actor FakeParagraphEditor: NotesParagraphEditor {
+    static let noteID = "11111111-2222-3333-4444-555555555555"
+
+    private var paragraphs: [NotesParagraphLinks.Paragraph]
+    private(set) var assigned: [String] = []
+
+    init(_ lines: [(String, String?)]) {
+        paragraphs = Self.paragraphs(lines)
+    }
+
+    static func paragraphs(_ lines: [(String, String?)]) -> [NotesParagraphLinks.Paragraph] {
+        lines.enumerated().map { index, line in
+            NotesParagraphLinks.Paragraph(
+                index: index,
+                text: line.0,
+                identifier: line.1,
+                identifiers: line.1.map { [$0] } ?? []
+            )
+        }
+    }
+
+    func rewrite(_ lines: [(String, String?)]) {
+        paragraphs = Self.paragraphs(lines)
+    }
+
+    func note(_ id: String) async throws -> NotesParagraphLinks.Note {
+        NotesParagraphLinks.Note(identifier: Self.noteID, title: "Plans", paragraphs: paragraphs)
+    }
+
+    func assign(_ identifier: String, to paragraph: NotesParagraphLinks.Paragraph, in note: String) async throws {
+        guard paragraphs.indices.contains(paragraph.index), paragraphs[paragraph.index].text == paragraph.text
+        else { throw NotesParagraphLinks.failure("paragraph_changed", "The paragraph changed.") }
+        paragraphs[paragraph.index].identifier = identifier
+        paragraphs[paragraph.index].identifiers = [identifier]
+        assigned.append(paragraph.text)
+    }
+}
+
+private actor OpenedLinks {
+    private(set) var urls: [String] = []
+    func add(_ url: URL) { urls.append(url.absoluteString) }
+}
+
+final class NotesParagraphLinkTests: XCTestCase {
+    private var file: URL!
+
+    override func setUp() {
+        file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotesParagraphLinkTests-\(UUID().uuidString)/links.json")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    private func service(_ editor: FakeParagraphEditor, opened: OpenedLinks = OpenedLinks())
+        -> NotesParagraphLinkService
+    {
+        NotesParagraphLinkService(file: file, editor: editor, settle: .zero) { url in
+            await opened.add(url)
+            return true
+        }
+    }
+
+    private let first = "AAAAAAAA-0000-0000-0000-000000000001"
+    private let shared = "AAAAAAAA-0000-0000-0000-000000000002"
+
+    private var lines: [(String, String?)] {
+        [
+            ("Plans", first),
+            ("Buy paint for the porch", shared),
+            ("Call the electrician", shared),
+            ("Order lumber", nil),
+        ]
+    }
+
+    func testOnlyAWholeParagraphLinkIsRead() throws {
+        let id = "0F0F0F0F-1111-2222-3333-444444444444"
+        XCTAssertEqual(try NotesParagraphLinks.recordID(NotesParagraphLinks.link(for: id)), id)
+        XCTAssertEqual(try NotesParagraphLinks.recordID(" \(id.lowercased()) "), id)
+        for text in [
+            "imcp-notes://link/\(id)?x=1", "imcp-notes://link/\(id)#x", "imcp-notes://other/\(id)",
+            "imcp://link/\(id)", "imcp-notes://link/\(id)/more", "imcp-notes://user@link/\(id)",
+            "imcp-notes://link:1/\(id)", "imcp-notes://link/", "https://link/\(id)", "",
+        ] {
+            XCTAssertThrowsError(try NotesParagraphLinks.recordID(text), text)
+        }
+    }
+
+    func testAParagraphWithItsOwnIdentifierIsLinkedWithoutWriting() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let opened = OpenedLinks()
+        let service = service(editor, opened: opened)
+        let made = try await service.create(note: "n", text: "Plans", choice: nil, label: "Top")
+        XCTAssertEqual(made.status, .ready)
+        let again = try await service.create(note: "n", text: "Plans", choice: nil, label: nil)
+        XCTAssertEqual(again.record.id, made.record.id)
+        XCTAssertEqual(again.record.label, "Top")
+        _ = try await service.open(NotesParagraphLinks.link(for: made.record.id))
+        let urls = await opened.urls
+        XCTAssertEqual(
+            urls,
+            ["applenotes://showNote?identifier=\(FakeParagraphEditor.noteID)&paragraphID=\(first)"]
+        )
+        let writes = await editor.assigned
+        XCTAssertTrue(writes.isEmpty)
+        let records = try await service.records()
+        XCTAssertEqual(records.count, 1)
+    }
+
+    func testASharedIdentifierIsReplacedBeforeTheLinkIsGiven() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let made = try await service(editor).create(note: "n", text: "paint", choice: nil, label: nil)
+        XCTAssertEqual(made.status, .repaired)
+        XCTAssertNotEqual(made.record.paragraph, shared)
+        XCTAssertEqual(made.noteLink?.hasSuffix(made.record.paragraph), true)
+        let writes = await editor.assigned
+        XCTAssertEqual(writes, ["Buy paint for the porch"])
+    }
+
+    func testALinkFollowsItsParagraphAfterItMovesAndLosesItsIdentifier() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let opened = OpenedLinks()
+        let service = service(editor, opened: opened)
+        let made = try await service.create(note: "n", text: "electrician", choice: nil, label: nil)
+        let link = NotesParagraphLinks.link(for: made.record.id)
+
+        await editor.rewrite([("Plans", first), ("Order lumber", nil), ("Call the electrician", nil)])
+        let state = try await service.state(of: link)
+        XCTAssertEqual(state.status, .needsRepair)
+        XCTAssertNil(state.noteLink)
+        var writes = await editor.assigned
+        XCTAssertEqual(writes.count, 1, "Reading a link must not write.")
+
+        let followed = try await service.open(link)
+        XCTAssertEqual(followed.status, .repaired)
+        writes = await editor.assigned
+        XCTAssertEqual(writes, ["Call the electrician", "Call the electrician"])
+        let urls = await opened.urls
+        XCTAssertEqual(urls.count, 1)
+    }
+
+    func testAnEditedParagraphIsFoundByItsIdentifierOrBetweenItsNeighbours() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let service = service(editor)
+        let made = try await service.create(note: "n", text: "electrician", choice: nil, label: nil)
+        let link = NotesParagraphLinks.link(for: made.record.id)
+        let identifier = made.record.paragraph
+
+        await editor.rewrite([("Plans", first), ("Something else entirely", identifier)])
+        let byIdentifier = try await service.repair(link)
+        XCTAssertEqual(byIdentifier.status, .ready)
+        XCTAssertEqual(byIdentifier.record.text, "Something else entirely")
+
+        // Without the identifier, similar text between both recorded neighbours is the paragraph.
+        await editor.rewrite([("Plans", first), ("Something else, entirely", nil)])
+        let between = try await service.state(of: link)
+        XCTAssertEqual(between.status, .needsRepair)
+        // One recorded neighbour isn't enough for text that changed.
+        await editor.rewrite([("Other plans", nil), ("Something else, entirely", nil)])
+        let oneSide = try await service.state(of: link)
+        XCTAssertEqual(oneSide.status, .missing)
+    }
+
+    func testEqualCandidatesAndDeletedParagraphsAreNotGuessed() async throws {
+        let editor = FakeParagraphEditor(lines)
+        let opened = OpenedLinks()
+        let service = service(editor, opened: opened)
+        let made = try await service.create(note: "n", text: "lumber", choice: nil, label: nil)
+        let link = NotesParagraphLinks.link(for: made.record.id)
+        let before = await editor.assigned.count
+
+        // Neither copy has a recorded neighbour, so neither is chosen.
+        await editor.rewrite([
+            ("Order lumber", nil), ("Elsewhere", nil), ("Order lumber", nil), ("The end", nil),
+        ])
+        let two = try await service.repair(link)
+        XCTAssertEqual(two.status, .ambiguous)
+        await editor.rewrite([("Plans", first)])
+        let gone = try await service.repair(link)
+        XCTAssertEqual(gone.status, .missing)
+        do {
+            _ = try await service.open(link)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "missing")
+        }
+        let after = await editor.assigned.count
+        XCTAssertEqual(after, before)
+        let urls = await opened.urls
+        XCTAssertTrue(urls.isEmpty)
+
+        let deleted = try await service.delete(link)
+        XCTAssertEqual(deleted.status, .deleted)
+        let records = try await service.records()
+        XCTAssertTrue(records.isEmpty)
+    }
+
+    func testTextThatSeveralParagraphsHaveNeedsAChoice() throws {
+        let note = NotesParagraphLinks.Note(
+            identifier: FakeParagraphEditor.noteID,
+            title: nil,
+            paragraphs: FakeParagraphEditor.paragraphs([("Milk", nil), ("", nil), ("Milk", nil)])
+        )
+        XCTAssertThrowsError(try NotesParagraphLinks.paragraph(containing: "Milk", choice: nil, in: note))
+        XCTAssertEqual(try NotesParagraphLinks.paragraph(containing: "Milk", choice: 1, in: note).index, 2)
+        XCTAssertThrowsError(try NotesParagraphLinks.paragraph(containing: "Milk", choice: 2, in: note))
+        XCTAssertThrowsError(try NotesParagraphLinks.paragraph(containing: "Eggs", choice: nil, in: note))
+    }
+
+    func testTheToolsAndClicksFollowTheNotesSwitches() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesParagraphLinkTests.\(UUID().uuidString)"))
+        let editor = FakeParagraphEditor(lines)
+        let tools = NotesParagraphLinkTools.all(defaults: defaults, service: service(editor))
+        XCTAssertEqual(tools.map { $0.annotations.readOnlyHint }, [true, false])
+        func code(_ tool: Tool, _ arguments: [String: Value]) async -> String {
+            do {
+                _ = try await tool(arguments)
+                return "ran"
+            } catch {
+                return (error as? NotesPrivate.Failure)?.code ?? "\(error)"
+            }
+        }
+        let create: [String: Value] = ["action": "create", "id": "n", "text": "Plans"]
+        var result = await code(tools[0], [:])
+        XCTAssertEqual(result, "private_disabled")
+        XCTAssertNotNil(NotesParagraphLinkTools.clickRefusal(defaults: defaults))
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(false, in: defaults)
+        result = await code(tools[1], create)
+        XCTAssertEqual(result, "writes_disabled")
+        XCTAssertNotNil(NotesParagraphLinkTools.clickRefusal(defaults: defaults), "Notes is off.")
+        defaults.set(true, forKey: "notesEnabled")
+        XCTAssertNil(NotesParagraphLinkTools.clickRefusal(defaults: defaults))
+        defaults.set(false, forKey: "isEnabled")
+        XCTAssertNotNil(NotesParagraphLinkTools.clickRefusal(defaults: defaults))
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        result = await code(tools[1], create)
+        XCTAssertEqual(result, "ran")
+        result = await code(tools[0], [:])
+        XCTAssertEqual(result, "ran")
+    }
+}

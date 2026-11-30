@@ -1217,6 +1217,31 @@ A private framework and a temporary exception can't ship through the Mac App Sto
 so this is for builds of this fork, not upstream.
 Removing a tag leaves the empty line Notes put it on.
 
+#### Paragraph links
+
+With **Private Notes features** on,
+`notes_paragraph_link` makes a link to one paragraph that keeps working after the note is edited:
+`imcp-notes://link/<UUID>`.
+Click it anywhere on this Mac, or use the tool's `open` action,
+and iMCP shows the paragraph in Notes.
+
+Notes opens a paragraph by a hidden identifier,
+which it can replace or leave on two paragraphs.
+iMCP keeps a record of each link with the paragraph's text and neighbours,
+looks for the paragraph by identifier, then by its text,
+then by similar text between both neighbours,
+and gives it a new identifier when it needs one.
+It never chooses between two paragraphs that fit equally well.
+`notes_paragraph_links` lists links and says where one points without changing anything.
+
+Making, repairing, and opening a link through the tools needs **Allow tools that make changes**.
+A link that you click needs Notes and Private Notes features only,
+though it too may give the paragraph a new identifier.
+The records, which hold the linked paragraphs' text, stay in iMCP's own folder on this Mac,
+so a link opens only on this Mac.
+The way a paragraph is found again follows
+[apple-notes-mcp](https://github.com/sweetrb/apple-notes-mcp) (MIT); none of its code is used.
+
 ### JSON-LD for Tool Results
 
 The tools provided by iMCP return results as

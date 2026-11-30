@@ -31,6 +31,7 @@ extension NotesService {
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) }
             )
             + NotesPrivateTools.tools
+            + NotesParagraphLinkTools.tools
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 

@@ -544,6 +544,41 @@ static NSDictionary *noteSummary(id note) {
     };
 }
 
+#pragma mark - Paragraph identifiers
+
+/// The identifier that Notes keeps on a paragraph's style, which a paragraph link names.
+static NSString *paragraphIdentifier(id style) {
+    id uuid = safeValue(style, @"uuid");
+    return [uuid isKindOfClass:[NSUUID class]] ? [(NSUUID *)uuid UUIDString] : nil;
+}
+
+/// Every paragraph in body order, each with its text, its own identifier, and every identifier
+/// that appears anywhere in it. A link can only name an identifier that no other paragraph has.
+static NSArray *paragraphsOf(NSAttributedString *body, NSString *key) {
+    NSString *s = body.string;
+    NSMutableArray *paragraphs = [NSMutableArray array];
+    NSUInteger pos = 0, index = 0;
+    while (pos < s.length) {
+        NSUInteger start, end, contentsEnd;
+        [s getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(pos, 0)];
+        NSMutableSet *identifiers = [NSMutableSet set];
+        [body enumerateAttribute:key inRange:NSMakeRange(start, end - start) options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
+            NSString *identifier = paragraphIdentifier(style);
+            if (identifier) [identifiers addObject:identifier];
+        }];
+        NSString *first = paragraphIdentifier([body attribute:key atIndex:start effectiveRange:nil]);
+        [paragraphs addObject:@{
+            @"index" : @(index),
+            @"text" : cleanText([s substringWithRange:NSMakeRange(start, contentsEnd - start)]),
+            @"identifier" : nn(first),
+            @"identifiers" : identifiers.allObjects,
+        }];
+        index++;
+        pos = end;
+    }
+    return paragraphs;
+}
+
 #pragma mark - Reading through an independent context
 
 /// Runs `block` on a note re-fetched in a fresh context, so it sees only what was saved.
@@ -571,6 +606,7 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICInlineAttachment", @"newLinkAttachmentToNote:fromNote:parentAttachment:", @1 ], @[ @"ICInlineTextAttachment", @"textAttachmentWithAttachment:", @1 ],
             @[ @"ICMarkdownRepresentation", @"attributedMarkdownStringFromPlainMarkdown:error:", @1 ], @[ @"ICTTParagraphStyle", @"defaultParagraphStyle", @1 ],
             @[ @"ICTTTodo", @"initWithIdentifier:done:", @0 ], @[ @"ICTTAttachment", @"setAttachmentIdentifier:", @0 ],
+            @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
         ];
         for (NSArray *c in checks) {
             Class k = NSClassFromString(c[0]);
@@ -843,6 +879,77 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
             [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : YN(changed.count > 0), @"changedTags" : changed, @"tags" : after, @"verified" : YN(ok) }];
         }
         return @{ @"results" : results, @"verified" : YN(allVerified) };
+    });
+}
+
+static NSDictionary *actionParagraphList(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireReadable(note);
+        NSString *key = paragraphStyleKey();
+        if (!key) fail(@"notes_private_changed", @"Notes' paragraph style attribute is missing.");
+        NSMutableDictionary *out = [noteSummary(note) mutableCopy];
+        out[@"paragraphs"] = paragraphsOf(bodyOf(note), key);
+        return out;
+    });
+}
+
+/// Gives one paragraph a new identifier, only while it still has the text that the caller read.
+/// Its text and the rest of its style stay as they are.
+static NSDictionary *actionParagraphAssign(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireEditable(note);
+        NSString *key = paragraphStyleKey();
+        if (!key) fail(@"notes_private_changed", @"Notes' paragraph style attribute is missing.");
+        NSString *wanted = [args[@"identifier"] isKindOfClass:[NSString class]] ? args[@"identifier"] : @"";
+        NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:wanted];
+        if (!identifier || ![args[@"index"] isKindOfClass:[NSNumber class]] || ![args[@"text"] isKindOfClass:[NSString class]]) {
+            fail(@"invalid_request", @"A paragraph needs its index, its text, and a new identifier.");
+        }
+        NSAttributedString *body = bodyOf(note);
+        NSString *s = body.string;
+        NSUInteger target = [args[@"index"] unsignedIntegerValue];
+        NSUInteger pos = 0, index = 0, start = 0, end = 0, contentsEnd = 0;
+        BOOL found = NO;
+        while (pos < s.length) {
+            [s getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(pos, 0)];
+            if (index == target) { found = YES; break; }
+            index++;
+            pos = end;
+        }
+        if (!found || ![cleanText([s substringWithRange:NSMakeRange(start, contentsEnd - start)]) isEqualToString:args[@"text"]]) {
+            fail(@"paragraph_changed", @"The paragraph changed since it was read. Nothing was written.");
+        }
+        NSRange range = NSMakeRange(start, end - start);
+        NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:range] mutableCopy];
+        [body enumerateAttribute:key inRange:range options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
+            id base = style ?: send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle));
+            id changed = send0(base, SEL_(mutableCopy));
+            need(changed, SEL_(setUuid:));
+            ((V1)objc_msgSend)(changed, SEL_(setUuid:), identifier);
+            [replacement addAttribute:key value:changed range:NSMakeRange(r.location - range.location, r.length)];
+        }];
+        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+        need(note, sel);
+        NSError *e = nil;
+        if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        saveContext(m);
+        BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            NSAttributedString *now = bodyOf(fn);
+            if (![now.string isEqualToString:s]) return @NO;
+            NSUInteger holders = 0;
+            BOOL onTarget = NO;
+            for (NSDictionary *p in paragraphsOf(now, key)) {
+                if (![p[@"identifiers"] containsObject:identifier.UUIDString]) continue;
+                holders++;
+                if ([p[@"index"] unsignedIntegerValue] == target) onTarget = [p[@"identifier"] isEqual:identifier.UUIDString];
+            }
+            return @(holders == 1 && onTarget);
+        }) boolValue];
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"identifier" : identifier.UUIDString }, verified, @"The new paragraph identifier did not read back as written.");
     });
 }
 
@@ -1235,6 +1342,8 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"link.get"]) return actionLinkGet(args);
     if ([action isEqualToString:@"link.list"]) return actionLinkList(args);
     if ([action isEqualToString:@"link.insert"]) return actionLinkInsert(args);
+    if ([action isEqualToString:@"paragraph.list"]) return actionParagraphList(args);
+    if ([action isEqualToString:@"paragraph.assign"]) return actionParagraphAssign(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
 #if DEBUG

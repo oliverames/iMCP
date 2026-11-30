@@ -187,6 +187,7 @@
 		F1B000000000000000000021 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1B000000000000000000020 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift */; };
 		B13500000000000000000052 /* NotesPrivateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000051 /* NotesPrivateTests.swift */; };
 		B13500000000000000000054 /* ../../App/Services/NotesPrivate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000053 /* ../../App/Services/NotesPrivate.swift */; };
+		E7C2000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift */; };
 		E16A5C000000000000000002 /* ../../App/Services/NotesPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E16A5C000000000000000001 /* ../../App/Services/NotesPrivateTools.swift */; };
 		E16A5C000000000000000004 /* ../../App/Services/NotesPrivateRules.m in Sources */ = {isa = PBXBuildFile; fileRef = E16A5C000000000000000003 /* ../../App/Services/NotesPrivateRules.m */; };
 		B13500000000000000000062 /* ../../App/Services/NotesIDMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000061 /* ../../App/Services/NotesIDMapper.swift */; };
@@ -432,6 +433,7 @@
 		F1B000000000000000000020 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/GeneratedBootstrapSecrets.swift; sourceTree = "<group>"; };
 		B13500000000000000000051 /* NotesPrivateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesPrivateTests.swift; sourceTree = "<group>"; };
 		B13500000000000000000053 /* ../../App/Services/NotesPrivate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesPrivate.swift; sourceTree = "<group>"; };
+		E7C1000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesParagraphLinks.swift; sourceTree = "<group>"; };
 		E16A5C000000000000000001 /* ../../App/Services/NotesPrivateTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesPrivateTools.swift; sourceTree = "<group>"; };
 		E16A5C000000000000000003 /* ../../App/Services/NotesPrivateRules.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ../../App/Services/NotesPrivateRules.m; sourceTree = "<group>"; };
 		B13500000000000000000061 /* ../../App/Services/NotesIDMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesIDMapper.swift; sourceTree = "<group>"; };
@@ -763,6 +765,7 @@
 				B13500000000000000000031 /* ../../App/Services/NotesOrganize.swift */,
 				B13500000000000000000051 /* NotesPrivateTests.swift */,
 				B13500000000000000000053 /* ../../App/Services/NotesPrivate.swift */,
+				E7C1000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift */,
 				E16A5C000000000000000001 /* ../../App/Services/NotesPrivateTools.swift */,
 				E16A5C000000000000000003 /* ../../App/Services/NotesPrivateRules.m */,
 				B13500000000000000000030 /* NotesOrganizeTests.swift */,
@@ -1321,6 +1324,7 @@
 				B13500000000000000000041 /* ../../App/Services/NotesOrganize.swift in Sources */,
 				B13500000000000000000052 /* NotesPrivateTests.swift in Sources */,
 				B13500000000000000000054 /* ../../App/Services/NotesPrivate.swift in Sources */,
+				E7C2000000000000000004B0 /* ../../App/Services/NotesParagraphLinks.swift in Sources */,
 				E16A5C000000000000000002 /* ../../App/Services/NotesPrivateTools.swift in Sources */,
 				E16A5C000000000000000004 /* ../../App/Services/NotesPrivateRules.m in Sources */,
 				B13500000000000000000040 /* NotesOrganizeTests.swift in Sources */,
