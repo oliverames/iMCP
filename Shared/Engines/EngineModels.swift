@@ -37,8 +37,9 @@ struct EngineCommandLine: Codable, Equatable, Sendable {
     var description: String
     /// Arguments that come before the caller's.
     var arguments: [String]
-    /// Setup and service commands, which change this Mac and not the app's data.
-    var deniedCommands: [String]
+    /// The only commands that run. List the ones that no other tool covers and that read no files,
+    /// so that the command line can't get around what the engine's own tools restrict.
+    var allowedCommands: [String]
 }
 
 /// A tool as an engine describes it.

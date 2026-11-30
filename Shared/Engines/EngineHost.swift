@@ -140,11 +140,7 @@ actor EngineHost {
                         "type": "array",
                         "items": ["type": "string"],
                         "description": "The command and its arguments, one per item. No shell reads them.",
-                    ],
-                    "confirm": [
-                        "type": "boolean",
-                        "description": "Set to true only after the person agreed to this exact command.",
-                    ],
+                    ]
                 ],
                 "required": ["args"],
                 "additionalProperties": false,
@@ -177,11 +173,9 @@ actor EngineHost {
             }
             return text
         }
-        guard let command = args.first, !command.hasPrefix("-") else {
-            throw EngineError("args must start with a command name.")
-        }
-        guard !commandLine.deniedCommands.contains(command) else {
-            throw EngineError("\(commandLine.name) doesn't run `\(command)`, which sets up or serves this Mac.")
+        guard let command = args.first, commandLine.allowedCommands.contains(command) else {
+            let allowed = commandLine.allowedCommands.joined(separator: ", ")
+            throw EngineError("args must start with one of these commands: \(allowed).")
         }
         prepareFiles(spec)
         let child = try EngineChild(

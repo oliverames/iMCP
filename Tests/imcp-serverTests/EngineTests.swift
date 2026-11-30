@@ -62,7 +62,7 @@ final class EngineTests: XCTestCase {
                     name: "fake_cli",
                     description: "Command line",
                     arguments: ["-B", "-c", "import sys; print(' '.join(sys.argv[1:]))"],
-                    deniedCommands: ["onboard"]
+                    allowedCommands: ["rmfolder"]
                 )
             )
         ])
@@ -109,14 +109,14 @@ final class EngineTests: XCTestCase {
         )
     }
 
-    func testCommandLineRunsAllowedCommandsOnly() async throws {
+    func testCommandLineRunsOnlyTheListedCommands() async throws {
         let result = try await host.call(
             engine: "fake",
             tool: "fake_cli",
             arguments: ["args": ["rmfolder", "a b"]]
         )
         XCTAssertEqual(result.content.first?.objectValue?["text"], "rmfolder a b\n")
-        for refused in [["onboard"], ["--json", "onboard"], []] as [[Value]] {
+        for refused in [["attach"], ["--json", "rmfolder"], ["rmfold"], []] as [[Value]] {
             let response = await host.perform(
                 EngineRequest(operation: .call, engine: "fake", tool: "fake_cli", arguments: ["args": .array(refused)])
             )
