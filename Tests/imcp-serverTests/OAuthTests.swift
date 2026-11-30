@@ -429,9 +429,9 @@ final class OAuthTests: XCTestCase {
         let cookieHeader = String(try XCTUnwrap(cookie.split(separator: ";").first))
         // The page and the owner's request show one code, with the full client ID and redirect URI.
         let code6 = try XCTUnwrap(asked.value?.verificationCode)
-        XCTAssertEqual(code6.count, 6)
-        XCTAssertTrue(page.contains(code6))
-        XCTAssertTrue(try XCTUnwrap(asked.value?.confirmationPrompt).contains(code6))
+        XCTAssertTrue(ConfirmationCode.isWellFormed(code6))
+        XCTAssertTrue(page.contains(ConfirmationCode.grouped(code6)))
+        XCTAssertTrue(try XCTUnwrap(asked.value?.confirmationPrompt).contains(ConfirmationCode.grouped(code6)))
         XCTAssertEqual(asked.value?.redirectURI, redirect)
         XCTAssertEqual(asked.value?.clientID, clientID)
         // A poll without the cookie, or with another secret, gets nothing.

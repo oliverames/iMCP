@@ -18,6 +18,23 @@
 
 **Left off at**: Committed on `fix/home-concealed-window`, waiting for a build and the live checks. `AGENTS.md` still says the Home helper runs without a window.
 
+## 2026-11-30 - Pairing code replaces the credential to copy; alert-style approval window
+
+**What changed** (branch `feat/pairing-code`, cut from `origin/main` at `45760a5`; fork-only, listed in AGENTS.md):
+- New `CLI/ClientPairing.swift`, compiled into imcp-server, the app, SignatureService and the tests. `ConfirmationCode` gives unbiased six random digits. `PairingOffer` carries a nonce, the time in ms and a code made by HMAC-SHA256 over the nonce and time, keyed with the credential and truncated like HOTP to six digits. Offers live 150 s with 5 s skew. `PairingLedger` makes each nonce single-use. `PairingCredentialFile` keeps one credential per client signing identifier in `~/Library/Application Support/imcp-server/clients/` (dir 0700, file 0600, `O_NOFOLLOW`, owner and mode checked, created with `link` so concurrent starts agree, a bad file replaced).
+- `LocalSocketHello` gains an optional `pairing` field. It's dropped before the evidence if the hello would pass 1024 bytes, and it decodes leniently. When the client's settings set no `IMCP_CLIENT_CREDENTIAL`, `MCPService.makeHello` loads or creates the file credential, attaches a fresh offer, and writes "iMCP pairing code: 123 456 ..." to stderr. The credential is never logged.
+- `ClientCredentialStore.evaluate` takes the offer. Verified clients and known credential records keep their paths; otherwise a valid offer becomes `Request.pairing` and keys the dialog and cooldown by credential. `alwaysTrust` trusts the offered credential and re-checks expiry. With no valid offer it throws, and the window hides "Always allow" with a note: a missing, mismatched, replayed or expired offer fails closed to allow-once, and the reason is logged. Upstream's `showNewCredential` window (Copy Value) is removed.
+- The approval window is restyled like a macOS 26/27 alert: no window buttons (Escape or Don't Allow denies), centred text, the code in large monospaced digits, full-width capsule buttons (`.glass` on 26+, `.bordered` before). The icon is that of the nearest running app above imcp-server, found by iMCP from its own parent-process walk, never from the hello, or else iMCP's. The caution badge stays for unverified clients.
+- OAuth verification codes are now the same six digits, shown grouped ("123 456") on the web page, in the Mac window and on the iPhone.
+
+**Decisions made**: Oliver chose "the client keeps its own key" over a socket return channel (a new protocol version) and over OAuth-only codes. Most clients don't show imcp-server's stderr, so locally the code mostly tells concurrent requests apart. It is no defence against another process on the Mac, which can run imcp-server itself. Signed clients rely on the signature check.
+
+**Verified**: `/usr/bin/xcodebuild` Debug build of the iMCP scheme (CODE_SIGNING_ALLOWED=NO) succeeded. ClientCredentialsTests, OAuthTests, LocalSocketTests, ClientSignatureTests and ConnectionApprovalsTests: 192 of 192 passed, including new tests for code format and bias limit, mismatch, malformed input, expiry and skew, single use, expiry while the dialog is open, verified clients ignoring offers, the hello round trip, and the credential file's 0600 handling. `swift format lint --strict` is clean on every changed Swift file. The window was rendered with the real view code in a scratch harness; screenshots are in the side-session notes folder under `pairing-screenshots/`. The off-screen renders don't draw Liquid Glass.
+
+**Not verified**: no live run with the installed app; the Xcode preview couldn't launch the app target. Not checked: Claude Desktop or Claude Code connecting, seeing the code in their MCP log, and the next launch connecting with no dialog; the icon walk under the sandbox (`proc_pidinfo` parent lookup and `NSRunningApplication`) for Claude Desktop and a terminal-hosted Claude Code; the glass buttons on macOS 27 on screen; the OAuth page's digits on claude.ai. Full test suite not run. Nothing pushed or installed.
+
+**Left off at**: committed on `feat/pairing-code`; handed to the orchestration session to build, install and push.
+
 ## 2026-11-30 - Messages: conversations, reactions, replies, edits, attachments
 
 **What changed** (branch `feat/messages-full`, cut from `sync/upstream-2026-11-30` at `cf2a8c0`):

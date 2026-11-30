@@ -291,7 +291,7 @@ final class OAuthEndpoints: @unchecked Sendable {
         let body = """
             <p><strong>\(Self.escape(request.clientName))</strong> wants to use iMCP on your Mac.</p>
             <p>Confirmation code:</p>
-            <p style="font-size:2.2rem;letter-spacing:.2em;font-family:ui-monospace,monospace"><strong>\(Self.escape(request.verificationCode))</strong></p>
+            <p style="font-size:2.2rem;letter-spacing:.2em;font-family:ui-monospace,monospace"><strong>\(Self.escape(ConfirmationCode.grouped(request.verificationCode)))</strong></p>
             <p>Approve only if the iMCP window on your Mac shows this same code.</p>
             <p>Approve or deny it in the iMCP window on your Mac. This page continues by itself.</p>
             <p class="note">After approval, you return to \(Self.escape(request.redirectHost)).</p>

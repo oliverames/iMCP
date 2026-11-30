@@ -99,6 +99,35 @@ actor MCPService: Service {
         case .failure(let reason):
             await log.debug("Sending no client evidence: \(reason)")
         }
+        return await Self.withPairingOffer(hello, evidence: try? result.get())
+    }
+
+    /// Fork-only: adds the credential that `imcp-server` keeps for this client, if the client's settings
+    /// don't set one, and a pairing offer for it, and writes the offer's code to standard error.
+    ///
+    /// The credential itself is never logged.
+    private static func withPairingOffer(_ hello: LocalSocketHello, evidence: ClientEvidence?) async -> LocalSocketHello {
+        var hello = hello
+        if hello.credential == nil {
+            let client = evidence?.client.identifier ?? evidence?.launcher?.identifier
+            do {
+                hello.credential = try PairingCredentialFile(directory: PairingCredentialFile.defaultDirectory)
+                    .credential(forClient: client)
+            } catch {
+                await log.error("Couldn't keep a pairing credential, so iMCP can allow this client only once: \(error)")
+                return hello
+            }
+        }
+        guard let credential = hello.credential else { return hello }
+        let offer = PairingOffer.make(credential: credential)
+        hello.pairing = offer
+        // The log level of a release build hides notices, and the person needs this line to compare the codes.
+        let line = """
+            iMCP pairing code: \(ConfirmationCode.grouped(offer.code)). \
+            If iMCP asks to allow this client, allow it only if iMCP shows the same code.
+
+            """
+        FileHandle.standardError.write(Data(line.utf8))
         return hello
     }
 }

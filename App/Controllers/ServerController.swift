@@ -865,7 +865,7 @@ final class ServerController: ObservableObject {
             "App: \(request.clientName)",
             "Client ID: \(request.clientID)",
             "Redirect URI: \(request.redirectURI)",
-            "Verification code: \(request.verificationCode)",
+            "Verification code: \(ConfirmationCode.grouped(request.verificationCode))",
             request.confirmationPrompt,
         ]
         if request.redirectsToThisMac {
@@ -1014,12 +1014,10 @@ final class ServerController: ObservableObject {
         guard let entry = resolution.removed.first else { return }
         let request = entry.request
 
-        var newCredential: String?
         if approved && alwaysTrust {
             objectWillChange.send()
             do {
                 let trust = try credentials.alwaysTrust(request)
-                newCredential = trust.credential
                 // Removing the trusted client closes the connections that it was trusted for.
                 for case let (connectionID as UUID, _) in entry.waiters {
                     credentialSessions.add(connectionID, credentialID: trust.record.id)
@@ -1050,12 +1048,6 @@ final class ServerController: ObservableObject {
             approved ? waiter.approve(request.admission) : waiter.deny()
         }
         resolution.promoted.forEach(presentApproval)
-
-        if let newCredential {
-            Task { @MainActor in
-                self.showNewCredential(newCredential, clientName: request.claimedName)
-            }
-        }
     }
 
     /// Denies requests that waited too long, and closes their dialogs.
@@ -1143,7 +1135,7 @@ final class ServerController: ObservableObject {
                 await self?.connectionClosed(connectionID)
             }
             await networkManager.setConnectionApprovalHandler {
-                [weak self] connectionID, clientInfo, credential, verification in
+                [weak self] connectionID, clientInfo, credential, pairing, verification, clientApplicationURL in
                 guard let self = self else {
                     return nil
                 }
@@ -1163,7 +1155,9 @@ final class ServerController: ObservableObject {
                             connectionID: connectionID,
                             clientName: clientInfo.name,
                             credential: credential,
+                            pairing: pairing,
                             verification: verification,
+                            clientApplicationURL: clientApplicationURL,
                             approve: { admission in
                                 Task { await resumeOnce(admission) }
                             },
@@ -1292,7 +1286,9 @@ final class ServerController: ObservableObject {
         connectionID: UUID,
         clientName: String,
         credential: String?,
+        pairing: PairingOffer?,
         verification: ClientVerification,
+        clientApplicationURL: URL?,
         approve: @escaping (ClientAdmission) -> Void,
         deny: @escaping () -> Void
     ) {
@@ -1300,7 +1296,12 @@ final class ServerController: ObservableObject {
 
         // Only a trusted credential or signature skips the dialog; the reported name never does.
         let request: ClientCredentialStore.Request
-        switch credentials.evaluate(credential: credential, verification: verification, claimedName: clientName) {
+        switch credentials.evaluate(
+            credential: credential,
+            pairing: pairing,
+            verification: verification,
+            claimedName: clientName
+        ) {
         case .approve(let record):
             log.notice(
                 "Client \(record.displayName) presented a trusted \(record.signature == nil ? "credential" : "signature"), auto-approving"
@@ -1312,7 +1313,8 @@ final class ServerController: ObservableObject {
             sendClientConnectionNotification(clientName: record.displayName)
 
             return
-        case .ask(let pendingRequest):
+        case .ask(var pendingRequest):
+            pendingRequest.clientApplicationURL = clientApplicationURL
             request = pendingRequest
             // Revoking the credential also closes a connection that waits for approval.
             if let record = pendingRequest.record {
@@ -1322,6 +1324,10 @@ final class ServerController: ObservableObject {
 
         if request.hasUnrecognizedCredential {
             log.notice("Client \(clientName) presented a credential that iMCP didn't issue or revoked")
+        }
+        if let failure = request.pairingFailure {
+            // Fail closed: the dialog can allow the client once, but not always.
+            log.notice("Client \(clientName) can't pair: \(failure.description, privacy: .public)")
         }
 
         // Coalesce concurrent approvals for the same credential or signature,
@@ -1351,39 +1357,6 @@ final class ServerController: ObservableObject {
         case .rejected(.tooManyWaiting):
             log.notice("Denied client \(clientName): too many connections are waiting for approval")
             deny()
-        }
-    }
-
-    /// Shows a credential that iMCP just issued, so that the person can add it to the client.
-    /// iMCP stores only the credential's hash, so this is the only time it can be shown.
-    private func showNewCredential(_ credential: String, clientName: String) {
-        let alert = NSAlert()
-        alert.messageText = "Add a Credential to \(clientName)"
-        alert.informativeText = """
-            To connect without approval next time, \
-            add this environment variable to the iMCP server in the client's MCP settings. \
-            iMCP doesn't keep a copy of the value.
-            """
-
-        let field = NSTextField(
-            wrappingLabelWithString: "\(ClientCredential.environmentVariable)=\(credential)"
-        )
-        field.isSelectable = true
-        field.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        field.preferredMaxLayoutWidth = 300
-        field.frame.size = field.fittingSize
-        alert.accessoryView = field
-
-        alert.addButton(withTitle: "Copy Value")
-        alert.addButton(withTitle: "Done")
-
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            // Keep the credential off other devices and out of clipboard history.
-            let pasteboard = NSPasteboard.general
-            pasteboard.prepareForNewContents(with: .currentHostOnly)
-            pasteboard.setString(credential, forType: .string)
-            pasteboard.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         }
     }
 
@@ -1689,10 +1662,11 @@ actor ServerNetworkManager {
 
     /// Decides whether to approve a connection,
     /// given the client's reported info, the credential it presented, if any,
-    /// and what iMCP verified about its code signature.
+    /// its pairing offer, if any, what iMCP verified about its code signature,
+    /// and the app that started it, for the dialog's icon.
     /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
     typealias ConnectionApprovalHandler =
-        @Sendable (UUID, MCP.Client.Info, String?, ClientVerification) async -> ClientAdmission?
+        @Sendable (UUID, MCP.Client.Info, String?, PairingOffer?, ClientVerification, URL?) async -> ClientAdmission?
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Called when a connection closes,
@@ -1871,8 +1845,9 @@ actor ServerNetworkManager {
         // Check the client's code signature before reading anything from it.
         let hello: LocalSocketHello
         let verification: ClientVerification
+        let clientApplicationURL: URL?
         do {
-            (hello, verification) = try await Self.admit(descriptor)
+            (hello, verification, clientApplicationURL) = try await Self.admit(descriptor)
         } catch {
             log.error(
                 "Rejected connection \(connectionID): \(String(describing: error), privacy: .public)"
@@ -1882,7 +1857,7 @@ actor ServerNetworkManager {
             return
         }
         log.debug(
-            "Connection \(connectionID) sent hello version \(hello.version), credential: \(hello.credential != nil)"
+            "Connection \(connectionID) sent hello version \(hello.version), credential: \(hello.credential != nil), pairing: \(hello.pairing != nil)"
         )
         Self.logVerification(verification, evidence: hello.evidence, connectionID: connectionID)
 
@@ -1918,7 +1893,14 @@ actor ServerNetworkManager {
 
                 try await connectionManager.start { clientInfo in
                     await self.awaitApproval(for: connectionID) {
-                        await approvalHandler(connectionID, clientInfo, hello.credential, verification)
+                        await approvalHandler(
+                            connectionID,
+                            clientInfo,
+                            hello.credential,
+                            hello.pairing,
+                            verification,
+                            clientApplicationURL
+                        )
                     }
                 }
 
@@ -1967,7 +1949,7 @@ actor ServerNetworkManager {
     /// The evidence is checked on every connection, not only at approval.
     private nonisolated static func admit(
         _ descriptor: Int32
-    ) async throws -> (hello: LocalSocketHello, verification: ClientVerification) {
+    ) async throws -> (hello: LocalSocketHello, verification: ClientVerification, clientApplicationURL: URL?) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(
@@ -1987,16 +1969,36 @@ actor ServerNetworkManager {
                         // `imcp-server` passed the signature check, so the app trusts its report.
                         // The app checks the process tree itself,
                         // and the tokens through the signature service outside App Sandbox.
+                        let serverProcessID = LocalSocket.processID(of: token)
                         let verification = ClientVerification.verify(
                             hello.evidence,
-                            serverProcessID: LocalSocket.processID(of: token),
+                            serverProcessID: serverProcessID,
                             using: SignatureServiceVerifier()
                         )
-                        return (hello, verification)
+                        return (hello, verification, clientApplication(serverProcessID: serverProcessID))
                     }
                 )
             }
         }
+    }
+
+    /// Fork-only: the nearest running app above `imcp-server` in the process tree, such as Claude
+    /// or the terminal that runs Claude Code, for the approval dialog's icon.
+    ///
+    /// The app reads the parents itself, so a client can't choose the icon by what it reports.
+    private nonisolated static func clientApplication(serverProcessID: pid_t) -> URL? {
+        var pid = serverProcessID
+        for _ in 0..<8 {
+            guard let parent = ProcessInspection.parentProcessID(of: pid), parent > 1 else { return nil }
+            // `NSRunningApplication` is safe to use off the main thread.
+            if let app = NSRunningApplication(processIdentifier: parent), app.activationPolicy != .prohibited,
+                let url = app.bundleURL
+            {
+                return url
+            }
+            pid = parent
+        }
+        return nil
     }
 
     /// Logs the signing facts of a connection's client, without paths, arguments, or environment.

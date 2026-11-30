@@ -1,8 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Asks the person to approve a client, laid out like a system alert:
-/// the app's icon, a bold message, explanatory text, and the buttons below.
+/// Asks the person to approve a client, laid out like a macOS alert:
+/// the app's icon, a bold message, explanatory text, and full-width buttons, all centered.
+///
+/// Fork-only: the layout follows the system alerts of macOS 26 and later,
+/// with Liquid Glass buttons there and bordered ones before.
 struct ConnectionApprovalView: View {
     let request: ClientCredentialStore.Request
     let enabledServiceNames: [String]
@@ -15,17 +18,20 @@ struct ConnectionApprovalView: View {
     /// so a click or a key press meant for another window could land on it.
     static let allowDelay: Duration = .seconds(1)
 
+    /// The width of an alert's content, as in a system alert.
+    static let width: CGFloat = 300
+
     @State private var alwaysAllow = false
     @State private var canAllow = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            AppIcon(isUnverified: request.verifiedClient == nil)
+        VStack(spacing: 14) {
+            AppIcon(applicationURL: request.clientApplicationURL, isUnverified: request.verifiedClient == nil)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(spacing: 6) {
                 Text(request.title)
-                    .font(.title2)
-                    .fontWeight(.semibold)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
 
@@ -38,52 +44,69 @@ struct ConnectionApprovalView: View {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(.green)
                     }
+                    .font(.callout)
                     .help("Team \(client.signature.team)")
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(accessibilityLabel)
                     .accessibilityValue("Team \(client.signature.team)")
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 4) {
                 ForEach(notes, id: \.self) { note in
                     Text(note)
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
-                    .toggleStyle(.checkbox)
+            // Fork-only: the pairing code replaces upstream's credential to copy.
+            if let code = request.displayedPairingCode {
+                Text(code)
+                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                    .accessibilityLabel("Pairing code \(code)")
+            }
+
+            VStack(spacing: 4) {
+                if request.canAlwaysAllow {
+                    Toggle(request.alwaysAllowLabel, isOn: $alwaysAllow)
+                        .toggleStyle(.checkbox)
+                }
                 if let note = request.alwaysAllowNote {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 20)
                 }
             }
 
             // Neither button is the default, so that Return doesn't answer the dialog.
-            HStack(spacing: 12) {
-                Spacer()
-                Button("Don’t Allow") {
+            HStack(spacing: 8) {
+                Button {
                     onDeny()
+                } label: {
+                    Text("Don’t Allow").frame(maxWidth: .infinity)
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("Allow") {
-                    onApprove(alwaysAllow)
+                Button {
+                    onApprove(alwaysAllow && request.canAlwaysAllow)
+                } label: {
+                    Text("Allow").frame(maxWidth: .infinity)
                 }
                 .disabled(!canAllow)
             }
+            .alertButtons()
+            .padding(.top, 4)
         }
         .task {
             guard (try? await Task.sleep(for: Self.allowDelay)) != nil else { return }
             canAllow = true
         }
-        .padding(20)
-        .frame(width: 400, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 18)
+        .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color(NSColor.windowBackgroundColor))
     }
@@ -99,12 +122,31 @@ struct ConnectionApprovalView: View {
     }
 }
 
-/// iMCP's icon, with a caution badge for a client that iMCP couldn't verify.
+extension View {
+    /// Large capsule buttons: Liquid Glass on macOS 26 and later, bordered before it.
+    @ViewBuilder
+    fileprivate func alertButtons() -> some View {
+        let base = self.controlSize(.large).buttonBorderShape(.capsule)
+        if #available(macOS 26, *) {
+            base.buttonStyle(.glass)
+        } else {
+            base.buttonStyle(.bordered)
+        }
+    }
+}
+
+/// The icon of the app that started the client, or else iMCP's,
+/// with a caution badge for a client that iMCP couldn't verify.
 private struct AppIcon: View {
+    let applicationURL: URL?
     let isUnverified: Bool
 
+    private var icon: NSImage {
+        applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSApp.applicationIconImage
+    }
+
     var body: some View {
-        Image(nsImage: NSApp.applicationIconImage)
+        Image(nsImage: icon)
             .resizable()
             .frame(width: 64, height: 64)
             .overlay(alignment: .bottomTrailing) {
@@ -117,7 +159,11 @@ private struct AppIcon: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(isUnverified ? "Caution: unverified app" : "iMCP")
+            .accessibilityLabel(
+                isUnverified
+                    ? "Caution: unverified app"
+                    : applicationURL.map { FileManager.default.displayName(atPath: $0.path) } ?? "iMCP"
+            )
     }
 }
 
@@ -152,7 +198,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
                 self?.closeWindow(for: id)
             }
         )
-        present(approvalView, id: id, title: "Connection Request", onDeny: onDeny)
+        present(approvalView, id: id, title: "Connection Request", asAlert: true, onDeny: onDeny)
     }
 
     /// Asks the owner to approve an app that wants public access through OAuth.
@@ -184,6 +230,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         _ approvalView: Content,
         id: String,
         title: String,
+        asAlert: Bool = false,
         onDeny: @escaping () -> Void
     ) {
         // Replace any stale window for the same key.
@@ -195,7 +242,8 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         // Size the window to fit the view, which grows with its notes.
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: hostingController.view.fittingSize),
-            styleMask: [.titled, .closable],
+            // An alert has no window buttons: Don't Allow or Escape answers it.
+            styleMask: asAlert ? [.titled, .fullSizeContentView] : [.titled, .closable],
             backing: .buffered,
             defer: false
         )
@@ -208,6 +256,11 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
         window.level = .floating
         window.isMovableByWindowBackground = true
         window.delegate = self
+        if asAlert {
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                window.standardWindowButton(button)?.isHidden = true
+            }
+        }
 
         // Initial centering
         window.center()
@@ -309,6 +362,22 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
             hasUnrecognizedCredential: false,
             wasTrustedByName: false,
             verification: .failed(.debuggable)
+        ),
+        enabledServiceNames: ["Calendar", "Contacts", "Reminders"],
+        onApprove: { _ in },
+        onDeny: {}
+    )
+}
+
+#Preview("Pairing") {
+    ConnectionApprovalView(
+        request: .init(
+            claimedName: "orchestrator-livecheck",
+            record: nil,
+            hasUnrecognizedCredential: false,
+            wasTrustedByName: false,
+            verification: .unidentified,
+            pairing: .init(code: "042917", credentialID: "abc", expiresAt: .now.addingTimeInterval(120))
         ),
         enabledServiceNames: ["Calendar", "Contacts", "Reminders"],
         onApprove: { _ in },

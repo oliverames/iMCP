@@ -580,14 +580,25 @@ struct LocalSocketHello: Codable, Equatable {
     /// ``decode(_:)`` refuses an unknown version, and the decoder ignores unknown fields.
     var evidence: ClientEvidence?
 
-    init(version: Int = currentVersion, credential: String? = nil, evidence: ClientEvidence? = nil) {
+    /// The offer to pair the client by its ``credential``, if `imcp-server` made one. Fork-only.
+    ///
+    /// Optional in version 1 for the same reason as ``evidence``.
+    var pairing: PairingOffer?
+
+    init(
+        version: Int = currentVersion,
+        credential: String? = nil,
+        evidence: ClientEvidence? = nil,
+        pairing: PairingOffer? = nil
+    ) {
         self.version = version
         self.credential = credential
         self.evidence = evidence
+        self.pairing = pairing
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, credential, evidence
+        case version, credential, evidence, pairing
     }
 
     init(from decoder: any Decoder) throws {
@@ -597,6 +608,8 @@ struct LocalSocketHello: Codable, Equatable {
         // A later `imcp-server` could send evidence in a form that this build doesn't know.
         // That connection then gets the credential flow instead of a refusal.
         evidence = try? container.decodeIfPresent(ClientEvidence.self, forKey: .evidence)
+        // A pairing offer that can't be read leaves the client unpaired.
+        pairing = try? container.decodeIfPresent(PairingOffer.self, forKey: .pairing)
     }
 
     /// Returns a hello with the credential from `environment`.
@@ -607,11 +620,16 @@ struct LocalSocketHello: Codable, Equatable {
     }
 
     /// Returns the hello as a line of JSON,
-    /// without the evidence if the line would be longer than ``maximumLength``.
+    /// without the pairing offer, and then the evidence, if the line would be longer than ``maximumLength``.
     func encodedWithinLimit() throws -> Data {
-        let data = try encoded()
-        guard data.count - 1 > Self.maximumLength, evidence != nil else { return data }
         var hello = self
+        var data = try hello.encoded()
+        // Fork-only: the pairing offer goes first, so that a signed client keeps its evidence.
+        if data.count - 1 > Self.maximumLength, hello.pairing != nil {
+            hello.pairing = nil
+            data = try hello.encoded()
+        }
+        guard data.count - 1 > Self.maximumLength, hello.evidence != nil else { return data }
         hello.evidence = nil
         return try hello.encoded()
     }

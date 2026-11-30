@@ -216,6 +216,9 @@
 		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
 		C1E5161B0000000000000010 /* LocalSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC5A1E70000000000000001 /* LocalSocket.swift */; };
 		C1E5161B0000000000000011 /* ClientSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161A0000000000000001 /* ClientSignature.swift */; };
+		D1A5E00000000000000000A2 /* ClientPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5E00000000000000000A1 /* ClientPairing.swift */; };
+		D1A5E00000000000000000A3 /* ClientPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5E00000000000000000A1 /* ClientPairing.swift */; };
+		D1A5E00000000000000000A4 /* ClientPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5E00000000000000000A1 /* ClientPairing.swift */; };
 		C1E5161B0000000000000012 /* SignatureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161B0000000000000004 /* SignatureService.swift */; };
 		C1E5161B0000000000000013 /* SignatureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161B0000000000000004 /* SignatureService.swift */; };
 		C1E5161B0000000000000014 /* SignatureServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161B0000000000000005 /* SignatureServiceTests.swift */; };
@@ -378,6 +381,7 @@
 		59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileAlarmRequest.swift; sourceTree = "<group>"; };
 		5EC5A1E70000000000000001 /* LocalSocket.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LocalSocket.swift; path = ../../CLI/LocalSocket.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000001 /* ClientSignature.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientSignature.swift; path = ../../CLI/ClientSignature.swift; sourceTree = "<group>"; };
+		D1A5E00000000000000000A1 /* ClientPairing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientPairing.swift; path = ../../CLI/ClientPairing.swift; sourceTree = "<group>"; };
 		C1E5161A0000000000000004 /* ClientSignatureTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClientSignatureTests.swift; sourceTree = "<group>"; };
 		5EC5A1E70000000000000004 /* LocalSocketTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LocalSocketTests.swift; sourceTree = "<group>"; };
 		5EC5A1E70000000000000006 /* SocketTransport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SocketTransport.swift; path = ../../App/Controllers/SocketTransport.swift; sourceTree = "<group>"; };
@@ -873,6 +877,7 @@
 				5EC5A1E70000000000000001 /* LocalSocket.swift */,
 				5EC5A1E70000000000000004 /* LocalSocketTests.swift */,
 				C1E5161A0000000000000001 /* ClientSignature.swift */,
+				D1A5E00000000000000000A1 /* ClientPairing.swift */,
 				C1E5161A0000000000000004 /* ClientSignatureTests.swift */,
 				C1E5161B0000000000000004 /* SignatureService.swift */,
 				C1E5161B0000000000000005 /* SignatureServiceTests.swift */,
@@ -1438,6 +1443,7 @@
 				5EC5A1E70000000000000002 /* LocalSocket.swift in Sources */,
 				5EC5A1E70000000000000005 /* LocalSocketTests.swift in Sources */,
 				C1E5161A0000000000000002 /* ClientSignature.swift in Sources */,
+				D1A5E00000000000000000A2 /* ClientPairing.swift in Sources */,
 				C1E5161A0000000000000005 /* ClientSignatureTests.swift in Sources */,
 				C1E5161B0000000000000013 /* SignatureService.swift in Sources */,
 				C1E5161B0000000000000014 /* SignatureServiceTests.swift in Sources */,
@@ -1465,6 +1471,7 @@
 				A20000000000000000000030 /* BonjourDiscovery.swift in Sources */,
 				5EC5A1E70000000000000003 /* LocalSocket.swift in Sources */,
 				C1E5161A0000000000000003 /* ClientSignature.swift in Sources */,
+				D1A5E00000000000000000A3 /* ClientPairing.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1481,6 +1488,7 @@
 			files = (
 				C1E5161B0000000000000010 /* LocalSocket.swift in Sources */,
 				C1E5161B0000000000000011 /* ClientSignature.swift in Sources */,
+				D1A5E00000000000000000A4 /* ClientPairing.swift in Sources */,
 				C1E5161B0000000000000012 /* SignatureService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
