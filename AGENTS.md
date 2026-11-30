@@ -84,8 +84,9 @@ to `mattt/iMCP`:
 - **DEV app icon**: `App/AppIconDev.icon`. The release icon,
   `App/AppIcon.icon`, is offered upstream in #407; don't bring back upstream's
   `AppIcon.appiconset` while it's open.
-- **Home helper**: the bundled XPC helper (`HomeHelperXPC`), run without a
-  window, and `HomeAccessGate`, which asks for Home access only on Allow. The helper app itself, `HomeBackend` and
+- **Home helper**: the bundled XPC helper (`HomeHelperXPC`), with one concealed
+  window (HomeKit refuses reads and writes from a helper without one), and
+  `HomeAccessGate`, which asks for Home access only on Allow. The helper app itself, `HomeBackend` and
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
