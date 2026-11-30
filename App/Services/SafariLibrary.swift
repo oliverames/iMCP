@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import SystemConfiguration
 
 // Safari's own files: its bookmarks and Reading List, its History, and iCloud Tabs.
 //
@@ -325,8 +326,26 @@ final class SafariDatabase {
 struct SafariCloudDevice: Equatable, Sendable {
     let id: String
     let name: String
+    /// Apple's model identifier, such as `com.apple.iphone-duo-2` or `com.apple.macbookpro-14-2023-silver`.
+    let typeIdentifier: String?
     let lastModified: Date?
     let tabs: [SafariCloudTab]
+
+    /// Whether this is the entry that this Mac publishes, which `CloudTabs.db` lists beside the others.
+    ///
+    /// The database doesn't mark its own device, so it is found by the Mac's computer name,
+    /// among the devices that are Macs and whose name no other device shares.
+    func isThisMac(computerName: String?) -> Bool {
+        guard let computerName, !computerName.isEmpty, typeIdentifier?.hasPrefix("com.apple.mac") == true else {
+            return false
+        }
+        return name.caseInsensitiveCompare(computerName) == .orderedSame
+    }
+
+    /// This Mac's computer name, as Sharing settings shows it.
+    static var computerName: String? {
+        SCDynamicStoreCopyComputerName(nil, nil) as String?
+    }
 }
 
 struct SafariCloudTab: Equatable, Sendable {
@@ -379,7 +398,8 @@ enum SafariCloudTabs {
         let deviceRows = try database.query(
             """
             SELECT device_uuid, \(column("device_name", in: deviceColumns)),
-                   \(column("last_modified", in: deviceColumns))
+                   \(column("last_modified", in: deviceColumns)),
+                   \(column("device_type_identifier", in: deviceColumns))
             FROM cloud_tab_devices
             """
         )
@@ -396,6 +416,7 @@ enum SafariCloudTabs {
             return SafariCloudDevice(
                 id: id,
                 name: row[1].string ?? "Unnamed device",
+                typeIdentifier: row[3].string,
                 lastModified: row[2].double.map(Date.init(timeIntervalSinceReferenceDate:)),
                 tabs: tabs.map(\.tab)
             )
@@ -403,15 +424,28 @@ enum SafariCloudTabs {
         return devices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// The sort value that Safari stores for a tab, as JSON such as `{"sortValues":[{"sortValue":3}]}`.
+    /// The sort value that Safari stores for a tab: zlib-compressed JSON such as
+    /// `{"sortValues":[{"changeID":0,"sortValue":37360,"deviceIdentifier":"…"}]}`.
+    /// Uncompressed JSON and plain numbers are read too.
     static func position(of value: SafariSQLValue) -> Double? {
         if let number = value.double { return number }
-        let data = value.data ?? value.string.map { Data($0.utf8) }
-        guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let stored = value.data ?? value.string.map({ Data($0.utf8) }) else { return nil }
+        let data = inflate(stored) ?? stored
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let values = object["sortValues"] as? [[String: Any]],
             let first = values.first?["sortValue"] as? NSNumber
         else { return nil }
         return first.doubleValue
+    }
+
+    /// Inflates zlib data: a two-byte header, a DEFLATE stream, and a four-byte checksum.
+    /// Foundation's `.zlib` reads the bare DEFLATE stream, so the header and checksum are dropped.
+    static func inflate(_ data: Data) -> Data? {
+        guard data.count > 6, data[data.startIndex] & 0x0F == 8,
+            (UInt16(data[data.startIndex]) << 8 | UInt16(data[data.startIndex + 1])) % 31 == 0
+        else { return nil }
+        let deflate = data.dropFirst(2).dropLast(4)
+        return try? (Data(deflate) as NSData).decompressed(using: .zlib) as Data
     }
 }
 

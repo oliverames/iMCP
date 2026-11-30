@@ -418,10 +418,12 @@ final class SafariTests: XCTestCase {
         let url = try database(
             "CloudTabs.db",
             """
-            CREATE TABLE cloud_tab_devices (device_uuid TEXT PRIMARY KEY, device_name TEXT, last_modified REAL);
+            CREATE TABLE cloud_tab_devices (device_uuid TEXT PRIMARY KEY, device_name TEXT,
+                                            device_type_identifier TEXT, last_modified REAL);
             CREATE TABLE cloud_tabs (tab_uuid TEXT PRIMARY KEY, device_uuid TEXT, position BLOB, title TEXT,
                                      url TEXT, is_pinned INTEGER, is_showing_reader INTEGER);
-            INSERT INTO cloud_tab_devices VALUES ('D2', 'Chickadee', 700000000), ('D1', 'iPad', NULL);
+            INSERT INTO cloud_tab_devices VALUES ('D2', 'Chickadee', 'com.apple.iphone-duo-2', 700000000),
+              ('D1', 'iPad', NULL, NULL), ('D3', 'MacBook Pro', 'com.apple.macbookpro-14-2023-silver', 0);
             INSERT INTO cloud_tabs VALUES
               ('T2', 'D2', CAST('{"sortValues":[{"sortValue":2}]}' AS BLOB), 'Second', 'https://two.example/', 0, 1),
               ('T1', 'D2', CAST('{"sortValues":[{"sortValue":1}]}' AS BLOB), '', 'https://one.example/', 1, 0),
@@ -432,7 +434,16 @@ final class SafariTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path + "-wal"))
 
         let devices = try SafariDatabase.withCopy(of: url, SafariCloudTabs.read)
-        XCTAssertEqual(devices.map(\.name), ["Chickadee", "iPad"])
+        XCTAssertEqual(devices.map(\.name), ["Chickadee", "iPad", "MacBook Pro"])
+        XCTAssertEqual(devices.map { $0.isThisMac(computerName: "macbook pro") }, [false, false, true])
+        let listed = try SafariService.cloudTabsValue(
+            devices,
+            device: nil,
+            query: nil,
+            includeThisMac: false,
+            computerName: "MacBook Pro"
+        )
+        XCTAssertEqual(listed.objectValue?["devices"]?.arrayValue?.count, 2)
         XCTAssertEqual(devices[0].tabs.map(\.id), ["T1", "T2"])
         XCTAssertEqual(devices[0].tabs[0].title, "https://one.example/")
         XCTAssertTrue(devices[0].tabs[0].isPinned)
@@ -441,11 +452,24 @@ final class SafariTests: XCTestCase {
         XCTAssertEqual(devices[1].tabs.map(\.url), ["https://pad.example/"])
     }
 
+    func testTabPositionsAreReadFromSafarisCompressedJSON() throws {
+        // A position as Safari 26 stores it: zlib (header 78 DA) around the JSON.
+        let json = Data(#"{"sortValues":[{"changeID":0,"sortValue":37360,"deviceIdentifier":"C0B6"}]}"#.utf8)
+        let deflated = try (json as NSData).compressed(using: .zlib) as Data
+        var zlib = Data([0x78, 0xDA])
+        zlib.append(deflated)
+        zlib.append(contentsOf: [0, 0, 0, 0])
+        XCTAssertEqual(SafariCloudTabs.position(of: .blob(zlib)), 37_360)
+        XCTAssertEqual(SafariCloudTabs.position(of: .blob(json)), 37_360)
+        XCTAssertNil(SafariCloudTabs.position(of: .blob(Data("x".utf8))))
+    }
+
     func testOpeningCloudTabsChecksTheDeviceAndTabIds() async throws {
         let devices = [
             SafariCloudDevice(
                 id: "D2",
                 name: "Chickadee",
+                typeIdentifier: "com.apple.iphone-duo-2",
                 lastModified: nil,
                 tabs: [
                     SafariCloudTab(
