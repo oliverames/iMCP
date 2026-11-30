@@ -42,6 +42,9 @@ enum HelperWindow {
         }
     }
 
+    /// Whether the helper is the app in front.
+    static var isAppActive: Bool { application.map { flag($0, "isActive") } ?? false }
+
     private static func presence() -> HelperPresence {
         // Only windows that can be the main window count: the helper also has utility windows.
         let documents = windows.filter { flag($0, "canBecomeMainWindow") }

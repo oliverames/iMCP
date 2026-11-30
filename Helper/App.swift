@@ -96,11 +96,13 @@ struct HelperPermissionsView: View {
                 }
             }
         }
-        // A grant made in System Settings shows without a restart of the window.
+        // A grant made in System Settings shows when the person comes back, without a restart.
+        // The helper runs all day, so it doesn't check while it's in the background.
         .task {
+            permissions = HelperPermissions.current()
             while !Task.isCancelled {
-                permissions = HelperPermissions.current()
                 try? await Task.sleep(for: .seconds(2))
+                if HelperWindow.isAppActive { permissions = HelperPermissions.current() }
             }
         }
     }
