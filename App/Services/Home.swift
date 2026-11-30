@@ -328,7 +328,7 @@ actor HomeService: Service, HomeBackend {
     }
 
     /// Has iMCP Helper ask macOS for Home access, registering the helper first if needed.
-    /// Only Allow in iMCP calls this.
+    /// Only Allow in iMCP calls this, and `carryOverHomeAccess` for Home that was already on.
     func requestHomeAccess() async throws -> HomeXPCStatus {
         let link = try await openLink()
         do {
@@ -338,6 +338,21 @@ actor HomeService: Service, HomeBackend {
             drop(link)
             throw SetupError.notReady("it didn't answer.")
         }
+    }
+
+    /// Home that was on before iMCP had an Allow button already asked macOS for access,
+    /// so the first launch afterwards passes that on, once. Everyone else presses Allow.
+    func carryOverHomeAccess(isHomeOn: Bool) async {
+        let key = "homeAccessCarriedOver"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        if isHomeOn {
+            do { _ = try await requestHomeAccess() } catch {
+                // The next launch tries again.
+                log.error("Couldn't carry over Home access: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        UserDefaults.standard.set(true, forKey: key)
     }
 
     // MARK: - Engines

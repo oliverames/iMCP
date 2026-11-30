@@ -1275,6 +1275,8 @@ so the Notes, Reminders, and Mail tools can start the helper without one.
 The helper remembers that you asked and loads HomeKit at later starts.
 The Home settings show whether access is allowed or denied.
 Turning Home on without access opens those settings.
+If Home was already on before this version, iMCP passes that on once at launch,
+so you don't have to press **Allow** again.
 
 When you turn on Home, iMCP registers that agent with `SMAppService`.
 macOS can ask you to allow iMCP in System Settings > General > Login Items & Extensions;

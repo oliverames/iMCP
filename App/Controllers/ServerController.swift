@@ -1119,6 +1119,9 @@ final class ServerController: ObservableObject {
         EngineCatalog.shared.connect { try await HomeService.shared.engine($0) }
         Self.addEngineCompanions()
 
+        let isHomeOn = UserDefaults.standard.bool(forKey: "homeEnabled")
+        Task { await HomeService.shared.carryOverHomeAccess(isHomeOn: isHomeOn) }
+
         // No client can still read the image files that an earlier launch wrote.
         PhotosService.removeAllReferenceFiles()
 
