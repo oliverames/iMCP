@@ -1400,7 +1400,8 @@ extension RemoteAccessServer {
                     tokenStore.token(id: tokenID)?.name
                         ?? OAuthAuthority.shared.grant(id: tokenID)?.clientName
                         ?? initialClientName
-                }
+                },
+                isRemote: true
             ) { tool in
                 // A session belongs to an access token or to an OAuth grant.
                 // Read current permissions so that revoking or editing applies at once.
@@ -1960,12 +1961,14 @@ actor ServerNetworkManager {
     /// so that no request reaches a tool before approval.
     /// `isToolAllowed` narrows the tools that iMCP's settings allow,
     /// such as for a remote client's access token.
+    /// `isRemote` marks a client connected from another device, which can't name files on this Mac.
     func registerHandlers(
         for server: MCP.Server,
         connectionID: UUID,
         gate: ConnectionApprovalGate,
         clientName: String?,
         clientNameProvider: (@Sendable () -> String)? = nil,
+        isRemote: Bool = false,
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async {
         // The engines' prompts, resources, and completions go to a client
@@ -2104,6 +2107,17 @@ actor ServerNetworkManager {
                             _meta: nil
                         )
                     ],
+                    isError: true
+                )
+            }
+
+            if isRemote,
+                let refusal = EngineCatalog.shared.remoteRefusal(of: params.arguments ?? [:], tool: params.name)
+            {
+                log.notice("Tool call rejected: \(params.name) could read a file on this Mac")
+                await record(.denied, detail: "File on this Mac from a remote client")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
                 )
             }

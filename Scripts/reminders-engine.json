@@ -1,6 +1,7 @@
 {
   "id": "reminders",
   "prefix": "remctl_",
+  "remoteTools": [],
   "executable": "${ENGINES}/python/bin/python3",
   "arguments": [
     "-B",
@@ -18,7 +19,7 @@
   },
   "readOnlyCommandLine": {
     "name": "remctl_read",
-    "description": "Run a RemCTL command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor, workspace. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
+    "description": "Run a RemCTL command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
     "arguments": [
       "-B",
       "-s",
@@ -273,19 +274,6 @@
           "--help",
           "--json",
           "--for-agent"
-        ]
-      },
-      {
-        "names": [
-          "workspace"
-        ],
-        "flags": [
-          "-h",
-          "--help",
-          "--json"
-        ],
-        "options": [
-          "--request"
         ]
       }
     ],
@@ -547,19 +535,6 @@
             "--help",
             "--json",
             "--for-agent"
-          ]
-        },
-        {
-          "names": [
-            "workspace"
-          ],
-          "flags": [
-            "-h",
-            "--help",
-            "--json"
-          ],
-          "options": [
-            "--request"
           ]
         },
         {
@@ -1151,6 +1126,19 @@
             "--list",
             "--list-id",
             "--section-id"
+          ]
+        },
+        {
+          "names": [
+            "workspace"
+          ],
+          "flags": [
+            "-h",
+            "--help",
+            "--json"
+          ],
+          "options": [
+            "--request"
           ]
         },
         {

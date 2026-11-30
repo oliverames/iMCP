@@ -1221,6 +1221,43 @@ Scripts/assemble-reminders-engine.sh <remctl checkout> ../engines/dist
 and signs them with the app's identity.
 A build without that directory carries Home only.
 
+Besides tools, iMCP passes on an engine's prompts, resources, resource templates,
+completions, skills (as resources), and MCP Apps widgets,
+with the `_meta` on tools and results that widgets need.
+A client gets them only while it may call the tools that they need.
+Whether a widget shows is up to the client.
+An engine description limits what iMCP runs:
+
+- `commandLine`, `readOnlyCommandLine`, and `guards` list the only commands and options,
+  spelled in full, and a command reads an input file only from `readRoots`.
+  The read-only command line stays available while changes are off.
+- `variants` run the engine's server again, with another environment, for chosen tools.
+- `offers` names the tools that a client needs for each prompt, resource, and completion.
+- `covered` leaves an engine tool out of the list
+  while the client is offered iMCP's own tools that replace it completely.
+- `remoteTools` and a command's `localOnly` limit what a client on another device can send.
+  Such a client can't make an engine read a file on this Mac by naming it:
+  a command with an input file option takes only standard input,
+  a command whose JSON could name a file is refused,
+  and so is a tool that runs commands without rules.
+
+A description without a `remoteTools` list gives such a client none of the engine's tools;
+an empty list says that no tool needs a rule.
+A `remoteTools` entry lists the only arguments, or the only keys of each object in a list argument,
+that such a client may send:
+
+```json
+"remoteTools": [
+  {"tool": "example_attach", "arguments": ["id", "payload", "filename"]},
+  {"tool": "example_draft", "objectArrays": {"attachments": ["name", "payload"]}}
+]
+```
+
+iMCP adds two tools that need no engine code:
+`notes_attach_clipboard` attaches what is on this Mac's clipboard to a note,
+for clients on this Mac only,
+and `reminders_show` opens a reminder in the Reminders app.
+
 The engine tools follow the same switches as every other tool:
 the service, "Allow writes", and the per-tool switches.
 The helper still accepts only iMCP, signed by the helper's own team.

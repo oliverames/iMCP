@@ -38,6 +38,21 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var readRoots: [String]?
     /// Tools that iMCP's own tools replace completely.
     var covered: [EngineCoverage]?
+    /// What a client on another device may send to tools whose arguments can name a file on this Mac.
+    /// An empty list says that no tool needs a rule. Without the list, such a client can't call any tool.
+    var remoteTools: [EngineRemoteRule]?
+}
+
+/// The only forms of a tool's arguments that a client on another device may send.
+/// Whatever the rule doesn't list is refused.
+struct EngineRemoteRule: Codable, Equatable, Sendable {
+    /// The tool's name as iMCP offers it.
+    var tool: String
+    /// The only arguments that such a client may send. Without this list, any argument.
+    var arguments: [String]?
+    /// For arguments that hold a list of objects, the only keys that each object may have.
+    /// The argument may be absent or null. Every other form of it is refused.
+    var objectArrays: [String: [String]]?
 }
 
 /// An engine tool that iMCP leaves out of a client's list while that client is offered
@@ -94,6 +109,9 @@ struct EngineCommandRule: Codable, Equatable, Sendable {
     var positionals: [String]?
     /// Whether the command may read standard input.
     var standardInput: Bool?
+    /// Whether only clients on this Mac may run the command. A rule with `jsonOptions` or `refusedKeys`
+    /// is for them only too, since its input can name files in ways that a list of refused keys may miss.
+    var localOnly: Bool?
 }
 
 /// Limits on one of the engine's own tools.

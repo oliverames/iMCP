@@ -12,6 +12,18 @@
 
 **Upstream**: Offered as mattt/iMCP#407 (`pr/mac-liquid-glass-icon`, `AppIcon.icon` only). Its upstream-based branch built in Xcode 27.3 with signing off.
 
+## 2026-11-30 - Engine parity: prompts, resources, read-only commands, remote limits
+
+**What changed**: On `feat/engine-parity` (`cd57816`, `dafc735`), iMCP forwards the engines' prompts, resources, templates, completions, skills, and widget metadata under the same switches and token permissions as their tools. Engine descriptions gain command rules, a read-only command line, server variants for chosen plugin tools, offer rules, coverage, and limits for remote clients (`remoteTools`, `localOnly`). The app adds `notes_attach_clipboard` and `reminders_show`. Run tools refuse options outside the rules, so file output, preference changes, and service installs that they used to accept are refused.
+
+**Decisions made**: Commands and options are allow-lists. The app checks remote calls from the bundled manifest, with no XPC change. A rule that takes JSON naming files is for clients on this Mac only. The clipboard tool is for clients on this Mac only (made in session, open to change). Resilient paragraph links are not integrated: they need a URL scheme registration and a published or installed resolver, which is the owner's call.
+
+**Verified**: `swift format lint --strict` on changed files, and static reading of the engine sources. The Reminders and local Notes manifests were generated and checked with `jq`.
+
+**Not verified**: Nothing is built or tested. No engine, prompt, resource, widget, or remote refusal has run.
+
+**Left off at**: Waiting on the combined merge, build, and test pass. The local `../engines` Notes assembly script needs its update before a build offers these Notes features or limits remote attachments, and the Reminders engine needs reassembling.
+
 ## 2026-11-30 - One privileged helper with Notes and Reminders engines
 
 **What changed**: iMCP Helper is no longer sandboxed, keeps HomeKit, and runs engines as child processes: each is an MCP server whose tools iMCP lists under Notes or Reminders, behind the same service, "Allow writes", and per-tool switches (`Shared/Engines/`, `EngineCatalog`, XPC protocol 5). The Reminders engine is RemCTL 2.7.1; the Notes engine and the shared Python runtime are assembled from local files in `../engines`, outside this repository. The helper's window lists Full Disk Access, Reminders, Automation, and Speech Recognition. `Scripts/build-helper.sh` embeds and signs the engines.

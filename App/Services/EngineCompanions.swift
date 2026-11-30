@@ -6,6 +6,10 @@ import MCP
 ///
 /// They go with the Notes and Reminders services and follow the same switches as any other tool.
 enum EngineCompanions {
+    /// The companions that a client on another device can't use:
+    /// what's on the clipboard can be a file on this Mac, which the client could then read from the note.
+    static let localOnly: Set<String> = ["notes_attach_clipboard"]
+
     /// Attaches what is on the clipboard to a note, through iMCP's own attachment tool.
     /// - Parameters:
     ///   - read: Reads the file or image on the clipboard.
