@@ -1,5 +1,19 @@
 # Worklog
 
+## 2026-11-30 - Safari tabs, iCloud Tabs, live bookmarks, Reading List, History
+
+**What changed**: The Safari service (fork-only; upstream has none) grows from three tools to ten. Read-only: `safari_tabs_list` (every window and tab on this Mac, with window id, tab index, and current tab), `safari_cloud_tabs` (each other device's name and tabs from `CloudTabs.db`), `safari_reading_list`, `safari_history_search` (`History.db`), and the two bookmark tools, which now read `~/Library/Safari/Bookmarks.plist` first and fall back to the exported file. Writes, behind Allow writes: `safari_open_url`, `safari_close_tab` (refuses unless the tab still shows the named address), `safari_cloud_tabs_open`, and the existing `safari_reading_list_add`. New files `SafariLibrary.swift` (file readers) and `SafariTabs.swift` (scripting-only tab model); the settings caption, README row, and Apple Events usage string say what the service now does.
+
+**Decisions made**: The sandboxed app reads Safari's files itself, not the helper, following Oliver's rule that the app does what it can without the helper. `application.sb` has no deny for other apps' containers, and Messages (`~/Library/Messages`) and NotesPrivate (Notes' group container) already read protected files this way. iMCP gets read-only `home-relative-path` exceptions for `/Library/Safari/` and `/Library/Containers/com.apple.Safari/Data/Library/Safari/`; Full Disk Access is the gate. Databases are copied with their `-wal` into a temporary folder and opened there, so Safari's files are never opened as databases. Safari's scripting dictionary has no Private Browsing property (checked with `sdef`), so `safari_tabs_list` says private state is unknown. Tab reading and the write tools use only the public scripting dictionary and stay separable from the file readers.
+
+**Verified**: `swift format lint --strict` clean on the changed Swift files; `plutil -lint` on both entitlements files; one Xcode MCP build of the iMCP scheme with test targets succeeded with no warnings in the Safari files. New tests in `SafariTests`: Bookmarks.plist parsing, CloudTabs and History read from a copy of an open WAL database, tab list parsing, close and open argument checks, cloud-tab opening, and every write tool refused while Allow writes is off.
+
+**Not verified**: The tests were compiled but not run (the orchestration session runs the one test pass). Nothing ran against Oliver's real Safari: the sandbox exception plus Full Disk Access reading `CloudTabs.db` is the main assumption to check live; if it is refused, move the three readers into the helper. The CloudTabs column names (`cloud_tab_devices`, `cloud_tabs`, `position` sort JSON) come from known Safari schemas, not Oliver's file; the reader tolerates missing columns. The AppleScript handlers compile only in `testTheScriptCompilesWhereSafariIsInstalled`, which hasn't run.
+
+**Left off at**: `feat/safari-tabs` committed locally on `4cefd1a`, not pushed or installed.
+
+---
+
 ## 2026-11-30 - Integrated the day's branches onto the upstream merge
 
 **What changed**: `sync/upstream-2026-11-30` now holds the upstream 1.9.0 merge and review fixes, `feat/terminal-tools` (`1b3ad14`), `feat/helper-access-settings` (`110893c`), `fix/notes-private-defects` (`e240917`, `2927625`), engine parity (`cd57816`, `feat/engine-parity-handoff` `1db4126`), `feat/mail-engine` (`cc2066f`), the failover worklog (`e1d6768`), `feat/failover-settings-simple` (`c5a00c7`), and `fix/combined-pass`. Mail now shows in the helper access settings, and the unused helper permission request is gone.

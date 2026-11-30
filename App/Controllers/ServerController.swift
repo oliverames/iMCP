@@ -244,7 +244,8 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Safari",
-                summary: "Search the bookmarks you export from Safari, and add pages to the Reading List.",
+                summary:
+                    "See your tabs here and on your other devices, and search bookmarks, the Reading List, and History.",
                 iconName: "safari.fill",
                 color: .blue,
                 service: SafariService.shared,

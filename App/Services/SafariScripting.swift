@@ -14,6 +14,12 @@ enum SafariError: LocalizedError, CustomStringConvertible, Equatable {
     case scriptFailed(String)
     case noExport
     case exportUnreadable(String)
+    case noBookmarks(String)
+    case libraryMissing(String)
+    case libraryUnreadable(String, String)
+    case noSuchTab
+    case tabChanged(String)
+    case noSuchDevice(String)
 
     var description: String { localizedDescription }
 
@@ -34,6 +40,22 @@ enum SafariError: LocalizedError, CustomStringConvertible, Equatable {
         case .exportUnreadable(let reason):
             return
                 "The exported bookmarks file can't be read: \(reason). Export the bookmarks again from Safari, then switch the Safari service off and on in iMCP and choose the file."
+        case .noBookmarks(let reason):
+            return
+                "iMCP can't read Safari's bookmarks (\(reason)), and no exported bookmarks file is chosen. Give iMCP Full Disk Access in System Settings > Privacy & Security, or export the bookmarks from Safari with File > Export > Bookmarks, then switch the Safari service off and on in iMCP and choose that file."
+        case .libraryMissing(let file):
+            return "Safari has no \(file) on this Mac yet."
+        case .libraryUnreadable(let file, let reason):
+            return
+                "iMCP can't read Safari's \(file): \(reason). Reading it needs Full Disk Access for iMCP in System Settings > Privacy & Security > Full Disk Access."
+        case .noSuchTab:
+            return
+                "Safari has no tab at that window and position any more. List the tabs again and use what the list says."
+        case .tabChanged(let url):
+            return
+                "The tab at that window and position now shows \(url), not the page that was named. Nothing was closed. List the tabs again."
+        case .noSuchDevice(let device):
+            return "No device named \(device) has tabs in iCloud Tabs. List iCloud Tabs to see the devices."
         }
     }
 }
@@ -53,17 +75,7 @@ struct SafariReadingListItem: Equatable, Sendable {
     /// Only `http` and `https` addresses are added:
     /// the Reading List holds web pages, and other schemes could name files or run script.
     init(url: String, title: String?, previewText: String?) throws {
-        let url = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty else { throw SafariError.invalid("url can't be empty") }
-        guard url.count <= Self.maximumURLLength else {
-            throw SafariError.invalid("url can have at most \(Self.maximumURLLength) characters")
-        }
-        guard let components = URLComponents(string: url),
-            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            let host = components.host, !host.isEmpty
-        else {
-            throw SafariError.invalid("url must be a web address that starts with http:// or https://")
-        }
+        let url = try SafariWebAddress.checked(url)
         let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard title.count <= Self.maximumTitleLength else {
             throw SafariError.invalid("title can have at most \(Self.maximumTitleLength) characters")
@@ -78,10 +90,33 @@ struct SafariReadingListItem: Equatable, Sendable {
     }
 }
 
+/// The web addresses that the Safari tools open or add.
+enum SafariWebAddress {
+    static let maximumLength = SafariReadingListItem.maximumURLLength
+
+    /// Trims an address and accepts it only when it is an `http` or `https` address with a host.
+    ///
+    /// Other schemes could name files or run script, so they are refused.
+    static func checked(_ url: String, name: String = "url") throws -> String {
+        let url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { throw SafariError.invalid("\(name) can't be empty") }
+        guard url.count <= maximumLength else {
+            throw SafariError.invalid("\(name) can have at most \(maximumLength) characters")
+        }
+        guard let components = URLComponents(string: url),
+            let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = components.host, !host.isEmpty
+        else {
+            throw SafariError.invalid("\(name) must be a web address that starts with http:// or https://")
+        }
+        return url
+    }
+}
+
 enum SafariScripts {
     static let bundleID = "com.apple.Safari"
 
-    /// A fixed script. The address, title, and preview reach it as arguments, never as source text.
+    /// A fixed script. Addresses, titles, and positions reach it as arguments, never as source text.
     static let source = """
         on addreadinglistitem(theURL, theTitle, thePreview)
             tell application id "\(bundleID)"
@@ -97,10 +132,79 @@ enum SafariScripts {
                 return true
             end tell
         end addreadinglistitem
+
+        on listtabs()
+            tell application id "\(bundleID)"
+                set output to {}
+                repeat with windowIndex from 1 to count of windows
+                    set theWindow to window windowIndex
+                    try
+                        set tabNames to name of every tab of theWindow
+                        set tabURLs to URL of every tab of theWindow
+                        set currentIndex to index of current tab of theWindow
+                        set windowID to id of theWindow
+                        repeat with tabIndex from 1 to count of tabNames
+                            set tabName to item tabIndex of tabNames
+                            if tabName is missing value then set tabName to ""
+                            set tabURL to item tabIndex of tabURLs
+                            if tabURL is missing value then set tabURL to ""
+                            set end of output to {windowIndex, windowID, tabIndex, (tabIndex = currentIndex), tabName, tabURL}
+                        end repeat
+                    end try
+                end repeat
+                return output
+            end tell
+        end listtabs
+
+        on openurls(theURLs, inNewWindow)
+            tell application id "\(bundleID)"
+                if inNewWindow or (count of windows) is 0 then
+                    make new document with properties {URL:(item 1 of theURLs)}
+                    set theWindow to front window
+                    set remaining to rest of theURLs
+                else
+                    set theWindow to front window
+                    set remaining to theURLs
+                end if
+                repeat with theURL in remaining
+                    tell theWindow
+                        set current tab to (make new tab at end of tabs with properties {URL:(contents of theURL)})
+                    end tell
+                end repeat
+                return id of theWindow
+            end tell
+        end openurls
+
+        on closetab(theWindowID, theTabIndex, theExpectedURL)
+            tell application id "\(bundleID)"
+                set theTab to tab (theTabIndex as integer) of window id (theWindowID as integer)
+                set theURL to URL of theTab
+                if theURL is missing value then set theURL to ""
+                considering case
+                    if theURL is not theExpectedURL then error theURL number \(tabChangedErrorNumber)
+                end considering
+                close theTab
+                return theURL
+            end tell
+        end closetab
         """
+
+    /// The error number that `closetab` raises when the tab shows another page than the one named.
+    static let tabChangedErrorNumber = 31_001
 
     static func addReadingListItem(_ item: SafariReadingListItem) -> NSAppleScript.Subroutine {
         .init("addreadinglistitem", [.string(item.url), .string(item.title), .string(item.previewText)])
+    }
+
+    static let listTabs = NSAppleScript.Subroutine("listtabs", [])
+
+    /// Opens checked addresses: the first in a new window, or every one as a new tab of the front window.
+    static func openURLs(_ urls: [String], inNewWindow: Bool) -> NSAppleScript.Subroutine {
+        .init("openurls", [.strings(urls), .boolean(inNewWindow)])
+    }
+
+    static func closeTab(windowID: Int, tabIndex: Int, expectedURL: String) -> NSAppleScript.Subroutine {
+        .init("closetab", [.string(String(windowID)), .string(String(tabIndex)), .string(expectedURL)])
     }
 }
 
