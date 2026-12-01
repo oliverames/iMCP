@@ -24,12 +24,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     private let confirmer: any OutboundConfirming
     /// Rejects a known Automation denial before the person is asked.
     private let automationCheck: @Sendable () throws -> Void
+    /// Puts a file where Messages can read it. Tests replace it so that no helper is needed.
+    private let stager: AttachmentStager
 
     init(
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
-        automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() }
+        automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() },
+        stager: AttachmentStager = .helper
     ) {
         self.confirmer = confirmer
+        self.stager = stager
         self.automationCheck = automationCheck
         super.init()
     }
@@ -565,7 +569,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 Success means Messages accepted the file, not that it was delivered. \
                 When iMCP finds the sent message in the Messages database, the result's object has its @id and conversation. \
-                iMCP keeps the file in ~/Library/Messages/Attachments/iMCP, where Messages reads it from.
+                iMCP Helper puts the file in ~/Library/Messages/Attachments/iMCP, where Messages reads it from, and removes old copies later.
                 """,
             inputSchema: .object(
                 properties: [
@@ -2373,7 +2377,7 @@ extension MessageService {
                     "Messages couldn't find a signed-in \(service.rawValue) account or recipient \(handle). Nothing was sent."
             case .stagingFailed(let reason):
                 return
-                    "iMCP couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). iMCP needs Full Disk Access for this. Nothing was sent."
+                    "iMCP couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP app can't write there, so iMCP Helper does; it needs to be running with Full Disk Access. Nothing was sent."
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
                 return "Messages reported a send error: \(message)\(code)"
@@ -2492,25 +2496,48 @@ extension MessageService {
     }
 
     /// Where files wait for Messages to send them. Messages reads a file from its own
-    /// Attachments folder (BlueBubbles server, Apache-2.0, stages files the same way)
-    /// and keeps referring to it there, so the copies are not removed after sending.
+    /// Attachments folder (BlueBubbles server, Apache-2.0, stages files the same way).
+    /// The sandboxed app can't write there, so iMCP Helper does (`AttachmentStager.helper`).
+    /// Copies are not removed right after sending, since Messages can still be reading one;
+    /// the helper sweeps copies older than an hour whenever it stages another.
     static var attachmentStagingDirectory: URL {
-        URL(fileURLWithPath: messagesDirectoryPath, isDirectory: true)
-            .appendingPathComponent("Attachments/iMCP", isDirectory: true)
+        MessagesFileStaging.directory(home: FileManager.userHomeDirectoryURL)
     }
 
     /// Writes the file into a new folder of its own under `directory`.
     static func stage(_ request: AttachmentSendRequest, in directory: URL) throws -> URL {
-        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent(request.name)
-            try request.content.write(to: url, options: .withoutOverwriting)
-            return url
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            throw SendError.stagingFailed(error.localizedDescription)
+            return try MessagesFileStaging.stage(name: request.name, content: request.content, in: directory)
+        } catch let error as MessagesFileStaging.StagingError {
+            throw SendError.stagingFailed(error.message)
         }
+    }
+
+    /// How a file gets to the place Messages reads it from.
+    struct AttachmentStager: Sendable {
+        var stage: @Sendable (_ name: String, _ content: Data) async throws -> URL
+        var remove: @Sendable (_ staged: URL) async -> Void
+
+        /// Stages through iMCP Helper, which isn't sandboxed.
+        static let helper = AttachmentStager(
+            stage: { name, content in
+                let response: StageFileResponse
+                do {
+                    response = try await HomeService.shared.stageFile(
+                        StageFileRequest(operation: .stage, name: name, content: content)
+                    )
+                } catch {
+                    throw SendError.stagingFailed(error.localizedDescription)
+                }
+                guard response.error == nil, let path = response.path else {
+                    throw SendError.stagingFailed(response.error ?? "iMCP Helper didn't return a path.")
+                }
+                return URL(fileURLWithPath: path)
+            },
+            remove: { staged in
+                _ = try? await HomeService.shared.stageFile(StageFileRequest(operation: .remove, path: staged.path))
+            }
+        )
     }
 
     /// The message that sent the staged file: mine, newer than the baseline, in the request's
@@ -2540,7 +2567,7 @@ extension MessageService {
         approvedChat: ChatDetails?
     ) async throws -> [String: Value] {
         let destination = request.destinationRequest
-        let staged = try Self.stage(request, in: Self.attachmentStagingDirectory)
+        let staged = try await stager.stage(request.name, request.content)
         let baseline = OSAllocatedUnfairLock<Int64?>(initialState: nil)
         do {
             _ = try await NSAppleScript.execute(
@@ -2557,7 +2584,7 @@ extension MessageService {
                 baseline.withLock { $0 = rowID }
             }
         } catch {
-            try? FileManager.default.removeItem(at: staged.deletingLastPathComponent())
+            await stager.remove(staged)
             if let error = error as? NSAppleScript.ExecutionError {
                 throw SendError(error, request: destination)
             }

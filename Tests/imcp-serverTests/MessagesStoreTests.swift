@@ -824,3 +824,89 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(fallback.objectValue?["contentSize"]?.intValue, 111_180)
     }
 }
+
+final class MessagesFileStagingTests: XCTestCase {
+    private func makeDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testTheFolderIsFixedUnderTheHomeFolder() {
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        XCTAssertEqual(
+            MessagesFileStaging.directory(home: home).path,
+            "/Users/someone/Library/Messages/Attachments/iMCP"
+        )
+    }
+
+    func testNamesThatCouldLeaveTheirFolderAreRefused() {
+        for name in ["", ".", "..", "../x", "a/b", "a:b", "bad\0name", String(repeating: "a", count: 256)] {
+            XCTAssertFalse(MessagesFileStaging.isValidName(name), name)
+        }
+        for name in ["photo.jpg", "my file (1).png", "..hidden"] {
+            XCTAssertTrue(MessagesFileStaging.isValidName(name), name)
+        }
+        let directory = makeDirectory()
+        XCTAssertThrowsError(try MessagesFileStaging.stage(name: "../x", content: Data(), in: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testRemoveOnlyTouchesAFolderThatStageMade() throws {
+        let directory = makeDirectory()
+        let staged = try MessagesFileStaging.stage(name: "a.png", content: Data([1]), in: directory)
+        XCTAssertEqual(
+            MessagesFileStaging.stagedFolder(of: staged.path, in: directory)?.lastPathComponent,
+            staged.deletingLastPathComponent().lastPathComponent
+        )
+        // Not directly in a UUID folder under the staging directory.
+        for path in [
+            directory.path,
+            directory.appendingPathComponent("a.png").path,
+            staged.deletingLastPathComponent().path,
+            staged.deletingLastPathComponent().appendingPathComponent("x/y.png").path,
+            staged.deletingLastPathComponent().appendingPathComponent("../../outside.png").path,
+            "/etc/hosts",
+        ] {
+            XCTAssertThrowsError(try MessagesFileStaging.remove(path: path, in: directory), path)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+        try MessagesFileStaging.remove(path: staged.path, in: directory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+    }
+
+    func testStagingSweepsOldFoldersAndKeepsNewOnesAndStrangers() throws {
+        let directory = makeDirectory()
+        let old = try MessagesFileStaging.stage(name: "old.png", content: Data([1]), in: directory)
+        let stranger = directory.appendingPathComponent("not-a-uuid", isDirectory: true)
+        try FileManager.default.createDirectory(at: stranger, withIntermediateDirectories: true)
+        // An hour and a minute later, a new file is staged: the old folder goes, the stranger stays.
+        let later = Date().addingTimeInterval(MessagesFileStaging.retention + 60)
+        let fresh = try MessagesFileStaging.stage(name: "new.png", content: Data([2]), in: directory, now: later)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stranger.path))
+        // Within the hour nothing is swept.
+        let soon = try MessagesFileStaging.stage(name: "soon.png", content: Data([3]), in: directory)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: soon.path))
+    }
+
+    func testRequestsRoundTripAndReportErrorsAsResponses() throws {
+        let request = StageFileRequest(operation: .stage, name: "a.png", content: Data([1, 2, 3]))
+        XCTAssertEqual(try JSONDecoder().decode(StageFileRequest.self, from: JSONEncoder().encode(request)), request)
+        let directory = makeDirectory()
+        let staged = MessagesFileStaging.perform(request, in: directory)
+        let path = try XCTUnwrap(staged.path)
+        XCTAssertNil(staged.error)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data([1, 2, 3]))
+        XCTAssertNil(MessagesFileStaging.perform(.init(operation: .remove, path: path), in: directory).error)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        XCTAssertNotNil(MessagesFileStaging.perform(.init(operation: .stage, name: "a.png"), in: directory).error)
+        XCTAssertNotNil(MessagesFileStaging.perform(.init(operation: .remove, path: "/etc/hosts"), in: directory).error)
+    }
+
+    func testTheHelperInterfaceStillCarriesOnlyDataAndClosures() {
+        _ = NSXPCInterface(with: HomeHelperXPC.self)
+    }
+}

@@ -26,6 +26,136 @@ protocol HomeHelperXPC {
     func engine(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
     /// Takes a JSON-encoded `TerminalRequest` and replies with a JSON-encoded `TerminalResponse`.
     func terminal(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+    /// Takes a JSON-encoded `StageFileRequest` and replies with a JSON-encoded `StageFileResponse`.
+    /// The helper writes a file Messages is about to send into Messages' own Attachments folder,
+    /// which the sandboxed app can't write to.
+    func stageFile(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+}
+
+/// A request to stage, or to remove, a file that Messages sends.
+/// The request never carries a destination folder: the helper picks it,
+/// so a client can't make the helper write or delete anywhere else.
+struct StageFileRequest: Codable, Equatable, Sendable {
+    enum Operation: String, Codable, Sendable {
+        case stage
+        case remove
+    }
+
+    var operation: Operation
+    /// The file name, for `stage`.
+    var name: String?
+    /// The file's bytes, for `stage`.
+    var content: Data?
+    /// A path that an earlier `stage` returned, for `remove`.
+    var path: String?
+}
+
+struct StageFileResponse: Codable, Equatable, Sendable {
+    /// The staged file's path, for `stage`.
+    var path: String?
+    var error: String?
+}
+
+/// Where and how iMCP Helper stages files for Messages. The decisions live here, apart from XPC,
+/// so they can be tested: the folder is fixed, a name can't leave its folder, only a folder this code
+/// made can be removed, and old ones are swept away.
+enum MessagesFileStaging {
+    /// How long a staged copy stays. Messages copies the file into its own storage when it sends.
+    static let retention: TimeInterval = 60 * 60
+
+    /// `~/Library/Messages/Attachments/iMCP` for the given home folder.
+    static func directory(home: URL) -> URL {
+        home.appendingPathComponent("Library/Messages/Attachments/iMCP", isDirectory: true)
+    }
+
+    /// Whether `name` is a plain file name that stays inside the folder made for it.
+    static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && name != "." && name != ".."
+            && !name.contains("/") && !name.contains("\0") && !name.contains(":")
+    }
+
+    /// Writes the file into a new folder of its own under `directory`, after sweeping old folders.
+    static func stage(
+        name: String,
+        content: Data,
+        in directory: URL,
+        now: Date = Date(),
+        retention: TimeInterval = MessagesFileStaging.retention
+    ) throws -> URL {
+        guard isValidName(name) else { throw StagingError("The file name \"\(name)\" isn't a plain file name.") }
+        sweep(in: directory, now: now, retention: retention)
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent(name)
+            try content.write(to: url, options: .withoutOverwriting)
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw StagingError(error.localizedDescription)
+        }
+    }
+
+    /// The folder `stage` made for `path`, or nil when `path` is not a file one level inside
+    /// a UUID-named folder directly under `directory`.
+    static func stagedFolder(of path: String, in directory: URL) -> URL? {
+        let file = URL(fileURLWithPath: path).standardizedFileURL
+        let folder = file.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent().path == directory.standardizedFileURL.path,
+            UUID(uuidString: folder.lastPathComponent) != nil
+        else { return nil }
+        return folder
+    }
+
+    /// Removes the folder `stage` made for `path`. Anything else is refused.
+    static func remove(path: String, in directory: URL) throws {
+        guard let folder = stagedFolder(of: path, in: directory) else {
+            throw StagingError("That path isn't a file iMCP staged.")
+        }
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    /// Removes staged folders older than `retention`. Folders it didn't make are left alone.
+    static func sweep(in directory: URL, now: Date = Date(), retention: TimeInterval = MessagesFileStaging.retention) {
+        let keys: [URLResourceKey] = [.creationDateKey, .isDirectoryKey]
+        guard
+            let folders = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: keys
+            )
+        else { return }
+        for folder in folders where UUID(uuidString: folder.lastPathComponent) != nil {
+            let values = try? folder.resourceValues(forKeys: Set(keys))
+            guard values?.isDirectory == true, let created = values?.creationDate,
+                now.timeIntervalSince(created) > retention
+            else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// Runs one request against `directory`.
+    static func perform(_ request: StageFileRequest, in directory: URL, now: Date = Date()) -> StageFileResponse {
+        do {
+            switch request.operation {
+            case .stage:
+                guard let name = request.name, let content = request.content else {
+                    throw StagingError("A stage request needs a name and content.")
+                }
+                return StageFileResponse(path: try stage(name: name, content: content, in: directory, now: now).path)
+            case .remove:
+                guard let path = request.path else { throw StagingError("A remove request needs a path.") }
+                try remove(path: path, in: directory)
+                return StageFileResponse()
+            }
+        } catch {
+            return StageFileResponse(error: (error as? StagingError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    struct StagingError: Error, Equatable {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
 }
 
 struct HomeXPCRequest: Codable, Equatable, Sendable {
@@ -58,7 +188,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 7
+    static let protocolVersion = 8
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 
