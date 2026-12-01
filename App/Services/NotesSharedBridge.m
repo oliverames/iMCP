@@ -86,7 +86,7 @@ static id send1(id o, SEL s, id a) { need(o, s); return ((F1)objc_msgSend)(o, s,
 static BOOL sendB0(id o, SEL s) { need(o, s); return ((B0)objc_msgSend)(o, s); }
 /// For methods that return void. Sending them through `send0` or `send1` makes ARC retain whatever is left in the
 /// return register, which crashes when it isn't an object.
-static void sendV0(id o, SEL s) { need(o, s); ((void (*)(id, SEL))objc_msgSend)(o, s); }
+__attribute__((unused)) static void sendV0(id o, SEL s) { need(o, s); ((void (*)(id, SEL))objc_msgSend)(o, s); }
 static void sendV1(id o, SEL s, id a) { need(o, s); ((V1)objc_msgSend)(o, s, a); }
 
 #pragma mark - Generic readers
