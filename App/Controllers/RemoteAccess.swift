@@ -1253,7 +1253,14 @@ actor RemoteAccessServer {
                 return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
             }
             let remote = senderAddress(of: message, matchedHost: requestHost)
-            return (await oauthEndpoints.handle(message, host: requestHost, remote: remote), false)
+            return (
+                await oauthEndpoints.handle(
+                    message,
+                    host: requestHost,
+                    remote: remote,
+                    allowsMetadataClients: !isCloudflareHost(requestHost)
+                ), false
+            )
         }
 
         let requestHost = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts)

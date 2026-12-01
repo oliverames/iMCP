@@ -89,9 +89,22 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     /// - Parameter remote: The sender's address where it's known, or `""`.
     ///   The rate limits and the denial cooldown count each sender on its own.
-    func handle(_ message: HTTPRequestMessage, host: String, remote: String = "") async -> ServedResponse {
+    /// - Parameter allowsMetadataClients: Whether a client ID may be a URL that iMCP fetches. A fetch is an
+    ///   outbound connection to a host that the sender picks, which would show this Mac's address,
+    ///   so the Cloudflare host, whose job is to hide it, turns this off.
+    func handle(
+        _ message: HTTPRequestMessage,
+        host: String,
+        remote: String = "",
+        allowsMetadataClients: Bool = true
+    ) async -> ServedResponse {
         if message.method == "OPTIONS", let preflight = Self.preflight(message) { return preflight }
-        let response = await route(message, host: host, remote: remote)
+        let response = await route(
+            message,
+            host: host,
+            remote: remote,
+            allowsMetadataClients: allowsMetadataClients
+        )
         return Self.allowingCrossOrigin(response, for: message)
     }
 
@@ -130,17 +143,29 @@ final class OAuthEndpoints: @unchecked Sendable {
         return .raw(status: status, headers: headers, body: body)
     }
 
-    private func route(_ message: HTTPRequestMessage, host: String, remote: String) async -> ServedResponse {
+    private func route(
+        _ message: HTTPRequestMessage,
+        host: String,
+        remote: String,
+        allowsMetadataClients: Bool
+    ) async -> ServedResponse {
         switch message.path {
         case let path where Self.protectedResourcePaths.contains(path):
             return get(message) { Self.json(200, Self.protectedResourceMetadata(host: host)) }
         case Self.authorizationServerPath:
-            return get(message) { Self.json(200, Self.authorizationServerMetadata(host: host)) }
+            return get(message) {
+                Self.json(200, Self.authorizationServerMetadata(host: host, metadataClients: allowsMetadataClients))
+            }
         case "/register":
             return message.method == "POST" ? register(message, remote: remote) : methodNotAllowed("POST")
         case "/authorize":
             return message.method == "GET"
-                ? await authorize(message, host: host, remote: remote) : methodNotAllowed("GET")
+                ? await authorize(
+                    message,
+                    host: host,
+                    remote: remote,
+                    allowsMetadataClients: allowsMetadataClients
+                ) : methodNotAllowed("GET")
         case "/token":
             return message.method == "POST" ? token(message, host: host) : methodNotAllowed("POST")
         default:
@@ -160,7 +185,7 @@ final class OAuthEndpoints: @unchecked Sendable {
         ]
     }
 
-    static func authorizationServerMetadata(host: String) -> [String: Any] {
+    static func authorizationServerMetadata(host: String, metadataClients: Bool = true) -> [String: Any] {
         let issuer = "https://\(host)"
         return [
             "issuer": issuer,
@@ -172,7 +197,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
             "scopes_supported": [OAuthAuthority.scope],
-            "client_id_metadata_document_supported": true,
+            "client_id_metadata_document_supported": metadataClients,
             "authorization_response_iss_parameter_supported": true,
         ]
     }
@@ -232,7 +257,12 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     // MARK: Authorization
 
-    private func authorize(_ message: HTTPRequestMessage, host: String, remote: String) async -> ServedResponse {
+    private func authorize(
+        _ message: HTTPRequestMessage,
+        host: String,
+        remote: String,
+        allowsMetadataClients: Bool
+    ) async -> ServedResponse {
         guard let query = Self.parseForm(message.query) else {
             return Self.errorPage("The request repeats a parameter or isn't valid.")
         }
@@ -242,6 +272,12 @@ final class OAuthEndpoints: @unchecked Sendable {
         if let wait = authority.admitAuthorization(remote: remote) { return tooManyRequests(wait, json: false) }
         // Errors about the client or the redirect URI show a page, and never redirect,
         // because the redirect URI isn't trusted until it matches a registered one.
+        if !allowsMetadataClients, let clientID = query["client_id"], OAuthAuthority.metadataURL(for: clientID) != nil {
+            return Self.errorPage(
+                "This address doesn't accept an app that identifies itself with a URL. "
+                    + "The app should register with POST /register and use the client_id that it gets back."
+            )
+        }
         guard let clientID = query["client_id"], let client = await authority.resolveClient(id: clientID) else {
             return Self.errorPage("The app that sent you here isn't registered with iMCP.")
         }
