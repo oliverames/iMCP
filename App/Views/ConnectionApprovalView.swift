@@ -26,7 +26,16 @@ struct ConnectionApprovalView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            AppIcon(applicationURL: request.clientApplicationURL, isUnverified: request.verifiedClient == nil)
+            AppIcon(
+                label: request.clientApplicationURL.map { FileManager.default.displayName(atPath: $0.path) } ?? "iMCP",
+                isUnverified: request.verifiedClient == nil
+            ) {
+                Image(
+                    nsImage: request.clientApplicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+                        ?? NSApp.applicationIconImage
+                )
+                .resizable()
+            }
 
             VStack(spacing: 6) {
                 Text(request.title)
@@ -103,12 +112,7 @@ struct ConnectionApprovalView: View {
             guard (try? await Task.sleep(for: Self.allowDelay)) != nil else { return }
             canAllow = true
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 24)
-        .padding(.bottom, 18)
-        .frame(width: Self.width)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Color(NSColor.windowBackgroundColor))
+        .approvalAlertFrame()
     }
 
     /// The lines between the title and the checkbox.
@@ -123,9 +127,20 @@ struct ConnectionApprovalView: View {
 }
 
 extension View {
+    /// The padding, width and background of an approval alert, shared by both approval dialogs.
+    func approvalAlertFrame() -> some View {
+        self
+            .padding(.horizontal, 20)
+            .padding(.top, 24)
+            .padding(.bottom, 18)
+            .frame(width: ConnectionApprovalView.width)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Color(NSColor.windowBackgroundColor))
+    }
+
     /// Large capsule buttons: Liquid Glass on macOS 26 and later, bordered before it.
     @ViewBuilder
-    fileprivate func alertButtons() -> some View {
+    func alertButtons() -> some View {
         let base = self.controlSize(.large).buttonBorderShape(.capsule)
         if #available(macOS 26, *) {
             base.buttonStyle(.glass)
@@ -135,19 +150,15 @@ extension View {
     }
 }
 
-/// The icon of the app that started the client, or else iMCP's,
+/// The icon at the top of an approval alert,
 /// with a caution badge for a client that iMCP couldn't verify.
-private struct AppIcon: View {
-    let applicationURL: URL?
+struct AppIcon<Icon: View>: View {
+    let label: String
     let isUnverified: Bool
-
-    private var icon: NSImage {
-        applicationURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSApp.applicationIconImage
-    }
+    @ViewBuilder var icon: () -> Icon
 
     var body: some View {
-        Image(nsImage: icon)
-            .resizable()
+        icon()
             .frame(width: 64, height: 64)
             .overlay(alignment: .bottomTrailing) {
                 if isUnverified {
@@ -159,11 +170,7 @@ private struct AppIcon: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(
-                isUnverified
-                    ? "Caution: unverified app"
-                    : applicationURL.map { FileManager.default.displayName(atPath: $0.path) } ?? "iMCP"
-            )
+            .accessibilityLabel(isUnverified ? "Caution: unverified app" : label)
     }
 }
 
@@ -223,7 +230,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
                 self?.closeWindow(for: id)
             }
         )
-        present(view, id: id, title: "App Access Request", onDeny: onDeny)
+        present(view, id: id, title: "App Access Request", asAlert: true, onDeny: onDeny)
     }
 
     private func present<Content: View>(

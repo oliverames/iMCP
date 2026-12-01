@@ -203,6 +203,49 @@ final class OAuthTests: XCTestCase {
         )
     }
 
+    func testKnownOAuthAppsAreRecognizedByRedirectHost() {
+        func app(_ uri: String, _ name: String = "x") -> KnownOAuthApp? {
+            KnownOAuthApp.match(redirectURI: uri, clientName: name)
+        }
+        XCTAssertEqual(app("https://claude.ai/api/mcp/auth_callback")?.name, "Claude")
+        XCTAssertEqual(app("https://claude.ai/api/mcp/auth_callback")?.client, .claudeAI)
+        XCTAssertEqual(app("https://claude.ai/api/mcp/auth_callback", "Claude Duet")?.name, "Claude Duet")
+        XCTAssertEqual(app("https://claude.ai/api/mcp/auth_callback", "Claude Duet")?.client, .claudeDuet)
+        XCTAssertEqual(app("https://chatgpt.com/connector_platform_oauth_redirect")?.name, "ChatGPT")
+        XCTAssertEqual(app("https://platform.openai.com/apps-manage/oauth")?.name, "ChatGPT")
+        // A name never identifies a product, only the host does, and only over https, exactly.
+        XCTAssertNil(app("https://evil.example/cb", "Claude"))
+        XCTAssertNil(app("https://claude.ai.evil.example/cb", "Claude"))
+        XCTAssertNil(app("https://evil.claude.ai/cb"))
+        XCTAssertNil(app("http://claude.ai/cb"))
+        XCTAssertNil(app("https://claude.ai@evil.example/cb"))
+        XCTAssertNil(app("claude://claude.ai/cb"))
+    }
+
+    func testApprovalWarningsDependOnTheHost() {
+        func request(_ uri: String, host: String, selfRegistered: Bool = true) -> OAuthApprovalRequest {
+            OAuthApprovalRequest(
+                id: "a",
+                clientName: "Claude",
+                redirectHost: host,
+                usesMetadataDocument: false,
+                redirectsToThisMac: OAuthAuthority.isLoopbackHost(host),
+                redirectURI: uri,
+                redirectsToCustomScheme: OAuthAuthority.usesCustomScheme(uri),
+                isNewSelfRegisteredApp: selfRegistered
+            )
+        }
+        let claude = request("https://claude.ai/api/mcp/auth_callback", host: "claude.ai")
+        XCTAssertEqual(claude.warnings, [])
+        XCTAssertEqual(claude.displayedRedirect, "claude.ai")
+        let unknown = request("https://tool.example/cb", host: "tool.example")
+        XCTAssertEqual(unknown.warnings, [OAuthApprovalRequest.newSelfRegisteredAppWarning])
+        XCTAssertEqual(unknown.displayedRedirect, "https://tool.example/cb")
+        XCTAssertEqual(request("https://tool.example/cb", host: "tool.example", selfRegistered: false).warnings, [])
+        XCTAssertEqual(request("http://127.0.0.1:8080/cb", host: "127.0.0.1").warnings.count, 2)
+        XCTAssertEqual(request("cursor://oauth/cb", host: "oauth").warnings.count, 2)
+    }
+
     func testLoopbackRedirectsMatchIgnoringOnlyThePort() async throws {
         // RFC 8252 section 7.3: the port may differ, nothing else may.
         for (registered, presented) in [
@@ -1589,7 +1632,10 @@ final class OAuthTests: XCTestCase {
 
     func testDiscoveryListsTheScopes() {
         let expected = ["mcp", "mcp:read", "mcp:write"]
-        XCTAssertEqual(OAuthEndpoints.authorizationServerMetadata(host: host)["scopes_supported"] as? [String], expected)
+        XCTAssertEqual(
+            OAuthEndpoints.authorizationServerMetadata(host: host)["scopes_supported"] as? [String],
+            expected
+        )
         XCTAssertEqual(OAuthEndpoints.protectedResourceMetadata(host: host)["scopes_supported"] as? [String], expected)
     }
 
@@ -1715,7 +1761,10 @@ final class OAuthTests: XCTestCase {
             client: client
         )
         XCTAssertEqual(tokens.scope, "mcp:read")
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
 
         // The endpoint's JSON carries the same string.
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(200))
@@ -1741,13 +1790,20 @@ final class OAuthTests: XCTestCase {
         }
 
         // A full grant keeps its scope, or the same scope again, or any subset that still means full.
-        var tokens = try exchange(authority, code: try issueCode(authority, client: client, readOnly: false), client: client)
+        var tokens = try exchange(
+            authority,
+            code: try issueCode(authority, client: client, readOnly: false),
+            client: client
+        )
         XCTAssertEqual(tokens.scope, "mcp mcp:write")
         tokens = try refresh(tokens.refreshToken, scope: nil)
         XCTAssertEqual(tokens.scope, "mcp mcp:write")
         tokens = try refresh(tokens.refreshToken, scope: "mcp:write")
         XCTAssertEqual(tokens.scope, "mcp mcp:write")
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .allTools)
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .allTools
+        )
         // An unknown scope is refused, and the refresh token still works afterward.
         XCTAssertThrowsError(try refresh(tokens.refreshToken, scope: "admin")) { error in
             XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")
@@ -1755,7 +1811,10 @@ final class OAuthTests: XCTestCase {
         // Narrowing to mcp:read gives a read-only grant from then on.
         tokens = try refresh(tokens.refreshToken, scope: "mcp:read")
         XCTAssertEqual(tokens.scope, "mcp:read")
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
         // It can't widen again, whichever broader scope it asks for, and the refusal doesn't rotate the token.
         for broader in ["mcp", "mcp:write", "mcp:read mcp:write"] {
             XCTAssertThrowsError(try refresh(tokens.refreshToken, scope: broader), broader) { error in
@@ -1766,7 +1825,10 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(tokens.scope, "mcp:read")
         tokens = try refresh(tokens.refreshToken, scope: "mcp:read")
         XCTAssertEqual(tokens.scope, "mcp:read")
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
     }
 
     func testAGrantSavedWithoutAScopeBehavesAsBefore() throws {
@@ -1783,7 +1845,10 @@ final class OAuthTests: XCTestCase {
         // The response says "mcp", as it always did, and the permissions stand.
         var next = try refresh(tokens.refreshToken, scope: nil)
         XCTAssertEqual(next.scope, "mcp")
-        XCTAssertEqual(restarted.authenticate(accessToken: next.accessToken, resource: resource)?.permissions, .readOnly)
+        XCTAssertEqual(
+            restarted.authenticate(accessToken: next.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
         // A read-only grant without a scope still can't be widened.
         XCTAssertThrowsError(try refresh(next.refreshToken, scope: "mcp:write")) { error in
             XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")

@@ -1,3 +1,9 @@
+## 2026-12-01 - OAuth approval window in the connection alert style (branch `feat/oauth-approval-style`, cut from `63b28f0`; not pushed)
+
+**What changed**: `OAuthApprovalView` now uses the same alert as `ConnectionApprovalView` (borderless alert window, centered 64 pt icon, headline, callout notes, capsule Don't Allow / Allow buttons, one-second Allow delay). Shared pieces: `AppIcon`, `alertButtons()` and the new `approvalAlertFrame()` live in ConnectionApprovalView.swift. Known products are recognized by redirect host (`KnownOAuthApp`, https and exact host only): claude.ai and claude.com (Claude, or Claude Duet when the client name says so; logos reused from Settings), chatgpt.com, chat.openai.com, openai.com, platform.openai.com (ChatGPT, symbol only). Known host: product name and logo, green seal with just the host, no "registered itself" warning. Unknown host: the app's own name, caution badge, full redirect URI, warning kept. The client ID, full redirect URI and the service list moved behind a "Details" disclosure ("It can use N services"). Read-only is a checkbox with a one-line explanation, locked for `mcp:read`. Gemini/Google is not listed: no callback host is known in code or docs. Settings rows for Trusted and Connected cloud apps already share `LabeledContent` + `RowLabel`; left unchanged.
+
+**Verified**: imcp-serverTests OAuthTests, RemoteApprovalTests, SettingsCatalogTests: 95 of 95 (two new tests: host mapping, warning rules). Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded. `swift format lint --strict` clean on changed files. **Not verified**: RenderPreview timed out; no live look at the window.
+
 ## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; not pushed)
 
 **What changed** (one commit per item):
