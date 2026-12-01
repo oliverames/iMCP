@@ -744,7 +744,7 @@ enum NotesEdit {
         )
         let after = try paragraphs(from: decoded["paragraphs"])
         let plan = try plan(before: before, after: after)
-        let shown = preview(
+        let shownPreview = preview(
             id: scriptID,
             before: before,
             after: after,
@@ -752,6 +752,8 @@ enum NotesEdit {
             baseContentHash: parsed.expectedHash,
             dryRun: parsed.dryRun
         )
+        var shown = shownPreview
+        shown["replicasBefore"] = NotesPrivate.countOrUnknown(snapshot["replicas"])
         if parsed.dryRun { return shown }
         if plan.hunks.isEmpty {
             return NotesPrivate.shape(shown.merging(["verified": true]) { _, new in new }, isWrite: true)
@@ -776,6 +778,8 @@ enum NotesEdit {
         var out = shown
         for (key, value) in written { out[key] = value }
         out["dryRun"] = false
+        out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
+        out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         // The hash to give the next edit, read the way notes_get reads it.
         if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
             out["contentHash"] = current.contentHash

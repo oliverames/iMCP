@@ -1,3 +1,17 @@
+## 2026-12-01 - notes_edit: verify detail, upload state, replica count (#21)
+
+**What changed** (branch `feat/notes-edit-sync`, cut from `a87872e`):
+- `verifyDetail` (diagnostic for #21, key unchanged): when `edit_apply`'s read-back differs, `verifyDetail` is now an object `{message, differingTotal, paragraphs}` (it was a string). `paragraphs` has at most 5 entries `{paragraph, textDiffers, expectedKey, savedKey, expected, saved}`; `expected` is the plan's decode, `saved` the fresh-context read. Each side has `style` (number), `indent`, `blockQuote`, `done`, `links` (`offset`, `length`, `url` = the link value's description) and `attachments` (`offset`, `id`, `uti`). Built in the same loop as the key (`editParagraphs(body, withComponents)`), so they can't drift.
+- `cloudSync` on `notes_edit` writes (read after the save in the fresh context) and on `notes_structure` (bridge-backed; `notes_get` runs through scripting, so it is not there): `notePending` (`-[ICCloudSyncingObject needsToBePushedToCloud]`), `attachmentsPending` (count of `-[ICNote visibleAttachments]` plus `visibleInlineAttachments` whose `needsToBePushedToCloud` is true), `everPushed` (`-[ICCloudSyncingObject serverRecord]` non-nil), `inICloudAccount` (`isInICloudAccount`), and `uploadPending` (Swift-derived: true if the note or any attachment is pending, false only when both are known settled, else "unknown"). Anything unreadable is the string "unknown". No call forces a sync.
+- `replicasBefore` (snapshot, so also dry runs) and `replicasAfter` (read-back): `-[ICNote mergeableString]`, `-[ICTTMergeableString timestamp]`, `-[ICTTVectorTimestamp allUUIDs]` count; "unknown" if a step is missing. An edit that changes nothing reports only `replicasBefore`.
+- Tool descriptions of `notes_edit` and `notes_structure` explain the fields and polling.
+
+**Verified**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests, NotesEditTests, NotesPrivateTests, NotesTests: 109 of 109 passed (new: verifyDetail shaping, replicas before and after, dry run before only, unknown cases, cloudSync on notes_structure). iMCP scheme Release build with CODE_SIGNING_ALLOWED=NO succeeded (compiles the bridge). `swift format lint --strict` clean on the changed Swift files.
+
+**Not verified**: nothing ran against Notes. Whether `visibleAttachments`/`visibleInlineAttachments` return what is expected, whether `serverRecord` is nil for a never-pushed note, and whether `mergeableString.timestamp` is an `ICTTVectorTimestamp` in a fresh context are inferred from selector lists (`selectors.txt`, `listsel`), not observed. The live reproduction of #21 is still to do.
+
+---
+
 ## 2026-12-01 - notes_edit live test
 
 **Verified live** (installed build of feat/notes-edit, throwaway notes in "iMCP test notes_edit", iCloud): a fixture with a web link, a note-link chip, a table, an image, a 3-item checklist and a native tag.

@@ -67,6 +67,25 @@ final class NotesPrivateTests: XCTestCase {
         } catch { XCTFail("\(error)") }
     }
 
+    func testStructureReportsTheUploadStateAndUnknownWhenTheBridgeCouldNotRead() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let read = try await NotesPrivate.run(
+            tool: "notes_structure", arguments: ["id": id], defaults: defaults,
+            bridge: { _ in
+                ["cloudSync": ["notePending": false, "attachmentsPending": 0, "everPushed": true, "inICloudAccount": true]]
+            })
+        let sync = try XCTUnwrap(read["cloudSync"] as? [String: Any])
+        XCTAssertEqual(sync["uploadPending"] as? Bool, false)
+        XCTAssertEqual(sync["everPushed"] as? Bool, true)
+
+        let silent = try await NotesPrivate.run(
+            tool: "notes_structure", arguments: ["id": id], defaults: defaults, bridge: { _ in [:] })
+        let unknown = try XCTUnwrap(silent["cloudSync"] as? [String: Any])
+        XCTAssertEqual(unknown["uploadPending"] as? String, "unknown")
+        XCTAssertEqual(unknown["notePending"] as? String, "unknown")
+    }
+
     func testValidationHappensBeforeTheBridge() async {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)

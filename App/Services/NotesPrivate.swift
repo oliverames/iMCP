@@ -515,6 +515,46 @@ enum NotesPrivate {
         return out
     }
 
+    /// What a value that could not be read is reported as, in place of a guess.
+    static let unknown = "unknown"
+
+    /// A count from the bridge, or "unknown" when the bridge could not read it.
+    static func countOrUnknown(_ value: Any?) -> Any {
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.intValue >= 0 {
+            return number.intValue
+        }
+        return unknown
+    }
+
+    private static func boolOrUnknown(_ value: Any?) -> Any {
+        if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
+        return unknown
+    }
+
+    /// A note's upload state as Notes holds it locally. Read only; nothing here asks Notes to sync.
+    ///
+    /// `uploadPending` is true when the note or any attachment waits for upload, false only when both are known to
+    /// be settled, and "unknown" otherwise. A client can poll a read (`notes_structure`) until it is false.
+    static func cloudSync(from value: Any?) -> [String: Any] {
+        let raw = value as? [String: Any] ?? [:]
+        let note = boolOrUnknown(raw["notePending"])
+        let attachments = countOrUnknown(raw["attachmentsPending"])
+        var pending: Any = unknown
+        let noteIsPending = note as? Bool, attachmentCount = attachments as? Int
+        if noteIsPending == true || (attachmentCount ?? 0) > 0 {
+            pending = true
+        } else if noteIsPending == false, attachmentCount == 0 {
+            pending = false
+        }
+        return [
+            "notePending": note,
+            "attachmentsPending": attachments,
+            "everPushed": boolOrUnknown(raw["everPushed"]),
+            "inICloudAccount": boolOrUnknown(raw["inICloudAccount"]),
+            "uploadPending": pending,
+        ]
+    }
+
     /// The actions that only read, for each private tool that also changes things.
     /// They stay available while "Allow tools that make changes" is off.
     static let readActions: [String: [String]] = [
@@ -615,7 +655,8 @@ enum NotesPrivate {
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)
         }
-        let result = try await bridge(try await holdingRevisions(request, bridge: bridge, runner: runner))
+        var result = try await bridge(try await holdingRevisions(request, bridge: bridge, runner: runner))
+        if tool == "notes_structure" { result["cloudSync"] = cloudSync(from: result["cloudSync"]) }
         return shape(result, isWrite: write)
     }
 }

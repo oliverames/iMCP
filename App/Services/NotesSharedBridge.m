@@ -694,6 +694,70 @@ static NSDictionary *actionStatus(NSDictionary *args) {
     });
 }
 
+#pragma mark - Upload state and replicas (read only)
+
+/// A true or false from a selector, or the string "unknown" when the object does not answer it.
+static id boolOrUnknown(id obj, SEL s) {
+    if (!obj || ![obj respondsToSelector:s]) return @"unknown";
+    @try { return YN(((B0)objc_msgSend)(obj, s)); } @catch (NSException *ex) { return @"unknown"; }
+}
+
+static BOOL isCollection(id v) {
+    return [v isKindOfClass:[NSSet class]] || [v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSOrderedSet class]];
+}
+
+/// The count of a note's attachments (visible ones, plus inline ones such as tags and note links) that Notes
+/// has not uploaded yet, or "unknown" when the attachments can't be listed.
+static id attachmentsPendingOf(id note) {
+    @try {
+        if (![note respondsToSelector:SEL_(visibleAttachments)]) return @"unknown";
+        NSUInteger pending = 0;
+        for (NSString *name in @[ @"visibleAttachments", @"visibleInlineAttachments" ]) {
+            SEL s = NSSelectorFromString(name);
+            if (![note respondsToSelector:s]) continue;
+            id collection = ((F0)objc_msgSend)(note, s);
+            if (collection && !isCollection(collection)) {
+                if ([name isEqualToString:@"visibleAttachments"]) return @"unknown";
+                continue;
+            }
+            for (id a in collection) if ([boolOrUnknown(a, SEL_(needsToBePushedToCloud)) isEqual:@YES]) pending++;
+        }
+        return @(pending);
+    } @catch (NSException *ex) { return @"unknown"; }
+}
+
+/// What Notes knows locally about uploading a note (never forces a sync): the note's own pending flag
+/// (-[ICCloudSyncingObject needsToBePushedToCloud]), the count of its attachments still pending, whether it has a
+/// server record (-[ICCloudSyncingObject serverRecord] is nil until a push or fetch has happened), and whether it is
+/// in an iCloud account at all. Anything that can't be read is the string "unknown".
+static NSDictionary *cloudSyncOf(id note) {
+    id everPushed = @"unknown";
+    @try {
+        if ([note respondsToSelector:SEL_(serverRecord)]) everPushed = YN(((F0)objc_msgSend)(note, SEL_(serverRecord)) != nil);
+    } @catch (NSException *ex) {}
+    return @{
+        @"notePending" : boolOrUnknown(note, SEL_(needsToBePushedToCloud)),
+        @"attachmentsPending" : attachmentsPendingOf(note),
+        @"everPushed" : everPushed,
+        @"inICloudAccount" : boolOrUnknown(note, SEL_(isInICloudAccount)),
+    };
+}
+
+/// How many replica (sync identity) UUIDs the note's merge state holds: -[ICNote mergeableString], its `timestamp`
+/// (an ICTTVectorTimestamp), then `allUUIDs`. "unknown" when any step is missing.
+static id replicaCountOf(id note) {
+    @try {
+        if (![note respondsToSelector:SEL_(mergeableString)]) return @"unknown";
+        id string = ((F0)objc_msgSend)(note, SEL_(mergeableString));
+        if (!string || ![string respondsToSelector:SEL_(timestamp)]) return @"unknown";
+        id vector = ((F0)objc_msgSend)(string, SEL_(timestamp));
+        if (!vector || ![vector respondsToSelector:SEL_(allUUIDs)]) return @"unknown";
+        id all = ((F0)objc_msgSend)(vector, SEL_(allUUIDs));
+        if (isCollection(all)) return @([all count]);
+    } @catch (NSException *ex) {}
+    return @"unknown";
+}
+
 static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -717,6 +781,8 @@ static NSDictionary *actionStructure(NSDictionary *args) {
         out[@"links"] = links;
         if ([args[@"blocks"] boolValue]) out[@"blocks"] = blocks;
         out[@"blockCount"] = @(blocks.count);
+        // Read through a fresh context, so Notes' own uploads in another process show up.
+        out[@"cloudSync"] = readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return cloudSyncOf(fn); });
         return out;
     });
 }
@@ -1391,7 +1457,10 @@ static NSData *savedNoteData(id note) {
 /// One entry for each line-feed-separated paragraph of a body, as the edit planner compares them: the text
 /// (an attachment is U+FFFC), a digest of what else must match (paragraph style, indent, checklist state, links,
 /// attachments), and the style for display. A body ending in a line feed ends in an empty paragraph.
-static NSArray *editParagraphs(NSAttributedString *body) {
+///
+/// With `withComponents`, each entry also has `components`: what the key is built from (style number, indent, block
+/// quote, done, the NSLink ranges with their URL descriptions, the attachment offsets with identifiers and UTIs).
+static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
     NSString *s = body.string;
     NSString *styleKey = paragraphStyleKey();
     NSMutableArray *out = [NSMutableArray array];
@@ -1407,6 +1476,9 @@ static NSArray *editParagraphs(NSAttributedString *body) {
         if (style && [style respondsToSelector:SEL_(indent)]) [key appendFormat:@"i%lu", (unsigned long)((UL0)objc_msgSend)(style, SEL_(indent))];
         if (style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote))) [key appendString:@"q"];
         BOOL done = NO;
+        BOOL quote = style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote));
+        id indentValue = style && [style respondsToSelector:SEL_(indent)] ? (id)@(((UL0)objc_msgSend)(style, SEL_(indent))) : (id)[NSNull null];
+        NSMutableArray *linkList = [NSMutableArray array], *attachmentList = [NSMutableArray array];
         if (st == kStyleChecklist) {
             id todo = safeValue(style, @"todo");
             done = todo && [todo respondsToSelector:SEL_(done)] && sendB0(todo, SEL_(done));
@@ -1418,20 +1490,30 @@ static NSArray *editParagraphs(NSAttributedString *body) {
                 if (!v) return;
                 links++;
                 [key appendFormat:@"|L%lu+%lu=%@", (unsigned long)(r.location - start), (unsigned long)r.length, [v description]];
+                [linkList addObject:@{ @"offset" : @(r.location - start), @"length" : @(r.length), @"url" : [v description] }];
             }];
             [body enumerateAttribute:NSAttachmentAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
                 if (!v) return;
                 id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
                 [key appendFormat:@"|A%lu=%@:%@", (unsigned long)(r.location - start), [ident isKindOfClass:[NSString class]] ? ident : @"", attachmentUTI(v) ?: @""];
+                [attachmentList addObject:@{ @"offset" : @(r.location - start), @"id" : [ident isKindOfClass:[NSString class]] ? ident : @"", @"uti" : attachmentUTI(v) ?: @"" }];
             }];
         }
-        [out addObject:@{
+        NSMutableDictionary *entry = [@{
             @"text" : [s substringWithRange:range],
             @"key" : [sha256OfData([key dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:16],
             @"style" : styleName(st),
             @"checked" : st == kStyleChecklist ? YN(done) : [NSNull null],
             @"links" : @(links),
-        }];
+        } mutableCopy];
+        if (withComponents) {
+            entry[@"components"] = @{
+                @"style" : @(st), @"indent" : indentValue, @"blockQuote" : YN(quote),
+                @"done" : st == kStyleChecklist ? YN(done) : [NSNull null],
+                @"links" : linkList, @"attachments" : attachmentList,
+            };
+        }
+        [out addObject:entry];
         if (lf.location == NSNotFound) break;
         start = end + 1;
     }
@@ -1494,7 +1576,8 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
                 @"revision" : revision,
                 @"dataBase64" : [(NSData *)data base64EncodedStringWithOptions:0],
                 @"dataSHA256" : sha256OfData(data),
-                @"paragraphs" : editParagraphs(body),
+                @"paragraphs" : editParagraphs(body, NO),
+                @"replicas" : replicaCountOf(n),
             };
         });
     });
@@ -1505,7 +1588,7 @@ static NSDictionary *actionEditDecode(NSDictionary *args) {
     store();
     NSString *encoded = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : nil;
     NSData *data = encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
-    return @{ @"paragraphs" : editParagraphs(decodedBody(data)) };
+    return @{ @"paragraphs" : editParagraphs(decodedBody(data), NO) };
 }
 
 /// Applies planned hunks to a note, only while it is still the note that was planned against, then saves and reads back.
@@ -1557,12 +1640,31 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSAttributedString *now = bodyOf(fn);
             NSMutableArray *differing = [NSMutableArray array];
-            NSArray *got = editParagraphs(now);
+            NSArray *got = editParagraphs(now, NO);
             BOOL sameCount = got.count == expected.count;
             for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
                 if (i >= got.count || i >= expected.count || ![got[i][@"text"] isEqualToString:expected[i][@"text"]] || ![got[i][@"key"] isEqualToString:expected[i][@"key"]]) [differing addObject:@(i)];
             }
-            return @{ @"attachmentsKept" : YN([attachmentIdentifiers(now) isEqualToArray:attachmentsBefore]), @"textMatches" : YN([now.string isEqualToString:after.string]), @"differing" : differing, @"sameCount" : YN(sameCount) };
+            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore], textOk = [now.string isEqualToString:after.string];
+            NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
+            if (differing.count) {
+                // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
+                NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(after, YES);
+                NSMutableArray *rows = [NSMutableArray array];
+                for (NSNumber *n in differing) {
+                    if (rows.count >= 5) break;
+                    NSUInteger i = n.unsignedIntegerValue;
+                    id g = i < gotFull.count ? gotFull[i] : nil, w = i < wantFull.count ? wantFull[i] : nil;
+                    [rows addObject:@{
+                        @"paragraph" : n,
+                        @"textDiffers" : YN(!g || !w || ![g[@"text"] isEqualToString:w[@"text"]]),
+                        @"expectedKey" : nn(w[@"key"]), @"savedKey" : nn(g[@"key"]),
+                        @"expected" : nn(w[@"components"]), @"saved" : nn(g[@"components"]),
+                    }];
+                }
+                r[@"verifyRows"] = rows;
+            }
+            return r;
         });
         BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0;
         NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
@@ -1570,7 +1672,12 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
         NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count) } mutableCopy];
         if (!ok) result[@"differingParagraphs"] = check[@"differing"];
-        return writeResult(result, ok, detail);
+        result[@"replicasAfter"] = check[@"replicasAfter"];
+        result[@"cloudSync"] = check[@"cloudSync"];
+        NSMutableDictionary *written = [writeResult(result, ok, detail) mutableCopy];
+        // The components that build each paragraph's key, for the paragraphs that differ (at most 5).
+        if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"differingTotal" : @([check[@"differing"] count]), @"paragraphs" : check[@"verifyRows"] ?: @[] };
+        return written;
     });
 }
 

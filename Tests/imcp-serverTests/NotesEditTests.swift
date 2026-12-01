@@ -601,7 +601,8 @@ final class NotesEditTests: XCTestCase {
         after: [String] = ["Trip", "Pack light"],
         editor: Result<Data, Error> = .success(Data([1, 2, 3])),
         hash: String = "Plan",
-        apply: [String: Any] = ["verified": true, "changed": true]
+        apply: [String: Any] = ["verified": true, "changed": true],
+        replicas: Any? = nil
     ) async -> (calls: Calls, result: [String: Any]?, error: Error?) {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
@@ -621,11 +622,13 @@ final class NotesEditTests: XCTestCase {
                     switch request.action {
                     case "revision": return ["id": "x-coredata://S/ICNote/p9", "revision": "r1"]
                     case "edit_snapshot":
-                        return [
+                        var snapshot: [String: Any] = [
                             "id": "x-coredata://S/ICNote/p9", "identifier": self.identifier, "revision": "r1",
                             "dataBase64": bytes.base64EncodedString(), "dataSHA256": "sha",
                             "paragraphs": before.map { self.entry($0) },
                         ]
+                        if let replicas { snapshot["replicas"] = replicas }
+                        return snapshot
                     case "edit_decode": return ["paragraphs": after.map { self.entry($0) }]
                     default: return apply
                     }
@@ -682,6 +685,93 @@ final class NotesEditTests: XCTestCase {
         let ran = await call(dryRun: false, writes: true, apply: ["verified": false, "verifyDetail": "no"])
         XCTAssertEqual(ran.result?["verified"] as? Bool, false)
         XCTAssertNotNil(ran.result?["warning"])
+    }
+
+    func testAFailedReadBackCarriesTheKeyComponentsOfTheDifferingParagraphs() async throws {
+        let side: [String: Any] = [
+            "style": 0, "indent": 0, "blockQuote": false, "done": NSNull(),
+            "links": [["offset": 0, "length": 4, "url": "notes://x"]],
+            "attachments": [["offset": 4, "id": "A1", "uti": "com.apple.notes.inlinetextattachment.note-link"]],
+        ]
+        let detail: [String: Any] = [
+            "message": "These paragraphs did not read back as planned: 1.", "differingTotal": 1,
+            "paragraphs": [
+                [
+                    "paragraph": 1, "textDiffers": false, "expectedKey": "aa", "savedKey": "bb", "expected": side,
+                    "saved": side,
+                ]
+            ],
+        ]
+        let ran = await call(
+            dryRun: false, writes: true, apply: ["verified": false, "verifyDetail": detail, "differingParagraphs": [1]])
+        XCTAssertEqual(ran.result?["verified"] as? Bool, false)
+        XCTAssertNotNil(ran.result?["warning"])
+        let shaped = try XCTUnwrap(ran.result?["verifyDetail"] as? [String: Any])
+        let rows = try XCTUnwrap(shaped["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0]["paragraph"] as? Int, 1)
+        XCTAssertEqual(rows[0]["expectedKey"] as? String, "aa")
+        let saved = try XCTUnwrap(rows[0]["saved"] as? [String: Any])
+        XCTAssertEqual((saved["links"] as? [[String: Any]])?.first?["url"] as? String, "notes://x")
+        XCTAssertEqual((saved["attachments"] as? [[String: Any]])?.first?["id"] as? String, "A1")
+    }
+
+    func testAWriteReportsReplicasBeforeAndAfterAndTheUploadState() async throws {
+        let sync: [String: Any] = [
+            "notePending": true, "attachmentsPending": 2, "everPushed": true, "inICloudAccount": true,
+        ]
+        let ran = await call(
+            dryRun: false, writes: true, apply: ["verified": true, "replicasAfter": 4, "cloudSync": sync],
+            replicas: 3)
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.result?["replicasBefore"] as? Int, 3)
+        XCTAssertEqual(ran.result?["replicasAfter"] as? Int, 4)
+        let shaped = try XCTUnwrap(ran.result?["cloudSync"] as? [String: Any])
+        XCTAssertEqual(shaped["notePending"] as? Bool, true)
+        XCTAssertEqual(shaped["attachmentsPending"] as? Int, 2)
+        XCTAssertEqual(shaped["everPushed"] as? Bool, true)
+        XCTAssertEqual(shaped["inICloudAccount"] as? Bool, true)
+        XCTAssertEqual(shaped["uploadPending"] as? Bool, true)
+    }
+
+    func testWhatTheBridgeCouldNotReadIsUnknownNotAGuess() async throws {
+        // No replica count in the snapshot, and the apply answer has none either; the upload fields are "unknown" or missing.
+        let partial: [String: Any] = ["notePending": false, "attachmentsPending": "unknown", "everPushed": NSNull()]
+        let ran = await call(dryRun: false, writes: true, apply: ["verified": true, "cloudSync": partial])
+        XCTAssertEqual(ran.result?["replicasBefore"] as? String, "unknown")
+        XCTAssertEqual(ran.result?["replicasAfter"] as? String, "unknown")
+        let shaped = try XCTUnwrap(ran.result?["cloudSync"] as? [String: Any])
+        XCTAssertEqual(shaped["notePending"] as? Bool, false)
+        XCTAssertEqual(shaped["attachmentsPending"] as? String, "unknown")
+        XCTAssertEqual(shaped["everPushed"] as? String, "unknown")
+        XCTAssertEqual(shaped["inICloudAccount"] as? String, "unknown")
+        // One settled flag and an unreadable count do not make "not pending".
+        XCTAssertEqual(shaped["uploadPending"] as? String, "unknown")
+
+        let none = await call(dryRun: false, writes: true)
+        let empty = try XCTUnwrap(none.result?["cloudSync"] as? [String: Any])
+        XCTAssertEqual(Set(empty.values.compactMap { $0 as? String }), ["unknown"])
+        XCTAssertEqual(empty.count, 5)
+    }
+
+    func testAnUploadIsSettledOnlyWhenTheNoteAndEveryAttachmentAre() {
+        let settled = NotesPrivate.cloudSync(from: ["notePending": false, "attachmentsPending": 0])
+        XCTAssertEqual(settled["uploadPending"] as? Bool, false)
+        let attachment = NotesPrivate.cloudSync(from: ["notePending": false, "attachmentsPending": 1])
+        XCTAssertEqual(attachment["uploadPending"] as? Bool, true)
+        let unreadNote = NotesPrivate.cloudSync(from: ["attachmentsPending": 3])
+        XCTAssertEqual(unreadNote["uploadPending"] as? Bool, true)
+        XCTAssertEqual(unreadNote["notePending"] as? String, "unknown")
+        // A negative or fractional-looking count, or a number where a flag belongs, is not trusted.
+        XCTAssertEqual(NotesPrivate.countOrUnknown(-1) as? String, "unknown")
+        XCTAssertEqual(NotesPrivate.cloudSync(from: ["notePending": 1])["notePending"] as? String, "unknown")
+    }
+
+    func testADryRunReportsReplicasBeforeOnly() async {
+        let ran = await call(dryRun: true, writes: false, replicas: 5)
+        XCTAssertEqual(ran.result?["replicasBefore"] as? Int, 5)
+        XCTAssertNil(ran.result?["replicasAfter"])
+        XCTAssertNil(ran.result?["cloudSync"])
     }
 
     func testAnEditThatChangesNothingIsNotWritten() async {
