@@ -220,7 +220,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     // the filters already read are reused; the rest are read here, one note at a time.
                     var matches: [TopoText.Note.ID: [NoteMatchField]] = [:]
                     var unchecked = 0
-                    if let query = request.trimmedQuery {
+                    // Trimmed as TopoText trims the query it searches with.
+                    if let query = request.query?.trimmingCharacters(in: .whitespacesAndNewlines),
+                        !query.isEmpty
+                    {
                         for note in page.notes {
                             var content = page.contents[note.id]
                             if content == nil, !note.isLocked {
