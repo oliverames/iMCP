@@ -743,17 +743,39 @@ static NSDictionary *cloudSyncOf(id note) {
     };
 }
 
-/// How many replica (sync identity) UUIDs the note's merge state holds: -[ICNote mergeableString], its `timestamp`
-/// (an ICTTVectorTimestamp), then `allUUIDs`. "unknown" when any step is missing.
+static NSData *savedNoteData(id note);
+
+/// The number of replica UUIDs in a mergeable string's vector timestamp, or nil.
+static NSNumber *replicaCountOfMergeableString(id string) {
+    if (!string || ![string respondsToSelector:SEL_(timestamp)]) return nil;
+    // A note's timestamp is an ICTTVectorMultiTimestamp, which answers sortedUUIDs but not allUUIDs.
+    id vector = ((F0)objc_msgSend)(string, SEL_(timestamp));
+    SEL list = [vector respondsToSelector:SEL_(sortedUUIDs)] ? SEL_(sortedUUIDs)
+        : [vector respondsToSelector:SEL_(allUUIDs)] ? SEL_(allUUIDs) : NULL;
+    if (!list) return nil;
+    id all = ((F0)objc_msgSend)(vector, list);
+    return isCollection(all) ? @([all count]) : nil;
+}
+
+/// How many replica (sync identity) UUIDs the note's merge state holds. A note read in a fresh context has
+/// usually not loaded its document, so its `mergeableString` has no timestamp; the saved note data is then
+/// decoded with ICTTMergeableStringVersionedDocument, as the edit preview does, and read from there.
+/// "unknown" when neither works.
 static id replicaCountOf(id note) {
     @try {
-        if (![note respondsToSelector:SEL_(mergeableString)]) return @"unknown";
-        id string = ((F0)objc_msgSend)(note, SEL_(mergeableString));
-        if (!string || ![string respondsToSelector:SEL_(timestamp)]) return @"unknown";
-        id vector = ((F0)objc_msgSend)(string, SEL_(timestamp));
-        if (!vector || ![vector respondsToSelector:SEL_(allUUIDs)]) return @"unknown";
-        id all = ((F0)objc_msgSend)(vector, SEL_(allUUIDs));
-        if (isCollection(all)) return @([all count]);
+        if ([note respondsToSelector:SEL_(hasLoadedDocument)] && sendB0(note, SEL_(hasLoadedDocument))) {
+            NSNumber *count = replicaCountOfMergeableString(((F0)objc_msgSend)(note, SEL_(mergeableString)));
+            if (count) return count;
+        }
+        NSData *data = savedNoteData(note);
+        Class docClass = cls(@"ICTTMergeableStringVersionedDocument");
+        if (data.length == 0 || !docClass) return @"unknown";
+        id doc = send0(docClass, SEL_(alloc));
+        if (![doc respondsToSelector:SEL_(initWithData:replicaID:)]) return @"unknown";
+        // No replica of our own, so the count is only the replicas the saved document records.
+        doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, nil);
+        NSNumber *count = doc ? replicaCountOfMergeableString(send0(doc, SEL_(mergeableString))) : nil;
+        if (count) return count;
     } @catch (NSException *ex) {}
     return @"unknown";
 }

@@ -1,3 +1,14 @@
+## 2026-12-01 - notes_edit sync checks, live
+
+**Fixed during the live check**: the replica count read `allUUIDs`, but a note's timestamp is an ICTTVectorMultiTimestamp, which answers only `sortedUUIDs`. A note read in a fresh context also hasn't loaded its document. `replicaCountOf` now decodes the saved note data, with no replica of its own, and counts `sortedUUIDs` (checked offline on TopoText's sample documents first: 1 identity, then 2 after an edit).
+
+**Verified live** (throwaway notes in "iMCP test notes_edit 2"):
+- Upload: a note whose only change was a notes_edit later read `notePending: false`, `everPushed: true` in `cloudSync`, so the edit reached iCloud without a Notes relaunch. A note edited five minutes earlier was still pending, so Notes uploads on its own schedule.
+- Replicas: 2, then 3 after the first edit of a new helper process, then 3 and 3. iMCP adds one sync identity per helper launch, not per edit.
+- #21: two attempts to reproduce (a lone chip as the last paragraph, and a lone chip followed by a table) both verified. `verifyDetail` now reports the parts of a differing paragraph if it happens again.
+
+---
+
 ## 2026-12-01 - notes_edit: verify detail, upload state, replica count (#21)
 
 **What changed** (branch `feat/notes-edit-sync`, cut from `a87872e`):
