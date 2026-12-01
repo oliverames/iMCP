@@ -51,6 +51,14 @@ struct OAuthApprovalView: View {
                     .foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 }
+                if request.redirectsToCustomScheme {
+                    Text(
+                        "This address belongs to an app on a device, and any app there can claim it. Only allow an app that you started."
+                    )
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 if request.usesMetadataDocument {
                     Text("This app identifies itself with a web address, which iMCP didn't register.")
                         .font(.caption)

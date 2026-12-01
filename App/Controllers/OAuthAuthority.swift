@@ -66,6 +66,8 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     var verificationCode: String = ""
     /// The sender's address where it's known, or `""`. A denial applies to this sender and app together.
     var remote: String = ""
+    /// Whether the redirect URI uses an app's own scheme, which any app on the device could claim.
+    var redirectsToCustomScheme: Bool = false
 
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
     var confirmationPrompt: String {
@@ -251,18 +253,44 @@ final class OAuthAuthority: @unchecked Sendable {
     }
 
     /// Whether a client may register this redirect URI:
-    /// HTTPS, or HTTP to this Mac's loopback address for apps that run on it.
+    /// HTTPS, HTTP to this Mac's loopback address for apps that run on it, or the reverse-DNS scheme of a
+    /// native app, such as `com.example.app:/callback` (RFC 8252 section 7.1).
     /// It can't carry a fragment or a user name, because those make the destination unclear.
     static func isAllowedRedirectURI(_ value: String) -> Bool {
         guard value.utf8.count <= 512, let components = URLComponents(string: value),
-            let scheme = components.scheme?.lowercased(), let host = components.host?.lowercased(), !host.isEmpty,
+            let scheme = components.scheme?.lowercased(),
             components.fragment == nil, components.user == nil, components.password == nil
         else { return false }
         switch scheme {
-        case "https": return true
-        case "http": return isLoopbackHost(host)
-        default: return false
+        case "https": return !(components.host ?? "").isEmpty
+        case "http": return components.host.map { isLoopbackHost($0) } ?? false
+        default: return isPrivateUseScheme(scheme)
         }
+    }
+
+    /// A scheme that an app registers for itself: lowercase letters, digits, `-` and `.`, with at least one dot
+    /// between non-empty parts, so that it names a domain the app's developer controls (`com.example.app`).
+    /// A plain word such as `file` or `data` is never accepted.
+    static func isPrivateUseScheme(_ scheme: String) -> Bool {
+        let parts = scheme.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count >= 2
+            && parts.allSatisfy { part in
+                !part.isEmpty && part.first != "-" && part.last != "-"
+                    && part.utf8.allSatisfy { ($0 >= 0x61 && $0 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D }
+            }
+            && parts[0].first.map { $0.isLetter } == true
+    }
+
+    /// What the owner sees as the place the approval returns to: the host, or for an app's own scheme, the scheme.
+    static func redirectDisplayHost(_ uri: String) -> String {
+        guard let components = URLComponents(string: uri) else { return "" }
+        if let host = components.host?.lowercased(), !host.isEmpty { return host }
+        return components.scheme.map { "\($0.lowercased()):" } ?? ""
+    }
+
+    static func usesCustomScheme(_ uri: String) -> Bool {
+        guard let scheme = URLComponents(string: uri)?.scheme?.lowercased() else { return false }
+        return scheme != "https" && scheme != "http"
     }
 
     /// Whether `presented` is a redirect URI that a client registered as `registered`.
@@ -335,7 +363,8 @@ final class OAuthAuthority: @unchecked Sendable {
         guard !redirectURIs.isEmpty, redirectURIs.count <= 5, redirectURIs.allSatisfy(Self.isAllowedRedirectURI) else {
             throw OAuthError(
                 code: "invalid_redirect_uri",
-                description: "Use up to 5 HTTPS redirect URIs, or HTTP URIs on localhost, 127.0.0.1, or [::1]."
+                description:
+                    "Use up to 5 HTTPS redirect URIs, HTTP URIs on localhost, 127.0.0.1, or [::1], or a reverse-DNS app scheme such as com.example.app:/callback."
             )
         }
         let client = OAuthClient(
@@ -444,7 +473,7 @@ final class OAuthAuthority: @unchecked Sendable {
         resource: String,
         remote: String = ""
     ) -> PendingStart {
-        let host = URLComponents(string: redirectURI)?.host?.lowercased() ?? ""
+        let host = Self.redirectDisplayHost(redirectURI)
         let throttleKey = Self.throttleKey(clientID: client.id, remote: remote)
         return lock.withLock {
             let time = now()
@@ -476,7 +505,8 @@ final class OAuthAuthority: @unchecked Sendable {
                 clientID: client.id,
                 redirectURI: redirectURI,
                 verificationCode: Self.makeVerificationCode(),
-                remote: remote
+                remote: remote,
+                redirectsToCustomScheme: Self.usesCustomScheme(redirectURI)
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret

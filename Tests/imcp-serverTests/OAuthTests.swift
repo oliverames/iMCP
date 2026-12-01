@@ -100,18 +100,72 @@ final class OAuthTests: XCTestCase {
     func testRedirectURIRules() {
         for ok in [
             "https://claude.ai/cb", "http://localhost:3000/cb", "http://127.0.0.1:8080/cb", "http://[::1]:9/cb",
+            "com.example.app:/callback", "com.example.app://oauth/callback", "io.github.some-app:/cb?x=1",
         ] {
             XCTAssertTrue(OAuthAuthority.isAllowedRedirectURI(ok), ok)
         }
         for bad in [
             "http://example.com/cb", "claude://callback", "https://claude.ai/cb#frag",
             "https://user@claude.ai/cb", "javascript:alert(1)", "https:///cb", "",
+            // An app's own scheme must be reverse-DNS, without a fragment or a user name.
+            "file:///etc/passwd", "data:text/html,x", "myapp:/cb", "com.example.app:/cb#frag", "com..example:/cb",
+            "com.example.:/cb", "-com.example:/cb", "com.exa_mple:/cb", "com.example.app://user@host/cb",
         ] {
             XCTAssertFalse(OAuthAuthority.isAllowedRedirectURI(bad), bad)
         }
         let authority = makeAuthority()
         XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: ["http://example.com/cb"]))
         XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: []))
+    }
+
+    func testCustomSchemeRedirectShowsTheFullURIAndAWarning() throws {
+        let uri = "com.example.app:/oauth/callback"
+        let authority = makeAuthority()
+        let client = try authority.register(name: "Native", redirectURIs: [uri])
+        XCTAssertTrue(OAuthAuthority.redirectURI(uri, matches: client.redirectURIs[0]))
+        // Only loopback ignores the port: a custom scheme matches exactly.
+        XCTAssertFalse(OAuthAuthority.redirectURI("com.example.app:/oauth/other", matches: uri))
+        XCTAssertFalse(OAuthAuthority.redirectURI("com.example.other:/oauth/callback", matches: uri))
+
+        let request = try XCTUnwrap(
+            authority.beginPending(
+                client: client,
+                redirectURI: uri,
+                state: "s",
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        XCTAssertEqual(request.redirectURI, uri)
+        XCTAssertEqual(request.redirectHost, "com.example.app:")
+        XCTAssertTrue(request.redirectsToCustomScheme)
+        XCTAssertFalse(request.redirectsToThisMac)
+
+        let secret = authority.takePollSecret(forPending: request.id)
+        authority.setDecision(.approved(readOnly: true), for: request.id)
+        guard
+            case .approved(let target, let state, let code) = authority.outcome(
+                ofPending: request.id,
+                pollSecret: secret
+            )
+        else { return XCTFail("Not approved") }
+        let response = OAuthEndpoints.redirect(to: target, parameters: ["code": code, "state": state])
+        XCTAssertTrue(
+            try XCTUnwrap(header(response, "Location")).hasPrefix("com.example.app:/oauth/callback?code=imcpx_")
+        )
+
+        // A web redirect carries no warning.
+        let web = try XCTUnwrap(
+            authority.beginPending(
+                client: try register(authority),
+                redirectURI: redirect,
+                state: nil,
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        XCTAssertFalse(web.redirectsToCustomScheme)
+        XCTAssertEqual(web.redirectHost, "claude.ai")
     }
 
     func testLoopbackRedirectsMatchIgnoringOnlyThePort() async throws {
