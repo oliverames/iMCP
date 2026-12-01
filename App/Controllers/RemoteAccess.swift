@@ -789,8 +789,8 @@ actor RemoteAccessServer {
         }
         let id = UUID()
         // The last few slots are for requests that carry a token, so that a flood with none can't starve them.
-        // A connection that takes one is served only if its request has a bearer token, and it waits less
-        // for that request.
+        // A connection that takes one is served only if its request has a bearer token or renews one at
+        // /token, and it waits less for that request.
         let reserved = FunnelPolicy.usesReservedSlot(openConnections: funnelConnections.count)
         let http = HTTPServerConnection(
             connection,
@@ -802,7 +802,13 @@ actor RemoteAccessServer {
         funnelConnections[id] = Task {
             await http.serve(
                 { request in
-                    if reserved, FunnelPolicy.bearerToken(in: request.header(HTTPHeaderName.authorization)) == nil {
+                    if reserved,
+                        !FunnelPolicy.mayUseReservedSlot(
+                            method: request.method,
+                            path: request.path,
+                            authorization: request.header(HTTPHeaderName.authorization)
+                        )
+                    {
                         let busy = ServedResponse.mcp(
                             .error(
                                 statusCode: 503,

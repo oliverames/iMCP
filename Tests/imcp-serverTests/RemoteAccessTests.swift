@@ -1503,6 +1503,14 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: host)
         )
         XCTAssertTrue(discovery.hasPrefix("HTTP/1.1 503 "), discovery)
+        // A token request renews a sign-in without a bearer token, so it still reaches the token endpoint.
+        let renewal = await local.connect(
+            sending: rawRequest("POST", "/token", host: host)
+        )
+        XCTAssertFalse(renewal.hasPrefix("HTTP/1.1 503 "), renewal)
+        XCTAssertFalse(
+            FunnelPolicy.mayUseReservedSlot(method: "GET", path: "/token", authorization: nil)
+        )
         // A request with a token is served from the reserved slot.
         let served = await local.connect(sending: initializeRequest(secret: secret, host: host))
         XCTAssertTrue(served.hasPrefix("HTTP/1.1 200 OK\r\n"), served)

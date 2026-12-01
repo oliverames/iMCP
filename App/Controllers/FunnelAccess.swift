@@ -32,6 +32,14 @@ enum FunnelPolicy {
     static func usesReservedSlot(openConnections open: Int) -> Bool {
         open >= maximumConnections - reservedConnections
     }
+
+    /// Whether a request may use a reserved slot. It may if it carries a bearer token, or if it's a token
+    /// request: a client renewing its sign-in sends its refresh token in the body, not as a bearer token,
+    /// and turning it away would sign it out.
+    static func mayUseReservedSlot(method: String, path: String, authorization: String?) -> Bool {
+        if bearerToken(in: authorization) != nil { return true }
+        return method == "POST" && path == "/token"
+    }
     /// How long a connection can wait for the next request.
     static let idleTimeout: Duration = .seconds(60)
     /// How long a new connection can wait for its first request. A client that has a request sends it at once.
