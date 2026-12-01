@@ -144,7 +144,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/voice-memos.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Voice Memos</strong></td>
-    <td>Fetch recordings from Voice Memos, with transcripts and audio, filtering by title, folder, or date, or reading Recently Deleted. Needs <a href="#voice-memos-library-access">access to your Voice Memos folder</a>.</td>
+    <td>Fetch recordings from Voice Memos, with transcripts and audio, filtering by title, folder, or date, or reading Recently Deleted, and rename a recording (a tool that makes changes, which needs iMCP Helper and backs up the library first). Needs <a href="#voice-memos-library-access">access to your Voice Memos folder</a>.</td>
   </tr>
   <tr>
     <th width="48">

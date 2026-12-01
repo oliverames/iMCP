@@ -37,6 +37,9 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Tools that change the library start off, until the person turns on "Allow tools that make changes".
+    var writesEnabledByDefault: Bool { false }
+
     var tools: [Tool] {
         Tool(
             name: "voice_memos_fetch",
@@ -246,6 +249,59 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 return (mimeType, try Data(contentsOf: file.url))
             }
             return Value.data(mimeType: audio.mimeType, audio.data)
+        }
+
+        Tool(
+            name: "voice_memo_rename",
+            description:
+                "Rename a recording in Voice Memos. Name it with the identifier that voice_memos_fetch returned. Before it changes anything, iMCP copies the Voice Memos library to a backup folder, and the result says where. Recordings in Recently Deleted can't be renamed. The result shows the title before and after, and verified is true when voice_memos_fetch shows the new title. Needs iMCP Helper. Allowed only while \"Allow tools that make changes\" is on in iMCP's Voice Memos settings.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Identifier of the recording, as returned by voice_memos_fetch"
+                    ),
+                    "title": .string(
+                        description: "The new title, up to \(VoiceMemoWriter.maximumTitleLength) characters on one line"
+                    ),
+                ],
+                required: ["id", "title"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Rename Voice Memo",
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            let id = try self.recordingIdentifier(from: arguments)
+            guard let title = try self.argument("title", in: arguments, as: \.stringValue) else {
+                throw ArgumentError.invalid("title is required")
+            }
+            let newTitle = try VoiceMemoWriter.validated(title: title)
+            try await self.requestRecordingsAccess()
+
+            let current = try await self.withStore { store in try await store.recording(for: id) }
+            guard let uniqueID = current.uniqueID else {
+                throw RecordingError.noUniqueID(id)
+            }
+            let response = try await HomeService.shared.voiceMemoRename(
+                VoiceMemoRenameRequest(uniqueID: uniqueID, expectedTitle: current.title, title: newTitle)
+            )
+            guard response.ok else {
+                throw RecordingError.renameRefused(response.error ?? "iMCP Helper gave no reason.")
+            }
+
+            let reread = try await self.withStore { store in try await store.recording(for: id) }
+            var object: [String: Value] = [
+                "@id": .string(id.description),
+                "verified": .bool(reread.title == newTitle),
+                "titleAfter": reread.title.map(Value.string) ?? .null,
+            ]
+            if let before = response.before { object["titleBefore"] = .string(before) }
+            if let backup = response.backupPath { object["backupFolder"] = .string(backup) }
+            return Value.object(object)
         }
     }
 
@@ -461,6 +517,8 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         case notTranscribed(TSRP.Recording.ID)
         case unsupportedFormat(TSRP.Recording.ID, String)
         case tooLarge(TSRP.Recording.ID, Int, Int)
+        case noUniqueID(TSRP.Recording.ID)
+        case renameRefused(String)
 
         var description: String { localizedDescription }
 
@@ -476,6 +534,10 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             case .unsupportedFormat(let id, let fileExtension):
                 return
                     "The audio of the recording with identifier \(id) is in a format this tool does not return (\(fileExtension.isEmpty ? "unknown" : fileExtension))"
+            case .noUniqueID(let id):
+                return "The recording with identifier \(id) has no Voice Memos identifier, so it can't be renamed"
+            case .renameRefused(let reason):
+                return reason
             case .tooLarge(let id, let size, let maxBytes):
                 return
                     "The audio of the recording with identifier \(id) is \(size) bytes, which is more than maxBytes (\(maxBytes))"

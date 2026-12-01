@@ -434,6 +434,22 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    /// Asks the helper to rename one voice memo, which the sandboxed app can't write to.
+    func voiceMemoRename(_ request: VoiceMemoRenameRequest) async throws -> VoiceMemoRenameResponse {
+        let link = try await openLink()
+        let data = try JSONEncoder().encode(request)
+        let reply: Data
+        do {
+            reply = try await Self.ask(link) { proxy, reply in proxy.voiceMemoRename(data, reply: reply) }
+        } catch is ConnectionLost {
+            drop(link)
+            throw EngineError("The iMCP Helper connection was lost. Check the title with voice_memos_fetch before trying again.")
+        }
+        do { return try JSONDecoder().decode(VoiceMemoRenameResponse.self, from: reply) } catch {
+            throw EngineError("iMCP Helper returned an unreadable response.")
+        }
+    }
+
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
     /// It doesn't wait for access that nobody asked for, or that was refused.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {
