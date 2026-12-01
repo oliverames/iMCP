@@ -197,7 +197,7 @@ enum ServiceRegistry {
             ServiceConfig(
                 name: "Messages",
                 summary:
-                    "Read conversations and messages with their reactions, replies, edits, and attachments, and, if you allow it, send messages and files.",
+                    "Read, search, and export conversations with their reactions, replies, edits, polls, and attachments, and, if you allow it, send messages and files.",
                 iconName: "message.fill",
                 color: .green,
                 service: MessageService.shared,

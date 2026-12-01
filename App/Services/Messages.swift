@@ -57,7 +57,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// invisible for hours. The menu-bar toggle passes `true` and offers the folder; tool calls
     /// pass `false` and keep working with the old grant instead of parking the whole server
     /// behind a modal alert that nobody may be there to answer.
-    private func activate(offeringUpgrade: Bool) async throws {
+    func activate(offeringUpgrade: Bool) async throws {
         log.debug("Starting message service activation")
 
         if canAccessDatabaseAtDefaultPath {
@@ -156,6 +156,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     var tools: [Tool] {
+        // `return` turns off the protocol's result builder.
+        return readTools + moreReadTools + writeTools
+    }
+
+    @ToolBuilder private var readTools: [Tool] {
         Tool(
             name: "messages_chats",
             description:
@@ -253,8 +258,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 deliveredAt if recorded, and error if nonzero. \
                 When present, a message also has: reaction (tapbacks, including emoji and sticker tapbacks, with who reacted), \
                 replyTo and replyCount (threaded replies), dateModified and editHistory (edits), unsent, \
-                effect (such as Loud), mention, url and linkPreview, isAudioMessage and transcript, \
-                and attachmentCount or, with attachments=true, attachment. \
+                effect (such as Loud), mention, url and linkPreview, isAudioMessage, transcript and playedAt, \
+                app (polls with options and voters, Check In, Apple Pay, Find My, Digital Touch, Handwriting, other apps), \
+                account (which of my numbers or addresses), sentAsText (an iMessage sent again as a text message), \
+                scheduled (Send Later), and attachmentCount or, with attachments=true, attachment (with its kind, \
+                and for stickers whether it is a Memoji, Genmoji, or app sticker). \
                 Each message names the conversation it belongs to (isPartOf). \
                 The first message from each conversation includes its name and participants; later messages give only its @id.
                 """,
@@ -287,6 +295,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "isFromMe": .boolean(
                         description: "If true, only my messages; if false, only others'; if omitted, both"
+                    ),
+                    "attachmentType": .array(
+                        description: "Only messages with an attachment of one of these kinds",
+                        items: .string(enum: MessagesDecoding.AttachmentKind.allCases.map { .string($0.rawValue) })
+                    ),
+                    "includeEvents": .boolean(
+                        description:
+                            "Also return group events (renames, people added, removed, or leaving, photo changes, location sharing) as messages with an event",
+                        default: false
                     ),
                     "limit": .integer(
                         description: "Maximum messages to return",
@@ -327,32 +344,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 requestedChatID = string.trimmingCharacters(in: .whitespacesAndNewlines)
             }
 
-            // Either bound may be given alone; the other stays open.
-            // chat.db stores dates as Int64 nanoseconds since 2001, so the open ends
-            // use dates that fit, rather than Date.distantPast and Date.distantFuture.
-            let calendar = Calendar.current
-            func parsedDate(_ name: String) throws -> (date: Date, isDateOnly: Bool)? {
-                guard let value = arguments[name], !value.isNull else { return nil }
-                guard let string = value.stringValue else {
-                    throw ArgumentError.invalid("\(name) has the wrong type")
-                }
-                guard let parsed = ISO8601DateFormatter.parsedLenientISO8601Date(fromISO8601String: string)
-                else {
-                    throw ArgumentError.invalid("\(name) must be an ISO 8601 date")
-                }
-                return parsed
-            }
-            let start = try parsedDate("start")
-                .map { calendar.normalizedStartDate(from: $0.date, isDateOnly: $0.isDateOnly) }
-            let end = try parsedDate("end")
-                .map { calendar.normalizedEndDate(from: $0.date, isDateOnly: $0.isDateOnly) }
-            var dateRange: Range<Date>?
-            if start != nil || end != nil {
-                let lowerBound = start ?? Date(timeIntervalSinceReferenceDate: -9_000_000_000)
-                let upperBound = end ?? Date(timeIntervalSinceReferenceDate: 9_000_000_000)
-                // An end before the start matches nothing.
-                dateRange = lowerBound ..< max(lowerBound, upperBound)
-            }
+            let dateRange = try Self.dateRange(from: arguments)
 
             let limit = max(1, min(arguments["limit"]?.intValue ?? defaultLimit, 500))
             let includeAttachments = arguments["attachments"]?.boolValue ?? false
@@ -364,22 +356,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             filter.search = arguments["query"]?.stringValue
             filter.isRead = arguments["isRead"]?.boolValue
             filter.isFromMe = arguments["isFromMe"]?.boolValue
+            filter.attachmentKinds = try Self.attachmentKinds(from: arguments)
+            filter.includeEvents = arguments["includeEvents"]?.boolValue ?? false
 
             let parts: [[String: Value]]? = try self.withStore { store -> [[String: Value]]? in
                 try store.snapshot { () -> [[String: Value]]? in
                     if !participants.isEmpty {
-                        // A name that isn't a phone number or email address is looked up in Contacts.
-                        let aliases = participants.flatMap { participant in
-                            SendRequest.normalizedRecipient(participant) != nil
-                                ? [participant] : (names?.handles(forName: participant) ?? [])
-                        }
-                        filter.handles = try store.handles(matching: aliases)
+                        filter.handles = try Self.handles(for: participants, in: store, names: names)
                         guard !filter.handles.isEmpty else { return nil }
                     }
-                    let rows = try store.messages(filter, limit: limit) { row in
-                        !MessagesDecoding.displayText(row.body.text).isEmpty || row.hasAttachments
-                            || row.dateRetracted != nil || row.balloonBundleID != nil || row.summaryInfo != nil
-                    }
+                    let rows = try store.messages(filter, limit: limit, accept: Self.isWorthShowing)
                     return try Self.describe(rows, in: store, includeAttachments: includeAttachments, names: names)
                 }
             }
@@ -472,6 +458,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         }
 
+    }
+
+    @ToolBuilder private var writeTools: [Tool] {
         Tool(
             name: "messages_send",
             description:
@@ -490,7 +479,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 an identical message sent elsewhere at the same moment can make it wrong or missing. \
                 To check delivery, call messages_fetch with that chatId and start set to createdAt, \
                 then read isDelivered and error on the message with that @id. \
-                Missing status doesn't confirm delivery.
+                Missing status doesn't confirm delivery. \
+                iMCP never sends again on its own: if a message isn't delivered (error set, or isDelivered still false), \
+                send it again with service SMS or RCS, which the user confirms again.
                 """,
             inputSchema: .object(
                 properties: [
@@ -505,8 +496,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     "text": .string(description: "The message text, sent exactly as given"),
                     "service": .string(
                         description:
-                            "Service for recipient; defaults to iMessage. SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
-                        enum: SendService.allCases.map { .string($0.rawValue) }
+                            "Service for recipient; defaults to iMessage. auto picks the service from your history with them (the newest one-to-one message's service, else iMessage, RCS, then SMS as Messages knows them). SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
+                        enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
                     ),
                 ],
                 required: ["text"],
@@ -520,17 +511,21 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 openWorldHint: true
             )
         ) { arguments in
+            let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             let request = try SendRequest(arguments: arguments)
             let approvedChat = try self.chatDetails(for: request)
             let target = try Self.resolvedTarget(for: request, chat: approvedChat)
             try self.automationCheck()
-            return try await Self.send(
+            var result = try await Self.send(
                 request,
                 identity: Self.sendIdentity(for: request, target: target, chat: approvedChat),
-                confirmation: Self.confirmation(
-                    for: request,
-                    target: target,
-                    clientName: ToolCallContext.clientName
+                confirmation: Self.explaining(
+                    Self.confirmation(
+                        for: request,
+                        target: target,
+                        clientName: ToolCallContext.clientName
+                    ),
+                    serviceReason: serviceReason
                 ),
                 confirmer: self.confirmer,
                 deliver: { request in
@@ -548,6 +543,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     }
                 }
             )
+            Self.addServiceReason(serviceReason, to: &result)
+            return result
         }
 
         Tool(
@@ -576,8 +573,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "service": .string(
                         description:
-                            "Service for recipient; defaults to iMessage. SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
-                        enum: SendService.allCases.map { .string($0.rawValue) }
+                            "Service for recipient; defaults to iMessage. auto picks the service from your history with them (the newest one-to-one message's service, else iMessage, RCS, then SMS as Messages knows them). SMS and RCS need an iPhone with Text Message Forwarding. Omit with chatId to use the conversation's service",
+                        enum: SendService.allCases.map { .string($0.rawValue) } + [.string("auto")]
                     ),
                     "name": .string(description: "The file name, with its extension, such as photo.jpg"),
                     "base64": .string(description: "The file's contents, base64-encoded"),
@@ -593,21 +590,27 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 openWorldHint: true
             )
         ) { arguments in
+            let (arguments, serviceReason) = self.resolvingAutomaticService(arguments)
             let request = try AttachmentSendRequest(arguments: arguments)
             let approvedChat = try self.chatDetails(for: request.destinationRequest)
             let target = try Self.resolvedTarget(for: request.destinationRequest, chat: approvedChat)
             try self.automationCheck()
-            return try await self.confirmer.approve(
-                Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName)
+            var result = try await self.confirmer.approve(
+                Self.explaining(
+                    Self.confirmation(for: request, target: target, clientName: ToolCallContext.clientName),
+                    serviceReason: serviceReason
+                )
             ) {
                 try await self.deliverAttachment(request, approvedChat: approvedChat)
             }
+            Self.addServiceReason(serviceReason, to: &result)
+            return result
         }
     }
 
     /// Runs `body` with a read-only store on the granted database.
     /// The grant stays open until the last read: SQLite opens the write-ahead log lazily.
-    private func withStore<T>(_ body: (MessagesStore) throws -> T) throws -> T {
+    func withStore<T>(_ body: (MessagesStore) throws -> T) throws -> T {
         let access = try openDatabase()
         defer { access.stop() }
         let store = try MessagesStore(path: access.path, immutable: access.immutable)
@@ -632,8 +635,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             "isGroup": .bool(chat.isGroup),
             "participant": .array(chat.participants.map { person($0, isFromMe: false, names: names) }),
         ]
-        if let name = chat.displayName { object["name"] = .string(name) }
+        if let name = chat.displayName {
+            object["name"] = .string(name)
+        } else if !chat.participants.isEmpty {
+            // Messages names an unnamed conversation after its people.
+            object["name"] = .string(chat.participants.map { names?.name(for: $0) ?? $0 }.joined(separator: ", "))
+        }
         if let service = chat.service { object["service"] = .string(service) }
+        if let lastRead = chat.lastReadAt { object["lastReadAt"] = .string(lastRead.formatted(.iso8601)) }
+        if chat.isFiltered { object["isFiltered"] = true }
         return object
     }
 
@@ -650,9 +660,72 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         } else if let uti = attachment.uti, let mime = UTType(uti)?.preferredMIMEType {
             object["encodingFormat"] = .string(mime)
         }
+        object["kind"] = .string(attachment.kind.rawValue)
         if attachment.isSticker { object["sticker"] = true }
+        if let source = attachment.stickerSource { object["stickerType"] = .string(source) }
+        if let description = attachment.emojiDescription { object["description"] = .string(description) }
+        if let app = attachment.appName { object["provider"] = .string(app) }
         if let created = attachment.createdAt { object["uploadDate"] = .string(created.formatted(.iso8601)) }
         return .object(object)
+    }
+
+    /// What an app balloon shows: its kind and app, a poll's options and voters,
+    /// a Check In's state, or another app's title and captions.
+    static func appObject(
+        _ row: MessagesStore.MessageRow,
+        votes: [String: [String]],
+        names: MessagesContactNames?
+    ) -> [String: Value]? {
+        guard let found = MessagesDecoding.appKind(row.balloonBundleID) else { return nil }
+        let (kind, name) = found
+        var app: [String: Value] = ["kind": .string(kind), "name": .string(name)]
+        guard let payload = row.payloadData else { return app }
+        if kind == "poll" {
+            let target = MessagesDecoding.associatedTarget(row.associatedGUID)?.guid
+            let poll = MessagesDecoding.poll(payload: payload)
+            if let target, target != row.guid {
+                app["kind"] = "pollVote"
+                app["poll"] = ["@id": .string(target)]
+                if let poll, !poll.votes.isEmpty {
+                    app["vote"] = .array(poll.votes.map { .string($0.optionID) })
+                }
+            } else if let poll {
+                var chosen: [String: [String]] = [:]
+                for (handle, optionIDs) in Dictionary(grouping: poll.votes, by: \.handle) {
+                    chosen[handle] = optionIDs.map(\.optionID)
+                }
+                chosen.merge(votes) { _, latest in latest }
+                app["option"] = .array(
+                    poll.options.map { option in
+                        let voters = chosen.filter { $0.value.contains(option.id) }.keys.sorted()
+                        return [
+                            "@id": .string(option.id),
+                            "text": .string(option.text),
+                            "voter": .array(voters.map { person($0, isFromMe: false, names: names) }),
+                        ]
+                    }
+                )
+            }
+            return app
+        }
+        guard let message = MessagesDecoding.appMessage(payload: payload) else { return app }
+        if kind == "app", let appName = message.appName { app["name"] = .string(appName) }
+        if let title = message.title { app["title"] = .string(title) }
+        if let subtitle = message.subtitle { app["subtitle"] = .string(subtitle) }
+        if let caption = message.caption { app["caption"] = .string(caption) }
+        if let url = message.url, !url.hasPrefix("data:") { app["url"] = .string(url) }
+        if kind == "checkIn", let checkIn = MessagesDecoding.checkIn(url: message.url) {
+            app["status"] = .string(checkIn.status)
+            if let date = checkIn.date { app["date"] = .string(date.formatted(.iso8601)) }
+        }
+        return app
+    }
+
+    /// Whether a row is worth returning: text, attachments, an app, an edit or unsend, or an event.
+    static func isWorthShowing(_ row: MessagesStore.MessageRow) -> Bool {
+        !MessagesDecoding.displayText(row.body.text).isEmpty || row.hasAttachments
+            || row.dateRetracted != nil || row.balloonBundleID != nil || row.summaryInfo != nil
+            || row.itemType != 0
     }
 
     /// Describes a page of messages, with what takes more queries: reactions, reply counts,
@@ -670,6 +743,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         let missingOriginals = Set(rows.compactMap(\.threadOriginatorGUID)).subtracting(originals.keys)
         for row in try store.messages(guids: Array(missingOriginals)) { originals[row.guid] = row }
         let attachments = try store.attachments(ofMessages: rows.map(\.rowID))
+        let polls = rows.filter { row in
+            MessagesDecoding.appKind(row.balloonBundleID)?.kind == "poll"
+                && (MessagesDecoding.associatedTarget(row.associatedGUID).map { $0.guid == row.guid } ?? true)
+        }
+        let pollVotes = try store.pollVotes(for: polls.map(\.guid))
         let chats = Dictionary(
             try store.chatRows(guids: Array(Set(rows.compactMap(\.chatGUID)))).values.map { ($0.guid, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -740,10 +818,34 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     if let site = preview.siteName { value["publisher"] = .string(site) }
                     object["linkPreview"] = .object(value)
                 }
-            } else if let app = row.balloonBundleID {
-                object["app"] = .string(app)
+            } else if let app = appObject(row, votes: pollVotes[row.guid] ?? [:], names: names) {
+                object["app"] = .object(app)
             }
             if row.isAudioMessage { object["isAudioMessage"] = true }
+            object["playedAt"] = date(row.datePlayed)
+            if let account = row.sentFrom { object["account"] = .string(account) }
+            if row.wasDowngraded { object["sentAsText"] = true }
+            if row.scheduleType != 0 {
+                var scheduled: [String: Value] = ["type": .int(row.scheduleType), "state": .int(row.scheduleState)]
+                if row.isFromMe, let sendDate = row.date, sendDate > Date() {
+                    scheduled["sendsAt"] = .string(sendDate.formatted(.iso8601))
+                }
+                object["scheduled"] = .object(scheduled)
+            }
+            if let event = MessagesDecoding.eventType(
+                itemType: row.itemType,
+                actionType: row.groupActionType,
+                groupTitle: row.groupTitle
+            ) {
+                object["event"] = .string(event)
+                if let other = row.otherHandle, row.itemType == 1 {
+                    object["object"] = person(other, isFromMe: false, names: names)
+                }
+                if row.itemType == 2, let title = row.groupTitle { object["name"] = .string(title) }
+                if row.itemType == 4 {
+                    object["sharing"] = .string(row.shareStatus == 0 ? "started" : "stopped")
+                }
+            }
             if !body.transcriptions.isEmpty {
                 object["transcript"] = .string(body.transcriptions.joined(separator: "\n"))
             }
@@ -1432,6 +1534,60 @@ extension MessageService {
             case .RCS: return fourCharCode("srcs")
             }
         }
+    }
+
+    /// Replaces `service: auto` with the service history suggests for the recipient,
+    /// and says why. With `chatId`, `auto` is dropped: a conversation keeps its own service.
+    /// History that can't be read leaves iMessage, Messages' own default.
+    fileprivate func resolvingAutomaticService(
+        _ arguments: [String: Value]
+    ) -> (arguments: [String: Value], reason: String?) {
+        guard arguments["service"]?.stringValue?.lowercased() == "auto" else { return (arguments, nil) }
+        var resolved = arguments
+        guard arguments["chatId"] == nil || arguments["chatId"]?.isNull == true else {
+            resolved["service"] = nil
+            return (resolved, nil)
+        }
+        let handle = arguments["recipient"]?.stringValue.flatMap(SendRequest.normalizedRecipient)
+        let history = handle.flatMap { handle in
+            try? self.withStore { store in try store.historyService(for: store.handles(matching: [handle])) }
+        }
+        let service: SendService
+        let reason: String
+        switch history?.service {
+        case "RCS"?:
+            (service, reason) = (.RCS, history!.reason)
+        case "SMS"?, "MMS"?:
+            (service, reason) = (.SMS, history!.reason)
+        case "iMessage"?:
+            (service, reason) = (.iMessage, history!.reason)
+        default:
+            (service, reason) = (.iMessage, "there is no history with them, so iMessage, Messages' default")
+        }
+        resolved["service"] = .string(service.rawValue)
+        return (resolved, "Chose \(service.rawValue) because \(reason).")
+    }
+
+    /// The confirmation, with why the service was chosen when iMCP chose it.
+    static func explaining(
+        _ request: OutboundConfirmationRequest,
+        serviceReason: String?
+    ) -> OutboundConfirmationRequest {
+        guard let serviceReason else { return request }
+        return OutboundConfirmationRequest(
+            action: request.action,
+            clientName: request.clientName,
+            details: request.details + [.init(label: "Service choice", value: serviceReason)],
+            body: request.body
+        )
+    }
+
+    /// Adds why the service was chosen to a send's result.
+    static func addServiceReason(_ reason: String?, to result: inout [String: Value]) {
+        guard let reason else { return }
+        var instrument = result["instrument"]?.objectValue ?? [:]
+        instrument["description"] = .string(reason)
+        result["instrument"] = .object(instrument)
     }
 
     /// A validated `messages_send` call: where the message goes and what it says.

@@ -12,6 +12,26 @@
 
 # Worklog
 
+## 2026-11-30 - Messages, round two: attachments, export, apps, groups, service choice
+
+**What changed** (branch `feat/messages-more`, cut from `origin/main` at `45760a5`, rebased onto `232d26a`):
+- New read tools in `App/Services/MessagesMore.swift`: `messages_attachments` (attachments across conversations by kind, person, date; each with its message), `messages_export` (one conversation as Markdown or JSON, oldest first, returned as text), `messages_tapback_types` (Apple's documented tapback support per service, counts per service from this Mac's history, and what iMCP can't send).
+- `messages_fetch`: `attachmentType` filter, `includeEvents` (renames, people added, removed or leaving, photo and background changes, location sharing), and new fields: `app` (Polls with options and voters, Check In status, Apple Pay, Find My, Digital Touch, Handwriting, Fitness, other apps' titles and captions), `account` (`destination_caller_id`), `sentAsText` (`was_downgraded`), `playedAt`, `scheduled` (raw `schedule_type`/`schedule_state`, plus `sendsAt` for my future-dated messages).
+- Attachments carry `kind`, and stickers carry `stickerType` (Genmoji, Memoji, user or app sticker), Genmoji `description`, and the crediting app.
+- `messages_chats`: unnamed conversations are named after their people (contact names when readable), plus `lastReadAt` and `isFiltered`.
+- `messages_send` and `messages_send_attachment` take `service: auto`, which picks iMessage, RCS, or SMS from history (newest one-to-one message's service, else the handle's known services) and shows why in the confirmation and the result. Sends never retry on their own; the description tells clients to resend with SMS or RCS after a failure, which the user confirms again.
+
+**Decisions made**: No write tool for tapbacks, threaded replies, edits, unsends, mark as read, group rename, members, leaving, or Send Later. Evidence: Messages' scripting dictionary on macOS 27.3 (`sdef /System/Applications/Messages.app`) has one `send` command (text or file, to a participant or chat) and read-only chat name and participants. Messages' own App Intents are a Focus filter, and the Siri tools in the private SiriMessagesFlowTools framework (send with scheduledDate, edit or unsend the last message) offer no reaction or reply and aren't an app-facing API. Apple's Intents messaging classes and `MSConversation` serve third-party messaging apps and iMessage app extensions. BlueBubbles (Apache-2.0) does these through a helper injected into Messages, which needs SIP disabled, and renames groups and changes members by UI-scripting the Messages window; iMCP does neither. App payloads and stickers are read as plain property lists, so no archived class is instantiated.
+
+**References** (facts only, no code copied): imessage-exporter (GPL-3.0) for balloon bundle ids, poll payloads, Check In URL keys, sticker `pid` values, group-event codes; BlueBubbles server (Apache-2.0) for its private-API action list and AppleScript fallbacks; mac_messages_mcp (MIT) for its history-based iMessage availability check. Apple support pages 104972 and iph018d3c336 for tapback support per service.
+
+**Verified**: Xcode MCP build with tests succeeded; `MessagesStoreTests` + `MessagesTests` 81 of 81 passed (8 new); `swift format lint --strict` clean on the changed Messages files. After rebasing onto `origin/main` `232d26a` (only WORKLOG conflicted; no duplicate project IDs), the app and tests build again. `ServerController.swift:1991` fails strict lint (spacing) from an earlier commit on main, not this one.
+
+**Not verified**: nothing ran against the real chat.db. The `schedule_type`/`schedule_state` values are unconfirmed (no reference project decodes them), so they are reported raw. Poll, Check In, and app payload shapes come from imessage-exporter's descriptions, not real blobs. Whether RCS conversations record tapbacks on macOS is unknown; `messages_tapback_types` shows what the history holds. No message was sent. Nothing pushed or installed.
+
+**Left off at**: Committed on `feat/messages-more`; handed to the orchestration session.
+
+---
 ## 2026-11-30: Stop the helper's window from crashing it
 
 **What changed**: The concealed window no longer has a forced one-point size or content-size resizability. The installed build with those limits crashed at launch (`EXC_BREAKPOINT`/`SIGABRT`, an AppKit exception from repeated Update Constraints passes), so launchd stopped starting the helper.

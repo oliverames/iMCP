@@ -493,6 +493,243 @@ enum MessagesDecoding {
         return objects[index]
     }
 
+    // MARK: Attachment kinds
+
+    /// What kind of file an attachment is, for filtering and listing.
+    enum AttachmentKind: String, CaseIterable, Sendable {
+        case image, video, audio, sticker, file
+    }
+
+    private static let imageUTIs = ["public.heic", "public.heif", "public.jpeg", "public.png", "com.compuserve.gif"]
+    private static let videoUTIs = ["com.apple.quicktime-movie", "public.mpeg-4", "public.movie"]
+    private static let audioUTIs = ["com.apple.coreaudio-format", "public.mpeg-4-audio", "com.apple.m4a-audio"]
+
+    /// The kind of an attachment from its type; stickers first, since they are images too.
+    static func attachmentKind(mimeType: String?, uti: String?, isSticker: Bool) -> AttachmentKind {
+        if isSticker { return .sticker }
+        let mime = mimeType?.lowercased() ?? ""
+        let uti = uti?.lowercased() ?? ""
+        if mime.hasPrefix("image/") || imageUTIs.contains(uti) { return .image }
+        if mime.hasPrefix("video/") || videoUTIs.contains(uti) { return .video }
+        if mime.hasPrefix("audio/") || audioUTIs.contains(uti) { return .audio }
+        return .file
+    }
+
+    /// The SQL condition on `attachment a` for one kind, using the columns this chat.db has.
+    static func attachmentCondition(_ kind: AttachmentKind, columns: Set<String>) -> String {
+        let hasUTI = columns.contains("uti")
+        let sticker = columns.contains("is_sticker") ? "IFNULL(a.is_sticker, 0) = 1" : "0"
+        func matches(_ prefix: String, _ utis: [String]) -> String {
+            var parts = ["LOWER(IFNULL(a.mime_type, '')) LIKE '\(prefix)/%'"]
+            if hasUTI {
+                parts.append("LOWER(IFNULL(a.uti, '')) IN (\(utis.map { "'\($0)'" }.joined(separator: ", ")))")
+            }
+            return "(\(parts.joined(separator: " OR ")))"
+        }
+        let image = matches("image", imageUTIs)
+        let video = matches("video", videoUTIs)
+        let audio = matches("audio", audioUTIs)
+        switch kind {
+        case .sticker: return sticker
+        case .image: return "NOT \(sticker) AND \(image)"
+        case .video: return "NOT \(sticker) AND \(video)"
+        case .audio: return "NOT \(sticker) AND \(audio)"
+        case .file: return "NOT \(sticker) AND NOT \(image) AND NOT \(video) AND NOT \(audio)"
+        }
+    }
+
+    // MARK: Group events
+
+    /// What a non-message row records, from `item_type` and `group_action_type`,
+    /// or `nil` for an ordinary message.
+    static func eventType(itemType: Int, actionType: Int, groupTitle: String?) -> String? {
+        switch (itemType, actionType) {
+        case (0, _): return nil
+        case (1, 0): return "participantAdded"
+        case (1, 1): return "participantRemoved"
+        case (2, _): return groupTitle == nil ? "nameRemoved" : "renamed"
+        case (3, 0): return "participantLeft"
+        case (3, 1), (3, 3): return "photoChanged"
+        case (3, 2): return "photoRemoved"
+        case (3, 4), (3, 5), (3, 7): return "backgroundChanged"
+        case (3, 6): return "backgroundRemoved"
+        case (4, _): return "locationSharing"
+        case (5, _): return "messageKept"
+        case (6, _): return "facetime"
+        default: return "event"
+        }
+    }
+
+    // MARK: App messages
+
+    /// What an app balloon (`balloon_bundle_id`, with any `:TEAMID:bundle` suffix) is.
+    static func appKind(_ bundleID: String?) -> (kind: String, name: String)? {
+        guard let raw = bundleID, !raw.isEmpty else { return nil }
+        let id = raw.hasPrefix("com.apple.messages.MSMessageExtensionBalloonPlugin:")
+            ? String(raw.split(separator: ":").last ?? "") : raw
+        switch id {
+        case urlBalloonBundleID: return ("link", "Link")
+        case "com.apple.Handwriting.HandwritingProvider": return ("handwriting", "Handwriting")
+        case "com.apple.DigitalTouchBalloonProvider": return ("digitalTouch", "Digital Touch")
+        case "com.apple.PassbookUIService.PeerPaymentMessagesExtension": return ("applePay", "Apple Pay")
+        case "com.apple.ActivityMessagesApp.MessagesExtension": return ("fitness", "Fitness")
+        case "com.apple.mobileslideshow.PhotosMessagesApp": return ("slideshow", "Photos")
+        case "com.apple.SafetyMonitorApp.SafetyMonitorMessages": return ("checkIn", "Check In")
+        case "com.apple.findmy.FindMyMessagesApp": return ("findMy", "Find My")
+        case "com.apple.icloud.apps.messages.business.extension": return ("business", "Business Chat")
+        case "com.apple.messages.Polls": return ("poll", "Poll")
+        default: return ("app", id)
+        }
+    }
+
+    /// Every string a keyed archive holds, by the key it is stored under (the first one wins).
+    /// NSDictionary entries (`NS.keys`/`NS.objects`) and NSURL strings (`NS.relative`) are
+    /// flattened. Read as a plain property list: no archived class is instantiated.
+    static func keyedArchiveStrings(_ data: Data) -> [String: String] {
+        guard
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+            let archive = plist as? [String: Any],
+            let objects = archive["$objects"] as? [Any]
+        else { return [:] }
+        func string(_ value: Any) -> String? {
+            switch resolve(value, in: objects) {
+            case let text as String:
+                return text == "$null" || text.isEmpty ? nil : text
+            case let dictionary as [String: Any]:
+                for key in ["NS.relative", "NS.string"] {
+                    if let ref = dictionary[key], let text = resolve(ref, in: objects) as? String,
+                        text != "$null", !text.isEmpty
+                    {
+                        return text
+                    }
+                }
+                return nil
+            default:
+                return nil
+            }
+        }
+        var result: [String: String] = [:]
+        for case let dictionary as [String: Any] in objects {
+            if let keys = dictionary["NS.keys"] as? [Any], let values = dictionary["NS.objects"] as? [Any] {
+                for (key, value) in zip(keys, values) {
+                    guard let key = resolve(key, in: objects) as? String, result[key] == nil,
+                        let text = string(value)
+                    else { continue }
+                    result[key] = text
+                }
+            } else {
+                for (key, value) in dictionary where !key.hasPrefix("$") && !key.hasPrefix("NS.") {
+                    if result[key] == nil, let text = string(value) { result[key] = text }
+                }
+            }
+        }
+        return result
+    }
+
+    /// What an app message shows: its title and captions, and the app's name.
+    struct AppMessage: Equatable, Sendable {
+        var title: String?
+        var subtitle: String?
+        var caption: String?
+        var appName: String?
+        var url: String?
+    }
+
+    static func appMessage(payload data: Data) -> AppMessage? {
+        let strings = keyedArchiveStrings(data)
+        let message = AppMessage(
+            title: strings["ldtext"] ?? strings["image-title"],
+            subtitle: strings["image-subtitle"] ?? strings["subcaption"],
+            caption: strings["caption"],
+            appName: strings["an"],
+            url: strings["URL"]
+        )
+        return message == AppMessage() ? nil : message
+    }
+
+    /// A poll's options and its votes, from the `data:` URL in a poll payload,
+    /// whose base64 JSON holds `item.orderedPollOptions` and `item.votes`.
+    struct Poll: Equatable, Sendable {
+        struct Option: Equatable, Sendable {
+            let id: String
+            let text: String
+        }
+        struct Vote: Equatable, Sendable {
+            let handle: String
+            let optionID: String
+        }
+        var options: [Option] = []
+        var votes: [Vote] = []
+    }
+
+    static func poll(payload data: Data) -> Poll? {
+        guard let url = keyedArchiveStrings(data)["URL"] else { return nil }
+        return poll(url: url)
+    }
+
+    static func poll(url: String) -> Poll? {
+        guard url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") else { return nil }
+        var encoded = String(url[url.index(after: comma)...])
+        if let query = encoded.firstIndex(of: "?") { encoded = String(encoded[..<query]) }
+        encoded = (encoded.removingPercentEncoding ?? encoded)
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while encoded.count % 4 != 0 { encoded += "=" }
+        guard let json = Data(base64Encoded: encoded),
+            let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+            let item = object["item"] as? [String: Any]
+        else { return nil }
+        var poll = Poll()
+        for option in item["orderedPollOptions"] as? [[String: Any]] ?? [] {
+            if let id = option["optionIdentifier"] as? String, let text = option["text"] as? String {
+                poll.options.append(.init(id: id, text: text))
+            }
+        }
+        for vote in item["votes"] as? [[String: Any]] ?? [] {
+            if let handle = vote["participantHandle"] as? String, let id = vote["voteOptionIdentifier"] as? String {
+                poll.votes.append(.init(handle: handle, optionID: id))
+            }
+        }
+        return poll.options.isEmpty && poll.votes.isEmpty ? nil : poll
+    }
+
+    /// A Check In's state from the query of its URL: when the person is expected,
+    /// when the timer ran out, or when they checked in.
+    static func checkIn(url: String?) -> (status: String, date: Date?)? {
+        guard let url, let items = URLComponents(string: url)?.queryItems else { return nil }
+        func date(_ name: String) -> Date?? {
+            guard let value = items.first(where: { $0.name == name })?.value else { return nil }
+            guard let number = Double(value) else { return .some(nil) }
+            // Recent values are Unix times; smaller ones count from 2001.
+            return number > 1.2e9 ? Date(timeIntervalSince1970: number) : appleDate(number)
+        }
+        if let value = date("estimatedEndTime") { return ("expected", value) }
+        if let value = date("triggerTime") { return ("timerEnded", value) }
+        if let value = date("sendDate") { return ("checkedIn", value) }
+        return nil
+    }
+
+    /// Where a sticker came from, from the `pid` in `sticker_user_info`.
+    static func stickerSource(userInfo data: Data?) -> String? {
+        guard let data,
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let pid = plist["pid"] as? String
+        else { return nil }
+        switch pid {
+        case "com.apple.messages.genmoji": return "genmoji"
+        case "com.apple.Animoji.StickersApp.MessagesExtension", "com.apple.Jellyfish.Animoji": return "memoji"
+        case "com.apple.Stickers.UserGenerated.MessagesExtension": return "userSticker"
+        default: return "appSticker"
+        }
+    }
+
+    /// The app an attachment is credited to, from `attribution_info`.
+    static func attributionName(_ data: Data?) -> String? {
+        guard let data,
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return (plist["name"] as? String) ?? (plist["bundle-id"] as? String)
+    }
+
     // MARK: Images
 
     /// Whether an attachment is an image format that many clients can't show (HEIC, HEIF, TIFF).
@@ -727,6 +964,10 @@ final class MessagesStore {
         let style: Int?
         let service: String?
         let isArchived: Bool
+        /// When I last read the conversation, as Messages records it.
+        var lastReadAt: Date? = nil
+        /// Whether Messages filed the conversation under unknown senders or junk.
+        var isFiltered: Bool = false
         var participants: [String] = []
         var unreadCount: Int = 0
         var lastMessage: MessageRow?
@@ -775,9 +1016,12 @@ final class MessagesStore {
     /// Conversations by guid, with their participants; every conversation when `guids` is `nil`.
     func chatRows(guids: [String]?) throws -> [Int64: ChatRow] {
         let archived = try column("c", "chat", "is_archived")
+        let lastRead = try column("c", "chat", "last_read_message_timestamp")
+        let filtered = try column("c", "chat", "is_filtered")
         var chats: [Int64: ChatRow] = [:]
         var sql = """
-            SELECT c.ROWID, c.guid, c.display_name, c.chat_identifier, c.style, c.service_name, \(archived)
+            SELECT c.ROWID, c.guid, c.display_name, c.chat_identifier, c.style, c.service_name, \(archived),
+                \(lastRead), \(filtered)
             FROM chat c
             """
         var bindings: [Binding] = []
@@ -795,7 +1039,9 @@ final class MessagesStore {
                 identifier: row.text(3),
                 style: row.isNull(4) ? nil : Int(row.int(4)),
                 service: MessagesDecoding.chatService(serviceName: row.text(5), guid: guid),
-                isArchived: row.int(6) != 0
+                isArchived: row.int(6) != 0,
+                lastReadAt: MessagesDecoding.date(row.int(7)),
+                isFiltered: row.int(8) != 0
             )
         }
 
@@ -812,6 +1058,13 @@ final class MessagesStore {
             }
         }
         return chats
+    }
+
+    /// Any row but a reaction: messages and group events.
+    private func notReactionCondition(alias m: String) throws -> String {
+        guard try columns(of: "message").contains("associated_message_type") else { return "1 = 1" }
+        return
+            "NOT (IFNULL(\(m).associated_message_type, 0) = 1000 OR IFNULL(\(m).associated_message_type, 0) BETWEEN 2000 AND 3999)"
     }
 
     /// A message that is neither a reaction nor a group event (renames, members joining).
@@ -861,6 +1114,23 @@ final class MessagesStore {
         let chatService: String?
         /// Whether chat.db records attachments for the message.
         let hasAttachments: Bool
+        /// Which of my phone numbers or email addresses the message went to or from.
+        var sentFrom: String? = nil
+        /// Whether an iMessage was sent again as a text message.
+        var wasDowngraded: Bool = false
+        var datePlayed: Date? = nil
+        /// Send Later: a nonzero `schedule_type` marks a scheduled message.
+        var scheduleType: Int = 0
+        var scheduleState: Int = 0
+        /// 0 for a message; other values are group events and shares.
+        var itemType: Int = 0
+        var groupActionType: Int = 0
+        var groupTitle: String? = nil
+        /// The other person in a group event, such as who was added.
+        var otherHandle: String? = nil
+        var shareStatus: Int = 0
+        var shareDirection: Int = 0
+        var isPlayed: Bool = false
 
         /// The body: plain `text`, or the decoded attributed body that newer messages store instead.
         var body: MessagesDecoding.Body {
@@ -881,6 +1151,9 @@ final class MessagesStore {
 
     private func messageSelect() throws -> String {
         func c(_ name: String) throws -> String { try column("m", "message", name) }
+        let hasOtherHandle = try columns(of: "message").contains("other_handle")
+        let otherHandle = hasOtherHandle ? "oh.id" : "NULL"
+        let otherHandleJoin = hasOtherHandle ? "LEFT JOIN handle oh ON oh.ROWID = m.other_handle" : ""
         return """
             SELECT m.ROWID, m.guid, m.text, m.attributedBody, m.date, m.is_from_me, h.id, m.service,
                 \(try c("is_read")), \(try c("date_read")), \(try c("date_delivered")), \(try c("is_delivered")),
@@ -889,9 +1162,14 @@ final class MessagesStore {
                 \(try c("associated_message_emoji")), \(try c("thread_originator_guid")),
                 \(try c("thread_originator_part")), \(try c("expressive_send_style_id")),
                 \(try c("balloon_bundle_id")), \(try c("payload_data")), \(try c("is_audio_message")),
-                c.guid, c.service_name, \(try c("cache_has_attachments"))
+                c.guid, c.service_name, \(try c("cache_has_attachments")),
+                \(try c("destination_caller_id")), \(try c("was_downgraded")), \(try c("date_played")),
+                \(try c("schedule_type")), \(try c("schedule_state")), \(try c("item_type")),
+                \(try c("group_action_type")), \(try c("group_title")), \(otherHandle),
+                \(try c("share_status")), \(try c("share_direction")), \(try c("is_played"))
             FROM message m
             LEFT JOIN handle h ON h.ROWID = m.handle_id
+            \(otherHandleJoin)
             LEFT JOIN chat c ON c.ROWID = (
                 SELECT cmj.chat_id FROM chat_message_join cmj
                 WHERE cmj.message_id = m.ROWID ORDER BY cmj.chat_id LIMIT 1
@@ -930,7 +1208,19 @@ final class MessagesStore {
             isAudioMessage: row.int(24) != 0,
             chatGUID: chatGUID,
             chatService: MessagesDecoding.chatService(serviceName: row.text(26), guid: chatGUID),
-            hasAttachments: row.int(27) != 0
+            hasAttachments: row.int(27) != 0,
+            sentFrom: row.text(28).flatMap { $0.isEmpty ? nil : $0 },
+            wasDowngraded: row.int(29) != 0,
+            datePlayed: MessagesDecoding.date(row.int(30)),
+            scheduleType: Int(row.int(31)),
+            scheduleState: Int(row.int(32)),
+            itemType: Int(row.int(33)),
+            groupActionType: Int(row.int(34)),
+            groupTitle: row.text(35).flatMap { $0.isEmpty ? nil : $0 },
+            otherHandle: row.text(36),
+            shareStatus: Int(row.int(37)),
+            shareDirection: Int(row.int(38)),
+            isPlayed: row.int(39) != 0
         )
     }
 
@@ -970,6 +1260,10 @@ final class MessagesStore {
         var isRead: Bool?
         /// Only messages from me (`true`) or from others (`false`).
         var isFromMe: Bool?
+        /// Only messages with an attachment of one of these kinds.
+        var attachmentKinds: Set<MessagesDecoding.AttachmentKind> = []
+        /// Include group events (renames, people joining or leaving) as well as messages.
+        var includeEvents = false
     }
 
     /// Plain messages (not reactions or group events) that match `filter`, newest first.
@@ -979,8 +1273,25 @@ final class MessagesStore {
         limit: Int,
         accept: (MessageRow) -> Bool = { _ in true }
     ) throws -> [MessageRow] {
-        var conditions = [try plainMessageCondition(alias: "m")]
+        var conditions = [
+            filter.includeEvents ? try notReactionCondition(alias: "m") : try plainMessageCondition(alias: "m")
+        ]
         var bindings: [Binding] = []
+        if !filter.attachmentKinds.isEmpty {
+            let attachmentColumns = try columns(of: "attachment")
+            let kinds = filter.attachmentKinds.sorted { $0.rawValue < $1.rawValue }
+                .map { "(\(MessagesDecoding.attachmentCondition($0, columns: attachmentColumns)))" }
+            let hidden = attachmentColumns.contains("hide_attachment") ? "a.hide_attachment = 0 AND " : ""
+            conditions.append(
+                """
+                m.ROWID IN (
+                    SELECT j.message_id FROM message_attachment_join j
+                    JOIN attachment a ON a.ROWID = j.attachment_id
+                    WHERE \(hidden)(\(kinds.joined(separator: " OR ")))
+                )
+                """
+            )
+        }
 
         if !filter.chatGUIDs.isEmpty {
             conditions.append(
@@ -1152,6 +1463,16 @@ final class MessagesStore {
         let totalBytes: Int64
         let isSticker: Bool
         let createdAt: Date?
+        /// Genmoji, Memoji, a sticker the person made, or an app's sticker.
+        var stickerSource: String? = nil
+        /// A Genmoji's description, or an emoji image's.
+        var emojiDescription: String? = nil
+        /// The app the attachment is credited to.
+        var appName: String? = nil
+
+        var kind: MessagesDecoding.AttachmentKind {
+            MessagesDecoding.attachmentKind(mimeType: mimeType, uti: uti, isSticker: isSticker)
+        }
 
         var name: String? {
             if let transferName, !transferName.isEmpty { return transferName }
@@ -1165,13 +1486,16 @@ final class MessagesStore {
         let uti = try column("a", "attachment", "uti")
         let sticker = try column("a", "attachment", "is_sticker")
         let created = try column("a", "attachment", "created_date")
+        let stickerInfo = try column("a", "attachment", "sticker_user_info")
+        let emoji = try column("a", "attachment", "emoji_image_short_description")
+        let attribution = try column("a", "attachment", "attribution_info")
         let hidden = try columns(of: "attachment").contains("hide_attachment") ? "AND a.hide_attachment = 0" : ""
         var result: [Int64: [AttachmentRow]] = [:]
         for chunk in Self.chunks(rowIDs, size: 500) {
             try query(
                 """
                 SELECT j.message_id, a.guid, a.filename, a.transfer_name, a.mime_type, \(uti),
-                    a.total_bytes, \(sticker), \(created)
+                    a.total_bytes, \(sticker), \(created), \(stickerInfo), \(emoji), \(attribution)
                 FROM message_attachment_join j
                 JOIN attachment a ON a.ROWID = j.attachment_id
                 WHERE j.message_id IN (\(Self.placeholders(chunk.count))) \(hidden)
@@ -1190,12 +1514,99 @@ final class MessagesStore {
                         uti: row.text(5),
                         totalBytes: row.int(6),
                         isSticker: row.int(7) != 0,
-                        createdAt: MessagesDecoding.date(row.int(8))
+                        createdAt: MessagesDecoding.date(row.int(8)),
+                        stickerSource: MessagesDecoding.stickerSource(userInfo: row.data(9)),
+                        emojiDescription: row.text(10).flatMap { $0.isEmpty ? nil : $0 },
+                        appName: MessagesDecoding.attributionName(row.data(11))
                     )
                 )
             }
         }
         return result
+    }
+
+    // MARK: Polls
+
+    /// Each poll's current votes: a voter's latest update replaces their earlier votes.
+    /// Returns the option ids each handle chose, by poll guid.
+    func pollVotes(for pollGUIDs: [String]) throws -> [String: [String: [String]]] {
+        let messageColumns = try columns(of: "message")
+        guard messageColumns.contains("balloon_bundle_id"), messageColumns.contains("payload_data"),
+            messageColumns.contains("associated_message_guid"), !pollGUIDs.isEmpty
+        else { return [:] }
+        var result: [String: [String: [String]]] = [:]
+        for chunk in Self.chunks(pollGUIDs, size: 500) {
+            try query(
+                """
+                SELECT m.associated_message_guid, m.payload_data FROM message m
+                WHERE m.balloon_bundle_id LIKE '%com.apple.messages.Polls%'
+                    AND m.associated_message_guid IN (\(Self.placeholders(chunk.count)))
+                ORDER BY m.date, m.ROWID
+                """,
+                chunk.map(Binding.text)
+            ) { row in
+                guard let target = MessagesDecoding.associatedTarget(row.text(0))?.guid,
+                    let payload = row.data(1), let poll = MessagesDecoding.poll(payload: payload)
+                else { return }
+                for (handle, votes) in Dictionary(grouping: poll.votes, by: \.handle) {
+                    result[target, default: [:]][handle] = votes.map(\.optionID)
+                }
+            }
+        }
+        return result
+    }
+
+    // MARK: Services
+
+    /// The service to send to a handle on, judged from history: the service of the newest
+    /// message in a one-to-one conversation with it, else the services chat.db knows the handle
+    /// on (iMessage first, then RCS, then SMS). `nil` when chat.db has no history with it.
+    func historyService(for handles: [String]) throws -> (service: String, reason: String)? {
+        guard !handles.isEmpty else { return nil }
+        let p = Self.placeholders(handles.count)
+        var newest: String?
+        try query(
+            """
+            SELECT m.service FROM message m
+            JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+            JOIN chat c ON c.ROWID = cmj.chat_id
+            WHERE c.chat_identifier IN (\(p)) AND IFNULL(c.style, 45) = 45 AND m.service IS NOT NULL
+                AND \(try plainMessageCondition(alias: "m"))
+            ORDER BY m.date DESC LIMIT 1
+            """,
+            handles.map(Binding.text)
+        ) { newest = $0.text(0) }
+        if let service = MessagesDecoding.serviceName(newest) {
+            return (service, "the newest message in your conversation with them went by \(service)")
+        }
+        var known: Set<String> = []
+        try query("SELECT service FROM handle WHERE id IN (\(p))", handles.map(Binding.text)) { row in
+            if let service = MessagesDecoding.serviceName(row.text(0)) { known.insert(service) }
+        }
+        for service in ["iMessage", "RCS", "SMS"] where known.contains(service) {
+            return (service, "Messages knows them on \(service)")
+        }
+        return nil
+    }
+
+    /// How many reactions of each kind each service carried, from my own history.
+    func reactionCounts() throws -> [String: [String: Int]] {
+        guard try columns(of: "message").contains("associated_message_type") else { return [:] }
+        let emoji = try column("m", "message", "associated_message_emoji")
+        var counts: [String: [String: Int]] = [:]
+        try query(
+            """
+            SELECT m.service, m.associated_message_type, \(emoji) IS NOT NULL, COUNT(*) FROM message m
+            WHERE m.associated_message_type = 1000 OR m.associated_message_type BETWEEN 2000 AND 2007
+            GROUP BY 1, 2, 3
+            """
+        ) { row in
+            guard let tapback = MessagesDecoding.tapback(type: Int(row.int(1)), emoji: row.int(2) != 0 ? "?" : nil)
+            else { return }
+            let service = MessagesDecoding.serviceName(row.text(0)) ?? "unknown"
+            counts[service, default: [:]][tapback.kind, default: 0] += Int(row.int(3))
+        }
+        return counts
     }
 
     // MARK: Sent attachments

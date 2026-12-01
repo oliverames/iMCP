@@ -553,7 +553,10 @@ final class MessagesStoreTests: XCTestCase {
 
     func testReadToolsAreReadOnlyAndFileSendingIsAWrite() throws {
         let service = MessageService(confirmer: Recording(.approved), automationCheck: {})
-        for name in ["messages_chats", "messages_fetch", "messages_attachment_read"] {
+        for name in [
+            "messages_chats", "messages_fetch", "messages_attachment_read", "messages_attachments",
+            "messages_export", "messages_tapback_types",
+        ] {
             let tool = try XCTUnwrap(service.tools.first { $0.name == name }, name)
             XCTAssertEqual(tool.annotations.readOnlyHint, true, name)
         }
@@ -600,4 +603,180 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(request.details.map(\.label), ["To", "Service", "File", "Type", "Size"])
         XCTAssertEqual(request.details.map(\.value).prefix(4), ["+15551234567", "iMessage", "photo.jpg", "image/jpeg"])
     }
+
+    // MARK: - More reads
+
+    func testAttachmentKindsFilterMessagesInSQLAndSwift() throws {
+        XCTAssertEqual(MessagesDecoding.attachmentKind(mimeType: "image/heic", uti: nil, isSticker: false), .image)
+        XCTAssertEqual(MessagesDecoding.attachmentKind(mimeType: "image/png", uti: nil, isSticker: true), .sticker)
+        XCTAssertEqual(
+            MessagesDecoding.attachmentKind(mimeType: nil, uti: "com.apple.coreaudio-format", isSticker: false),
+            .audio
+        )
+        XCTAssertEqual(MessagesDecoding.attachmentKind(mimeType: "video/quicktime", uti: nil, isSticker: false), .video)
+        XCTAssertEqual(MessagesDecoding.attachmentKind(mimeType: "application/pdf", uti: nil, isSticker: false), .file)
+
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        var filter = MessagesStore.MessageFilter()
+        filter.attachmentKinds = [.image]
+        XCTAssertEqual(try store.messages(filter, limit: 10).map(\.guid), ["A1"])
+        filter.attachmentKinds = [.video, .file, .sticker]
+        XCTAssertEqual(try store.messages(filter, limit: 10).map(\.guid), [])
+    }
+
+    func testGroupEventsAppearOnlyWhenAskedFor() throws {
+        XCTAssertEqual(MessagesDecoding.eventType(itemType: 1, actionType: 0, groupTitle: nil), "participantAdded")
+        XCTAssertEqual(MessagesDecoding.eventType(itemType: 1, actionType: 1, groupTitle: nil), "participantRemoved")
+        XCTAssertEqual(MessagesDecoding.eventType(itemType: 2, actionType: 0, groupTitle: "Crag Rats"), "renamed")
+        XCTAssertEqual(MessagesDecoding.eventType(itemType: 3, actionType: 0, groupTitle: nil), "participantLeft")
+        XCTAssertNil(MessagesDecoding.eventType(itemType: 0, actionType: 0, groupTitle: nil))
+
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        var filter = MessagesStore.MessageFilter()
+        filter.chatGUIDs = ["iMessage;+;chat100"]
+        filter.includeEvents = true
+        let rows = try store.messages(filter, limit: 10)
+        XCTAssertEqual(rows.map(\.guid), ["G1", "M2", "M1"], "reactions stay out")
+        // This chat.db has no group_title column, so the rename reads as a removed name.
+        let described = try MessageService.describe(rows, in: store, includeAttachments: false, names: nil)
+        XCTAssertEqual(described.first?["event"], "nameRemoved")
+    }
+
+    func testAutomaticServiceFollowsHistory() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        XCTAssertEqual(try store.historyService(for: ["+15551230002"])?.service, "RCS")
+        XCTAssertEqual(try store.historyService(for: ["+15551230001"])?.service, "iMessage")
+        XCTAssertNil(try store.historyService(for: ["+15559999999"]))
+
+        let request = OutboundConfirmationRequest(action: "Send Message", clientName: nil, details: [], body: "Hi")
+        let explained = MessageService.explaining(request, serviceReason: "Chose RCS because of history.")
+        XCTAssertEqual(explained.details.map(\.label), ["Service choice"])
+        XCTAssertEqual(explained.body, "Hi")
+        XCTAssertEqual(MessageService.explaining(request, serviceReason: nil).details.count, 0)
+
+        let send = try XCTUnwrap(MessageService.shared.tools.first { $0.name == "messages_send" })
+        let encoded = String(decoding: try JSONEncoder().encode(send.inputSchema), as: UTF8.self)
+        XCTAssertTrue(encoded.contains("\"auto\""), encoded)
+    }
+
+    func testTapbackTypesReportAppleSupportHistoryAndWhatCantBeSent() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        let counts = try store.reactionCounts()
+        XCTAssertEqual(counts["RCS"], ["love": 1])
+        XCTAssertEqual(counts["iMessage"], ["like": 1])
+
+        let types = try XCTUnwrap(MessageService.tapbackTypes(observed: counts).objectValue)
+        let services = try XCTUnwrap(types["@graph"]?.arrayValue).compactMap(\.objectValue)
+        XCTAssertEqual(services.map { $0["service"] }, ["iMessage", "RCS", "SMS"])
+        XCTAssertEqual(services[0]["tapback"]?.arrayValue?.count, 6)
+        XCTAssertEqual(services[1]["observed"]?.objectValue?["love"], .int(1))
+        let cannot = try XCTUnwrap(types["sending"]?.objectValue?["cannotSend"]?.arrayValue)
+        XCTAssertTrue(cannot.contains("tapbacks"))
+        XCTAssertTrue(cannot.contains("threaded replies"))
+    }
+
+    // MARK: - App messages and stickers
+
+    func testPollsReadOptionsAndVotesFromTheirDataURL() throws {
+        let json: [String: Any] = [
+            "item": [
+                "orderedPollOptions": [
+                    ["optionIdentifier": "A", "creatorHandle": "+15551230001", "text": "Saturday"],
+                    ["optionIdentifier": "B", "creatorHandle": "+15551230001", "text": "Sunday"],
+                ],
+                "votes": [["participantHandle": "+15551230002", "voteOptionIdentifier": "B"]],
+            ]
+        ]
+        let encoded = try JSONSerialization.data(withJSONObject: json).base64EncodedString()
+        let poll = try XCTUnwrap(MessagesDecoding.poll(url: "data:,\(encoded)?v=1"))
+        XCTAssertEqual(poll.options.map(\.text), ["Saturday", "Sunday"])
+        XCTAssertEqual(poll.votes, [.init(handle: "+15551230002", optionID: "B")])
+        XCTAssertNil(MessagesDecoding.poll(url: "https://example.com"))
+    }
+
+    func testAppBalloonsCheckInsAndStickersAreNamed() throws {
+        XCTAssertEqual(MessagesDecoding.appKind("com.apple.messages.Polls")?.kind, "poll")
+        XCTAssertEqual(
+            MessagesDecoding.appKind(
+                "com.apple.messages.MSMessageExtensionBalloonPlugin:0000000000:com.apple.SafetyMonitorApp.SafetyMonitorMessages"
+            )?.kind,
+            "checkIn"
+        )
+        XCTAssertEqual(MessagesDecoding.appKind("com.example.game")?.name, "com.example.game")
+        XCTAssertNil(MessagesDecoding.appKind(nil))
+
+        let expected = try XCTUnwrap(MessagesDecoding.checkIn(url: "sms:?estimatedEndTime=1764547200.0&messageType=1"))
+        XCTAssertEqual(expected.status, "expected")
+        XCTAssertEqual(expected.date, Date(timeIntervalSince1970: 1_764_547_200))
+        XCTAssertEqual(MessagesDecoding.checkIn(url: "sms:?sendDate=1764547200")?.status, "checkedIn")
+        XCTAssertNil(MessagesDecoding.checkIn(url: "https://example.com"))
+
+        func plist(_ value: [String: Any]) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
+        }
+        XCTAssertEqual(MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.apple.messages.genmoji"])), "genmoji")
+        XCTAssertEqual(
+            MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.apple.Jellyfish.Animoji"])),
+            "memoji"
+        )
+        XCTAssertEqual(MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.example.stickers"])), "appSticker")
+        XCTAssertEqual(MessagesDecoding.attributionName(try plist(["name": "Stickerpack"])), "Stickerpack")
+    }
+
+    /// Stands in for an app message's payload: its own keys, and a userInfo dictionary.
+    @objc(IMCPTestAppPayload) private final class AppPayload: NSObject, NSCoding {
+        func encode(with coder: NSCoder) {
+            coder.encode("Table for 4 at 7:30" as NSString, forKey: "ldtext")
+            coder.encode("OpenTable" as NSString, forKey: "an")
+            coder.encode(["caption": "Reservation", "subcaption": "Friday"] as NSDictionary, forKey: "userInfo")
+        }
+        override init() {}
+        required init?(coder: NSCoder) { nil }
+    }
+
+    func testAppMessagesReadTitlesAndCaptionsFromKeyedArchives() throws {
+        let data = try NSKeyedArchiver.archivedData(withRootObject: AppPayload(), requiringSecureCoding: false)
+        let message = try XCTUnwrap(MessagesDecoding.appMessage(payload: data))
+        XCTAssertEqual(message.title, "Table for 4 at 7:30")
+        XCTAssertEqual(message.appName, "OpenTable")
+        XCTAssertEqual(message.caption, "Reservation")
+        XCTAssertEqual(message.subtitle, "Friday")
+    }
+
+    // MARK: - Export
+
+    func testMarkdownExportReadsLikeTheConversation() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        var filter = MessagesStore.MessageFilter()
+        filter.chatGUIDs = ["iMessage;+;chat100"]
+        let rows = try store.messages(filter, limit: 10)
+        let described = try MessageService.describe(
+            Array(rows.reversed()),
+            in: store,
+            includeAttachments: true,
+            names: nil
+        )
+        let chat = try XCTUnwrap(store.chatRows(guids: ["iMessage;+;chat100"]).values.first)
+        let markdown = MessageService.markdown(
+            conversation: MessageService.conversationObject(chat, names: nil),
+            messages: described
+        )
+        XCTAssertTrue(markdown.hasPrefix("# Climbing\n"), markdown)
+        XCTAssertTrue(markdown.contains("- Participants: +15551230001, +15551230002"), markdown)
+        XCTAssertTrue(markdown.contains("Who is in for Saturday?"), markdown)
+        XCTAssertTrue(markdown.contains("Reactions: ❤️ +15551230002"), markdown)
+        XCTAssertTrue(markdown.contains("> ↪ +15551230001: Who is in for Saturday?"), markdown)
+        XCTAssertLessThan(
+            try XCTUnwrap(markdown.range(of: "Who is in for Saturday?")).lowerBound,
+            try XCTUnwrap(markdown.range(of: "**Me**")).lowerBound,
+            "oldest first"
+        )
+        XCTAssertEqual(MessageService.exportFileName("Crag/Rats: 2026"), "Crag-Rats- 2026.md")
+    }
+
 }

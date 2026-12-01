@@ -82,8 +82,8 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/messages.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Messages</strong></td>
-    <td>List conversations, and read and search messages with their reactions, threaded replies,
-    edits, unsent messages, effects, link previews, and attachments.
+    <td>List and export conversations, and read and search messages with their reactions, threaded replies,
+    edits, unsent messages, effects, link previews, polls, Check Ins, stickers, group events, and attachments.
     Send messages and files to people or group chats, confirming each send in iMCP.
     Sending requires Automation permission for Messages.</td>
   </tr>
@@ -1012,8 +1012,12 @@ switch Messages off and on in the iMCP menu to be asked for it.
 and writes them to `~/Library/Messages/Attachments/iMCP/` before asking Messages to send them,
 because Messages sends files from its own folder.
 Those copies stay there, since Messages keeps referring to them.
-Messages offers other apps no supported way to send a tapback or a threaded reply,
-so iMCP reads both but sends neither.
+Messages offers other apps no supported way to send a tapback, a threaded reply, an edit or unsend,
+a read receipt, or a group change (rename, members, leaving):
+its scripting dictionary has one `send` command, for text or a file.
+iMCP reads all of these but sends none of them; `messages_tapback_types` lists what each service supports.
+With `service` set to `auto`, a send picks iMessage, RCS, or SMS from your history with the recipient
+and says why in the confirmation.
 
 But opening the iMessage database is just half the battle.
 Over the past few years,
