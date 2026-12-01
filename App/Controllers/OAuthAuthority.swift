@@ -28,6 +28,7 @@ struct OAuthError: Error, Equatable, Sendable {
     static func invalidGrant(_ description: String) -> Self { .init(code: "invalid_grant", description: description) }
     static func invalidClient(_ description: String) -> Self { .init(code: "invalid_client", description: description) }
     static func invalidTarget(_ description: String) -> Self { .init(code: "invalid_target", description: description) }
+    static func invalidScope(_ description: String) -> Self { .init(code: "invalid_scope", description: description) }
     static let unavailable = OAuthError(
         code: "server_error",
         description: "iMCP couldn't save or read its grants. Try again.",
@@ -39,6 +40,45 @@ struct OAuthTokens: Equatable, Sendable {
     var accessToken: String
     var refreshToken: String
     var expiresIn: Int
+    /// What the grant allows, in the form that the token response reports.
+    var scope: String = OAuthScope.base
+}
+
+/// The scopes that iMCP's authorization server understands.
+///
+/// `mcp` is the original scope and asks for full access, as `mcp:write` does. `mcp:read` alone asks for
+/// read-only access. A scope never widens what the owner approves: the owner can always narrow a request,
+/// and a read-only request can't be approved as full access.
+enum OAuthScope {
+    static let base = "mcp"
+    static let read = "mcp:read"
+    static let write = "mcp:write"
+    /// In the order that metadata lists them.
+    static let supported = [base, read, write]
+    /// What a token response reports for a full grant.
+    static let full = "mcp mcp:write"
+
+    /// The scopes in a space-separated `scope` parameter. Nothing, or only blanks, means `mcp`.
+    /// A scope that iMCP doesn't know is refused, so a client can't believe it got something that it didn't.
+    static func parse(_ value: String?) throws -> Set<String> {
+        let names = (value ?? "").split(whereSeparator: { $0 == " " }).map(String.init)
+        guard !names.isEmpty else { return [base] }
+        if let unknown = names.first(where: { !supported.contains($0) }) {
+            throw OAuthError.invalidScope("The scope \"\(unknown)\" isn't supported. Use mcp, mcp:read, or mcp:write.")
+        }
+        return Set(names)
+    }
+
+    /// The scopes, spelled once each in the order of ``supported``.
+    static func normalized(_ scopes: Set<String>) -> String {
+        supported.filter(scopes.contains).joined(separator: " ")
+    }
+
+    /// Whether the scopes ask for read-only access: `mcp:read` and nothing that implies more.
+    static func isReadOnly(_ scopes: Set<String>) -> Bool { scopes == [read] }
+
+    /// The scope that a grant reports to its client.
+    static func granted(readOnly: Bool) -> String { readOnly ? read : full }
 }
 
 /// What the owner decided about an authorization request.
@@ -71,6 +111,19 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     /// Whether the app registered itself through `/register` and the owner has never approved a grant for it.
     /// Anyone can register with any name, so a prompt for such an app is the one a phishing page would cause.
     var isNewSelfRegisteredApp: Bool = false
+    /// The scopes that the app asked for, normalized (see ``OAuthScope``). No `scope` parameter means `mcp`.
+    var requestedScope: String = OAuthScope.base
+
+    var requestedScopes: Set<String> { Set(requestedScope.split(separator: " ").map(String.init)) }
+
+    /// Whether the app asked for read-only access, and nothing more. The owner can't widen that request.
+    var requestsReadOnlyOnly: Bool { OAuthScope.isReadOnly(requestedScopes) }
+
+    /// Whether the app asked for `mcp:write`, by name. Without it, the dialog starts on read-only, as it always did.
+    var defaultReadOnly: Bool { !requestedScopes.contains(OAuthScope.write) }
+
+    /// Whether the owner may approve full access: not when the app asked for read-only.
+    var canGrantFullAccess: Bool { !requestsReadOnlyOnly }
 
     /// What the approval window and the iPhone prompt say about ``isNewSelfRegisteredApp``.
     static let newSelfRegisteredAppWarning =
@@ -486,7 +539,8 @@ final class OAuthAuthority: @unchecked Sendable {
         redirectURI: String,
         state: String?,
         challenge: String,
-        resource: String
+        resource: String,
+        scope: String = OAuthScope.base
     ) -> OAuthApprovalRequest? {
         guard
             case .started(let request, _) = startPending(
@@ -494,7 +548,8 @@ final class OAuthAuthority: @unchecked Sendable {
                 redirectURI: redirectURI,
                 state: state,
                 challenge: challenge,
-                resource: resource
+                resource: resource,
+                scope: scope
             )
         else { return nil }
         return request
@@ -509,6 +564,7 @@ final class OAuthAuthority: @unchecked Sendable {
         state: String?,
         challenge: String,
         resource: String,
+        scope: String = OAuthScope.base,
         remote: String = ""
     ) -> PendingStart {
         let host = Self.redirectDisplayHost(redirectURI)
@@ -548,7 +604,8 @@ final class OAuthAuthority: @unchecked Sendable {
                 remote: remote,
                 redirectsToCustomScheme: Self.usesCustomScheme(redirectURI),
                 isNewSelfRegisteredApp: client.id.hasPrefix(Self.clientPrefix)
-                    && !grants.contains { $0.clientID == client.id }
+                    && !grants.contains { $0.clientID == client.id },
+                requestedScope: scope
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret
@@ -572,7 +629,10 @@ final class OAuthAuthority: @unchecked Sendable {
 
     func setDecision(_ decision: OAuthDecision, for id: String) {
         lock.withLock {
-            guard pending[id] != nil else { return }
+            guard let entry = pending[id] else { return }
+            var decision = decision
+            // An app that asked for read-only access gets nothing more, whatever answers for the owner.
+            if case .approved = decision, entry.request.requestsReadOnlyOnly { decision = .approved(readOnly: true) }
             pending[id]?.decision = decision
             if decision == .denied, let entry = pending[id] {
                 // Don't ask again about this app for a while, so that it can't keep prompting the owner.
@@ -688,7 +748,8 @@ final class OAuthAuthority: @unchecked Sendable {
                 resource: entry.resource,
                 permissions: entry.readOnly ? .readOnly : .allTools,
                 createdAt: time,
-                refreshHash: Self.hash(refresh)
+                refreshHash: Self.hash(refresh),
+                scope: OAuthScope.granted(readOnly: entry.readOnly)
             )
             // An app that connects again replaces its earlier grant for the same endpoint.
             let replaced = grants.filter { $0.clientID == grant.clientID && $0.resource == grant.resource }
@@ -701,7 +762,8 @@ final class OAuthAuthority: @unchecked Sendable {
             return OAuthTokens(
                 accessToken: issueAccessToken(for: grant, at: time),
                 refreshToken: refresh,
-                expiresIn: Int(Self.accessTokenLifetime)
+                expiresIn: Int(Self.accessTokenLifetime),
+                scope: grant.scope ?? Self.scope
             )
         }
     }
@@ -711,7 +773,17 @@ final class OAuthAuthority: @unchecked Sendable {
     /// the client may never have received the response with the new token, so iMCP accepts the previous token
     /// one time within ``refreshGraceWindow``. That rotation retires the new token too, so neither can be used again.
     /// A grant whose refresh token wasn't used for longer than the authority's refresh lifetime ends.
-    func refresh(refreshToken: String, clientID: String, resource: String?, host: String) throws -> OAuthTokens {
+    ///
+    /// A refresh keeps the scope that the grant has. `scope`, if given, can ask for less, and the grant narrows to it
+    /// for good (a full grant refreshed with `mcp:read` becomes read-only). Asking for more than the grant has fails
+    /// with `invalid_scope`, before the refresh token rotates.
+    func refresh(
+        refreshToken: String,
+        clientID: String,
+        resource: String?,
+        host: String,
+        scope: String? = nil
+    ) throws -> OAuthTokens {
         defer { notifyChange() }
         return try lock.withLock {
             let time = now()
@@ -746,8 +818,19 @@ final class OAuthAuthority: @unchecked Sendable {
                 throw OAuthError.invalidTarget("The grant is for another resource.")
             }
 
+            let asked = scope.map { !$0.split(separator: " ").isEmpty } ?? false
+            let requested = try OAuthScope.parse(scope)
+            let narrowsToReadOnly = asked && OAuthScope.isReadOnly(requested)
+            if grant.permissions == .readOnly, asked, !OAuthScope.isReadOnly(requested) {
+                throw OAuthError.invalidScope("The grant is read-only, so it can't be refreshed with a broader scope.")
+            }
+
             let next = Self.makeSecret(prefix: Self.refreshPrefix)
             var rotated = grant
+            if narrowsToReadOnly {
+                rotated.permissions = .readOnly
+                rotated.scope = OAuthScope.read
+            }
             rotated.retiredRefreshHashes.append(grant.refreshHash)
             rotated.retiredRefreshHashes = Array(rotated.retiredRefreshHashes.suffix(Self.maximumRetiredRefreshTokens))
             rotated.refreshHash = Self.hash(next)
@@ -760,7 +843,8 @@ final class OAuthAuthority: @unchecked Sendable {
             return OAuthTokens(
                 accessToken: issueAccessToken(for: rotated, at: time),
                 refreshToken: next,
-                expiresIn: Int(Self.accessTokenLifetime)
+                expiresIn: Int(Self.accessTokenLifetime),
+                scope: rotated.scope ?? Self.scope
             )
         }
     }
