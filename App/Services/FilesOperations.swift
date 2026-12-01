@@ -130,13 +130,45 @@ enum FilesOperations {
             defer { close(descriptor) }
             var opened = Darwin.stat()
             guard fstat(descriptor, &opened) == 0 else { throw FilesError.posix(errno, item.displayPath) }
-            value["sha256"] = .string(try FilesHash.sha256(descriptor: descriptor, size: Int(opened.st_size)))
+            value["sha256"] = .string(try FilesHash.sha256(descriptor: descriptor))
         }
         return .object(value)
     }
 
     enum ReadFormat: String, CaseIterable {
         case auto, text, base64
+    }
+
+    /// How the content of a write or append is given.
+    enum WriteFormat: String, CaseIterable {
+        case text, base64
+    }
+
+    /// The bytes that a write or append puts in the file, checked against the per-call limit.
+    private static func payload(_ content: String, format: WriteFormat, tool: String) throws -> Data {
+        let limit = FilesLimits.maximumWriteBytes
+        let data: Data
+        switch format {
+        case .text:
+            data = Data(content.utf8)
+        case .base64:
+            // Refuse before decoding, so a huge string never turns into a huge buffer.
+            guard content.utf8.count <= (limit + 2) / 3 * 4 + 4 else {
+                throw FilesError.tooLarge(
+                    "The content is over the \(limit) bytes that one \(tool) takes. Send a smaller piece and append the rest."
+                )
+            }
+            guard let decoded = Data(base64Encoded: content, options: .ignoreUnknownCharacters) else {
+                throw FilesError.invalidArgument("content isn't valid base64")
+            }
+            data = decoded
+        }
+        guard data.count <= limit else {
+            throw FilesError.tooLarge(
+                "The content is \(data.count) bytes, over the \(limit) bytes that one \(tool) takes. Write the first part, then append the rest."
+            )
+        }
+        return data
     }
 
     static func read(
@@ -188,7 +220,7 @@ enum FilesOperations {
                     limit: FilesLimits.maximumBinaryBytes
                 )
             }
-            let count = min(maxBytes, FilesLimits.maximumBinaryBytes)
+            let count = min(maxBytes, FilesLimits.maximumReadBytes)
             try handle.seek(toOffset: UInt64(min(offset, size)))
             let data = try handle.read(upToCount: count) ?? Data()
             let end = min(offset, size) + data.count
@@ -263,7 +295,6 @@ enum FilesOperations {
         var truncated = false
         var timedOut = false
         var scanned = 0
-        var skippedLarge = 0
         let limit: Int
         let deadline: Date
     }
@@ -307,7 +338,6 @@ enum FilesOperations {
             "truncated": .bool(state.truncated),
             "timedOut": .bool(state.timedOut),
             "scanned": .int(state.scanned),
-            "skippedLargeFiles": .int(state.skippedLarge),
         ]
     }
 
@@ -340,21 +370,28 @@ enum FilesOperations {
                 if let content {
                     // Content is searched in files only, and never through a symbolic link.
                     if info.isRegularFile {
-                        if Int(info.st_size) > FilesLimits.maximumSearchFileBytes {
-                            state.skippedLarge += 1
-                        } else {
-                            beforeOpening(name)
-                            for hit in lines(in: folder, named: name, containing: content) {
-                                if state.matches.count >= state.limit {
-                                    state.truncated = true
-                                    return
-                                }
-                                state.matches.append([
-                                    "path": .string(itemPath),
-                                    "line": .int(hit.line),
-                                    "text": .string(hit.text),
-                                ])
+                        beforeOpening(name)
+                        let found = lines(
+                            in: folder,
+                            named: name,
+                            containing: content,
+                            maxHits: state.limit - state.matches.count + 1,
+                            shouldStop: { now() > state.deadline || Task.isCancelled }
+                        )
+                        for hit in found.hits {
+                            if state.matches.count >= state.limit {
+                                state.truncated = true
+                                return
                             }
+                            state.matches.append([
+                                "path": .string(itemPath),
+                                "line": .int(hit.line),
+                                "text": .string(hit.text),
+                            ])
+                        }
+                        if !found.completed {
+                            state.timedOut = true
+                            return
                         }
                     }
                 } else {
@@ -388,39 +425,40 @@ enum FilesOperations {
     }
 
     /// The lines of a text file that contain `needle`, ignoring case, read from a descriptor opened without
-    /// following links. Binary files and files that aren't UTF-8 or Windows text have none.
+    /// following links. The file is read in pieces, so its size doesn't matter. Binary files and files that
+    /// aren't UTF-8 or Windows text have none.
+    /// - Parameters:
+    ///   - maxHits: Reading stops once this many lines have matched.
+    ///   - shouldStop: Asked between pieces. If it says yes, `completed` is false and the file was not read to its end.
     static func lines(
         in folder: FilesDirectory,
         named name: String,
-        containing needle: String
-    ) -> [(line: Int, text: String)] {
+        containing needle: String,
+        maxHits: Int = .max,
+        shouldStop: () -> Bool = { false }
+    ) -> (hits: [(line: Int, text: String)], completed: Bool) {
         guard let descriptor = try? folder.openFile(name, flags: O_RDONLY | O_NONBLOCK, displayPath: name) else {
-            return []
+            return ([], true)
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = Darwin.stat()
         guard fstat(descriptor, &info) == 0, info.isRegularFile,
-            Int(info.st_size) <= FilesLimits.maximumSearchFileBytes,
-            let data = try? handle.read(upToCount: FilesLimits.maximumSearchFileBytes + 1)
-        else { return [] }
-        return lines(in: data, containing: needle)
-    }
+            let sample = try? handle.read(upToCount: 8192),
+            let detected = FilesText.detect(sample: sample, isWholeFile: Int(info.st_size) <= sample.count),
+            detected.encoding == .utf8 || detected.encoding == .windows1252
+        else { return ([], true) }
 
-    static func lines(in data: Data, containing needle: String) -> [(line: Int, text: String)] {
-        guard let detected = FilesText.detect(sample: data.prefix(8192), isWholeFile: data.count <= 8192),
-            detected.encoding == .utf8 || detected.encoding == .windows1252,
-            let text = String(data: data, encoding: detected.encoding.stringEncoding)
-        else { return [] }
-
-        var hits: [(Int, String)] = []
-        var number = 0
-        text.enumerateLines { line, _ in
-            number += 1
-            guard line.range(of: needle, options: .caseInsensitive) != nil else { return }
-            hits.append((number, String(line.prefix(FilesLimits.maximumSnippetCharacters))))
+        var scanner = FilesLineScanner(needle: needle, encoding: detected.encoding.stringEncoding)
+        var piece: Data? = sample.dropFirst(detected.bomLength)
+        while let data = piece, !data.isEmpty {
+            scanner.feed(data)
+            if scanner.hits.count >= maxHits { return (scanner.hits, true) }
+            if shouldStop() { return (scanner.hits, false) }
+            piece = autoreleasepool { try? handle.read(upToCount: FilesLimits.streamChunkBytes) }
         }
-        return hits
+        scanner.finish()
+        return (scanner.hits, true)
     }
 
     // MARK: - Changing
@@ -445,18 +483,14 @@ enum FilesOperations {
     static func write(
         _ file: FilesAccess.Resolved,
         content: String,
+        format: WriteFormat = .text,
         overwrite: Bool,
         precondition: Precondition
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
         }
-        let data = Data(content.utf8)
-        guard data.count <= FilesLimits.maximumWriteBytes else {
-            throw FilesError.tooLarge(
-                "The content is \(data.count) bytes, over the \(FilesLimits.maximumWriteBytes) bytes that one write takes. Write the first part, then append the rest."
-            )
-        }
+        let data = try payload(content, format: format, tool: "write")
         let parent = try FilesDirectory.openParent(of: file)
 
         let existing = try parent.status(of: name, displayPath: file.displayPath)
@@ -472,7 +506,7 @@ enum FilesOperations {
                 precondition,
                 displayPath: file.displayPath,
                 modified: info.modified,
-                hash: { try FilesHash.sha256(descriptor: reading, size: Int(info.st_size)) }
+                hash: { try FilesHash.sha256(descriptor: reading) }
             )
             if precondition.isEmpty && !overwrite {
                 throw FilesError.alreadyExists(file.displayPath)
@@ -576,21 +610,26 @@ enum FilesOperations {
     static func append(
         _ file: FilesAccess.Resolved,
         content: String,
-        createIfMissing: Bool
+        format: WriteFormat = .text,
+        createIfMissing: Bool,
+        expectedSize: Int? = nil
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
         }
-        let data = Data(content.utf8)
-        guard data.count <= FilesLimits.maximumWriteBytes else {
-            throw FilesError.tooLarge(
-                "The content is \(data.count) bytes, over the \(FilesLimits.maximumWriteBytes) bytes that one append takes."
-            )
+        let data = try payload(content, format: format, tool: "append")
+        if let expectedSize, expectedSize < 0 {
+            throw FilesError.invalidArgument("expectedSize can't be negative")
         }
         let parent = try FilesDirectory.openParent(of: file)
         let existing = try parent.status(of: name, displayPath: file.displayPath)
         if existing == nil, !createIfMissing {
             throw FilesError.notFound(file.displayPath + " (pass createIfMissing to create it)")
+        }
+        if existing == nil, let expectedSize, expectedSize != 0 {
+            throw FilesError.changedSinceRead(
+                "\"\(file.displayPath)\" doesn't exist, so its size is 0, not \(expectedSize). Nothing was appended."
+            )
         }
         let output = try parent.openFile(
             name,
@@ -601,7 +640,22 @@ enum FilesOperations {
         var info = Darwin.stat()
         guard fstat(output, &info) == 0, info.isRegularFile else { throw FilesError.notAFile(file.displayPath) }
         guard info.st_nlink <= 1 else { throw FilesError.hardLinked(file.displayPath) }
-        try writeAll(data, to: output, displayPath: file.displayPath)
+        // Two appends to the same file must not interleave between the size check and the write.
+        flock(output, LOCK_EX)
+        defer { flock(output, LOCK_UN) }
+        guard fstat(output, &info) == 0 else { throw FilesError.posix(errno, file.displayPath) }
+        if let expectedSize, Int(info.st_size) != expectedSize {
+            throw FilesError.changedSinceRead(
+                "\"\(file.displayPath)\" is \(info.st_size) bytes, not the \(expectedSize) bytes that you expected. Nothing was appended. If your last append reported success for this piece, don't send it again."
+            )
+        }
+        do {
+            try writeAll(data, to: output, displayPath: file.displayPath)
+        } catch {
+            // Don't leave half a piece behind, so that the same piece can be sent again.
+            ftruncate(output, info.st_size)
+            throw error
+        }
         fsync(output)
         return try changeResult(
             file,
@@ -609,6 +663,7 @@ enum FilesOperations {
             extra: [
                 "created": .bool(existing == nil),
                 "bytesAppended": .int(data.count),
+                "sha256OfAppended": .string(FilesHash.sha256(of: data)),
             ]
         )
     }
@@ -669,6 +724,80 @@ enum FilesOperations {
             "from": .string(source.displayPath),
             "to": .string(destination.displayPath),
         ]
+    }
+
+    /// Copies a file inside the shared folders, without its bytes passing through the client.
+    ///
+    /// On APFS the copy is a clone: it is instant and takes no space until one of the two changes.
+    /// Where a clone isn't possible, the content is copied in pieces by the system.
+    /// The destination is created exclusively, so nothing is ever replaced, and a copy that fails is removed.
+    /// Only files are copied. A link at the source is followed, and its target must be inside a shared folder.
+    static func copy(_ source: FilesAccess.Resolved, to destination: FilesAccess.Resolved) throws -> Value {
+        guard !source.isRoot, let sourceName = source.canonicalComponents.last else {
+            throw FilesError.notAFile(source.displayPath)
+        }
+        guard !destination.isRoot, let destinationName = destination.canonicalComponents.last else {
+            throw FilesError.alreadyExists(destination.displayPath)
+        }
+        let sourceParent = try FilesDirectory.openParent(of: source)
+        let destinationParent = try FilesDirectory.openParent(of: destination)
+        let input = try sourceParent.openFile(sourceName, flags: O_RDONLY, displayPath: source.displayPath)
+        defer { close(input) }
+        var info = Darwin.stat()
+        guard fstat(input, &info) == 0 else { throw FilesError.posix(errno, source.displayPath) }
+        // The client's spelling of a Photos library's name can differ from the file system's.
+        var opened = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(input, F_GETPATH, &opened) == 0 else { throw FilesError.changedWhileWorking(source.displayPath) }
+        guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: String(cString: opened))) else {
+            throw FilesError.photosLibrary(source.displayPath)
+        }
+
+        var cloned = true
+        if fclonefileat(input, destinationParent.fd, destinationName, 0) != 0 {
+            let code = errno
+            // EEXIST is final. Anything else (another volume, a file system without clones) falls back to a copy.
+            if code == EEXIST { throw FilesError.alreadyExists(destination.displayPath) }
+            guard code == ENOTSUP || code == EXDEV || code == EINVAL || code == ENOTTY else {
+                throw FilesError.posix(code, destination.displayPath)
+            }
+            cloned = false
+            let output = try destinationParent.openFile(
+                destinationName,
+                flags: O_WRONLY | O_CREAT | O_EXCL,
+                mode: info.st_mode & 0o7777,
+                displayPath: destination.displayPath
+            )
+            var outputIsOpen = true
+            defer {
+                if outputIsOpen { close(output) }
+            }
+            do {
+                guard
+                    fcopyfile(
+                        input,
+                        output,
+                        nil,
+                        copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_ACL)
+                    ) == 0
+                else { throw FilesError.posix(errno, destination.displayPath) }
+                fchmod(output, info.st_mode & 0o7777)
+                fsync(output)
+                close(output)
+                outputIsOpen = false
+            } catch {
+                unlinkat(destinationParent.fd, destinationName, 0)
+                throw error
+            }
+        }
+        return try changeResult(
+            destination,
+            in: destinationParent,
+            extra: [
+                "from": .string(source.displayPath),
+                "to": .string(destination.displayPath),
+                "cloned": .bool(cloned),
+            ]
+        )
     }
 
     /// Moves an item to the Trash, from which the person can put it back.
@@ -774,5 +903,74 @@ enum FilesOperations {
             value["modified"] = .string(FilesDate.string(info.modified))
         }
         return .object(value)
+    }
+}
+
+
+/// Finds the lines that contain a text in a file that arrives in pieces.
+///
+/// Lines end at `\n`, `\r\n`, or `\r`, as `String.enumerateLines` counts them.
+/// A piece can end inside a line, so the start of that line is kept until the rest arrives,
+/// up to `FilesLimits.maximumSearchLineBytes`.
+struct FilesLineScanner {
+    let needle: String
+    let encoding: String.Encoding
+    private(set) var hits: [(line: Int, text: String)] = []
+    private var lineNumber = 0
+    private var carry = Data()
+    private var afterCarriageReturn = false
+
+    init(needle: String, encoding: String.Encoding) {
+        self.needle = needle
+        self.encoding = encoding
+    }
+
+    mutating func feed(_ data: Data) {
+        var lineStart = data.startIndex
+        var index = data.startIndex
+        while index < data.endIndex {
+            let byte = data[index]
+            if afterCarriageReturn {
+                afterCarriageReturn = false
+                if byte == 0x0A {
+                    index = data.index(after: index)
+                    lineStart = index
+                    continue
+                }
+            }
+            if byte == 0x0A || byte == 0x0D {
+                keep(data[lineStart ..< index])
+                emitLine()
+                afterCarriageReturn = byte == 0x0D
+                index = data.index(after: index)
+                lineStart = index
+            } else {
+                index = data.index(after: index)
+            }
+        }
+        keep(data[lineStart ..< data.endIndex])
+    }
+
+    /// Ends the file: the last line may have no line ending.
+    mutating func finish() {
+        if !carry.isEmpty { emitLine() }
+    }
+
+    private mutating func keep(_ bytes: Data) {
+        let room = FilesLimits.maximumSearchLineBytes - carry.count
+        if room > 0 { carry.append(bytes.prefix(room)) }
+    }
+
+    private mutating func emitLine() {
+        lineNumber += 1
+        defer { carry.removeAll(keepingCapacity: true) }
+        let text: String
+        if encoding == .utf8 {
+            text = String(decoding: carry, as: UTF8.self)
+        } else {
+            text = String(data: carry, encoding: encoding) ?? ""
+        }
+        guard text.range(of: needle, options: .caseInsensitive) != nil else { return }
+        hits.append((lineNumber, String(text.prefix(FilesLimits.maximumSnippetCharacters))))
     }
 }

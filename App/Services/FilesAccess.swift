@@ -76,7 +76,7 @@ enum FilesError: Error, LocalizedError, Equatable {
             return message
         case .binaryFile(let path, let size, let limit):
             return
-                "\"\(path)\" is a binary file of \(size) bytes. Binary files are returned only as base64, up to \(limit) bytes per call: pass format \"base64\" with an offset to read it in pieces."
+                "\"\(path)\" is a binary file of \(size) bytes, over the \(limit) bytes that an automatic read returns. Pass format \"base64\" to read it in pieces of up to \(FilesLimits.maximumReadBytes) bytes, using offset and nextOffset."
         case .changedSinceRead(let message):
             return message
         case .changedWhileWorking(let path):
@@ -398,15 +398,17 @@ extension stat {
 enum FilesLimits {
     /// The most that one read returns unless the client asks for less.
     static let defaultReadBytes = 262_144
-    static let maximumReadBytes = 1_048_576
-    /// The most bytes of a binary file that one read returns, as base64.
+    /// The most that one read returns, as text or as base64. A client gets a big file in pieces of this size.
+    static let maximumReadBytes = 4_194_304
+    /// The largest binary file that an automatic read returns whole, as base64.
+    /// A larger one needs format "base64", which returns pieces.
     static let maximumBinaryBytes = 262_144
-    /// The most that one write or append takes.
-    static let maximumWriteBytes = 1_048_576
-    /// The largest file that iMCP computes a hash of.
-    static let maximumHashBytes = 67_108_864
-    /// The largest file that a content search reads.
-    static let maximumSearchFileBytes = 2_097_152
+    /// The most bytes that one write or append takes, after base64 is decoded.
+    static let maximumWriteBytes = 4_194_304
+    /// How much of a file a hash or a content search reads at a time, so that memory stays small.
+    static let streamChunkBytes = 1_048_576
+    /// The longest line that a content search keeps in memory. The rest of a longer line isn't searched.
+    static let maximumSearchLineBytes = 1_048_576
     static let defaultListLimit = 100
     static let maximumListLimit = 500
     static let defaultSearchLimit = 50
@@ -510,31 +512,30 @@ enum FilesText {
 // MARK: - Hashes and dates
 
 enum FilesHash {
-    /// The SHA-256 of a file's content, as lowercase hex, read in pieces.
-    static func sha256(of url: URL, maximumBytes: Int = FilesLimits.maximumHashBytes) throws -> String {
-        let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= maximumBytes else {
-            throw FilesError.tooLarge("The file is \(size) bytes, over the \(maximumBytes) bytes that iMCP hashes.")
-        }
+    /// The SHA-256 of a file's content, as lowercase hex, read in pieces so that any size works.
+    static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().hex
+        return try sha256(handle)
     }
 
     /// The SHA-256 of what is left to read from a file descriptor, which is not closed.
-    static func sha256(descriptor: Int32, size: Int, maximumBytes: Int = FilesLimits.maximumHashBytes) throws -> String
-    {
-        guard size <= maximumBytes else {
-            throw FilesError.tooLarge("The file is \(size) bytes, over the \(maximumBytes) bytes that iMCP hashes.")
-        }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+    static func sha256(descriptor: Int32) throws -> String {
+        try sha256(FileHandle(fileDescriptor: descriptor, closeOnDealloc: false))
+    }
+
+    private static func sha256(_ handle: FileHandle) throws -> String {
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty {
-            hasher.update(data: chunk)
+        while true {
+            // The pool frees each piece before the next is read.
+            let more = try autoreleasepool { () throws -> Bool in
+                guard let chunk = try handle.read(upToCount: FilesLimits.streamChunkBytes), !chunk.isEmpty else {
+                    return false
+                }
+                hasher.update(data: chunk)
+                return true
+            }
+            if !more { break }
         }
         return hasher.finalize().hex
     }
