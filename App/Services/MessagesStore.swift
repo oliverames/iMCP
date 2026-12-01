@@ -1252,6 +1252,10 @@ final class MessagesStore {
     /// Which messages to read.
     struct MessageFilter: Equatable, Sendable {
         var chatGUIDs: [String] = []
+        /// Only these messages, by guid.
+        var guids: [String] = []
+        /// Only the threaded replies to this message, by guid.
+        var threadOriginatorGUID: String?
         /// Messages from these handles, and mine in conversations with them.
         var handles: [String] = []
         var dateRange: Range<Date>?
@@ -1294,6 +1298,18 @@ final class MessagesStore {
             )
         }
 
+        if !filter.guids.isEmpty {
+            conditions.append("m.guid IN (\(Self.placeholders(filter.guids.count)))")
+            bindings += filter.guids.map(Binding.text)
+        }
+        if let originator = filter.threadOriginatorGUID {
+            if try columns(of: "message").contains("thread_originator_guid") {
+                conditions.append("m.thread_originator_guid = ?")
+                bindings.append(.text(originator))
+            } else {
+                conditions.append("0 = 1")
+            }
+        }
         if !filter.chatGUIDs.isEmpty {
             conditions.append(
                 """

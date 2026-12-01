@@ -21,19 +21,27 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     static let shared = MessageService()
 
     /// Asks the person to approve each send. Tests replace it so that no window opens.
-    private let confirmer: any OutboundConfirming
+    let confirmer: any OutboundConfirming
     /// Rejects a known Automation denial before the person is asked.
     private let automationCheck: @Sendable () throws -> Void
     /// Puts a file where Messages can read it. Tests replace it so that no helper is needed.
     private let stager: AttachmentStager
+    /// Does one thing to one message in the Messages window. Tests replace it so that no helper is needed.
+    let actionClient: MessagesActionClient
+    /// The time that edit and unsend windows are measured against. Tests set their own.
+    let clock: @Sendable () -> Date
 
     init(
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
         automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() },
-        stager: AttachmentStager = .helper
+        stager: AttachmentStager = .helper,
+        actionClient: MessagesActionClient = .helper,
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.confirmer = confirmer
         self.stager = stager
+        self.actionClient = actionClient
+        self.clock = clock
         self.automationCheck = automationCheck
         super.init()
     }
@@ -161,7 +169,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
-        return readTools + moreReadTools + writeTools
+        return readTools + moreReadTools + writeTools + actionTools
     }
 
     @ToolBuilder private var readTools: [Tool] {
@@ -267,6 +275,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 account (which of my numbers or addresses), sentAsText (an iMessage sent again as a text message), \
                 scheduled (Send Later), and attachmentCount or, with attachments=true, attachment (with its kind, \
                 and for stickers whether it is a Memoji, Genmoji, or app sticker). \
+                Give messageId to read one message by its @id, with its reactions, replyCount, edit history, and unsent state, \
+                or repliesTo to list the threaded replies to a message. \
                 Each message names the conversation it belongs to (isPartOf). \
                 The first message from each conversation includes its name and participants; later messages give only its @id.
                 """,
@@ -280,6 +290,12 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     "chatId": .string(
                         description:
                             "Conversation @id from messages_chats or a message's isPartOf. Fetches only messages in that conversation"
+                    ),
+                    "messageId": .string(
+                        description: "A message's @id. Fetches only that message, even if it was unsent or edited"
+                    ),
+                    "repliesTo": .string(
+                        description: "A message's @id. Fetches only the threaded replies to that message"
                     ),
                     "start": .string(
                         description:
@@ -356,6 +372,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
             var filter = MessagesStore.MessageFilter()
             if let requestedChatID { filter.chatGUIDs = [requestedChatID] }
+            if let id = try Self.string("messageId", in: arguments) { filter.guids = [id] }
+            filter.threadOriginatorGUID = try Self.string("repliesTo", in: arguments)
             filter.dateRange = dateRange
             filter.search = arguments["query"]?.stringValue
             filter.isRead = arguments["isRead"]?.boolValue
@@ -480,8 +498,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Unattended, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
-                Messages offers other apps no supported way to send a tapback or a threaded reply, \
-                so iMCP sends neither: the message goes to the conversation, not to a thread. \
+                The message goes to the conversation, not to a thread: \
+                use messages_reply for a threaded reply and messages_tapback for a reaction. \
                 Success means Messages accepted the message, not that it was delivered. \
                 When iMCP finds the sent message in the Messages database, \
                 the result's object has its @id, createdAt, and conversation (isPartOf). \

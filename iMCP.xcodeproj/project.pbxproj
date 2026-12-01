@@ -97,6 +97,9 @@
 		4D5347000000000000000020 /* MessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000010 /* MessagesTests.swift */; };
 		4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000011 /* ../../App/Services/Messages.swift */; };
 		4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */; };
+		5A00000000000000000A0201 /* ../../Shared/Messages/MessagesActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A00000000000000000A0101 /* ../../Shared/Messages/MessagesActions.swift */; };
+		5A00000000000000000A0202 /* ../../App/Services/MessagesActionTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A00000000000000000A0102 /* ../../App/Services/MessagesActionTools.swift */; };
+		5A00000000000000000A0203 /* MessagesActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A00000000000000000A0103 /* MessagesActionsTests.swift */; };
 		4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */; };
 		4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D5347000000000000000013 /* MessagesStoreTests.swift */; };
 		4D5347000000000000000050 /* TypedStream in Frameworks */ = {isa = PBXBuildFile; productRef = 4D5347000000000000000051 /* TypedStream */; };
@@ -380,6 +383,9 @@
 		4D5347000000000000000010 /* MessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000011 /* ../../App/Services/Messages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Messages.swift; sourceTree = "<group>"; };
 		4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesStore.swift; sourceTree = "<group>"; };
+		5A00000000000000000A0101 /* ../../Shared/Messages/MessagesActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Messages/MessagesActions.swift; sourceTree = "<group>"; };
+		5A00000000000000000A0102 /* ../../App/Services/MessagesActionTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesActionTools.swift; sourceTree = "<group>"; };
+		5A00000000000000000A0103 /* MessagesActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesActionsTests.swift; sourceTree = "<group>"; };
 		4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessagesMore.swift; sourceTree = "<group>"; };
 		4D5347000000000000000013 /* MessagesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesStoreTests.swift; sourceTree = "<group>"; };
 		B0D1DEADBEEF000000000001 /* BonjourDiscovery.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BonjourDiscovery.swift; path = ../../CLI/BonjourDiscovery.swift; sourceTree = "<group>"; };
@@ -849,6 +855,9 @@
 				4D5347000000000000000010 /* MessagesTests.swift */,
 				4D5347000000000000000011 /* ../../App/Services/Messages.swift */,
 				4D5347000000000000000012 /* ../../App/Services/MessagesStore.swift */,
+				5A00000000000000000A0101 /* ../../Shared/Messages/MessagesActions.swift */,
+				5A00000000000000000A0102 /* ../../App/Services/MessagesActionTools.swift */,
+				5A00000000000000000A0103 /* MessagesActionsTests.swift */,
 				4D5347000000000000000014 /* ../../App/Services/MessagesMore.swift */,
 				4D5347000000000000000013 /* MessagesStoreTests.swift */,
 				B13400000000000000000010 /* AppleScriptTests.swift */,
@@ -1423,6 +1432,9 @@
 				4D5347000000000000000020 /* MessagesTests.swift in Sources */,
 				4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */,
 				4D5347000000000000000022 /* ../../App/Services/MessagesStore.swift in Sources */,
+				5A00000000000000000A0201 /* ../../Shared/Messages/MessagesActions.swift in Sources */,
+				5A00000000000000000A0202 /* ../../App/Services/MessagesActionTools.swift in Sources */,
+				5A00000000000000000A0203 /* MessagesActionsTests.swift in Sources */,
 				4D5347000000000000000024 /* ../../App/Services/MessagesMore.swift in Sources */,
 				4D5347000000000000000023 /* MessagesStoreTests.swift in Sources */,
 				B13400000000000000000020 /* AppleScriptTests.swift in Sources */,
