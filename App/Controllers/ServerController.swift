@@ -598,6 +598,21 @@ final class ServerController: ObservableObject {
     }
 
     /// Adds the app's own tools for what an engine can do without the helper.
+    /// Asks the apps that iMCP opened for tool calls to quit as iMCP quits.
+    /// This runs on the main thread, which the launcher's workspace calls need,
+    /// so it waits by running the run loop, and gives up after a few seconds.
+    private static func quitAppsIMCPOpenedBeforeExit() {
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            await AppLauncher.shared.quitAppsIMCPOpened()
+            finished.withLock { $0 = true }
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while !finished.withLock({ $0 }), Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+    }
+
     private static func addEngineCompanions() {
         let attachment = "notes_add_attachment"
         EngineCatalog.shared.setCompanions(
@@ -1107,6 +1122,7 @@ final class ServerController: ObservableObject {
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in
                 self?.cloudflareTunnel.stopRunningProcess()
+                Self.quitAppsIMCPOpenedBeforeExit()
             }
             .store(in: &cloudflareCancellables)
 

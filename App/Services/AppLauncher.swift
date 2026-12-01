@@ -145,6 +145,39 @@ actor AppLauncher {
         entries[bundleID]?.holds ?? 0
     }
 
+    /// Asks every app that iMCP opened to quit, now, for when iMCP itself quits.
+    /// The checks are the grace-period quit's: an app the person is using stays open,
+    /// and so does one whose busy check says it is working. Calls that still hold an app
+    /// end with iMCP, so holds don't keep it open. Never forces an app to quit.
+    func quitAppsIMCPOpened() async {
+        let opened = entries.filter { $0.value.launchedByIMCP }.map(\.key)
+        for bundleID in opened {
+            entries[bundleID]?.pendingQuit?.cancel()
+        }
+        let workspace = self.workspace
+        var closers: [Task<Void, Never>] = []
+        for bundleID in opened {
+            guard await workspace.isRunning(bundleID) else {
+                forget(bundleID)
+                continue
+            }
+            if await workspace.isInUse(bundleID) {
+                log.notice("Leaving \(bundleID, privacy: .public) open: the person is using it")
+                forget(bundleID)
+                continue
+            }
+            if let isBusy = busyChecks[bundleID], await isBusy() {
+                log.notice("Leaving \(bundleID, privacy: .public) open: it is busy")
+                forget(bundleID)
+                continue
+            }
+            forget(bundleID)
+            log.notice("Closing \(bundleID, privacy: .public), which iMCP opened, as iMCP quits")
+            closers.append(Task { await workspace.quit(bundleID) })
+        }
+        for closer in closers { await closer.value }
+    }
+
     private func quitWhenIdle(_ bundleID: String) async {
         while true {
             do {

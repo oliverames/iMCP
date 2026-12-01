@@ -130,6 +130,28 @@ final class AppLauncherTests: XCTestCase {
         await waitUntil { await workspace.quits == [self.app] }
     }
 
+    func testQuittingIMCPClosesOnlyTheAppsItOpenedThatAreIdle() async throws {
+        let idle = "com.example.Idle", held = "com.example.Held", inUse = "com.example.InUse"
+        let busy = "com.example.Busy", personsOwn = "com.example.Own"
+        let workspace = FakeWorkspace(running: [personsOwn])
+        let sleeper = ManualSleeper()
+        let launcher = AppLauncher(workspace: workspace, sleep: sleeper.sleep)
+        await launcher.setBusyCheck({ true }, for: busy)
+
+        for id in [idle, inUse, busy, personsOwn] { try await launcher.withApp(id) {} }
+        try await launcher.acquire(held)
+        await workspace.setInUse(inUse)
+
+        await launcher.quitAppsIMCPOpened()
+
+        let quits = await workspace.quits
+        XCTAssertEqual(Set(quits), [idle, held], "A held app ends with iMCP; in-use, busy and the person's own stay")
+        let tracked = await launcher.isTracking(idle)
+        XCTAssertFalse(tracked)
+        let stillOpen = await workspace.running
+        XCTAssertEqual(stillOpen, [inUse, busy, personsOwn])
+    }
+
     func testForgetsAnAppThatThePersonQuit() async throws {
         let workspace = FakeWorkspace()
         let sleeper = ManualSleeper()
