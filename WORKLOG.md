@@ -1,5 +1,17 @@
 # Worklog
 
+## 2026-11-30 - Pairing follow-ups: quieter code, per-script credentials
+
+**What changed** (branch `feat/pairing-followups`, cut from `a5927a6`; fork-only):
+- `imcp-server` prints the pairing code only when iMCP may be showing the approval window: a `DelayedNotice` in `StdioProxy` is armed when the client's first message goes to iMCP, cancelled when iMCP first answers, and prints after 0.75 s. The window keeps Allow off for 1 s, so the code is always out before it can be approved; an auto-approved client (answered in about 0 ms in the live run) prints nothing. It errs toward printing on a slow Mac, never toward staying quiet. The code printed is the offer actually sent, after `encodedWithinLimit`.
+- `PairingClientKey` names the stored credential. Team-signed clients keep their signing identifier, so Claude Code and Claude Desktop files don't change. Unsigned and ad hoc clients get the identifier without a `-<40 hex>` code hash suffix (or the command's name without its version), plus a 16-hex SHA-256 of the first non-option argument. Two scripts on one interpreter no longer share a credential, and an interpreter update keeps the pairing. If the command line can't be read (`ProcessCommandLine`, `KERN_PROCARGS2`), no credential is kept and the client can be allowed only once. Arguments are hashed, never logged or written in clear. Clients with no evidence no longer fall back to a shared `default` file.
+
+**Live check before this branch** (installed `a5927a6`, client "pairing-livecheck"): the first run showed the window. Allow with Always allow paired the client, which connected with 294 tools. The second run connected at once: iMCP logged "presented a trusted credential, auto-approving". The test credential file is deleted; the "pairing-livecheck" record is still in Settings for Oliver to remove.
+
+**Verified**: `/usr/bin/xcodebuild` Debug build of the iMCP scheme (includes imcp-server) succeeded. ClientCredentialsTests, LocalSocketTests, ClientSignatureTests and OAuthTests: 185 of 185 passed, including new tests for the key rules, reading this process's command line, and the notice firing once, after cancel, and with cancel before arm. `swift format lint --strict` clean on the changed Swift files.
+
+**Not verified**: not run live (no install, by request). Not checked: a slow-start client printing the code, and the code appearing in Claude Desktop's or Claude Code's MCP log. Relative script paths are hashed as given, so the same script started from another working directory pairs again.
+
 ## 2026-11-30 - iMCP Helper gets one concealed window back
 
 **What changed** (branch `fix/home-concealed-window`, cut from `main` at `45760a5`):
