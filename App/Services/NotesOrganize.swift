@@ -239,6 +239,34 @@ enum NotesOrganizeInput {
         try NotesFolderPath.parse(text)
     }
 
+    /// Where a note moves to: a folder written as a path, or a folder's UUID or scripting id,
+    /// which `notes_folders` reports.
+    enum MoveTarget: Equatable, Sendable {
+        case path(NotesFolderPath)
+        case folder(NotesReference)
+    }
+
+    /// Reads a destination written as `Parent/Child`, a folder UUID, or an `x-coredata://` folder id.
+    static func moveTarget(_ text: String) throws -> MoveTarget {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if UUID(uuidString: trimmed) != nil || trimmed.hasPrefix(NotesScriptID.prefix) {
+            return .folder(try NotesReference.parse(trimmed, label: "folder", kind: .folder))
+        }
+        return .path(try requiredFolderPath(text))
+    }
+
+    /// The path or the scripting id that the move script takes for `target`.
+    static func resolvedMove(_ target: MoveTarget, mapper: any NotesIDMapping) async throws
+        -> (path: NotesFolderPath, folderID: String?)
+    {
+        switch target {
+        case .path(let path): return (path, nil)
+        case .folder(let reference):
+            let resolved = try await mapper.resolve(reference, kind: .folder)
+            return (NotesFolderPath(components: []), resolved.scriptID)
+        }
+    }
+
     static func validatedLimit(_ limit: Int?, default defaultLimit: Int) throws -> Int {
         guard let limit else { return defaultLimit }
         guard (1 ... maximumListed).contains(limit) else {
@@ -455,14 +483,48 @@ enum NotesOrganizeScripts {
         	end tell
         end deleteNote
 
-        -- Moves a note into a folder that exists, and returns its id, which a move to another account changes.
-        on moveNote(noteID, accountName, folderPath)
-        	set theNote to my findNote(noteID)
-        	if (count of folderPath) is 0 then error "A folder path is required" number 4008
-        	set targetFolder to my resolveFolder(accountName, folderPath, false)
+        -- The folder with the id, which is the id that Notes gives it.
+        on findFolder(folderID)
         	tell application "Notes"
-        		set moved to move theNote to targetFolder
-        		return {id of moved, name of moved, name of targetFolder}
+        		try
+        			set theFolder to folder id folderID
+        			set ignored to id of theFolder
+        			return theFolder
+        		on error
+        			error "There is no folder with the id: " & folderID number 4002
+        		end try
+        	end tell
+        end findFolder
+
+        -- Moves a note into a folder, found by path (accountName and folderPath) or, when folderID is not empty, by id.
+        -- It returns the note's id, which a move to another account changes, its name, and the folder's name.
+        -- The move command's own result is not used: Notes returns nothing from it on some versions.
+        on moveNote(noteID, accountName, folderPath, folderID)
+        	set theNote to my findNote(noteID)
+        	if folderID is not "" then
+        		set targetFolder to my findFolder(folderID)
+        	else
+        		if (count of folderPath) is 0 then error "A folder path is required" number 4008
+        		set targetFolder to my resolveFolder(accountName, folderPath, false)
+        	end if
+        	tell application "Notes"
+        		set theName to name of theNote
+        		set createdAt to creation date of theNote
+        		set folderName to name of targetFolder
+        		move theNote to targetFolder
+        		set newID to noteID
+        		try
+        			set newID to id of theNote
+        		on error
+        			-- The note's id changed with the move, so find it in the folder it went to.
+        			repeat with candidate in (notes of targetFolder)
+        				if (name of candidate) is theName and (creation date of candidate) is createdAt then
+        					set newID to id of candidate
+        					exit repeat
+        				end if
+        			end repeat
+        		end try
+        		return {newID, theName, folderName}
         	end tell
         end moveNote
 
@@ -638,8 +700,11 @@ enum NotesOrganizeScripts {
         )
     }
 
-    static func moveNote(id: String, account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
-        call("moveNote", [.string(id), .string(account ?? ""), .strings(folder.components)])
+    /// Moves to the folder at `folder`, or to the folder with the scripting id `folderID` when it is given.
+    static func moveNote(id: String, account: String?, folder: NotesFolderPath, folderID: String? = nil)
+        -> NSAppleScript.Subroutine
+    {
+        call("moveNote", [.string(id), .string(account ?? ""), .strings(folder.components), .string(folderID ?? "")])
     }
 
     static func renameFolder(account: String?, folder: NotesFolderPath, newName: String) -> NSAppleScript.Subroutine {

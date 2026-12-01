@@ -260,7 +260,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "attachmentId": .string(description: "The attachment's id, from notes_list_attachments"),
+                        "attachmentId": .string(
+                            description:
+                                "The attachment's id, from notes_list_attachments"
+                        ),
                     ],
                     required: ["id", "attachmentId"],
                     additionalProperties: false
@@ -552,7 +555,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "folder": .string(description: "The destination folder, written as Parent/Child"),
+                        "folder": .string(
+                            description:
+                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                        ),
                         "account": accountValue,
                     ],
                     required: ["id", "folder"],
@@ -568,11 +574,17 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.moveNote(id: id, account: account, folder: path)
+                    calling: NotesOrganizeScripts.moveNote(
+                        id: id,
+                        account: account,
+                        folder: destination.path,
+                        folderID: destination.folderID
+                    )
                 )
                 guard fields.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
@@ -715,7 +727,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
-                        "folder": .string(description: "The destination folder, written as Parent/Child"),
+                        "folder": .string(
+                            description:
+                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                        ),
                         "account": accountValue,
                     ],
                     required: ["ids", "folder"],
@@ -730,8 +745,9 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let references = try NotesOrganizeInput.validatedNoteReferences(try strings("ids", in: arguments) ?? [])
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
                 let resolved = await mapper.resolve(references, kind: .note)
                 var results: [Value] = []
                 for (reference, outcome) in zip(references, resolved) {
@@ -739,7 +755,12 @@ enum NotesOrganizeTools {
                         let note = try outcome.get()
                         let fields = try await runner.run(
                             NotesOrganizeScripts.source,
-                            calling: NotesOrganizeScripts.moveNote(id: note.scriptID, account: account, folder: path)
+                            calling: NotesOrganizeScripts.moveNote(
+                                id: note.scriptID,
+                                account: account,
+                                folder: destination.path,
+                                folderID: destination.folderID
+                            )
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(fields.first ?? note.scriptID, known: note, mapper: mapper)) {
@@ -814,7 +835,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "attachmentId": .string(description: "The attachment's id, from notes_list_attachments"),
+                        "attachmentId": .string(
+                            description:
+                                "The attachment's id, from notes_list_attachments"
+                        ),
                         "path": .string(
                             description: "The absolute path of the new file to write, inside \(attachmentFolder.path)"
                         ),

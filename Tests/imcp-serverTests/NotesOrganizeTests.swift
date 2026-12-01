@@ -155,6 +155,66 @@ final class NotesOrganizeTests: XCTestCase {
         }
     }
 
+    // MARK: - Live-check regressions
+
+    /// The text of one handler of the script, from its `on` line to its `end` line.
+    private func handler(_ name: String) throws -> String {
+        let source = NotesOrganizeScripts.source
+        let start = try XCTUnwrap(source.range(of: "on \(name)("), name)
+        let end = try XCTUnwrap(source.range(of: "end \(name)", range: start.lowerBound ..< source.endIndex), name)
+        return String(source[start.lowerBound ..< end.upperBound])
+    }
+
+    func testMoveDoesNotUseTheMoveCommandsResult() throws {
+        let move = try handler("moveNote")
+        // Notes' move command returns nothing on some versions, so a variable set from it is never defined.
+        XCTAssertFalse(move.contains("set moved"))
+        XCTAssertFalse(move.contains("to move"))
+        XCTAssertTrue(move.contains("\t\tmove theNote to targetFolder"))
+        XCTAssertTrue(move.contains("return {newID, theName, folderName}"))
+    }
+
+
+    func testAMoveTargetIsAPathOrAFolderID() throws {
+        XCTAssertEqual(
+            try NotesOrganizeInput.moveTarget("Work/Plans"),
+            .path(NotesFolderPath(components: ["Work", "Plans"]))
+        )
+        XCTAssertEqual(try NotesOrganizeInput.moveTarget(folderUUID.lowercased()), .folder(.uuid(folderUUID)))
+        XCTAssertEqual(try NotesOrganizeInput.moveTarget(folderScriptID), .folder(.script(folderScriptID)))
+    }
+
+    func testNotesMoveAcceptsAFolderUUIDOrScriptID() async throws {
+        for given in [folderUUID, folderScriptID] {
+            let runner = FakeRunner()
+            let all = tools(runner: runner)
+            let result = try await all["notes_move"]!(["id": .string(noteUUID), "folder": .string(given)])
+            XCTAssertEqual(result.objectValue?["folder"]?.stringValue, "Archive")
+            let call = try XCTUnwrap(runner.recorded.last)
+            XCTAssertEqual(call.name, "moveNote")
+            XCTAssertEqual(call.parameters.last, .string(folderScriptID), given)
+            XCTAssertEqual(call.parameters[2], .strings([]), given)
+        }
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner)["notes_move"]!(["id": .string(noteUUID), "folder": "Work/Plans"])
+        XCTAssertEqual(
+            runner.recorded.last?.parameters,
+            [.string(noteID), .string(""), .strings(["Work", "Plans"]), .string("")]
+        )
+    }
+
+    func testBatchMoveReportsSuccessAndAcceptsAFolderID() async throws {
+        let runner = FakeRunner()
+        let result = try await tools(runner: runner)["notes_batch_move"]!([
+            "ids": [.string(noteUUID)], "folder": .string(folderUUID),
+        ])
+        XCTAssertEqual(result.objectValue?["succeeded"]?.intValue, 1)
+        XCTAssertEqual(result.objectValue?["failed"]?.intValue, 0)
+        XCTAssertEqual(runner.recorded.last?.parameters.last, .string(folderScriptID))
+    }
+
+
+
     // MARK: - Markdown and exports
 
     func testNotesHTMLBecomesMarkdown() {
