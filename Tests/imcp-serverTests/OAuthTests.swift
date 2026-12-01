@@ -1082,6 +1082,134 @@ final class OAuthTests: XCTestCase {
         } catch is ClientMetadataFetcher.Refused {}
     }
 
+    // MARK: Saved clients
+
+    func testRegisteredClientsSurviveARestart() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let first = makeAuthority(storage: storage)
+        let client = try first.register(name: "Claude", redirectURIs: [redirect, "http://127.0.0.1/cb"])
+        XCTAssertEqual(storage.clients.map(\.id), [client.id])
+        // The saved record holds only what the client asked for: no secret exists.
+        XCTAssertEqual(storage.clients.first?.redirectURIs, [redirect, "http://127.0.0.1/cb"])
+
+        let restarted = makeAuthority(storage: storage)
+        let resolved = await restarted.resolveClient(id: client.id)
+        XCTAssertEqual(resolved, client)
+        // It can run a whole authorization, and an unknown ID still can't.
+        let code = try issueCode(restarted, client: client)
+        XCTAssertNoThrow(try exchange(restarted, code: code, client: client))
+        let stranger = await restarted.resolveClient(id: OAuthAuthority.makeSecret(prefix: OAuthAuthority.clientPrefix))
+        XCTAssertNil(stranger)
+    }
+
+    func testEvictingARegistrationUpdatesTheSavedClients() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        var ids: [String] = []
+        for _ in 0 ... OAuthAuthority.maximumRegisteredClients {
+            ids.append(try register(authority).id)
+            clock.advance(1)
+        }
+        XCTAssertEqual(storage.clients.count, OAuthAuthority.maximumRegisteredClients)
+        XCTAssertFalse(storage.clients.contains { $0.id == ids[0] })
+        XCTAssertTrue(storage.clients.contains { $0.id == ids.last })
+    }
+
+    func testRegistrationWorksWhenClientsCannotBeSaved() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        storage.failsToSaveClients = true
+        let authority = makeAuthority(storage: storage)
+        let client = try register(authority)
+        let resolved = await authority.resolveClient(id: client.id)
+        XCTAssertEqual(resolved, client)
+        XCTAssertTrue(storage.clients.isEmpty)
+    }
+
+    func testUnreadableSavedClientsAreNotOverwritten() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let old = try register(makeAuthority(storage: storage))
+
+        storage.failsToLoadClients = true
+        let authority = makeAuthority(storage: storage)
+        let during = try register(authority)
+        // Saving waits, so the earlier clients stay in storage.
+        XCTAssertEqual(storage.clients.map(\.id), [old.id])
+
+        storage.failsToLoadClients = false
+        let after = try register(authority)
+        XCTAssertEqual(Set(storage.clients.map(\.id)), [old.id, during.id, after.id])
+        let resolved = await authority.resolveClient(id: old.id)
+        XCTAssertNotNil(resolved)
+    }
+
+    func testPeerSnapshotsCarryClientsAndStayReadableByAnOlderMac() throws {
+        let one = makeAuthority()
+        let client = try register(one)
+        let snapshot = one.peerSnapshot()
+        XCTAssertEqual(snapshot.clients?.map(\.id), [client.id])
+
+        // An older Mac decodes the same JSON without the new field.
+        struct LegacySnapshot: Codable {
+            var grants: [OAuthGrant]
+            var tombstones: [UUID: Date]
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let wire = try encoder.encode(snapshot)
+        XCTAssertNoThrow(try JSONDecoder().decode(LegacySnapshot.self, from: wire))
+        // A snapshot from an older Mac has no clients.
+        let legacy = Data(#"{"grants":[],"tombstones":[]}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(OAuthPeerSnapshot.self, from: legacy).clients)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        XCTAssertEqual(try decoder.decode(OAuthPeerSnapshot.self, from: wire).clients?.map(\.id), [client.id])
+    }
+
+    func testMergingAPeerAddsItsValidClientsAndSavesThem() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let two = makeAuthority(storage: storage)
+        let good = OAuthClientRecord(
+            id: OAuthAuthority.makeSecret(prefix: OAuthAuthority.clientPrefix),
+            name: "Peer app",
+            redirectURIs: [redirect],
+            registeredAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        var wrongID = good
+        wrongID = OAuthClientRecord(
+            id: "https://evil.example/c.json",
+            name: "x",
+            redirectURIs: [redirect],
+            registeredAt: good.registeredAt
+        )
+        let badRedirect = OAuthClientRecord(
+            id: OAuthAuthority.makeSecret(prefix: OAuthAuthority.clientPrefix),
+            name: "x",
+            redirectURIs: ["http://evil.example/cb"],
+            registeredAt: good.registeredAt
+        )
+        let none = OAuthClientRecord(
+            id: OAuthAuthority.makeSecret(prefix: OAuthAuthority.clientPrefix),
+            name: "x",
+            redirectURIs: [],
+            registeredAt: good.registeredAt
+        )
+        XCTAssertTrue(
+            try two.mergePeerSnapshot(
+                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good, wrongID, badRedirect, none])
+            )
+        )
+        let resolved = await two.resolveClient(id: good.id)
+        XCTAssertEqual(resolved?.name, "Peer app")
+        XCTAssertEqual(storage.clients.map(\.id), [good.id])
+        let rejected = await two.resolveClient(id: badRedirect.id)
+        XCTAssertNil(rejected)
+        // Merging it again changes nothing.
+        XCTAssertFalse(
+            try two.mergePeerSnapshot(OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good]))
+        )
+    }
+
     // MARK: Refresh grace and expiry
 
     private func refreshRequest(_ authority: OAuthAuthority, _ token: String, client: OAuthClient) throws

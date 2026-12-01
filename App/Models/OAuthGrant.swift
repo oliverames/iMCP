@@ -31,10 +31,22 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     var graceRotatedAt: Date? = nil
 }
 
+/// A client that registered itself through RFC 7591, as iMCP keeps it beside the grants.
+/// A client holds no secret, only the redirect URIs that it may be sent back to.
+struct OAuthClientRecord: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    var name: String
+    var redirectURIs: [String]
+    var registeredAt: Date
+}
+
 /// What two Macs that share a public hostname exchange, so that each one honors the grants the other made.
 struct OAuthPeerSnapshot: Codable, Equatable, Sendable {
     var grants: [OAuthGrant]
     var tombstones: [UUID: Date]
+    /// The clients that registered with the sending Mac, so that an app can start a new authorization on either one.
+    /// Absent from a snapshot that an older iMCP made, and ignored by an older iMCP that receives it.
+    var clients: [OAuthClientRecord]? = nil
 }
 
 /// Storage for the complete list of grants.
@@ -44,11 +56,16 @@ protocol OAuthGrantStorage {
     /// Grants that ended, by ID, with when they ended, so that a Mac that shares grants doesn't bring them back.
     func loadTombstones() throws -> [UUID: Date]
     func saveTombstones(_ tombstones: [UUID: Date]) throws
+    /// Clients that registered themselves, so that a restart doesn't make every app register again.
+    func loadClients() throws -> [OAuthClientRecord]
+    func saveClients(_ clients: [OAuthClientRecord]) throws
 }
 
 extension OAuthGrantStorage {
     func loadTombstones() throws -> [UUID: Date] { [:] }
     func saveTombstones(_ tombstones: [UUID: Date]) throws {}
+    func loadClients() throws -> [OAuthClientRecord] { [] }
+    func saveClients(_ clients: [OAuthClientRecord]) throws {}
 }
 
 /// Stores grants in memory, for tests.
@@ -66,6 +83,18 @@ final class InMemoryOAuthGrantStorage: OAuthGrantStorage {
     var tombstones: [UUID: Date] = [:]
     func loadTombstones() throws -> [UUID: Date] { tombstones }
     func saveTombstones(_ tombstones: [UUID: Date]) throws { self.tombstones = tombstones }
+
+    var clients: [OAuthClientRecord] = []
+    var failsToLoadClients = false
+    var failsToSaveClients = false
+    func loadClients() throws -> [OAuthClientRecord] {
+        if failsToLoadClients { throw KeychainClientRecordStorage.Error.status(errSecIO) }
+        return clients
+    }
+    func saveClients(_ clients: [OAuthClientRecord]) throws {
+        if failsToSaveClients { throw KeychainClientRecordStorage.Error.status(errSecIO) }
+        self.clients = clients
+    }
 }
 
 /// Stores the grant list as password data in its own Keychain item,
@@ -131,6 +160,34 @@ struct KeychainOAuthGrantStorage: OAuthGrantStorage {
         let data = try JSONEncoder().encode(tombstones)
         let attributes: [CFString: Any] = [kSecValueData: data]
         var item = query(account: "remote-access-oauth-tombstones")
+        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            item.merge(attributes) { $1 }
+            if KeychainClientRecordStorage.usesDataProtectionKeychain {
+                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+
+    func loadClients() throws -> [OAuthClientRecord] {
+        var request = query(account: "remote-access-oauth-clients")
+        request[kSecMatchLimit] = kSecMatchLimitOne
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = result as? Data else {
+            throw KeychainClientRecordStorage.Error.status(status == errSecSuccess ? errSecDecode : status)
+        }
+        return try JSONDecoder().decode([OAuthClientRecord].self, from: data)
+    }
+
+    func saveClients(_ clients: [OAuthClientRecord]) throws {
+        let data = try JSONEncoder().encode(clients)
+        let attributes: [CFString: Any] = [kSecValueData: data]
+        var item = query(account: "remote-access-oauth-clients")
         var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             item.merge(attributes) { $1 }

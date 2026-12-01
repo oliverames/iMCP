@@ -179,7 +179,10 @@ final class OAuthAuthority: @unchecked Sendable {
     private var loadError: (any Error)?
     /// Grants whose revocation iMCP couldn't save. They stay unusable until a save succeeds.
     private var suspended: Set<UUID> = []
+    /// The clients that registered themselves. They are saved beside the grants, so a restart keeps them.
     private var registered: [String: (client: OAuthClient, at: Date)] = [:]
+    /// Whether the saved clients couldn't be read. Saving then waits for a read to work, so it can't overwrite them.
+    private var clientsUnreadable = false
     private var metadataClients: [String: (client: OAuthClient, expires: Date)] = [:]
     private var pending: [String: Pending] = [:]
     private var pollSecrets: [String: String] = [:]
@@ -402,6 +405,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 registered.removeValue(forKey: oldest.key)
             }
             registered[client.id] = (client, now())
+            saveClients()
         }
         return client
     }
@@ -794,7 +798,11 @@ final class OAuthAuthority: @unchecked Sendable {
             // A revocation that couldn't be saved yet still ends the grant on the peer.
             var ended = tombstones
             for id in suspended where ended[id] == nil { ended[id] = time }
-            return OAuthPeerSnapshot(grants: grants.filter { !suspended.contains($0.id) }, tombstones: ended)
+            return OAuthPeerSnapshot(
+                grants: grants.filter { !suspended.contains($0.id) },
+                tombstones: ended,
+                clients: clientRecords()
+            )
         }
     }
 
@@ -818,13 +826,14 @@ final class OAuthAuthority: @unchecked Sendable {
                 log.notice("A grant's refresh token rotated on both Macs, so iMCP revoked it")
                 mergedTombstones[id] = time
             }
+            let clientsAdded = mergeClients(snapshot.clients ?? [])
             let tombstonesChanged = mergedTombstones != tombstones
             let grantsChanged = result.grants != grants
             if tombstonesChanged {
                 tombstones = mergedTombstones
                 saveTombstones()
             }
-            guard grantsChanged else { return false }
+            guard grantsChanged else { return clientsAdded }
             let ended = Set(grants.map(\.id)).subtracting(result.grants.map(\.id))
             // Like a revocation: the ended grants stop working now, even if the save fails.
             suspended.formUnion(ended)
@@ -928,6 +937,61 @@ final class OAuthAuthority: @unchecked Sendable {
         saveTombstones()
     }
 
+    private func clientRecords() -> [OAuthClientRecord] {
+        registered.values.sorted { ($0.at, $0.client.id) < ($1.at, $1.client.id) }
+            .map {
+                OAuthClientRecord(
+                    id: $0.client.id,
+                    name: $0.client.name,
+                    redirectURIs: $0.client.redirectURIs,
+                    registeredAt: $0.at
+                )
+            }
+    }
+
+    /// Adds clients that a peer Mac registered, unless iMCP already has them or is full.
+    /// A peer's record is checked like a registration, because it comes from another machine.
+    /// Returns whether any were added.
+    private func mergeClients(_ records: [OAuthClientRecord]) -> Bool {
+        var added = false
+        for record in records where registered.count < Self.maximumRegisteredClients && registered[record.id] == nil {
+            guard record.id.hasPrefix(Self.clientPrefix), record.id.utf8.count <= 128,
+                (1 ... 5).contains(record.redirectURIs.count), record.redirectURIs.allSatisfy(Self.isAllowedRedirectURI)
+            else { continue }
+            let client = OAuthClient(
+                id: record.id,
+                name: ClientName.sanitized(record.name),
+                redirectURIs: record.redirectURIs
+            )
+            registered[client.id] = (client, min(record.registeredAt, now()))
+            added = true
+        }
+        if added { saveClients() }
+        return added
+    }
+
+    /// Keeps the registered clients in storage. A failure only means that apps register again after a restart.
+    private func saveClients() {
+        if clientsUnreadable {
+            guard let stored = try? storage.loadClients() else { return }
+            addStoredClients(stored)
+            clientsUnreadable = false
+        }
+        do {
+            try storage.saveClients(clientRecords())
+        } catch {
+            log.error("Failed to save OAuth clients: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func addStoredClients(_ records: [OAuthClientRecord]) {
+        for record in records where registered[record.id] == nil && registered.count < Self.maximumRegisteredClients {
+            registered[record.id] = (
+                OAuthClient(id: record.id, name: record.name, redirectURIs: record.redirectURIs), record.registeredAt
+            )
+        }
+    }
+
     private func saveTombstones() {
         // Never save over stored tombstones that couldn't be read: read them again first, or keep the new ones
         // in memory only.
@@ -964,6 +1028,13 @@ final class OAuthAuthority: @unchecked Sendable {
             } catch {
                 log.error("Failed to load OAuth grant tombstones: \(String(describing: error), privacy: .public)")
                 tombstonesUnreadable = true
+            }
+            do {
+                addStoredClients(try storage.loadClients())
+                clientsUnreadable = false
+            } catch {
+                log.error("Failed to load OAuth clients: \(String(describing: error), privacy: .public)")
+                clientsUnreadable = true
             }
             loadError = nil
         } catch {
