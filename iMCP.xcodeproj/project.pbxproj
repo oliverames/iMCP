@@ -213,6 +213,8 @@
 		B13900000000000000000041 /* ../../App/Services/SafariScripting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000040 /* ../../App/Services/SafariScripting.swift */; };
 		B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */; };
 		B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */; };
+		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
+		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
 		B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */; };
 		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
 		C1E5161B0000000000000010 /* LocalSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC5A1E70000000000000001 /* LocalSocket.swift */; };
@@ -469,6 +471,8 @@
 		B13900000000000000000040 /* ../../App/Services/SafariScripting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariScripting.swift; sourceTree = "<group>"; };
 		B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariLibrary.swift; sourceTree = "<group>"; };
 		B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariTabs.swift; sourceTree = "<group>"; };
+		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
+		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
 		B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistWritesTests.swift; sourceTree = "<group>"; };
 		B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicPlaylistWrites.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000001 /* SignatureService.xpc */ = {isa = PBXFileReference; explicitFileType = "wrapper.xpc-service"; includeInIndex = 0; path = SignatureService.xpc; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -796,6 +800,8 @@
 				B13900000000000000000040 /* ../../App/Services/SafariScripting.swift */,
 				B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */,
 				B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */,
+				A1A700000000000000000010 /* AppLauncherTests.swift */,
+				A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */,
 				B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */,
 				B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */,
 				B13300000000000000000010 /* MusicTests.swift */,
@@ -1363,6 +1369,8 @@
 				B13900000000000000000041 /* ../../App/Services/SafariScripting.swift in Sources */,
 				B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */,
 				B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */,
+				A1A700000000000000000011 /* AppLauncherTests.swift in Sources */,
+				A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */,
 				B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */,
 				B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */,
 				B13300000000000000000020 /* MusicTests.swift in Sources */,

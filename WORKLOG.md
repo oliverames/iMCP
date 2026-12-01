@@ -85,6 +85,31 @@
 
 **Left off at**: committed on `feat/pairing-code`; handed to the orchestration session to build, install and push.
 
+## 2026-11-30 - Apps open only for a tool call, hidden, and close afterwards
+
+**What changed** (branch `feat/lazy-app-launch`, cut from `origin/main` at `45760a5`):
+- New `App/Services/AppLauncher.swift`: one actor that every service uses to hold an app open for the length of a call. It counts holds per bundle ID, opens an app that isn't running with `NSWorkspace.OpenConfiguration` (`activates = false`, `hides = true`, `addsToRecentItems = false`), and remembers that iMCP opened it. After the last hold ends it waits 45 seconds, then asks the app to quit with `terminate()` (never force). It never quits an app that was already running, an app the person brought forward or unhid since, or an app whose busy check says it is still working. A call during the grace period cancels the quit. `NSAppleScript.execute(_:calling:in:)` wraps a script in a hold, so a `tell application` block never opens an app on its own.
+- `Tests/imcp-serverTests/AppLauncherTests.swift` (9 tests, fake workspace and a manual sleep): opened-by-iMCP versus already running, the idle quit, concurrent holds opening once, a call during the grace period, the person taking the app over, a busy app, an app the person quit, and holds ending on errors.
+
+**Where each app opens now**:
+| App | Before | Now |
+|---|---|---|
+| Music | Any `tell application "Music"` script opened it visibly and left it open | Held for each script in `MusicService.executeAppleScript` (now playing, controls, playlists, playlist writes). Opened hidden, closed 45 s after the last call, but kept open while it plays (`MusicService.isPlaying`, which never opens Music). MusicKit catalog search doesn't need the app |
+| Notes (scripting tools) | `AppleNotesScriptRunner` opened it visibly | Held per script. `notes_show` and `notes_show_folder` still bring Notes forward, which counts as the person using it, so it stays open |
+| Messages | The send script opened it | Held around `messages_send` and `messages_send_attachment` (two call-site changes in `Messages.swift`, adding `in: messagesBundleIdentifier`). Reads use chat.db and never open it |
+| Notes, Reminders, Mail engines (in iMCP Helper) | Notes and Reminders engines open their app through `osascript`/scripting when they need it; the Mail engine refuses when Mail isn't running | `EngineCatalog` holds the engine's app around every engine call that isn't read-only (`EngineCatalog.app(for:)`). Read-only engine calls open nothing. Mail engine changes now work with Mail closed |
+| Settings, Automation "Allow" button (`SystemPermissions`) | Opened the app hidden and left it open | Same hidden open, through the launcher, so it closes 45 s after the prompt. Opening Settings only reads state and never opens an app |
+| Safari | Refuses when Safari isn't running | Unchanged: opening Safari hidden and quitting it would close the tabs a call just opened |
+| Mail compose, Phone, Reminders `reminders_show`, paragraph links | Open a URL in view of the person | Unchanged: the person asked to see it |
+| Shortcuts | `/usr/bin/shortcuts` | Unchanged: never opens the Shortcuts app |
+| Home | HomeKit in iMCP Helper | Unchanged: no app |
+
+Nothing opens an app at iMCP startup or when a Settings pane opens; that was already true and stays true.
+
+**Verified**: Xcode MCP build of the `iMCP` scheme succeeded with no warnings in the changed files; `imcp-serverTests` built for testing, and AppLauncherTests, EngineTests, MusicTests, MusicPlaylistWritesTests, NotesWriteTests, NotesOrganizeTests, MessagesTests and HelperAccessModelTests passed, 164 of 164. `swift format lint --strict` clean on the changed Swift files. `osacompile` compiles Music's busy-check script.
+
+**Not verified**: nothing ran against the real apps (no Debug app was run, per the helper-registration rule). Live checks: with Music quit, a now-playing call opens Music hidden (Dock shows it running, no window, no focus change) and it quits about a minute later; a `play` call keeps it open while it plays; with Music already open it stays open. Same for a Notes scripting call, a Messages send, and a Mail engine change with Mail closed. Some apps may ignore `hides`; the launcher then treats a visible app as in use and leaves it open. Full suite not run. Not pushed or installed.
+
 ## 2026-11-30 - Messages: conversations, reactions, replies, edits, attachments
 
 **What changed** (branch `feat/messages-full`, cut from `sync/upstream-2026-11-30` at `cf2a8c0`):

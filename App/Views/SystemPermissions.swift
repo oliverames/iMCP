@@ -58,30 +58,27 @@ enum SystemPermissions {
         !NSRunningApplication.runningApplications(withBundleIdentifier: target.rawValue).isEmpty
     }
 
-    /// macOS answers only while the target runs, so this opens it first, without bringing it forward.
+    /// macOS answers only while the target runs, so this holds it open through ``AppLauncher``,
+    /// which opens it hidden when it isn't running and closes it again afterwards.
     private static func requestAutomation(_ target: EnginePermission.AutomationTarget) async throws {
-        if !isRunning(target) {
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target.rawValue) else {
-                throw AutomationError(message: "\(target.appName) isn't installed.")
+        do {
+            try await AppLauncher.shared.withApp(target.rawValue) {
+                // An app that just opened can take a moment to receive Apple events.
+                var status = await automationStatus(target, asking: true)
+                for _ in 0 ..< 20 where PermissionState(automationStatus: status) == .notChecked {
+                    try await Task.sleep(for: .milliseconds(250))
+                    status = await automationStatus(target, asking: true)
+                }
+                switch PermissionState(automationStatus: status) {
+                case .granted, .denied, .notDetermined: return
+                case .notChecked, nil:
+                    throw AutomationError(
+                        message: "macOS couldn't ask to control \(target.appName) (error \(status)). Try again."
+                    )
+                }
             }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = false
-            configuration.hides = true
-            configuration.addsToRecentItems = false
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        }
-        // An app that just opened can take a moment to receive Apple events.
-        var status = await automationStatus(target, asking: true)
-        for _ in 0 ..< 20 where PermissionState(automationStatus: status) == .notChecked {
-            try await Task.sleep(for: .milliseconds(250))
-            status = await automationStatus(target, asking: true)
-        }
-        switch PermissionState(automationStatus: status) {
-        case .granted, .denied, .notDetermined: return
-        case .notChecked, nil:
-            throw AutomationError(
-                message: "macOS couldn't ask to control \(target.appName) (error \(status)). Try again."
-            )
+        } catch is LiveAppWorkspace.NotInstalled {
+            throw AutomationError(message: "\(target.appName) isn't installed.")
         }
     }
 
