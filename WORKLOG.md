@@ -1,3 +1,13 @@
+## 2026-12-01 - Reminder lists: hold the Reminders engine while a list is hidden (#11)
+
+**What changed** (branch `fix/reminder-lists`, second commit; not pushed):
+- `EngineCatalog.heldTools(listsHidden:)` and `listHoldRefusal(for:listsHidden:)`: while any reminder list is hidden (`CalendarSelection.hidesAnything` on the reminder-list store), every tool of the Reminders engine is left out of ListTools and a call to one is refused with "Some reminder lists are hidden from iMCP in Settings, under Reminders, and <tool> can't leave them out, so these tools are off until every list is shared again." The hold covers engine tools that a native tool also covers, because a covered tool can still be called. It applies after the retirement check and before the per-tool switch in `ServerController`. Nothing changes while every list is shared. This closes the engine gap in the entry below until remctl can honour a list allow-list itself.
+- `reminders_show` now runs the same list check as the private tools (`ReminderListGate`) on the reminder id in the link before opening it. It is refused for a reminder in an unshared list, and for any link while a list is hidden and EventKit lacks full access.
+
+**Verified**: tests for both states of the hold (all shared, one hidden), the store's `hidesAnything`, and `reminders_show` (opens while shared, refused while a list is hidden and Reminders access can't be checked); results in the final report.
+
+**Known gaps that remain**: a smart list's raw `filter` (reminders_smart_lists list/create) is returned as stored and is not checked against the shared lists; `reminders_templates` apply creates a new list that follows "Show new lists automatically" (hidden when that is off), and a template made from a shared list keeps its reminders.
+
 ## 2026-12-01 - Reminder list selection (#11, "Reminder lists: apply CalendarSelection model")
 
 **What changed** (branch `fix/reminder-lists`, cut from `f7ba25e`; not pushed):

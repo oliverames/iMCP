@@ -155,6 +155,22 @@ final class EngineCatalog: @unchecked Sendable {
         lock.withLock { surfaces.values.flatMap(\.retired) }
     }
 
+    /// The Reminders engine's own tools while a reminder list is hidden from iMCP, and none otherwise.
+    ///
+    /// The engine reads and writes Reminders itself and knows nothing of the lists that the person chose to share,
+    /// so while any list is hidden, every tool of the engine is withheld, covered by a native tool or not.
+    func heldTools(listsHidden: Bool) -> Set<String> {
+        listsHidden ? toolNames(for: Self.remindersEngine) : []
+    }
+
+    /// Why a call to this tool is refused while a reminder list is hidden, or `nil` if it isn't.
+    func listHoldRefusal(for tool: String, listsHidden: Bool) -> String? {
+        guard heldTools(listsHidden: listsHidden).contains(tool) else { return nil }
+        return
+            "Some reminder lists are hidden from iMCP in Settings, under Reminders, "
+            + "and \(tool) can't leave them out, so these tools are off until every list is shared again."
+    }
+
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     func retirementRefusal(for tool: String) -> String? {
         guard let replacement = retirements()[tool] else { return nil }

@@ -2125,7 +2125,9 @@ actor ServerNetworkManager {
             let covering = RemindersPrivate.coveringTools(
                 among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
             )
-            let hidden = EngineCatalog.shared.coveredTools(by: covering).union(EngineCatalog.shared.retiredTools())
+            let hidden = EngineCatalog.shared.coveredTools(by: covering)
+                .union(EngineCatalog.shared.retiredTools())
+                .union(EngineCatalog.shared.heldTools(listsHidden: Self.reminderListsHidden))
             let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map { try $0.listing() }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
@@ -2193,6 +2195,18 @@ actor ServerNetworkManager {
             if let refusal = EngineCatalog.shared.retirementRefusal(for: params.name) {
                 log.notice("Tool call rejected: \(params.name) is retired")
                 await record(.denied, detail: "Retired tool")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+
+            if let refusal = EngineCatalog.shared.listHoldRefusal(
+                for: params.name,
+                listsHidden: Self.reminderListsHidden
+            ) {
+                log.notice("Tool call rejected: \(params.name) can't leave out hidden reminder lists")
+                await record(.denied, detail: "Reminder lists are hidden")
                 return CallTool.Result(
                     content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
@@ -2447,6 +2461,11 @@ actor ServerNetworkManager {
             access[engine, default: []].insert(tool.name)
         }
         return access
+    }
+
+    /// Whether the person hid any reminder list from iMCP.
+    static var reminderListsHidden: Bool {
+        CalendarSelectionStore.reminderLists.selection.hidesAnything
     }
 
     private static func engine(of service: any Service) -> String? {
