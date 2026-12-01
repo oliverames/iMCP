@@ -58,13 +58,11 @@ enum HelperWindow {
         await task.value
     }
 
-    /// Makes the window as small as Mac Catalyst allows, and conceals the ones that exist.
-    static func shrinkAndConceal() {
+    /// Keeps the scenes out of full screen, and conceals the windows that exist.
+    /// It sets no size limits, which can send AppKit's layout into a loop that ends the helper.
+    static func concealScenes() {
         for scene in UIApplication.shared.connectedScenes {
-            let restrictions = (scene as? UIWindowScene)?.sizeRestrictions
-            restrictions?.minimumSize = CGSize(width: 1, height: 1)
-            restrictions?.maximumSize = CGSize(width: 1, height: 1)
-            restrictions?.allowsFullScreen = false
+            (scene as? UIWindowScene)?.sizeRestrictions?.allowsFullScreen = false
         }
         for window in windows { WindowConcealment.conceal(window) }
     }
@@ -81,7 +79,7 @@ enum HelperWindow {
             // A scene or window needs a moment before HomeKit sees it.
             await waitForWindow(tenths: 10)
         }
-        shrinkAndConceal()
+        concealScenes()
     }
 
     private static func perform(_ action: HelperPresence.Action) {

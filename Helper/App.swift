@@ -27,14 +27,14 @@ struct HelperApp: App {
         HelperWindow.concealEveryWindow()
     }
 
+    /// The window keeps its default size. Forcing it to a point made AppKit lay it out
+    /// again and again until it raised an exception, and an invisible window's size doesn't matter.
     var body: some Scene {
         WindowGroup {
             Color.clear
-                .frame(width: 1, height: 1)
                 .accessibilityHidden(true)
-                .onAppear { HelperWindow.shrinkAndConceal() }
+                .onAppear { HelperWindow.concealScenes() }
         }
-        .windowResizability(.contentSize)
     }
 }
 

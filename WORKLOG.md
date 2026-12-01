@@ -1,5 +1,11 @@
 # Worklog
 
+## 2026-11-30: Stop the helper's window from crashing it
+
+**What changed**: The concealed window no longer has a forced one-point size or content-size resizability. The installed build with those limits crashed at launch (`EXC_BREAKPOINT`/`SIGABRT`, an AppKit exception from repeated Update Constraints passes), so launchd stopped starting the helper.
+
+**Not verified**: Not built or tested when written. Whether HomeKit accepts the window is still unconfirmed.
+
 ## 2026-11-30 - iMCP Helper gets one concealed window back
 
 **What changed** (branch `fix/home-concealed-window`, cut from `main` at `45760a5`):
