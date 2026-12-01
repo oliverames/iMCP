@@ -2087,7 +2087,11 @@ extension MessageService {
     fileprivate func deliver(_ request: SendRequest, approvedChat: ChatDetails?) async throws -> Int64? {
         let baseline = OSAllocatedUnfairLock<Int64?>(initialState: nil)
         do {
-            _ = try await NSAppleScript.execute(Self.sendScriptSource, calling: request.subroutine) {
+            _ = try await NSAppleScript.execute(
+                Self.sendScriptSource,
+                calling: request.subroutine,
+                in: messagesBundleIdentifier
+            ) {
                 let rowID = try Self.prepareDelivery(
                     for: request,
                     approvedChat: approvedChat,
@@ -2339,7 +2343,11 @@ extension MessageService {
         let staged = try Self.stage(request, in: Self.attachmentStagingDirectory)
         let baseline = OSAllocatedUnfairLock<Int64?>(initialState: nil)
         do {
-            _ = try await NSAppleScript.execute(Self.sendScriptSource, calling: request.subroutine(file: staged)) {
+            _ = try await NSAppleScript.execute(
+                Self.sendScriptSource,
+                calling: request.subroutine(file: staged),
+                in: messagesBundleIdentifier
+            ) {
                 let rowID = try Self.prepareDelivery(
                     for: destination,
                     approvedChat: approvedChat,

@@ -17,7 +17,7 @@ final class EngineCatalog: @unchecked Sendable {
 
     static let shared: EngineCatalog = {
         let specs = bundledSpecs(in: Bundle.main.bundleURL)
-        return EngineCatalog(bundled: Set(specs.map(\.id)), specs: specs, defaults: .standard)
+        return EngineCatalog(bundled: Set(specs.map(\.id)), specs: specs, defaults: .standard, launcher: .shared)
     }()
 
     static let notesEngine = "notes"
@@ -34,11 +34,20 @@ final class EngineCatalog: @unchecked Sendable {
     /// iMCP's own tools that go with an engine's, for what the app does without the helper.
     private var companions: [String: [Tool]] = [:]
     private var transport: Transport?
+    /// Opens the app that an engine's change goes through, or `nil` to open nothing.
+    private let launcher: AppLauncher?
 
-    init(bundled: Set<String>, specs: [EngineSpec] = [], defaults: UserDefaults, transport: Transport? = nil) {
+    init(
+        bundled: Set<String>,
+        specs: [EngineSpec] = [],
+        defaults: UserDefaults,
+        launcher: AppLauncher? = nil,
+        transport: Transport? = nil
+    ) {
         self.bundled = bundled
         self.specs = specs
         self.defaults = defaults
+        self.launcher = launcher
         self.transport = transport
         for engine in bundled {
             if let data = defaults.data(forKey: Self.cacheKey(engine)),
@@ -71,6 +80,21 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     func isBundled(_ engine: String) -> Bool { bundled.contains(engine) }
+
+    /// The app that an engine sends Apple events to when it changes something.
+    ///
+    /// The engines run in iMCP Helper and open the app themselves when it isn't running,
+    /// in view of the person, or refuse to work without it (Mail).
+    /// iMCP holds the app open through ``AppLauncher`` for each call that can change something,
+    /// so it opens hidden and closes afterwards. Calls that only read don't open it.
+    static func app(for engine: String) -> String? {
+        switch engine {
+        case notesEngine: "com.apple.Notes"
+        case remindersEngine: "com.apple.reminders"
+        case mailEngine: "com.apple.mail"
+        default: nil
+        }
+    }
 
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
     func setCompanions(_ tools: [Tool], for engine: String) {
@@ -336,9 +360,13 @@ final class EngineCatalog: @unchecked Sendable {
             meta: description.meta
         ) { [weak self] arguments in
             guard let self else { throw EngineError("The engine catalog is gone.") }
-            let response = try await self.send(
-                EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
-            )
+            let request = EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
+            let response =
+                if !description.readOnly, let launcher = self.launcher, let app = Self.app(for: engine) {
+                    try await launcher.withApp(app) { try await self.send(request) }
+                } else {
+                    try await self.send(request)
+                }
             guard let result = response.result else { throw EngineError("The engine returned no result.") }
             // iMCP gives the client the engine's whole result, even one that reports an error.
             ToolCallContext.reply?.set(

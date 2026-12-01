@@ -11,6 +11,23 @@ private let maximumPlaylistTrackLimit = 500
 final class MusicService: Service {
     static let shared = MusicService()
 
+    /// Music's bundle identifier. iMCP opens Music through ``AppLauncher`` only while a call needs it.
+    static let bundleID = "com.apple.Music"
+
+    /// Whether Music is playing, which keeps Music open after iMCP opened it to play something.
+    /// It never opens Music.
+    static let isPlaying: AppLauncher.BusyCheck = {
+        let script = """
+            if application id "com.apple.Music" is running then
+                with timeout of 5 seconds
+                    tell application id "com.apple.Music" to return (player state is playing)
+                end timeout
+            end if
+            return false
+            """
+        return (try? await NSAppleScript.execute(script))?.booleanValue ?? false
+    }
+
     var isActivated: Bool {
         get async {
             return MusicAuthorization.currentStatus == .authorized
@@ -509,7 +526,8 @@ extension MusicService {
         calling subroutine: NSAppleScript.Subroutine
     ) async throws -> NSAppleEventDescriptor {
         do {
-            return try await NSAppleScript.execute(source, calling: subroutine)
+            await AppLauncher.shared.setBusyCheck(Self.isPlaying, for: Self.bundleID)
+            return try await NSAppleScript.execute(source, calling: subroutine, in: Self.bundleID)
         } catch let error as NSAppleScript.ExecutionError {
             switch error.number {
             case Int(errAEEventNotPermitted):
@@ -532,7 +550,8 @@ extension MusicService {
     /// Runs a script that sends Apple events to Music, off the main thread.
     private func executeAppleScript(_ source: String) async throws -> NSAppleEventDescriptor {
         do {
-            return try await NSAppleScript.execute(source)
+            await AppLauncher.shared.setBusyCheck(Self.isPlaying, for: Self.bundleID)
+            return try await NSAppleScript.execute(source, in: Self.bundleID)
         } catch let error as NSAppleScript.ExecutionError {
             if error.number == Int(errAEEventNotPermitted) {
                 throw NSError(
