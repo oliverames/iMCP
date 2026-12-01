@@ -1474,6 +1474,46 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         await server.stop()
     }
 
+    func testReservedSlotsGoToRequestsThatCarryAToken() async throws {
+        XCTAssertFalse(FunnelPolicy.usesReservedSlot(openConnections: 0))
+        let firstReserved = FunnelPolicy.maximumConnections - FunnelPolicy.reservedConnections
+        XCTAssertFalse(FunnelPolicy.usesReservedSlot(openConnections: firstReserved - 1))
+        XCTAssertTrue(FunnelPolicy.usesReservedSlot(openConnections: firstReserved))
+        XCTAssertGreaterThan(FunnelPolicy.reservedConnections, 0)
+        XCTAssertLessThan(FunnelPolicy.reservedConnections, FunnelPolicy.maximumConnections)
+
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, secret) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        await server.configure(.init(isEnabled: true, port: 4627, hostname: "mac-imcp", funnelEnabled: true))
+        try await waitUntil { await server.hasFunnelHost }
+        let host = "mac-imcp.example.ts.net"
+
+        // Anonymous connections that send nothing fill every slot that isn't reserved.
+        for _ in 0 ..< firstReserved { local.yield(TrickleConnection(trickles: false)) }
+        try await waitUntil { await server.openPublicConnectionCount == firstReserved }
+
+        // A request without a token is turned away at once, and says when to come back.
+        let anonymous = await local.connect(sending: publicRequest(host: host))
+        XCTAssertTrue(anonymous.hasPrefix("HTTP/1.1 503 "), anonymous)
+        XCTAssertTrue(anonymous.contains("Retry-After: 5"), anonymous)
+        XCTAssertTrue(anonymous.contains("Connection: close"), anonymous)
+        let discovery = await local.connect(
+            sending: rawRequest("GET", "/.well-known/oauth-protected-resource", host: host)
+        )
+        XCTAssertTrue(discovery.hasPrefix("HTTP/1.1 503 "), discovery)
+        // A request with a token is served from the reserved slot.
+        let served = await local.connect(sending: initializeRequest(secret: secret, host: host))
+        XCTAssertTrue(served.hasPrefix("HTTP/1.1 200 OK\r\n"), served)
+        // A wrong token still reaches the check and gets the challenge, in the time of one request.
+        let wrong = await local.connect(
+            sending: initializeRequest(secret: AccessToken.makeSecret(), host: host)
+        )
+        XCTAssertTrue(wrong.hasPrefix("HTTP/1.1 401 Unauthorized\r\n"), wrong)
+        await server.stop()
+    }
+
     func testOnlyAuthenticatedPublicConnectionsKeepAlive() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)
@@ -2941,6 +2981,9 @@ private final class FakeLocalListener: LocalForwardListener, @unchecked Sendable
     var shutdownCount: Int { lock.withLock { _shutdownCount } }
 
     func accept() async throws -> any TailnetConnection { try await inner.accept() }
+
+    /// Hands the server a forwarded connection that the test controls.
+    func yield(_ connection: any TailnetConnection) { inner.yield(connection) }
 
     func shutdown() {
         lock.withLock { _shutdownCount += 1 }

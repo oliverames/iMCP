@@ -21,6 +21,17 @@ enum FunnelPolicy {
     /// Open connections that the funnel listener serves at one time.
     /// Tailnet connections have their own limit, so that internet traffic can't starve them.
     static let maximumConnections = 16
+    /// How many of those connections only a request that carries a token may use.
+    /// Anonymous traffic fills the others, so a flood of requests with no token can't keep a client that has one out.
+    static let reservedConnections = 4
+    /// How long a connection in the reserved slots can wait for its first request. A client with a token sends it at once.
+    static let reservedFirstRequestTimeout: Duration = .seconds(3)
+
+    /// Whether a connection that arrives while `open` connections are served takes one of the reserved slots.
+    /// Such a connection is served only if its requests carry a bearer token.
+    static func usesReservedSlot(openConnections open: Int) -> Bool {
+        open >= maximumConnections - reservedConnections
+    }
     /// How long a connection can wait for the next request.
     static let idleTimeout: Duration = .seconds(60)
     /// How long a new connection can wait for its first request. A client that has a request sends it at once.

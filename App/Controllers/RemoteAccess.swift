@@ -788,16 +788,30 @@ actor RemoteAccessServer {
             return
         }
         let id = UUID()
+        // The last few slots are for requests that carry a token, so that a flood with none can't starve them.
+        // A connection that takes one is served only if its request has a bearer token, and it waits less
+        // for that request.
+        let reserved = FunnelPolicy.usesReservedSlot(openConnections: funnelConnections.count)
         let http = HTTPServerConnection(
             connection,
             limits: .publicInternet,
             idleTimeout: FunnelPolicy.idleTimeout,
-            firstRequestTimeout: FunnelPolicy.firstRequestTimeout,
+            firstRequestTimeout: reserved ? FunnelPolicy.reservedFirstRequestTimeout : FunnelPolicy.firstRequestTimeout,
             requestDeadline: FunnelPolicy.requestDeadline
         )
         funnelConnections[id] = Task {
             await http.serve(
                 { request in
+                    if reserved, FunnelPolicy.bearerToken(in: request.header(HTTPHeaderName.authorization)) == nil {
+                        let busy = ServedResponse.mcp(
+                            .error(
+                                statusCode: 503,
+                                .invalidRequest("Service Unavailable: iMCP is busy. Try again shortly."),
+                                extraHeaders: ["Retry-After": "5"]
+                            )
+                        )
+                        return (busy, keepAlive: false)
+                    }
                     let (response, authenticated) = await self.servePublic(request)
                     Self.logPublicRequest(request, statusCode: response.statusCode)
                     // Only a caller with a good token keeps the connection open between requests.
@@ -808,7 +822,9 @@ actor RemoteAccessServer {
                     )
                 },
                 onUpgrade: { message, rawConnection, leftover in
-                    await self.handleFunnelMobileUpgrade(
+                    // A mobile upgrade carries no bearer token, so it doesn't use a reserved slot.
+                    if reserved { return false }
+                    return await self.handleFunnelMobileUpgrade(
                         message: message,
                         connection: rawConnection,
                         leftover: leftover
@@ -880,6 +896,9 @@ actor RemoteAccessServer {
         await handler(wire, transportMode)
         return true
     }
+
+    /// How many public connections are open, for tests.
+    var openPublicConnectionCount: Int { funnelConnections.count }
 
     private func funnelConnectionClosed(_ id: UUID) {
         funnelConnections.removeValue(forKey: id)
