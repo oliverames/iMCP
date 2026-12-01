@@ -31,7 +31,8 @@ final class OAuthTests: XCTestCase {
         _ authority: OAuthAuthority,
         client: OAuthClient,
         readOnly: Bool = true,
-        resource requested: String? = nil
+        resource requested: String? = nil,
+        scope: String = OAuthScope.base
     ) throws -> String {
         let request = try XCTUnwrap(
             authority.beginPending(
@@ -39,7 +40,8 @@ final class OAuthTests: XCTestCase {
                 redirectURI: client.redirectURIs[0],
                 state: "s",
                 challenge: challenge,
-                resource: requested ?? resource
+                resource: requested ?? resource,
+                scope: scope
             )
         )
         let secret = authority.takePollSecret(forPending: request.id)
@@ -1582,6 +1584,213 @@ final class OAuthTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    // MARK: Scopes
+
+    func testDiscoveryListsTheScopes() {
+        let expected = ["mcp", "mcp:read", "mcp:write"]
+        XCTAssertEqual(OAuthEndpoints.authorizationServerMetadata(host: host)["scopes_supported"] as? [String], expected)
+        XCTAssertEqual(OAuthEndpoints.protectedResourceMetadata(host: host)["scopes_supported"] as? [String], expected)
+    }
+
+    func testScopeParsing() throws {
+        XCTAssertEqual(try OAuthScope.parse(nil), ["mcp"])
+        XCTAssertEqual(try OAuthScope.parse(""), ["mcp"])
+        XCTAssertEqual(try OAuthScope.parse("  "), ["mcp"])
+        XCTAssertEqual(try OAuthScope.parse("mcp:read"), ["mcp:read"])
+        XCTAssertEqual(try OAuthScope.parse("mcp:write mcp:read mcp:read"), ["mcp:read", "mcp:write"])
+        XCTAssertEqual(OAuthScope.normalized(["mcp:write", "mcp"]), "mcp mcp:write")
+        for bad in ["admin", "mcp:read admin", "MCP", "mcp:delete"] {
+            XCTAssertThrowsError(try OAuthScope.parse(bad), bad) { error in
+                XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")
+            }
+        }
+    }
+
+    func testApprovalRequestModelFollowsTheRequestedScope() throws {
+        let authority = makeAuthority()
+        func request(_ scope: String) throws -> OAuthApprovalRequest {
+            let client = try register(authority)
+            return try XCTUnwrap(
+                authority.beginPending(
+                    client: client,
+                    redirectURI: client.redirectURIs[0],
+                    state: nil,
+                    challenge: challenge,
+                    resource: resource,
+                    scope: scope
+                )
+            )
+        }
+        // Today's default: read-only starts on, and full access is allowed.
+        let bare = try request("mcp")
+        XCTAssertTrue(bare.defaultReadOnly)
+        XCTAssertTrue(bare.canGrantFullAccess)
+        XCTAssertFalse(bare.requestsReadOnlyOnly)
+        // Asking for mcp:write starts the choice on full access.
+        let write = try request("mcp mcp:write")
+        XCTAssertFalse(write.defaultReadOnly)
+        XCTAssertTrue(write.canGrantFullAccess)
+        // Asking for mcp:read offers read-only only.
+        let read = try request("mcp:read")
+        XCTAssertTrue(read.defaultReadOnly)
+        XCTAssertFalse(read.canGrantFullAccess)
+        XCTAssertTrue(read.requestsReadOnlyOnly)
+        // Asking for both is a full request.
+        let both = try request("mcp:read mcp:write")
+        XCTAssertFalse(both.requestsReadOnlyOnly)
+        XCTAssertTrue(both.canGrantFullAccess)
+    }
+
+    func testAuthorizeAcceptsEachScopeAndRefusesUnknownOnes() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(200))
+        let asked = LockedBox<[OAuthApprovalRequest]>([])
+        endpoints.setApprovalHandler { request in
+            asked.value.append(request)
+            return .denied
+        }
+        func authorize(_ scope: String?) async throws -> ServedResponse {
+            let client = try register(authority)
+            var query =
+                "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+                + "&code_challenge=\(challenge)&code_challenge_method=S256&resource=\(OAuthEndpoints.formEncode(resource))"
+            if let scope { query += "&scope=\(OAuthEndpoints.formEncode(scope))" }
+            return await endpoints.handle(get("/authorize", query: query), host: host)
+        }
+        let cases: [(String?, String)] = [
+            (nil, "mcp"), ("mcp", "mcp"), ("mcp:read", "mcp:read"), ("mcp:write", "mcp:write"),
+            ("mcp:write mcp:read", "mcp:read mcp:write"),
+        ]
+        for (scope, normalized) in cases {
+            let response = try await authorize(scope)
+            XCTAssertEqual(response.statusCode, 200, scope ?? "none")
+            for _ in 0 ..< 100 where asked.value.last?.requestedScope != normalized {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(asked.value.last?.requestedScope, normalized, scope ?? "none")
+        }
+        let count = asked.value.count
+        let unknown = try await authorize("mcp:read admin")
+        XCTAssertEqual(unknown.statusCode, 400)
+        XCTAssertTrue(String(decoding: try rawBody(unknown), as: UTF8.self).contains("isn&#39;t supported"))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(asked.value.count, count, "A refused scope never asks the owner")
+    }
+
+    func testAnUnknownScopeRedirectsInvalidScopeForAnApprovedApp() async throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(200))
+        let query =
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+            + "&code_challenge=\(challenge)&code_challenge_method=S256&scope=bogus&resource=\(OAuthEndpoints.formEncode(resource))"
+        let response = await endpoints.handle(get("/authorize", query: query), host: host)
+        XCTAssertEqual(response.statusCode, 302)
+        XCTAssertTrue(try XCTUnwrap(header(response, "Location")).contains("error=invalid_scope"))
+    }
+
+    func testTokenResponseReportsTheGrantedScope() async throws {
+        for (requested, readOnly, expected) in [
+            ("mcp:read", true, "mcp:read"), ("mcp", false, "mcp mcp:write"), ("mcp:write", false, "mcp mcp:write"),
+            ("mcp", true, "mcp:read"),
+        ] {
+            let authority = makeAuthority()
+            let client = try register(authority)
+            let tokens = try exchange(
+                authority,
+                code: try issueCode(authority, client: client, readOnly: readOnly, scope: requested),
+                client: client
+            )
+            XCTAssertEqual(tokens.scope, expected, requested)
+            XCTAssertEqual(authority.allGrants.first?.scope, expected)
+        }
+        // A read-only request approved as full access is held to read-only.
+        let authority = makeAuthority()
+        let client = try register(authority)
+        let tokens = try exchange(
+            authority,
+            code: try issueCode(authority, client: client, readOnly: false, scope: "mcp:read"),
+            client: client
+        )
+        XCTAssertEqual(tokens.scope, "mcp:read")
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+
+        // The endpoint's JSON carries the same string.
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(200))
+        let code = try issueCode(authority, client: client, readOnly: true, scope: "mcp:read")
+        let response = await endpoints.handle(
+            post(
+                "/token",
+                form: [
+                    "grant_type": "authorization_code", "code": code, "client_id": client.id,
+                    "redirect_uri": client.redirectURIs[0], "code_verifier": verifier, "resource": resource,
+                ]
+            ),
+            host: host
+        )
+        XCTAssertEqual(try body(response)["scope"] as? String, "mcp:read")
+    }
+
+    func testRefreshKeepsTheGrantedScopeAndMayNarrowButNotWiden() throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        func refresh(_ token: String, scope: String?) throws -> OAuthTokens {
+            try authority.refresh(refreshToken: token, clientID: client.id, resource: nil, host: host, scope: scope)
+        }
+
+        // A full grant keeps its scope, or the same scope again, or any subset that still means full.
+        var tokens = try exchange(authority, code: try issueCode(authority, client: client, readOnly: false), client: client)
+        XCTAssertEqual(tokens.scope, "mcp mcp:write")
+        tokens = try refresh(tokens.refreshToken, scope: nil)
+        XCTAssertEqual(tokens.scope, "mcp mcp:write")
+        tokens = try refresh(tokens.refreshToken, scope: "mcp:write")
+        XCTAssertEqual(tokens.scope, "mcp mcp:write")
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .allTools)
+        // An unknown scope is refused, and the refresh token still works afterward.
+        XCTAssertThrowsError(try refresh(tokens.refreshToken, scope: "admin")) { error in
+            XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")
+        }
+        // Narrowing to mcp:read gives a read-only grant from then on.
+        tokens = try refresh(tokens.refreshToken, scope: "mcp:read")
+        XCTAssertEqual(tokens.scope, "mcp:read")
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        // It can't widen again, whichever broader scope it asks for, and the refusal doesn't rotate the token.
+        for broader in ["mcp", "mcp:write", "mcp:read mcp:write"] {
+            XCTAssertThrowsError(try refresh(tokens.refreshToken, scope: broader), broader) { error in
+                XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")
+            }
+        }
+        tokens = try refresh(tokens.refreshToken, scope: nil)
+        XCTAssertEqual(tokens.scope, "mcp:read")
+        tokens = try refresh(tokens.refreshToken, scope: "mcp:read")
+        XCTAssertEqual(tokens.scope, "mcp:read")
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+    }
+
+    func testAGrantSavedWithoutAScopeBehavesAsBefore() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let first = makeAuthority(storage: storage)
+        let client = try register(first)
+        let tokens = try exchange(first, code: try issueCode(first, client: client, readOnly: true), client: client)
+        storage.grants[0].scope = nil
+
+        let restarted = makeAuthority(storage: storage)
+        func refresh(_ token: String, scope: String?) throws -> OAuthTokens {
+            try restarted.refresh(refreshToken: token, clientID: client.id, resource: nil, host: host, scope: scope)
+        }
+        // The response says "mcp", as it always did, and the permissions stand.
+        var next = try refresh(tokens.refreshToken, scope: nil)
+        XCTAssertEqual(next.scope, "mcp")
+        XCTAssertEqual(restarted.authenticate(accessToken: next.accessToken, resource: resource)?.permissions, .readOnly)
+        // A read-only grant without a scope still can't be widened.
+        XCTAssertThrowsError(try refresh(next.refreshToken, scope: "mcp:write")) { error in
+            XCTAssertEqual((error as? OAuthError)?.code, "invalid_scope")
+        }
+        next = try refresh(next.refreshToken, scope: "mcp:read")
+        XCTAssertEqual(next.scope, "mcp:read")
+    }
 
     private func get(_ path: String, query: String = "", cookie: String? = nil) -> HTTPRequestMessage {
         HTTPRequestMessage(

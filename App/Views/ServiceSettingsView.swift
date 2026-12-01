@@ -256,7 +256,6 @@ private struct WritesSection: View {
     let writeTools: [Tool]
     let isServiceOn: Bool
     @AppStorage private var isWriteEnabled: Bool
-    @AppStorage(MusicPlaylistWrites.settingKey) private var isPlaylistWriteEnabled = false
 
     init(
         serverController: ServerController,
@@ -281,15 +280,6 @@ private struct WritesSection: View {
         )
 
         Section {
-            if service is MusicService {
-                Toggle(isOn: $isPlaylistWriteEnabled) {
-                    Text("Allow playlist changes")
-                    Text(
-                        "Playlist tools also need this. They create playlists and add or remove tracks, and never delete a playlist."
-                    )
-                }
-                .disabled(!allowWrites.isOn || !isServiceOn)
-            }
             ForEach(writeTools, id: \.name) { tool in
                 ToolRow(
                     tool: tool,

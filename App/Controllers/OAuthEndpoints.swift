@@ -180,7 +180,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             "resource": FunnelPolicy.publicURL(host: host),
             "authorization_servers": ["https://\(host)"],
             "bearer_methods_supported": ["header"],
-            "scopes_supported": [OAuthAuthority.scope],
+            "scopes_supported": OAuthScope.supported,
             "resource_name": "iMCP",
         ]
     }
@@ -196,7 +196,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": [OAuthAuthority.scope],
+            "scopes_supported": OAuthScope.supported,
             "client_id_metadata_document_supported": metadataClients,
             "authorization_response_iss_parameter_supported": true,
         ]
@@ -309,6 +309,14 @@ final class OAuthEndpoints: @unchecked Sendable {
         guard let resource = OAuthAuthority.canonicalResource(query["resource"], host: host) else {
             return fail("invalid_target", "The resource isn't this server's MCP endpoint.")
         }
+        let scopes: Set<String>
+        do {
+            scopes = try OAuthScope.parse(query["scope"])
+        } catch let error as OAuthError {
+            return fail(error.code, error.description)
+        } catch {
+            return fail("invalid_scope", "The scope isn't valid.")
+        }
         let request: OAuthApprovalRequest
         switch authority.startPending(
             client: client,
@@ -316,6 +324,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             state: state,
             challenge: challenge,
             resource: resource,
+            scope: OAuthScope.normalized(scopes),
             remote: remote
         ) {
         case .started(let started, let superseded):
@@ -428,7 +437,7 @@ final class OAuthEndpoints: @unchecked Sendable {
                     "token_type": "Bearer",
                     "expires_in": tokens.expiresIn,
                     "refresh_token": tokens.refreshToken,
-                    "scope": OAuthAuthority.scope,
+                    "scope": tokens.scope,
                 ],
                 extra: ["Cache-Control": "no-store", "Pragma": "no-cache"]
             )
@@ -475,7 +484,8 @@ final class OAuthEndpoints: @unchecked Sendable {
                         refreshToken: refresh,
                         clientID: clientID,
                         resource: form["resource"],
-                        host: host
+                        host: host,
+                        scope: form["scope"]
                     )
                 )
             default:

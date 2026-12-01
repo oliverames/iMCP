@@ -175,4 +175,72 @@ final class RemoteApprovalTests: XCTestCase {
         defaults.set(true, forKey: "healthEnabled")
         XCTAssertTrue(MobileService.isAnyServiceEnabled(defaults: defaults, hasPairedDevice: false))
     }
+
+    // MARK: - Full access from the phone
+
+    private func oauthRequest(scope: String) -> OAuthApprovalRequest {
+        OAuthApprovalRequest(
+            id: "a",
+            clientName: "App",
+            redirectHost: "example.com",
+            usesMetadataDocument: false,
+            redirectsToThisMac: false,
+            requestedScope: scope
+        )
+    }
+
+    func testThePhoneSettingStartsOffAndNeedsAnExplicitChoice() throws {
+        let suite = "RemoteApprovalTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(RemoteApprovals.allowsFullAccess(in: defaults))
+        defaults.set(true, forKey: RemoteApprovals.fullAccessDefaultsKey)
+        XCTAssertTrue(RemoteApprovals.allowsFullAccess(in: defaults))
+        XCTAssertEqual(RemoteApprovals.fullAccessDefaultsKey, "iPhoneApprovalsGrantFullAccess")
+    }
+
+    func testPhoneApprovalIsReadOnlyWhileTheSettingIsOff() {
+        let request = oauthRequest(scope: "mcp")
+        XCTAssertFalse(request.offersFullAccessOnPhone(allowsFullAccess: false))
+        XCTAssertEqual(request.phoneDecision(for: .approved, allowsFullAccess: false), .approved(readOnly: true))
+        // Even a full-access answer is read-only: the Mac checks the setting again when the answer arrives.
+        XCTAssertEqual(
+            request.phoneDecision(for: .approvedFullAccess, allowsFullAccess: false),
+            .approved(readOnly: true)
+        )
+        XCTAssertEqual(request.phoneDecision(for: .denied, allowsFullAccess: false), .denied)
+        XCTAssertEqual(request.phoneDecision(for: .expired, allowsFullAccess: false), .denied)
+    }
+
+    func testPhoneCanGrantFullAccessOnlyWhenTheSettingIsOnAndTheAppDidNotAskForReadOnly() {
+        let full = oauthRequest(scope: "mcp mcp:write")
+        XCTAssertTrue(full.offersFullAccessOnPhone(allowsFullAccess: true))
+        XCTAssertEqual(full.phoneDecision(for: .approved, allowsFullAccess: true), .approved(readOnly: true))
+        XCTAssertEqual(full.phoneDecision(for: .approvedFullAccess, allowsFullAccess: true), .approved(readOnly: false))
+
+        let readOnly = oauthRequest(scope: "mcp:read")
+        XCTAssertFalse(readOnly.offersFullAccessOnPhone(allowsFullAccess: true))
+        XCTAssertEqual(
+            readOnly.phoneDecision(for: .approvedFullAccess, allowsFullAccess: true),
+            .approved(readOnly: true)
+        )
+    }
+
+    func testBrokerOnlyAcceptsFullAccessForARequestThatOfferedIt() {
+        let broker = makeBroker()
+        open(broker, request("plain"))
+        XCTAssertEqual(broker.receive(.init(id: "plain", decision: .approveFull), from: "phone"), .accepted)
+        var offering = request("offer")
+        offering.offersFullAccess = true
+        open(broker, offering)
+        XCTAssertEqual(broker.receive(.init(id: "offer", decision: .approveFull), from: "phone"), .accepted)
+        XCTAssertEqual(outcomes.all, [.approved, .approvedFullAccess])
+        XCTAssertTrue(RemoteApprovalOutcome.approvedFullAccess.isApproved)
+    }
+
+    func testAnOlderRequestWithoutTheFieldStillDecodes() throws {
+        let json = #"{"id":"r","kind":"oauth","title":"t","details":[],"expiresAt":0}"#
+        let decoded = try JSONDecoder().decode(RemoteApprovalRequest.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.offersFullAccess)
+    }
 }

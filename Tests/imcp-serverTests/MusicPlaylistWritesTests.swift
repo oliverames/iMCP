@@ -21,21 +21,16 @@ final class MusicPlaylistWritesTests: XCTestCase {
 
     // MARK: - The setting
 
-    func testPlaylistChangesStartOffAndOnlyAnExplicitChoiceTurnsThemOn() {
-        XCTAssertFalse(MusicPlaylistWrites.isEnabled(defaults: defaults))
-        XCTAssertThrowsError(try MusicPlaylistWrites.requireEnabled(defaults: defaults)) { error in
-            XCTAssertEqual(error as? MusicPlaylistWriteError, .playlistWritesDisabled)
-        }
-        defaults.set(true, forKey: MusicPlaylistWrites.settingKey)
-        XCTAssertNoThrow(try MusicPlaylistWrites.requireEnabled(defaults: defaults))
-    }
-
     func testEveryPlaylistWriteToolIsAWriteAndThereIsNoDeleteTool() {
         let tools = MusicService.shared.tools
         let names = Set(tools.map(\.name))
         XCTAssertTrue(MusicPlaylistWrites.toolNames.isSubset(of: names))
         XCTAssertTrue(MusicPlaylistWrites.toolNames.isSubset(of: MusicService.shared.writeToolNames))
         XCTAssertFalse(names.contains { $0.contains("delete") })
+        // Playlist writes follow the Music service's normal write switch.
+        defaults.set(false, forKey: ServiceWrites.settingKey(forService: MusicService.shared.serviceID))
+        let listed = Set(MusicService.shared.listedTools(defaults: defaults).map(\.name))
+        XCTAssertTrue(listed.isDisjoint(with: MusicPlaylistWrites.toolNames))
         // The read tools stay available whatever the settings say.
         for name in ["music_playlists_list", "music_playlist_tracks"] {
             XCTAssertEqual(tools.first { $0.name == name }?.isWrite, false, name)

@@ -889,15 +889,25 @@ final class ServerController: ObservableObject {
         if request.isNewSelfRegisteredApp {
             details.append(OAuthApprovalRequest.newSelfRegisteredAppWarning)
         }
-        details.append("Approving on iPhone gives read-only access. Approve on the Mac to allow changes.")
+        // The setting is read when the prompt goes out and again when the answer arrives.
+        let offersFull = request.offersFullAccessOnPhone(allowsFullAccess: RemoteApprovals.allowsFullAccess)
+        if request.requestsReadOnlyOnly {
+            details.append("The app asked for read-only access, so that is all that it can get.")
+        } else if offersFull {
+            details.append("Approve read-only, or approve full access to allow tools that change things.")
+        } else {
+            details.append("Approving on iPhone gives read-only access. Approve on the Mac to allow changes.")
+        }
         offerOnPhone(
             key: key,
             kind: .oauth,
             title: "Allow \(request.clientName) public access?",
             details: details,
-            lifetime: oauthApprovals.policy.expiry
+            lifetime: oauthApprovals.policy.expiry,
+            offersFullAccess: offersFull
         ) { [weak self] outcome in
-            self?.finishOAuthApproval(key: key, decision: outcome.isApproved ? .approved(readOnly: true) : .denied)
+            let decision = request.phoneDecision(for: outcome, allowsFullAccess: RemoteApprovals.allowsFullAccess)
+            self?.finishOAuthApproval(key: key, decision: decision)
         }
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -983,6 +993,7 @@ final class ServerController: ObservableObject {
         title: String,
         details: [String],
         lifetime: Duration,
+        offersFullAccess: Bool? = nil,
         onResolved: @escaping @MainActor (RemoteApprovalOutcome) -> Void
     ) {
         let id = phoneApprovals.register(key)
@@ -993,7 +1004,8 @@ final class ServerController: ObservableObject {
                 kind: kind,
                 title: title,
                 details: details,
-                expiresAt: Date().addingTimeInterval(seconds)
+                expiresAt: Date().addingTimeInterval(seconds),
+                offersFullAccess: offersFullAccess
             )
         ) { [weak self] outcome in
             // Runs on the main actor, after the hop from the broker:

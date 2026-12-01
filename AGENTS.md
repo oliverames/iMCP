@@ -68,7 +68,8 @@ to `mattt/iMCP`:
 - **Safari**: `Safari`, `SafariBookmarksFile`, `SafariScripting`. Mattt has his
   own Safari service in progress.
 - **Music playlist writes**: `MusicPlaylistWrites`. Mattt gave another
-  contributor the first shot at the write side.
+  contributor the first shot at the write side. The tools follow the Music
+  service's "Allow tools that make changes" switch, with no setting of their own.
 - **Connectivity**: Cloudflare Tunnel (`CloudflareTunnel`,
   `CloudflareTokenCheck`), Tailscale Funnel (`FunnelAccess`, with the
   `oliverames/libtailscale` pin), OAuth 2.1 (`OAuthAuthority`, `OAuthEndpoints`,

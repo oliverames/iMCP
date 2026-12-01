@@ -11,7 +11,18 @@ final class RemoteApprovals {
 
     /// The "Approve on iPhone" setting. It's on unless the person turns it off.
     nonisolated static let defaultsKey = "approveOnIPhone"
+    /// The "Let iPhone approvals grant full access" setting. It's off unless the person turns it on:
+    /// an app's approval on the phone is read-only until then.
+    nonisolated static let fullAccessDefaultsKey = "iPhoneApprovalsGrantFullAccess"
     private static let interval: Duration = .seconds(1)
+
+    nonisolated static var allowsFullAccess: Bool {
+        allowsFullAccess(in: .standard)
+    }
+
+    nonisolated static func allowsFullAccess(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: fullAccessDefaultsKey) as? Bool ?? false
+    }
 
     nonisolated static var isEnabled: Bool {
         isEnabled(in: .standard)
@@ -114,4 +125,20 @@ struct PhoneApprovalBindings {
         closeWindow()
         return true
     }
+}
+
+extension OAuthApprovalRequest {
+    /// What the owner decides when the iPhone answers.
+    /// An approval grants full access only when the Mac's setting allows it, the phone chose it,
+    /// and the app didn't ask for read-only.
+    func phoneDecision(for outcome: RemoteApprovalOutcome, allowsFullAccess: Bool) -> OAuthDecision {
+        switch outcome {
+        case .approved: .approved(readOnly: true)
+        case .approvedFullAccess: .approved(readOnly: !(allowsFullAccess && canGrantFullAccess))
+        case .denied, .expired: .denied
+        }
+    }
+
+    /// Whether the iPhone prompt offers full access beside read-only.
+    func offersFullAccessOnPhone(allowsFullAccess: Bool) -> Bool { allowsFullAccess && canGrantFullAccess }
 }

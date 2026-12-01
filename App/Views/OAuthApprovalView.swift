@@ -12,8 +12,22 @@ struct OAuthApprovalView: View {
     let onApprove: (Bool) -> Void
     let onDeny: () -> Void
 
-    @State private var readOnly = true
+    @State private var readOnly: Bool
     @State private var canAllow = false
+
+    init(
+        request: OAuthApprovalRequest,
+        enabledServiceNames: [String],
+        onApprove: @escaping (Bool) -> Void,
+        onDeny: @escaping () -> Void
+    ) {
+        self.request = request
+        self.enabledServiceNames = enabledServiceNames
+        self.onApprove = onApprove
+        self.onDeny = onDeny
+        // The choice starts where the app's request is: read-only unless it asked for `mcp:write`.
+        _readOnly = State(initialValue: request.defaultReadOnly)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -42,6 +56,8 @@ struct OAuthApprovalView: View {
                 LabeledContent("Client ID", value: request.clientID)
                     .font(.callout)
                 LabeledContent("Returns to", value: request.redirectURI)
+                    .font(.callout)
+                LabeledContent("Asked for", value: request.requestedScope)
                     .font(.callout)
                 if request.redirectsToThisMac {
                     Text(
@@ -88,6 +104,13 @@ struct OAuthApprovalView: View {
             }
 
             Toggle("Read only: no tools that change anything", isOn: $readOnly)
+                .disabled(!request.canGrantFullAccess)
+            if !request.canGrantFullAccess {
+                Text("The app asked for read-only access, so read-only is all that you can allow.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 12) {
                 Button("Deny", action: onDeny)
@@ -95,7 +118,7 @@ struct OAuthApprovalView: View {
                     .keyboardShortcut(.cancelAction)
                 // "Allow" has no keyboard shortcut, so that Return doesn't approve access,
                 // and it stays off for a moment after the window appears.
-                Button("Allow") { onApprove(readOnly) }
+                Button("Allow") { onApprove(readOnly || !request.canGrantFullAccess) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canAllow)
             }

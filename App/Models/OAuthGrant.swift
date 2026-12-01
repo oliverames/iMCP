@@ -29,6 +29,9 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// within the grace window (see ``OAuthAuthority/refreshGraceWindow``), or `nil` if a normal refresh issued it.
     /// The grace works once, so while this is set, presenting the previous token again ends the grant.
     var graceRotatedAt: Date? = nil
+    /// The scope that the token response reports: `mcp:read` for a read-only grant, `mcp mcp:write` for a full one.
+    /// `nil` for a grant saved before scopes existed, which reports `mcp` as it always did.
+    var scope: String? = nil
 }
 
 /// A client that registered itself through RFC 7591, as iMCP keeps it beside the grants.
