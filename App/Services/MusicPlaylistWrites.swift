@@ -4,7 +4,7 @@ import MCP
 // Creating playlists and changing the tracks in them, through Music's scripting interface.
 //
 // This file holds the logic that needs no Music app, so that tests can cover it:
-// the setting, checking a request, the fixed script, and shaping what it returns.
+// checking a request, the fixed script, and shaping what it returns.
 // `Music.swift` connects it to the Music service.
 //
 // There is deliberately no tool that deletes a playlist.
@@ -14,7 +14,6 @@ import MCP
 /// A request that the playlist tools refuse, and the reason.
 enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable {
     case invalid(String)
-    case playlistWritesDisabled
     case noSuchPlaylist(String)
     case notEditable(String)
     case automationDenied
@@ -26,9 +25,6 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
         switch self {
         case .invalid(let message):
             return "Invalid argument: \(message)"
-        case .playlistWritesDisabled:
-            return
-                "Changing playlists is turned off. Turn on \"Allow playlist changes\" in iMCP's Music settings to use this tool."
         case .noSuchPlaylist(let id):
             return "No playlist has ID \(id). Use music_playlists_list to find playlist IDs."
         case .notEditable(let message):
@@ -42,23 +38,8 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
     }
 }
 
-/// The setting that lets clients change playlists, on top of the Music service's "Allow tools that make changes".
-///
-/// "Allow tools that make changes" already covers playback control, which Music had before playlist tools,
-/// so it starts on.
-/// Changing playlists is new, so this setting starts off.
+/// Playlist changes follow the Music service's "Allow tools that make changes" switch, like playback control.
 enum MusicPlaylistWrites {
-    static let settingKey = "musicPlaylistWritesEnabled"
-
-    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: settingKey) as? Bool ?? false
-    }
-
-    /// Throws unless playlist changes are on, so that a tool changes nothing while the setting is off.
-    static func requireEnabled(defaults: UserDefaults = .standard) throws {
-        guard isEnabled(defaults: defaults) else { throw MusicPlaylistWriteError.playlistWritesDisabled }
-    }
-
     static let toolNames: Set<String> = [
         "music_playlist_create", "music_playlist_add_tracks", "music_playlist_remove_tracks",
     ]
