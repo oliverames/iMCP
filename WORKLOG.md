@@ -1,3 +1,15 @@
+## 2026-12-01 - notes_edit live test
+
+**Verified live** (installed build of feat/notes-edit, throwaway notes in "iMCP test notes_edit", iCloud): a fixture with a web link, a note-link chip, a table, an image, a 3-item checklist and a native tag.
+- Dry run of all seven ops: correct previews, contentHash unchanged. Paragraph indexes match notes_structure.
+- Real edits all `verified: true`, keeping 5 attachments and 1 link: replace_paragraph; replace_text before and after the web link, in one call and in two (the link stays on its own text); set_checked on and off; check then rename a checklist item; insert_paragraphs in four styles after a paragraph and at the end; delete_paragraph with through.
+- Refused with clear messages: deleting the table, the chip and the tag; text that would remove the chip; a stale hash after a text change; a note in Recently Deleted.
+- Edit while Notes shows the note: kept 70 seconds later.
+
+**Open**: the first insert_text into a paragraph that held only a note-link chip wrote the right text but returned `verified: false`; a repeat verified. Upload to iCloud is unconfirmed: Notes' pending count stayed at 7 to 8 with Notes open, as for every out-of-process write today. A Notes relaunch moved them earlier. Typing in Notes between iMCP edits (test 15) and replica growth (test 14) were not run.
+
+---
+
 ## 2026-12-01 - notes_edit: change part of a note in place (#15)
 
 **What changed** (branch `feat/notes-edit`): New private-API tool `notes_edit` (`NotesPrivateTools.edit`, pure half in `App/Services/NotesEditPlan.swift`, bridge actions `edit_snapshot`, `edit_decode`, `edit_apply` in `NotesSharedBridge.m`). It takes `id`, a required `expectedContentHash`, `dryRun`, and 1 to 20 flat `edits` (`op`: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked). TopoText 0.4.1's `NoteEditor` plans and validates against the note's saved ZDATA bytes (read by the bridge from a fresh Core Data context, with their SHA-256). Its bytes are never stored. Notes' own `ICTTMergeableStringVersionedDocument` decodes them in memory; the difference from the note's text becomes range hunks (aligned by paragraph, common start and end trimmed at scalar boundaries, split at attachments, refused if a hunk would cover U+FFFC, simulated against the edited text before use); and `-[ICNote replaceCharactersInRange:withAttributedString:options:error:]` applies them from the end of the note to the start inside the existing revision-guarded writing pattern, plus a check that the saved bytes still match the planned ones and that the live text matches the planned text. Then one save, and a read-back in a fresh context (`verified`, with the differing paragraph indexes when not). `dryRun` is a read: it works with "Allow tools that make changes" off (`NotesPrivate.isWrite` special case; the read-only definition says so). `notes_update`'s refusal text now points at `notes_edit`.
