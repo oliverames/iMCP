@@ -1,10 +1,12 @@
+import AppKit
 import SwiftUI
 
-/// Asks the owner to let an app use iMCP through public access.
+/// Asks the owner to let a cloud app use iMCP, in the same alert as ``ConnectionApprovalView``:
+/// the app's icon, a bold question, the site it comes from, the confirmation code,
+/// the read-only choice, and Don't Allow and Allow.
 ///
-/// It shows what the owner needs to judge the request:
-/// the app's name, the address that the approval goes back to, and the services that the app gets.
-/// The app chooses its name freely, so the address is the part to check.
+/// The app chooses its name freely, so the site that the approval goes back to is the part to check.
+/// A well-known product shows its own name and logo, and no warning about having registered itself.
 struct OAuthApprovalView: View {
     let request: OAuthApprovalRequest
     let enabledServiceNames: [String]
@@ -29,109 +31,192 @@ struct OAuthApprovalView: View {
         _readOnly = State(initialValue: request.defaultReadOnly)
     }
 
+    private var displayName: String { request.knownApp?.name ?? request.clientName }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(.menuIconOn)
-                .resizable()
-                .foregroundColor(.accentColor)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 64, height: 64)
+        VStack(spacing: 14) {
+            icon
 
-            Text("App Access Request")
-                .font(.title2)
-                .fontWeight(.semibold)
+            VStack(spacing: 6) {
+                Text("Allow “\(displayName)” to use iMCP?")
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Allow \"\(request.clientName)\" to use iMCP over the internet?")
-                VStack(spacing: 2) {
-                    Text(ConfirmationCode.grouped(request.verificationCode))
-                        .font(.system(size: 34, weight: .semibold, design: .monospaced))
-                        .textSelection(.enabled)
-                    Text(request.confirmationPrompt)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity)
-                LabeledContent("Client ID", value: request.clientID)
+                if request.knownApp != nil {
+                    Label {
+                        Text(request.displayedRedirect)
+                    } icon: {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                    }
                     .font(.callout)
-                LabeledContent("Returns to", value: request.redirectURI)
-                    .font(.callout)
-                LabeledContent("Asked for", value: request.requestedScope)
-                    .font(.callout)
-                if request.redirectsToThisMac {
-                    Text(
-                        "This address is on this Mac, so any app on it can receive the approval. Only allow an app that you started."
-                    )
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                if request.redirectsToCustomScheme {
-                    Text(
-                        "This address belongs to an app on a device, and any app there can claim it. Only allow an app that you started."
-                    )
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                if request.isNewSelfRegisteredApp {
-                    Text(OAuthApprovalRequest.newSelfRegisteredAppWarning)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if request.usesMetadataDocument {
-                    Text("This app identifies itself with a web address, which iMCP didn't register.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if enabledServiceNames.isEmpty {
-                    Text("No services are on in iMCP, so the app can't use any tools yet.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Connecting through \(request.displayedRedirect)")
                 } else {
-                    Text("The app can use: \(enabledServiceNames.joined(separator: ", ")).")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    Text("Connecting through \(request.displayedRedirect)")
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                }
+
+                Text("It will use iMCP over the internet. Access lasts until you revoke it in Settings.")
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ForEach(request.warnings, id: \.self) { warning in
+                    Text(warning)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Access lasts until you revoke it in Settings, under Connected Apps.")
+            }
+
+            VStack(spacing: 2) {
+                Text(ConfirmationCode.grouped(request.verificationCode))
+                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Confirmation code \(ConfirmationCode.grouped(request.verificationCode))")
+                Text("Allow only if your browser shows this code.")
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Toggle("Read only: no tools that change anything", isOn: $readOnly)
-                .disabled(!request.canGrantFullAccess)
-            if !request.canGrantFullAccess {
-                Text("The app asked for read-only access, so read-only is all that you can allow.")
+            VStack(spacing: 4) {
+                Toggle("Read only", isOn: $readOnly)
+                    .toggleStyle(.checkbox)
+                    .disabled(!request.canGrantFullAccess)
+                Text(readOnlyNote)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 12) {
-                Button("Deny", action: onDeny)
-                    .buttonStyle(.bordered)
-                    .keyboardShortcut(.cancelAction)
-                // "Allow" has no keyboard shortcut, so that Return doesn't approve access,
-                // and it stays off for a moment after the window appears.
-                Button("Allow") { onApprove(readOnly || !request.canGrantFullAccess) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canAllow)
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(servicesSummary)
+                    if !enabledServiceNames.isEmpty {
+                        Text(ListFormatter.localizedString(byJoining: enabledServiceNames))
+                            .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("Returns to", value: request.redirectURI)
+                    LabeledContent("Client ID", value: request.clientID)
+                    if request.usesMetadataDocument {
+                        Text("This app identifies itself with a web address, which iMCP didn’t register.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
             }
+            .font(.callout)
+
+            // Neither button is the default, so that Return doesn't answer the dialog.
+            HStack(spacing: 8) {
+                Button {
+                    onDeny()
+                } label: {
+                    Text("Don’t Allow").frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button {
+                    onApprove(readOnly || !request.canGrantFullAccess)
+                } label: {
+                    Text("Allow").frame(maxWidth: .infinity)
+                }
+                .disabled(!canAllow)
+            }
+            .alertButtons()
+            .padding(.top, 4)
         }
         .task {
             guard (try? await Task.sleep(for: ConnectionApprovalView.allowDelay)) != nil else { return }
             canAllow = true
         }
-        .padding(24)
-        .frame(width: 420, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Color(NSColor.windowBackgroundColor))
-        .cornerRadius(12)
-        .shadow(radius: 10)
+        .approvalAlertFrame()
     }
+
+    @ViewBuilder
+    private var icon: some View {
+        let needsCaution = request.knownApp == nil
+        if let known = request.knownApp {
+            AppIcon(label: known.name, isUnverified: false) {
+                if let client = known.client {
+                    ClientLogo(client: client, size: 64)
+                } else {
+                    SettingsIcon(symbol: known.symbol, color: .gray, size: 64)
+                }
+            }
+        } else {
+            AppIcon(label: request.clientName, isUnverified: needsCaution) {
+                Image(nsImage: NSApp.applicationIconImage).resizable()
+            }
+        }
+    }
+
+    private var readOnlyNote: String {
+        if !request.canGrantFullAccess {
+            return "It asked for read-only access, so that is all it can get."
+        }
+        return readOnly
+            ? "It can look at your data but can’t change anything. Turn this off to let it make changes."
+            : "It can also make changes, such as adding events or sending messages."
+    }
+
+    private var servicesSummary: String {
+        switch enabledServiceNames.count {
+        case 0: "No services are turned on in iMCP, so it can’t use any tools yet."
+        case 1: "It can use 1 service:"
+        default: "It can use \(enabledServiceNames.count) services:"
+        }
+    }
+}
+
+#Preview("Claude") {
+    OAuthApprovalView(
+        request: OAuthApprovalRequest(
+            id: "a",
+            clientName: "Claude",
+            redirectHost: "claude.ai",
+            usesMetadataDocument: false,
+            redirectsToThisMac: false,
+            clientID: "imcpc_IWvdupAbCdEf",
+            redirectURI: "https://claude.ai/api/mcp/auth_callback",
+            verificationCode: "292982",
+            isNewSelfRegisteredApp: true
+        ),
+        enabledServiceNames: ["Calendar", "Contacts", "Mail", "Notes", "Reminders"],
+        onApprove: { _ in },
+        onDeny: {}
+    )
+}
+
+#Preview("Unknown app") {
+    OAuthApprovalView(
+        request: OAuthApprovalRequest(
+            id: "b",
+            clientName: "Some Tool",
+            redirectHost: "tool.example",
+            usesMetadataDocument: false,
+            redirectsToThisMac: false,
+            clientID: "imcpc_xyz",
+            redirectURI: "https://tool.example/callback",
+            verificationCode: "104857",
+            isNewSelfRegisteredApp: true,
+            requestedScope: "mcp:read"
+        ),
+        enabledServiceNames: ["Calendar"],
+        onApprove: { _ in },
+        onDeny: {}
+    )
 }

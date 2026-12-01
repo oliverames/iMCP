@@ -129,9 +129,75 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     static let newSelfRegisteredAppWarning =
         "New app that registered itself. Approve only if you just started connecting it."
 
+    /// The well-known product that this request comes from, judged by where the approval goes back to.
+    /// The app's name is whatever it chose, but only that product's own site can receive the response.
+    var knownApp: KnownOAuthApp? { KnownOAuthApp.match(redirectURI: redirectURI, clientName: clientName) }
+
+    /// The warnings that the approval window shows, most important first.
+    ///
+    /// A well-known redirect host drops the "registered itself" warning: it's the real signal,
+    /// and sites such as claude.ai register a new client every time.
+    var warnings: [String] {
+        var result: [String] = []
+        if redirectsToThisMac {
+            result.append(
+                "This address is on this Mac, so any app on it can receive the approval. Only allow an app that you started."
+            )
+        }
+        if redirectsToCustomScheme {
+            result.append(
+                "This address belongs to an app on a device, and any app there can claim it. Only allow an app that you started."
+            )
+        }
+        if isNewSelfRegisteredApp && knownApp == nil {
+            result.append(Self.newSelfRegisteredAppWarning)
+        }
+        return result
+    }
+
+    /// The address to show for where the approval goes: the host for a well-known product, the full URI otherwise.
+    var displayedRedirect: String { knownApp != nil ? redirectHost : redirectURI }
+
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
     var confirmationPrompt: String {
         "Allow only if your browser is waiting on iMCP and shows the code \(ConfirmationCode.grouped(verificationCode))."
+    }
+}
+
+/// A product that iMCP recognizes by the site its approval goes back to.
+struct KnownOAuthApp: Equatable, Sendable {
+    /// The name to show.
+    var name: String
+    /// The Settings entry with this product's logo, or nil for a product that has none yet.
+    var client: KnownClient?
+    /// The symbol to show when there's no logo.
+    var symbol: String
+
+    /// The hosts whose own callbacks identify a product. Exact matches only, over https.
+    private static let claudeHosts: Set<String> = ["claude.ai", "claude.com"]
+    private static let chatGPTHosts: Set<String> = [
+        "chatgpt.com", "chat.openai.com", "openai.com", "platform.openai.com",
+    ]
+
+    static func match(redirectURI: String, clientName: String) -> KnownOAuthApp? {
+        guard let components = URLComponents(string: redirectURI),
+            components.scheme?.lowercased() == "https",
+            components.user == nil, components.password == nil,
+            let host = components.host?.lowercased()
+        else { return nil }
+        if claudeHosts.contains(host) {
+            // Claude Duet connects through claude.ai too, and says so in its name.
+            let client: KnownClient = KnownClient.match(name: clientName) == .claudeDuet ? .claudeDuet : .claudeAI
+            return KnownOAuthApp(
+                name: client == .claudeDuet ? "Claude Duet" : "Claude",
+                client: client,
+                symbol: client.symbol
+            )
+        }
+        if chatGPTHosts.contains(host) {
+            return KnownOAuthApp(name: "ChatGPT", client: nil, symbol: "bubble.left.fill")
+        }
+        return nil
     }
 }
 
