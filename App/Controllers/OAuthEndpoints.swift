@@ -186,7 +186,9 @@ final class OAuthEndpoints: @unchecked Sendable {
         guard let clientID = query["client_id"], let client = await authority.resolveClient(id: clientID) else {
             return Self.errorPage("The app that sent you here isn't registered with iMCP.")
         }
-        guard let redirectURI = query["redirect_uri"], client.redirectURIs.contains(redirectURI) else {
+        guard let redirectURI = query["redirect_uri"],
+            client.redirectURIs.contains(where: { OAuthAuthority.redirectURI(redirectURI, matches: $0) })
+        else {
             return Self.errorPage("The app's redirect address doesn't match its registration.")
         }
         let state = query["state"]

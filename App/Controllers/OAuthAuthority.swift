@@ -265,6 +265,30 @@ final class OAuthAuthority: @unchecked Sendable {
         }
     }
 
+    /// Whether `presented` is a redirect URI that a client registered as `registered`.
+    ///
+    /// The match is exact, with one exception from RFC 8252 section 7.3: for an `http` URI on a loopback address,
+    /// the port may differ, because a native app listens on whatever port is free when it starts.
+    /// The scheme, the host (`localhost`, `127.0.0.1` or `[::1]`, not one for another), the path and the query
+    /// must still match exactly. The authorization code stays tied to the URI that was presented.
+    static func redirectURI(_ presented: String, matches registered: String) -> Bool {
+        if presented == registered { return true }
+        guard isAllowedRedirectURI(presented), isAllowedRedirectURI(registered),
+            let one = URLComponents(string: presented), let two = URLComponents(string: registered),
+            one.scheme?.lowercased() == "http", two.scheme?.lowercased() == "http",
+            let oneHost = one.host?.lowercased(), let twoHost = two.host?.lowercased(),
+            isLoopbackHost(oneHost), loopbackName(oneHost) == loopbackName(twoHost),
+            one.port.map({ (1 ... 65535).contains($0) }) ?? true,
+            two.port.map({ (1 ... 65535).contains($0) }) ?? true,
+            one.percentEncodedPath == two.percentEncodedPath, one.percentEncodedQuery == two.percentEncodedQuery
+        else { return false }
+        return true
+    }
+
+    private static func loopbackName(_ host: String) -> String {
+        host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    }
+
     static func isLoopbackHost(_ host: String) -> Bool {
         ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host.lowercased())
     }

@@ -114,6 +114,73 @@ final class OAuthTests: XCTestCase {
         XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: []))
     }
 
+    func testLoopbackRedirectsMatchIgnoringOnlyThePort() async throws {
+        // RFC 8252 section 7.3: the port may differ, nothing else may.
+        for (registered, presented) in [
+            ("http://127.0.0.1/cb", "http://127.0.0.1:51234/cb"),
+            ("http://127.0.0.1:8080/cb", "http://127.0.0.1:51234/cb"),
+            ("http://[::1]:1/cb?x=1", "http://[::1]:9999/cb?x=1"),
+            ("http://localhost/cb", "http://localhost:3000/cb"),
+        ] {
+            XCTAssertTrue(OAuthAuthority.redirectURI(presented, matches: registered), presented)
+        }
+        for (registered, presented) in [
+            ("http://127.0.0.1/cb", "http://127.0.0.1:51234/other"),
+            ("http://127.0.0.1/cb", "http://127.0.0.1:51234/cb?x=1"),
+            ("http://127.0.0.1/cb", "http://localhost:51234/cb"),
+            ("http://127.0.0.1/cb", "http://[::1]:51234/cb"),
+            ("http://127.0.0.1/cb", "https://127.0.0.1:51234/cb"),
+            ("http://127.0.0.1/cb", "http://127.0.0.1:99999/cb"),
+            ("http://127.0.0.1/cb", "http://127.0.0.1:0/cb"),
+            ("http://127.0.0.1/cb", "http://127.0.0.1.evil.example:51234/cb"),
+            ("http://127.0.0.1/cb", "http://user@127.0.0.1:51234/cb"),
+            ("https://claude.ai/cb", "https://claude.ai:8443/cb"),
+            ("https://claude.ai/cb", "https://claude.ai/cb/"),
+        ] {
+            XCTAssertFalse(OAuthAuthority.redirectURI(presented, matches: registered), presented)
+        }
+
+        let authority = makeAuthority()
+        let client = try authority.register(name: "CLI", redirectURIs: ["http://127.0.0.1/cb"])
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
+        func query(_ uri: String) -> String {
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(uri))"
+                + "&code_challenge=\(challenge)&code_challenge_method=S256&state=x"
+        }
+        let accepted = await endpoints.handle(get("/authorize", query: query("http://127.0.0.1:51234/cb")), host: host)
+        XCTAssertEqual(accepted.statusCode, 200)
+        let refused = await endpoints.handle(get("/authorize", query: query("http://127.0.0.1:51234/x")), host: host)
+        XCTAssertEqual(refused.statusCode, 400)
+        XCTAssertNil(header(refused, "Location"))
+
+        // The code stays tied to the URI that was presented, so the token request must repeat it exactly.
+        let pending = try XCTUnwrap(
+            authority.beginPending(
+                client: client,
+                redirectURI: "http://127.0.0.1:51234/cb",
+                state: nil,
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        let secret = authority.takePollSecret(forPending: pending.id)
+        authority.setDecision(.approved(readOnly: true), for: pending.id)
+        guard case .approved(let uri, _, let code) = authority.outcome(ofPending: pending.id, pollSecret: secret) else {
+            return XCTFail("Not approved")
+        }
+        XCTAssertEqual(uri, "http://127.0.0.1:51234/cb")
+        XCTAssertThrowsError(
+            try authority.exchange(
+                code: code,
+                clientID: client.id,
+                redirectURI: "http://127.0.0.1/cb",
+                verifier: verifier,
+                resource: nil,
+                host: host
+            )
+        )
+    }
+
     func testAuthorizeRefusesUnregisteredRedirectWithoutRedirecting() async throws {
         let authority = makeAuthority()
         let client = try register(authority)
