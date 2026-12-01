@@ -988,6 +988,19 @@ static void appendTo(id note, NSAttributedString *text) {
     if (!((B1E)objc_msgSend)(note, s, text, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
 }
 
+/// Whether a request asked for web and mail addresses in its text to become links. They do unless `linkify` is false.
+static BOOL wantsLinks(NSDictionary *args) {
+    id v = args[@"linkify"];
+    return !([v isKindOfClass:[NSNumber class]] && ![v boolValue]);
+}
+
+/// `text` with Notes' link attribute on its addresses, unless the request turned that off. `added` gets how many.
+static NSAttributedString *linkedFor(NSDictionary *args, NSAttributedString *text, NSUInteger *added) {
+    if (added) *added = 0;
+    if (!wantsLinks(args)) return text;
+    return [IMCPNotesRules linkedAttributedString:text inRange:NSMakeRange(0, text.length) added:added];
+}
+
 static NSDictionary *writeResult(NSDictionary *base, BOOL verified, NSString *detail) {
     NSMutableDictionary *o = [base mutableCopy];
     o[@"verified"] = YN(verified);
@@ -1237,12 +1250,15 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
         NSAttributedString *sep = separatorFor(body);
         if (sep) [add appendAttributedString:sep];
         NSMutableArray *added = [NSMutableArray array];
+        NSUInteger linksAdded = 0;
         for (NSUInteger i = 0; i < items.count; i++) {
             NSString *uuid = nil;
             id style = newTodoStyle([args[@"done"] boolValue], &uuid);
             NSString *text = items[i];
             if (i + 1 < items.count) text = [text stringByAppendingString:@"\n"];
-            [add appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{ key : style }]];
+            NSUInteger n = 0;
+            [add appendAttributedString:linkedFor(args, [[NSAttributedString alloc] initWithString:text attributes:@{ key : style }], &n)];
+            linksAdded += n;
             [added addObject:items[i]];
         }
         appendTo(note, add);
@@ -1258,7 +1274,7 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
             }
             return @{ @"ok" : @(ok), @"items" : cl };
         });
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"added" : added, @"checklist" : res[@"items"] }, [res[@"ok"] boolValue], @"The new checklist items, or the styles of the existing paragraphs, did not read back as expected.");
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"added" : added, @"linksAdded" : @(linksAdded), @"checklist" : res[@"items"] }, [res[@"ok"] boolValue], @"The new checklist items, or the styles of the existing paragraphs, did not read back as expected.");
     });
 }
 
@@ -1334,7 +1350,8 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         NSArray *tablesBefore = [bodyObjects(note, m, NO) filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"kind == 'table'"]];
         SEL add = SEL_(addTableAttachmentWithText:);
         need(note, add);
-        id att = ((F1)objc_msgSend)(note, add, [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]]);
+        NSUInteger linksAdded = 0;
+        id att = ((F1)objc_msgSend)(note, add, linkedFor(args, [[NSAttributedString alloc] initWithString:[lines componentsJoinedByString:@"\n"]], &linksAdded));
         if (!att) fail(@"table_failed", @"Notes would not create the table.");
         // The attachment row exists but the body has no marker for it yet; place it at the end.
         NSString *ident = strVal(att, @"identifier");
@@ -1356,7 +1373,7 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
             BOOL ok = tables.count == tablesBefore.count + 1 && [last[@"rows"] isEqual:rows];
             return @{ @"ok" : @(ok), @"table" : nn(last), @"count" : @(tables.count) };
         });
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"table" : res[@"table"], @"tableCount" : res[@"count"] }, [res[@"ok"] boolValue], @"The table did not read back with the same cells.");
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"table" : res[@"table"], @"tableCount" : res[@"count"], @"linksAdded" : @(linksAdded) }, [res[@"ok"] boolValue], @"The table did not read back with the same cells.");
     });
 }
 
@@ -1401,6 +1418,88 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
     });
 }
 
+static NSArray *attachmentIdentifiers(NSAttributedString *body);
+
+/// Asks Notes to upload an object it just changed, as Notes does after an edit. Skipped when the object doesn't offer it.
+static void markChanged(id object, NSString *reason) {
+    if (!object || ![object respondsToSelector:SEL_(updateChangeCountWithReason:)]) return;
+    @try { ((V1)objc_msgSend)(object, SEL_(updateChangeCountWithReason:), reason); } @catch (NSException *e) {}
+}
+
+static NSData *dataFromBase64(id text) {
+    return [text isKindOfClass:[NSString class]] && [text length] ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
+}
+
+/// Appends a web address to the end of a note, on its own paragraph. With the link preview that the app fetched
+/// (`cardMetadata`), it is a link card, the object Notes makes when a link is pasted. Without one, it is a line of
+/// text that carries a link. The reply says which (`kind`).
+static NSDictionary *actionLinkURL(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
+        requireEditable(note);
+        NSURL *url = [args[@"url"] isKindOfClass:[NSString class]] ? [NSURL URLWithString:args[@"url"]] : nil;
+        NSString *scheme = url.scheme.lowercaseString;
+        if (!url || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) fail(@"invalid_url", @"A link needs an http or https address.");
+        NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
+        BOOL card = [args[@"card"] boolValue] && metadata.length > 0;
+        NSMutableAttributedString *add = [NSMutableAttributedString new];
+        NSAttributedString *sep = separatorFor(bodyOf(note));
+        if (sep) [add appendAttributedString:sep];
+        NSString *ident = nil;
+        if (card) {
+            SEL create = SEL_(addURLAttachmentWithURL:);
+            need(note, create);
+            id att = ((F1)objc_msgSend)(note, create, url);
+            if (!att) fail(@"link_failed", @"Notes would not create the link card.");
+            ident = strVal(att, @"identifier");
+            if (!ident.length) fail(@"notes_private_changed", @"Notes gave the link card no identifier.");
+            NSString *title = [args[@"cardTitle"] isKindOfClass:[NSString class]] ? args[@"cardTitle"] : nil;
+            NSString *summary = [args[@"cardSummary"] isKindOfClass:[NSString class]] ? args[@"cardSummary"] : nil;
+            if (title.length && [att respondsToSelector:SEL_(setTitle:)]) ((V1)objc_msgSend)(att, SEL_(setTitle:), title);
+            if (summary.length && [att respondsToSelector:SEL_(setSummary:)]) ((V1)objc_msgSend)(att, SEL_(setSummary:), summary);
+            need(att, SEL_(setLinkPresentationArchivedMetadata:));
+            ((V1)objc_msgSend)(att, SEL_(setLinkPresentationArchivedMetadata:), metadata);
+            // iPhone draws the card's picture from a separate preview image, not from the archived metadata.
+            NSData *png = dataFromBase64(args[@"cardImage"]);
+            double w = [args[@"cardImageWidth"] doubleValue], h = [args[@"cardImageHeight"] doubleValue];
+            SEL preview = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
+            if (png.length && w >= 1 && h >= 1 && [att respondsToSelector:preview]) {
+                @try {
+                    id image = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(att, preview, png, CGSizeMake(w, h), 1.0, 0ULL, YES, nil, NO);
+                    markChanged(image, @"link card preview");
+                } @catch (NSException *e) {}
+            }
+            markChanged(att, @"link card");
+            NSString *uti = strVal(att, @"typeUTI");
+            Class tt = cls(@"ICTTAttachment");
+            id marker = send0(send0(tt, SEL_(alloc)), SEL_(init));
+            need(marker, SEL_(setAttachmentIdentifier:));
+            need(marker, SEL_(setAttachmentUTI:));
+            ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
+            ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.url");
+            [add appendAttributedString:[[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }]];
+        } else {
+            NSString *label = [args[@"label"] isKindOfClass:[NSString class]] && [args[@"label"] length] ? args[@"label"] : url.absoluteString;
+            [add appendAttributedString:[[NSAttributedString alloc] initWithString:label attributes:@{ NSLinkAttributeName : url }]];
+        }
+        appendTo(note, add);
+        saveContext(m);
+        NSString *wanted = url.absoluteString;
+        BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            NSAttributedString *now = bodyOf(fn);
+            if (card) return @([attachmentIdentifiers(now) containsObject:ident]);
+            __block BOOL hit = NO;
+            [now enumerateAttribute:NSLinkAttributeName inRange:NSMakeRange(0, now.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+                if (v && [[v description] isEqualToString:wanted]) hit = YES;
+            }];
+            return @(hit);
+        }) boolValue];
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"url" : wanted, @"kind" : card ? @"card" : @"link" }, verified, card ? @"The link card did not read back." : @"The link did not read back.");
+    });
+}
+
 /// Markdown as the styled text Notes stores (headings, checklists, bold), ready to append.
 /// The importer's own intermediate form only works as input to creating a note.
 static NSAttributedString *styledFromMarkdown(NSString *content) {
@@ -1432,7 +1531,8 @@ static NSDictionary *actionAppend(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         NSString *content = args[@"content"];
-        NSAttributedString *add = [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content) : [[NSAttributedString alloc] initWithString:content];
+        NSUInteger linksAdded = 0;
+        NSAttributedString *add = linkedFor(args, [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content) : [[NSAttributedString alloc] initWithString:content], &linksAdded);
         NSAttributedString *before = bodyOf(note);
         NSString *beforeText = [before.string copy];
         NSUInteger objectsBefore = bodyObjects(note, m, NO).count;
@@ -1450,7 +1550,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
             BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
             return @{ @"ok" : @(kept && appended && objects), @"length" : @(now.length) };
         });
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"title" : nn(strVal(note, @"title")), @"appendedCharacters" : @(add.length), @"length" : res[@"length"] }, [res[@"ok"] boolValue], @"The existing text and objects, or the new text, did not read back as expected.");
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"title" : nn(strVal(note, @"title")), @"appendedCharacters" : @(add.length), @"linksAdded" : @(linksAdded), @"length" : res[@"length"] }, [res[@"ok"] boolValue], @"The existing text and objects, or the new text, did not read back as expected.");
     });
 }
 
@@ -1474,7 +1574,8 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
             if (!folder) fail(@"folder_not_found", @"The account has no default folder. Pass folder.");
         }
         if ([folder respondsToSelector:SEL_(isTrashFolder)] && sendB0(folder, SEL_(isTrashFolder))) fail(@"invalid_folder", @"A note cannot be created in Recently Deleted.");
-        NSAttributedString *attr = attributedFrom(args[@"markdown"], @"markdown");
+        NSUInteger linksAdded = 0;
+        NSAttributedString *attr = linkedFor(args, attributedFrom(args[@"markdown"], @"markdown"), &linksAdded);
         Class nc = cls(@"ICNote");
         SEL s = SEL_(newNoteWithAttributedString:inFolder:error:);
         need(nc, s);
@@ -1488,6 +1589,7 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
         });
         NSMutableDictionary *out = [res[@"summary"] mutableCopy];
         out[@"blocks"] = res[@"blocks"];
+        out[@"linksAdded"] = @(linksAdded);
         return writeResult(out, [res[@"ok"] boolValue], @"The new note did not read back.");
     });
 }
@@ -1729,11 +1831,22 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             if ([gone rangeOfString:@"￼"].location != NSNotFound || [added rangeOfString:@"￼"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"The edit would replace text that holds an attachment, a tag, or a link card. Nothing was written.");
             [ranges addObject:@[ [NSValue valueWithRange:r], [NSValue valueWithRange:a] ]];
         }
+        // Text that the edit adds gets links on its addresses, as Notes gives text that someone types.
+        // The read-back below then expects those links, which TopoText's plan doesn't have.
+        NSAttributedString *linkedAfter = after;
+        NSUInteger linksAdded = 0;
+        if (wantsLinks(args)) {
+            for (NSArray *pair in ranges) {
+                NSUInteger n = 0;
+                linkedAfter = [IMCPNotesRules linkedAttributedString:linkedAfter inRange:[pair[1] rangeValue] added:&n];
+                linksAdded += n;
+            }
+        }
         SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
         need(note, sel);
         // From the end of the note to its start, so each range is still where it was planned.
         for (NSArray *pair in ranges) {
-            NSMutableAttributedString *replacement = [[after attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
+            NSMutableAttributedString *replacement = [[linkedAfter attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
             // The merge timestamps are Notes' to set, not TopoText's replica's.
             [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
             NSError *e = nil;
@@ -1742,6 +1855,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         saveContext(m);
 
         NSArray *expected = [args[@"after"] isKindOfClass:[NSArray class]] ? args[@"after"] : @[];
+        if (linksAdded > 0) expected = editParagraphs(linkedAfter, NO);
         NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSAttributedString *now = bodyOf(fn);
             NSMutableArray *differing = [NSMutableArray array];
@@ -1754,7 +1868,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
             if (differing.count) {
                 // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
-                NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(after, YES);
+                NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(linkedAfter, YES);
                 NSMutableArray *rows = [NSMutableArray array];
                 for (NSNumber *n in differing) {
                     if (rows.count >= 5) break;
@@ -1775,7 +1889,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
             : ![check[@"textMatches"] boolValue] ? @"The note's text did not read back as planned."
             : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
-        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count) } mutableCopy];
+        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count), @"linksAdded" : @(linksAdded) } mutableCopy];
         if (!ok) result[@"differingParagraphs"] = check[@"differing"];
         result[@"replicasAfter"] = check[@"replicasAfter"];
         result[@"cloudSync"] = check[@"cloudSync"];
@@ -2008,6 +2122,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"link.get"]) return actionLinkGet(args);
     if ([action isEqualToString:@"link.list"]) return actionLinkList(args);
     if ([action isEqualToString:@"link.insert"]) return actionLinkInsert(args);
+    if ([action isEqualToString:@"link.url"]) return actionLinkURL(args);
     if ([action isEqualToString:@"paragraph.list"]) return actionParagraphList(args);
     if ([action isEqualToString:@"paragraph.assign"]) return actionParagraphAssign(args);
     if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);

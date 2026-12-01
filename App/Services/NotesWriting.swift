@@ -142,7 +142,8 @@ struct NotesNoteRequest: Equatable, Sendable {
         format: NotesContentFormat,
         folder: String?,
         account: String?,
-        createMissingFolders: Bool
+        createMissingFolders: Bool,
+        linkify: Bool = true
     ) throws {
         let title = try NotesWriteInput.validatedTitle(title)
         let body = try NotesWriteInput.validatedBody(body)
@@ -153,8 +154,8 @@ struct NotesNoteRequest: Equatable, Sendable {
 
         let content =
             switch format {
-            case .plaintext: NotesHTML.html(fromPlainText: body)
-            case .markdown: NotesMarkdown.html(from: body)
+            case .plaintext: NotesHTML.html(fromPlainText: body, linkify: linkify)
+            case .markdown: NotesMarkdown.html(from: body, linkify: linkify)
             }
         self.bodyHTML = "<div><h1>\(NotesHTML.escape(title))</h1></div>" + content
     }
@@ -190,9 +191,29 @@ enum NotesHTML {
         return result
     }
 
+    /// Escapes text for the inside of a double-quoted attribute.
+    static func escapeAttribute(_ text: some StringProtocol) -> String {
+        escape(text).replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    /// Text as HTML, with each web or mail address in it as a link when `linkify` is true.
+    static func escape(_ text: String, linkify: Bool) -> String {
+        guard linkify else { return escape(text) }
+        var html = ""
+        var position = text.startIndex
+        for match in NotesLinks.matches(in: text) {
+            html += escape(text[position ..< match.range.lowerBound])
+            html += "<a href=\"\(escapeAttribute(match.url))\">\(escape(text[match.range]))</a>"
+            position = match.range.upperBound
+        }
+        return html + escape(text[position...])
+    }
+
     /// Text as paragraphs, one for each line, with an empty paragraph for a blank line.
-    static func html(fromPlainText text: String) -> String {
-        lines(of: text).map { $0.isEmpty ? "<div><br></div>" : "<div>\(escape($0))</div>" }.joined()
+    /// Addresses become links unless `linkify` is false.
+    static func html(fromPlainText text: String, linkify: Bool = true) -> String {
+        lines(of: text).map { $0.isEmpty ? "<div><br></div>" : "<div>\(escape($0, linkify: linkify))</div>" }
+            .joined()
     }
 
     /// The lines of `text`, whichever line endings it uses, without a trailing empty line.
@@ -202,6 +223,60 @@ enum NotesHTML {
             .components(separatedBy: "\n")
         while lines.last?.isEmpty == true { lines.removeLast() }
         return lines
+    }
+}
+
+/// Finds the web and mail addresses in text, so that they can be made into links.
+///
+/// Notes links an address only while a person types it. Text that arrives any other way stays plain,
+/// so the tools that write text mark the addresses themselves. The same rule applies on both routes
+/// (the private bridge has its own copy, `IMCPNotesRules linkRangesInText:`):
+/// an address is linked when `NSDataDetector` finds it and it starts with `http://`, `https://`,
+/// `mailto:`, or `www.`, or is a bare mail address. A bare domain such as `example.com` is left as text,
+/// because the detector also takes file names such as `readme.md` for one.
+enum NotesLinks {
+    /// An address found in text, and what it opens.
+    struct Match: Equatable {
+        let range: Range<String.Index>
+        let url: String
+    }
+
+    static let schemes: Set<String> = ["http", "https", "mailto"]
+
+    /// Whether the text that the detector matched is an address to link.
+    static func accepts(_ matched: String, scheme: String?) -> Bool {
+        guard let scheme = scheme?.lowercased(), schemes.contains(scheme) else { return false }
+        if scheme == "mailto" { return true }
+        let lowered = matched.lowercased()
+        return lowered.hasPrefix("http://") || lowered.hasPrefix("https://") || lowered.hasPrefix("www.")
+    }
+
+    private static let detector = try? NSDataDetector(
+        types: NSTextCheckingResult.CheckingType.link.rawValue
+    )
+
+    /// The addresses of `text`, in order.
+    static func matches(in text: String) -> [Match] {
+        guard let detector, !text.isEmpty else { return [] }
+        let whole = NSRange(text.startIndex..., in: text)
+        return detector.matches(in: text, options: [], range: whole).compactMap { result in
+            guard let url = result.url, let range = Range(result.range, in: text),
+                accepts(String(text[range]), scheme: url.scheme)
+            else { return nil }
+            return Match(range: range, url: url.absoluteString)
+        }
+    }
+
+    /// The addresses of `characters`, keyed by the index where each starts.
+    static func characterMatches(in characters: [Character]) -> [Int: (end: Int, url: String)] {
+        let text = String(characters)
+        var found: [Int: (end: Int, url: String)] = [:]
+        for match in matches(in: text) {
+            let start = text.distance(from: text.startIndex, to: match.range.lowerBound)
+            let end = text.distance(from: text.startIndex, to: match.range.upperBound)
+            found[start] = (end, match.url)
+        }
+        return found
     }
 }
 
@@ -219,8 +294,8 @@ enum NotesHTML {
 /// not all of CommonMark: it leaves out HTML blocks, reference links, and setext headings.
 /// Text that it doesn't understand stays as text.
 enum NotesMarkdown {
-    static func html(from markdown: String) -> String {
-        var converter = Converter(lines: NotesHTML.lines(of: markdown))
+    static func html(from markdown: String, linkify: Bool = true) -> String {
+        var converter = Converter(lines: NotesHTML.lines(of: markdown), linkify: linkify)
         return converter.convert()
     }
 
@@ -228,13 +303,16 @@ enum NotesMarkdown {
 
     private struct Converter {
         let lines: [String]
+        /// Whether web and mail addresses in the text become links.
+        let linkify: Bool
         var index = 0
         var output = ""
         /// Whether a block follows a blank line or a list, and so needs space before it.
         var needsSpace = false
 
-        init(lines: [String]) {
+        init(lines: [String], linkify: Bool) {
             self.lines = lines
+            self.linkify = linkify
         }
 
         mutating func convert() -> String {
@@ -247,7 +325,7 @@ enum NotesMarkdown {
                     index += 1
                 } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                     codeBlock(fence: String(trimmed.prefix(3)))
-                } else if let heading = Self.heading(in: trimmed) {
+                } else if let heading = Self.heading(in: trimmed, linkify: linkify) {
                     emit(heading)
                     index += 1
                 } else if Self.isRule(trimmed) {
@@ -287,7 +365,7 @@ enum NotesMarkdown {
             emit(rows.joined())
         }
 
-        private static func heading(in line: String) -> String? {
+        private static func heading(in line: String, linkify: Bool) -> String? {
             let hashes = line.prefix(while: { $0 == "#" })
             guard (1 ... 6).contains(hashes.count) else { return nil }
             let rest = line.dropFirst(hashes.count)
@@ -298,7 +376,7 @@ enum NotesMarkdown {
             text = text.trimmingCharacters(in: .whitespaces)
             // The note's title is the heading at the top, so the body's headings start below it.
             let tag = hashes.count <= 2 ? "h2" : "h3"
-            return "<\(tag)>\(inline(text))</\(tag)>"
+            return "<\(tag)>\(inline(text, linkify: linkify))</\(tag)>"
         }
 
         private static func isRule(_ line: String) -> Bool {
@@ -314,7 +392,7 @@ enum NotesMarkdown {
                 guard trimmed.hasPrefix(">") else { break }
                 var text = trimmed.dropFirst()
                 if text.first == " " { text = text.dropFirst() }
-                rows.append("<div>&gt; \(Self.inline(String(text)))</div>")
+                rows.append("<div>&gt; \(Self.inline(String(text), linkify: linkify))</div>")
                 index += 1
             }
             emit(rows.joined())
@@ -328,11 +406,11 @@ enum NotesMarkdown {
                 if trimmed.isEmpty
                     || (!rows.isEmpty
                         && (trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") || trimmed.hasPrefix(">")
-                            || Self.heading(in: trimmed) != nil || Self.listItem(in: line) != nil))
+                            || Self.heading(in: trimmed, linkify: linkify) != nil || Self.listItem(in: line) != nil))
                 {
                     break
                 }
-                rows.append(Self.inline(trimmed))
+                rows.append(Self.inline(trimmed, linkify: linkify))
                 index += 1
             }
             emit("<div>\(rows.joined(separator: "<br>"))</div>")
@@ -391,14 +469,14 @@ enum NotesMarkdown {
             var bullets: [ListItem] = []
             func flushBullets() {
                 guard !bullets.isEmpty else { return }
-                html += Self.bulletList(bullets)
+                html += Self.bulletList(bullets, linkify: linkify)
                 bullets = []
             }
             for item in items {
                 if item.isNumbered {
                     flushBullets()
                     let indent = String(repeating: "&nbsp;&nbsp;&nbsp;&nbsp;", count: item.depth)
-                    html += "<div>\(indent)\(item.marker) \(Self.inline(item.text))</div>"
+                    html += "<div>\(indent)\(item.marker) \(Self.inline(item.text, linkify: linkify))</div>"
                 } else {
                     bullets.append(item)
                 }
@@ -411,7 +489,7 @@ enum NotesMarkdown {
 
         /// A bullet list, with a nested list directly inside the list that holds it,
         /// which is how Notes writes nested lists.
-        private static func bulletList(_ items: [ListItem]) -> String {
+        private static func bulletList(_ items: [ListItem], linkify: Bool) -> String {
             var html = ""
             var open = 0
             for item in items {
@@ -425,7 +503,7 @@ enum NotesMarkdown {
                     html += "</ul>"
                     open -= 1
                 }
-                html += "<li>\(inline(item.text))</li>"
+                html += "<li>\(inline(item.text, linkify: linkify))</li>"
             }
             html += String(repeating: "</ul>", count: open)
             return html
@@ -444,7 +522,7 @@ enum NotesMarkdown {
         private mutating func table() {
             let header = Self.cells(of: lines[index])
             index += 2
-            var rows = [header.map { "<td><b>\(Self.inline($0))</b></td>" }]
+            var rows = [header.map { "<td><b>\(Self.inline($0, linkify: linkify))</b></td>" }]
             while index < lines.count, lines[index].contains("|"),
                 !lines[index].trimmingCharacters(in: .whitespaces).isEmpty
             {
@@ -452,7 +530,7 @@ enum NotesMarkdown {
                 // A row is not padded to the header's width: a wide header
                 // with many short rows would otherwise produce a lot of empty
                 // cells. Extra cells past the header are dropped.
-                rows.append(cells.prefix(header.count).map { "<td>\(Self.inline($0))</td>" })
+                rows.append(cells.prefix(header.count).map { "<td>\(Self.inline($0, linkify: linkify))</td>" })
                 index += 1
             }
             let body = rows.map { "<tr>\($0.joined())</tr>" }.joined()
@@ -490,8 +568,8 @@ enum NotesMarkdown {
         // MARK: Inline
 
         /// Text with Markdown's emphasis, code, and links, as HTML.
-        static func inline(_ text: String) -> String {
-            inline(Array(text), depth: 0)
+        static func inline(_ text: String, linkify: Bool = true) -> String {
+            inline(Array(text), depth: 0, linkify: linkify)
         }
 
         /// How deeply links and emphasis nest before the rest is plain text.
@@ -499,11 +577,13 @@ enum NotesMarkdown {
         /// must not become thousands of stack frames.
         static let maximumInlineDepth = 8
 
-        private static func inline(_ characters: [Character], depth: Int) -> String {
+        private static func inline(_ characters: [Character], depth: Int, linkify: Bool) -> String {
             guard depth < maximumInlineDepth else { return NotesHTML.escape(String(characters)) }
             var html = ""
             var i = 0
             var delimiters = InlineDelimiters(characters)
+            // Where each address starts, as an index into `characters`, and where it ends.
+            let addresses = linkify ? NotesLinks.characterMatches(in: characters) : [:]
             while i < characters.count {
                 let character = characters[i]
 
@@ -530,10 +610,17 @@ enum NotesMarkdown {
                 }
 
                 if character == "[" || (character == "!" && i + 1 < characters.count && characters[i + 1] == "["),
-                    let link = link(in: characters, at: i, depth: depth, delimiters: delimiters)
+                    let link = link(in: characters, at: i, depth: depth, delimiters: delimiters, linkify: linkify)
                 {
                     html += link.html
                     i = link.end
+                    continue
+                }
+
+                if let address = addresses[i] {
+                    let text = NotesHTML.escape(String(characters[i ..< address.end]))
+                    html += "<a href=\"\(NotesHTML.escapeAttribute(address.url))\">\(text)</a>"
+                    i = address.end
                     continue
                 }
 
@@ -547,7 +634,7 @@ enum NotesMarkdown {
                     end > i + delimiter.length
                 {
                     let inner = Array(characters[(i + delimiter.length) ..< end])
-                    html += "<\(delimiter.tag)>\(inline(inner, depth: depth + 1))</\(delimiter.tag)>"
+                    html += "<\(delimiter.tag)>\(inline(inner, depth: depth + 1, linkify: linkify))</\(delimiter.tag)>"
                     i = end + delimiter.length
                     continue
                 }
@@ -689,7 +776,8 @@ enum NotesMarkdown {
             in characters: [Character],
             at start: Int,
             depth: Int,
-            delimiters: InlineDelimiters
+            delimiters: InlineDelimiters,
+            linkify: Bool
         ) -> (html: String, end: Int)? {
             let i = characters[start] == "!" ? start + 1 : start
             // Parentheses inside the address balance, as in a Wikipedia address.
@@ -703,10 +791,12 @@ enum NotesMarkdown {
             let target =
                 String(characters[(closing + 2) ..< end]).trimmingCharacters(in: .whitespaces)
                 .split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
-            let text = inline(label, depth: depth + 1)
+            let text = inline(label, depth: depth + 1, linkify: linkify)
             guard !target.isEmpty else { return (text, end + 1) }
-            if String(label) == target { return (NotesHTML.escape(target), end + 1) }
-            return ("\(text) (\(NotesHTML.escape(target)))", end + 1)
+            // The address stays in the text, as a link: Notes' scripting keeps no link text apart from it.
+            let address = NotesHTML.escape(target, linkify: linkify)
+            if String(label) == target { return (address, end + 1) }
+            return ("\(text) (\(address))", end + 1)
         }
     }
 }

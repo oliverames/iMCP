@@ -167,7 +167,7 @@ enum NotesPrivateTools {
             name: "notes_checklist",
             title: "Note Checklist",
             description:
-                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 20 one-line items at the end; existing text and styles are untouched), and set (mark one item done or not done, chosen by index from 0 or by its exact text). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read. Verified by reading the checklist back. add and set need Allow tools that make changes.",
+                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 20 one-line items at the end; existing text and styles are untouched; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by its exact text). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read. Verified by reading the checklist back. add and set need Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "add", "set"]),
                 "id": .string(description: idHelp),
@@ -179,6 +179,11 @@ enum NotesPrivateTools {
                     description: "Checklist item number counted from 0, as get returns it, for set"
                 ),
                 "text": .string(description: "Exact item text, for set, when index is not used"),
+                "linkify": .boolean(
+                    description:
+                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                    default: true
+                ),
                 "expectedContentHash": hashHelp,
             ],
             required: ["action", "id"],
@@ -191,13 +196,18 @@ enum NotesPrivateTools {
             name: "notes_table",
             title: "Note Table",
             description:
-                "Work with a note's native tables. Actions: get (every table with its cells) and create (append a native table from rectangular rows of one-line strings, 1 to 1000 rows of 1 to 100 cells). Pass expectedContentHash to create to refuse the change if the note changed since it was read. Verified by reading every cell back. create needs Allow tools that make changes.",
+                "Work with a note's native tables. Actions: get (every table with its cells) and create (append a native table from rectangular rows of one-line strings, 1 to 1000 rows of 1 to 100 cells; addresses in cells become links unless linkify is false). Pass expectedContentHash to create to refuse the change if the note changed since it was read. Verified by reading every cell back. create needs Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "create"]),
                 "id": .string(description: idHelp),
                 "rows": .array(
                     description: "Cell text, row by row; every row the same length; no tabs or line breaks",
                     items: .array(items: .string())
+                ),
+                "linkify": .boolean(
+                    description:
+                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                    default: true
                 ),
                 "expectedContentHash": hashHelp,
             ],
@@ -211,12 +221,21 @@ enum NotesPrivateTools {
             name: "notes_link",
             title: "Note Links",
             description:
-                "Links between notes. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), and insert (append a native link chip to another note at the end of the note; label sets the visible text). Pass expectedContentHash to insert to refuse the change if the note (not the target) changed since it was read. insert is verified by reading the link target back and needs Allow tools that make changes.",
+                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (append a native link chip to another note at the end of the note; label sets the visible text), and insert_url (append a web address to the end of the note on its own line). insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a line of text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to insert or insert_url to refuse the change if the note (not the target) changed since it was read. Both are verified by reading the result back and need Allow tools that make changes.",
             properties: [
-                "action": actions(["get", "list", "insert"]),
+                "action": actions(["get", "list", "insert", "insert_url"]),
                 "id": .string(description: idHelp),
                 "target": .string(description: "The note to link to, for insert. Same forms as id"),
-                "label": .string(description: "Visible text of the link, for insert (default: the target's title)"),
+                "label": .string(
+                    description:
+                        "Visible text of the link, for insert (default: the target's title), or for insert_url's plain link (default: the address)"
+                ),
+                "url": .string(description: "The http or https address, for insert_url"),
+                "card": .boolean(
+                    description:
+                        "For insert_url: make a link card (default true). false adds a line of text that is a link",
+                    default: true
+                ),
                 "expectedContentHash": hashHelp,
             ],
             required: ["action", "id"],
@@ -229,7 +248,7 @@ enum NotesPrivateTools {
             name: "notes_append_rich",
             title: "Append to Note Without Rewriting It",
             description:
-                "Append text to the end of a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). format markdown uses Notes' native Markdown importer: headings, lists, checklists, bold and italic. It is refused unless expectedContentHash is the contentHash of the note's current text. Verified by reading back that the old text is intact and the new text is present. Needs Allow tools that make changes.",
+                "Append text to the end of a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). Web and mail addresses in the new text become tappable links unless linkify is false. format markdown uses Notes' native Markdown importer: headings, lists, checklists, bold and italic. It is refused unless expectedContentHash is the contentHash of the note's current text. Verified by reading back that the old text is intact and the new text is present. Needs Allow tools that make changes.",
             properties: [
                 "id": .string(description: idHelp),
                 "content": .string(description: "The text to append"),
@@ -237,6 +256,11 @@ enum NotesPrivateTools {
                     description: "plaintext (default) or markdown",
                     default: .string("plaintext"),
                     enum: [.string("plaintext"), .string("markdown")]
+                ),
+                "linkify": .boolean(
+                    description:
+                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                    default: true
                 ),
                 "expectedContentHash": hashHelp,
             ],
@@ -344,7 +368,7 @@ enum NotesPrivateTools {
             name: NotesEdit.toolName,
             title: "Edit Note In Place",
             description:
-                "Change part of a note's text in place and keep everything else: links, checklists, tables, native tags, link cards, and attachments (notes_update refuses notes that have them). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked, and set_style. set_style (paragraph, style: title, heading, subheading, body, monospaced, bulleted, dashed, numbered or checklist; optional clear_bold) changes only a paragraph's style, keeps its text, links and other formatting, and is refused for a paragraph that holds an attachment; it must be the only edit of its call. The others apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; formatting, links, tables, and attachments can't be created or changed, and an edit that would delete or split one is refused. Always pass expectedContentHash from notes_get. Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, and the result text when short); a dry run writes nothing and works while changes are off. A real edit is checked by reading the note back in a fresh context (verified), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
+                "Change part of a note's text in place and keep everything else: links, checklists, tables, native tags, link cards, and attachments (notes_update refuses notes that have them). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked, and set_style. set_style (paragraph, style: title, heading, subheading, body, monospaced, bulleted, dashed, numbered or checklist; optional clear_bold) changes only a paragraph's style, keeps its text, links and other formatting, and is refused for a paragraph that holds an attachment; it must be the only edit of its call. The others apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; web and mail addresses in text that an edit adds become tappable links unless linkify is false (the result's linksAdded says how many); other formatting, links, tables, and attachments can't be created or changed, and an edit that would delete or split one is refused. Always pass expectedContentHash from notes_get. Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, and the result text when short); a dry run writes nothing and works while changes are off. A real edit is checked by reading the note back in a fresh context (verified), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
             properties: [
                 "id": .string(description: idHelp),
                 "expectedContentHash": .string(
@@ -352,6 +376,11 @@ enum NotesPrivateTools {
                         "Required: the contentHash that notes_get returned for the note. The call is refused if the note changed since"
                 ),
                 "dryRun": .boolean(description: "Plan and preview the edits without writing anything", default: false),
+                "linkify": .boolean(
+                    description:
+                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                    default: true
+                ),
                 "edits": .array(
                     description: "The edits, in order",
                     items: edit,
@@ -370,7 +399,7 @@ enum NotesPrivateTools {
             name: "notes_create_markdown",
             title: "Create Note From Markdown",
             description:
-                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. title adds a first heading when the Markdown has none. The note goes in the given folder (Parent/Child) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
+                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title adds a first heading when the Markdown has none. The note goes in the given folder (Parent/Child) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
             properties: [
                 "markdown": .string(description: "The note's Markdown"),
                 "title": .string(
@@ -380,6 +409,11 @@ enum NotesPrivateTools {
                 "account": .string(
                     description:
                         "Account name, to choose among folders with the same name or the account for the default folder"
+                ),
+                "linkify": .boolean(
+                    description:
+                        "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep them as plain text",
+                    default: true
                 ),
             ],
             required: ["markdown"],

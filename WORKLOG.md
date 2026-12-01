@@ -1,3 +1,19 @@
+## 2026-12-01 - Tappable links and link cards in Notes writes (branch `feat/notes-links`, cut from `63b28f0`; not pushed)
+
+**Cause**: Notes links an address only while a person types it. Every iMCP write path put addresses in as plain text: the scripting tools (`notes_create`, `notes_update`, `notes_append`) sent escaped text with no `<a href>`, and Markdown links became "label (address)" text. The private paths (`notes_append_rich`, `notes_create_markdown`, checklist add, table create, `notes_edit`) built attributed strings with no link attribute. The attribute Notes stores is `NSLinkAttributeName` with an `NSURL` (the bridge already read it in `editParagraphs`, TopoText decodes it from the run's link field 9, and the app's own paragraph-link code never wrote one).
+
+**What changed**:
+1. `NotesLinks` (NotesWriting.swift) finds addresses with `NSDataDetector`; the private bridge has the same rule in `IMCPNotesRules linkRangesInText:`. Kept: `http://`, `https://`, `mailto:`, `www.`, bare mail addresses. A bare domain is left as text because the detector takes file names such as `readme.md` for one.
+2. Scripting paths: plain text and Markdown (paragraphs, quotes, headings, list items, table cells, Markdown link addresses) emit `<a href>`; code spans and fenced code stay text. `linkify: false` on `notes_create`, `notes_update`, `notes_append`.
+3. Private paths: `linkify` (default true) on `notes_append_rich`, `notes_create_markdown`, `notes_checklist` add, `notes_table` create, `notes_edit`. The bridge adds the link attribute through `IMCPNotesRules linkedAttributedString:inRange:added:`, skipping existing links and attachments. For `notes_edit` only the hunks' added text is linked, and the read-back compares against the linked paragraphs. Results carry `linksAdded`.
+4. Link cards: `notes_link` action `insert_url` (`url`, `card` default true, `label`). The app fetches the preview with `LPMetadataProvider` (10 s timeout plus 8 s for the pictures), archives the metadata, and the bridge creates the URL attachment (`addURLAttachmentWithURL:`), sets title and archived metadata, adds the preview image for iPhone, and puts the attachment glyph on its own line at the end. When the fetch fails or `card` is false it appends a link line instead and the result has `cardNote`.
+
+**Limits**: a card goes at the end of the note only; its summary is not set (LPLinkMetadata has no public summary); `notes_edit` does not link addresses already in the note or ones cut by a hunk boundary; `readme.md` style names and bare domains are not linked.
+
+**Verified**: scheme imcp-serverTests, classes NotesWriteTests, NotesPrivateTests, NotesEditTests: 148 of 148 (the old Markdown-link test now expects linked addresses). Release build of iMCP with `CODE_SIGNING_ALLOWED=NO`. `swift format lint --strict` clean on the changed Swift files.
+
+**Not verified live**: whether Notes keeps `<a href>` from scripting as a link on this macOS, the attribute on a real note through each private path (the intermediate Markdown form in `notes_create_markdown` and the table-cell text in `notes_table` are the least certain), link cards (preview fetch, the attachment glyph, how iPhone draws the card after sync).
+
 ## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; not pushed)
 
 **What changed** (one commit per item):

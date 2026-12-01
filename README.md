@@ -1258,6 +1258,20 @@ Checking the hash reads the note through the Notes app, so it needs the same Aut
 and iMCP then makes the change only while the saved note is still as it was when the hash was checked.
 Every change is read back through a second Core Data context
 and the result says `verified: true` or `false`.
+
+**Links in written text.** Notes links a web address only while someone types it, so an address that a tool
+writes would stay plain text. The Notes write tools mark them instead: `notes_create`, `notes_update`,
+and `notes_append` (and the Markdown they convert) write `<a href>` links, and `notes_append_rich`,
+`notes_create_markdown`, `notes_checklist` add, `notes_table` create, and the text that `notes_edit` adds
+(`replace_text`, `insert_text`, `replace_paragraph`, `insert_paragraphs`) carry the link attribute Notes stores
+(`NSLinkAttributeName`, an `NSURL`). An address is linked when it starts with `http://`, `https://`, `mailto:`,
+or `www.`, or is a bare mail address; a bare domain such as `example.com` stays text.
+`notes_edit` only links text that the edit adds, not addresses already in the note, and an address cut by the
+edit's boundary is not found. Every one of these tools takes `linkify: false` to keep plain text.
+`notes_link` with `action: insert_url` appends a web address on its own line. It makes a link card
+(title, picture, and the page's address, as when a link is pasted into Notes) from a preview that iMCP fetches
+with LinkPresentation, waiting about 10 seconds; if the page can't be fetched in time, or `card` is false, it adds a
+tappable link line instead and says so in `cardNote`. A card goes at the end of the note, and a card's summary is not set.
 They use the Notes folder access that the Notes service already asks for,
 and the writes need a Group Containers exception in `App.entitlements`
 (`com.apple.security.temporary-exception.files.home-relative-path.read-write`

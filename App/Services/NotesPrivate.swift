@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import LinkPresentation
 
 /// The pure half of the private Notes tools: the settings that gate them, argument validation,
 /// request building, and response parsing. It makes no NotesShared calls.
@@ -289,7 +291,7 @@ enum NotesPrivate {
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
         case "notes_append_rich":
-            try reject(args, allowed: ["id", "content", "format", "expectedContentHash"])
+            try reject(args, allowed: ["id", "content", "format", "expectedContentHash", "linkify"])
             let format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
             let id = try noteID(args)
             let content = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
@@ -300,13 +302,11 @@ enum NotesPrivate {
                     "expectedContentHash is required: read the note with notes_get and pass its contentHash."
                 )
             }
-            return Request(
-                action: "append",
-                args: ["id": id, "content": content, "format": format],
-                expectedHashes: expected
-            )
+            var out: [String: Any] = ["id": id, "content": content, "format": format]
+            if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+            return Request(action: "append", args: out, expectedHashes: expected)
         case "notes_create_markdown":
-            try reject(args, allowed: ["markdown", "title", "folder", "account"])
+            try reject(args, allowed: ["markdown", "title", "folder", "account", "linkify"])
             var markdown = try string(args, "markdown", required: true, limit: maxContentLength, trim: false)!
             if let title = try string(args, "title", limit: 250) {
                 guard !title.contains("\n") else { throw fail("invalid_title", "title must be one line.") }
@@ -315,6 +315,7 @@ enum NotesPrivate {
             var out: [String: Any] = ["markdown": markdown]
             if let folder = try string(args, "folder", limit: 2000) { out["folder"] = folder }
             if let account = try string(args, "account", limit: 200) { out["account"] = account }
+            if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
             return Request(action: "create_markdown", args: out)
         default:
             throw fail("unknown_tool", "Unknown private Notes tool \(tool).")
@@ -398,7 +399,7 @@ enum NotesPrivate {
     }
 
     private static func checklist(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "items", "done", "index", "text", "expectedContentHash"])
+        try reject(args, allowed: ["action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify"])
         let action = try oneOf(args, "action", ["get", "add", "set"])
         let id = try noteID(args)
         switch action {
@@ -407,14 +408,18 @@ enum NotesPrivate {
             return Request(action: "checklist.get", args: ["id": id])
         case "add":
             if args["index"] != nil || args["text"] != nil {
-                throw fail("invalid_arguments", "add takes id, items, and optionally done and expectedContentHash.")
+                throw fail(
+                    "invalid_arguments",
+                    "add takes id, items, and optionally done, linkify, and expectedContentHash."
+                )
             }
-            return Request(
-                action: "checklist.add",
-                args: ["id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false],
-                expectedHashes: try expectedHash(args, for: id)
-            )
+            var out: [String: Any] = ["id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false]
+            if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+            return Request(action: "checklist.add", args: out, expectedHashes: try expectedHash(args, for: id))
         default:
+            if args["linkify"] != nil {
+                throw fail("invalid_arguments", "linkify only applies to add.")
+            }
             if args["items"] != nil {
                 throw fail(
                     "invalid_arguments",
@@ -442,33 +447,51 @@ enum NotesPrivate {
     }
 
     private static func table(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "rows", "expectedContentHash"])
+        try reject(args, allowed: ["action", "id", "rows", "expectedContentHash", "linkify"])
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
         if action == "get" {
-            if args["rows"] != nil || args["expectedContentHash"] != nil {
+            if args["rows"] != nil || args["expectedContentHash"] != nil || args["linkify"] != nil {
                 throw fail("invalid_arguments", "get takes only id.")
             }
             return Request(action: "table.get", args: ["id": id])
         }
-        return Request(
-            action: "table.create",
-            args: ["id": id, "rows": try tableRows(args)],
-            expectedHashes: try expectedHash(args, for: id)
-        )
+        var out: [String: Any] = ["id": id, "rows": try tableRows(args)]
+        if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+        return Request(action: "table.create", args: out, expectedHashes: try expectedHash(args, for: id))
     }
 
     private static func link(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "target", "label", "expectedContentHash"])
-        let action = try oneOf(args, "action", ["get", "list", "insert"])
+        try reject(args, allowed: ["action", "id", "target", "label", "expectedContentHash", "url", "card"])
+        let action = try oneOf(args, "action", ["get", "list", "insert", "insert_url"])
         let id = try noteID(args)
         switch action {
         case "get", "list":
-            if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil {
+            if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil
+                || args["url"] != nil || args["card"] != nil
+            {
                 throw fail("invalid_arguments", "\(action) takes only id.")
             }
             return Request(action: action == "get" ? "link.get" : "link.list", args: ["id": id])
+        case "insert_url":
+            if args["target"] != nil {
+                throw fail("invalid_arguments", "insert_url takes id, url, and optionally card, label, and expectedContentHash.")
+            }
+            guard let address = try string(args, "url", required: true, limit: NotesLinkCards.maxURLLength),
+                let url = NotesLinkCards.validatedURL(address)
+            else {
+                throw fail("invalid_url", "url must be an http or https address, such as https://example.com/page.")
+            }
+            var out: [String: Any] = ["id": id, "url": url.absoluteString, "card": try bool(args, "card") ?? true]
+            if let label = try string(args, "label", limit: 200) {
+                guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
+                out["label"] = label
+            }
+            return Request(action: "link.url", args: out, expectedHashes: try expectedHash(args, for: id))
         default:
+            if args["url"] != nil || args["card"] != nil {
+                throw fail("invalid_arguments", "insert takes id and target. Use insert_url for a web address.")
+            }
             var out: [String: Any] = ["id": id, "target": try noteID(args, "target")]
             if let label = try string(args, "label", limit: 200) {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
@@ -670,7 +693,8 @@ enum NotesPrivate {
         defaults: UserDefaults = .standard,
         bridge: Bridge = NotesPrivate.perform,
         runner: any NotesScriptRunning = AppleNotesScriptRunner(),
-        editor: any NotesEditing = NotesEditingUnavailable()
+        editor: any NotesEditing = NotesEditingUnavailable(),
+        cards: any NotesLinkCardFetching = LiveNotesLinkCardFetcher()
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         if tool == NotesEdit.toolName {
@@ -682,13 +706,141 @@ enum NotesPrivate {
                 editor: editor
             )
         }
-        let request = try request(tool: tool, arguments: arguments)
+        var request = try request(tool: tool, arguments: arguments)
         let write = isWrite(tool: tool, arguments: arguments)
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)
         }
+        var cardNote: String?
+        if request.action == "link.url", request.args["card"] as? Bool == true {
+            (request, cardNote) = await NotesLinkCards.withPreview(request, fetcher: cards)
+        }
         var result = try await bridge(try await holdingRevisions(request, bridge: bridge, runner: runner))
+        if let cardNote { result["cardNote"] = cardNote }
         if tool == "notes_structure" { result["cloudSync"] = cloudSync(from: result["cloudSync"]) }
         return shape(result, isWrite: write)
+    }
+}
+
+// MARK: - Link cards
+
+/// The preview that makes a link a card in Notes: what Notes shows (title, summary, picture) and the
+/// archived `LPLinkMetadata` it keeps with the attachment.
+enum NotesLinkCards {
+    static let maxURLLength = 2000
+
+    /// How long the fetch waits for the page.
+    static let timeout: TimeInterval = 10
+
+    struct Preview: Sendable, Equatable {
+        var title: String?
+        var summary: String?
+        /// The archived `LPLinkMetadata`.
+        var metadata: Data
+        /// The card's picture as PNG, and its size in pixels.
+        var image: Data?
+        var imageWidth: Int = 0
+        var imageHeight: Int = 0
+    }
+
+    /// An http or https address with a host, or nil.
+    static func validatedURL(_ text: String) -> URL? {
+        guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(),
+            scheme == "http" || scheme == "https", let host = parts.host, !host.isEmpty, let url = parts.url
+        else { return nil }
+        return url
+    }
+
+    /// The bridge's arguments with the preview's fields added.
+    static func args(_ args: [String: Any], adding preview: Preview) -> [String: Any] {
+        var out = args
+        out["cardMetadata"] = preview.metadata.base64EncodedString()
+        if let title = preview.title { out["cardTitle"] = title }
+        if let summary = preview.summary { out["cardSummary"] = summary }
+        if let image = preview.image, preview.imageWidth > 0, preview.imageHeight > 0 {
+            out["cardImage"] = image.base64EncodedString()
+            out["cardImageWidth"] = preview.imageWidth
+            out["cardImageHeight"] = preview.imageHeight
+        }
+        return out
+    }
+
+    static let fallbackNote =
+        "iMCP could not get a preview of the page in time, so the address was added as a line of text that is a tappable link, not a card."
+
+    /// A request for a link card with the page's preview added. When the preview can't be had, the request
+    /// asks for a plain link instead, and a note says why.
+    static func withPreview(
+        _ request: NotesPrivate.Request,
+        fetcher: any NotesLinkCardFetching
+    ) async -> (NotesPrivate.Request, String?) {
+        var args = request.args
+        guard let text = args["url"] as? String, let url = validatedURL(text), let preview = await fetcher.preview(for: url)
+        else {
+            args["card"] = false
+            return (NotesPrivate.Request(action: request.action, args: args, expectedHashes: request.expectedHashes), fallbackNote)
+        }
+        return (
+            NotesPrivate.Request(
+                action: request.action,
+                args: Self.args(args, adding: preview),
+                expectedHashes: request.expectedHashes
+            ), nil
+        )
+    }
+}
+
+/// Gets the preview of a page.
+protocol NotesLinkCardFetching: Sendable {
+    /// The page's preview, or nil when it can't be had in `NotesLinkCards.timeout` seconds.
+    func preview(for url: URL) async -> NotesLinkCards.Preview?
+}
+
+/// Fetches the preview with LinkPresentation, the way Notes does for a pasted link.
+struct LiveNotesLinkCardFetcher: NotesLinkCardFetching {
+    func preview(for url: URL) async -> NotesLinkCards.Preview? {
+        await withTaskGroup(of: NotesLinkCards.Preview?.self) { group in
+            group.addTask { await Self.fetch(url) }
+            // LinkPresentation stops at its own timeout; this covers loading the pictures too.
+            group.addTask {
+                try? await Task.sleep(for: .seconds(NotesLinkCards.timeout + 8))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    @MainActor
+    private static func fetch(_ url: URL) async -> NotesLinkCards.Preview? {
+        let provider = LPMetadataProvider()
+        provider.timeout = NotesLinkCards.timeout
+        guard let metadata = try? await provider.startFetchingMetadata(for: url) else { return nil }
+        // The archive holds the pictures only once they are loaded.
+        let image = await load(metadata.imageProvider)
+        _ = await load(metadata.iconProvider)
+        guard
+            let archived = try? NSKeyedArchiver.archivedData(withRootObject: metadata, requiringSecureCoding: true)
+        else { return nil }
+        var preview = NotesLinkCards.Preview(title: metadata.title, summary: nil, metadata: archived)
+        if let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+            let png = rep.representation(using: .png, properties: [:])
+        {
+            preview.image = png
+            preview.imageWidth = rep.pixelsWide
+            preview.imageHeight = rep.pixelsHigh
+        }
+        return preview
+    }
+
+    @MainActor
+    private static func load(_ provider: NSItemProvider?) async -> NSImage? {
+        guard let provider, provider.canLoadObject(ofClass: NSImage.self) else { return nil }
+        return await withCheckedContinuation { continuation in
+            provider.loadObject(ofClass: NSImage.self) { object, _ in
+                continuation.resume(returning: object as? NSImage)
+            }
+        }
     }
 }

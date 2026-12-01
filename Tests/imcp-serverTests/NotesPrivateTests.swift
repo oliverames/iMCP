@@ -880,6 +880,203 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNil(read["verified"])
         XCTAssertNil(read["warning"])
     }
+
+    // MARK: Links in written text
+
+    func testWritesAskTheBridgeToLinkAddressesOnlyWhenToldTo() throws {
+        let calls: [(String, [String: Any])] = [
+            ("notes_append_rich", ["id": id, "content": "a", "expectedContentHash": "h"]),
+            ("notes_create_markdown", ["markdown": "a"]),
+            ("notes_checklist", ["action": "add", "id": id, "items": ["a"]]),
+            ("notes_table", ["action": "create", "id": id, "rows": [["a"]]]),
+        ]
+        for (tool, arguments) in calls {
+            XCTAssertNil(try request(tool, arguments).args["linkify"], tool)
+            let off = try request(tool, arguments.merging(["linkify": false]) { _, new in new })
+            XCTAssertEqual(off.args["linkify"] as? Bool, false, tool)
+            XCTAssertEqual(
+                failure(tool, arguments.merging(["linkify": "no"]) { _, new in new })?.code,
+                "invalid_linkify",
+                tool
+            )
+        }
+        // Reads and a checklist's set take no such option.
+        XCTAssertEqual(
+            failure("notes_checklist", ["action": "set", "id": id, "index": 0, "done": true, "linkify": true])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_table", ["action": "get", "id": id, "linkify": true])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(NotesEdit.allowedProperties.contains("linkify"), true)
+    }
+
+    func testAnEditCallTakesLinkify() throws {
+        let edits: [[String: Any]] = [["op": "replace_paragraph", "paragraph": ["index": 1], "with": "x"]]
+        let base: [String: Any] = ["id": id, "expectedContentHash": "h", "edits": edits]
+        XCTAssertTrue(try NotesEdit.parse(base).linkify)
+        XCTAssertFalse(try NotesEdit.parse(base.merging(["linkify": false]) { _, new in new }).linkify)
+    }
+
+    // MARK: Link cards
+
+    func testInsertURLRequests() throws {
+        let card = try request("notes_link", ["action": "insert_url", "id": id, "url": "https://example.com/a?b=1"])
+        XCTAssertEqual(card.action, "link.url")
+        XCTAssertEqual(card.args["url"] as? String, "https://example.com/a?b=1")
+        XCTAssertEqual(card.args["card"] as? Bool, true)
+        let plain = try request(
+            "notes_link",
+            ["action": "insert_url", "id": id, "url": "http://example.com", "card": false, "label": "Example"]
+        )
+        XCTAssertEqual(plain.args["card"] as? Bool, false)
+        XCTAssertEqual(plain.args["label"] as? String, "Example")
+        for bad in ["ftp://example.com", "javascript:alert(1)", "https://", "example.com", "https://exa mple.com"] {
+            XCTAssertEqual(
+                failure("notes_link", ["action": "insert_url", "id": id, "url": bad])?.code,
+                "invalid_url",
+                bad
+            )
+        }
+        XCTAssertEqual(failure("notes_link", ["action": "insert_url", "id": id])?.code, "missing_url")
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_url", "id": id, "url": "https://example.com", "target": other])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert", "id": id, "target": other, "url": "https://example.com"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "get", "id": id, "card": true])?.code,
+            "invalid_arguments"
+        )
+    }
+
+    private struct StubCards: NotesLinkCardFetching {
+        var preview: NotesLinkCards.Preview?
+        func preview(for url: URL) async -> NotesLinkCards.Preview? { preview }
+    }
+
+    private func insertURL(preview: NotesLinkCards.Preview?, card: Bool = true) async throws
+        -> (requests: [NotesPrivate.Request], result: [String: Any])
+    {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let sent = SentRequests()
+        let result = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: ["action": "insert_url", "id": id, "url": "https://example.com/page", "card": card],
+            defaults: defaults,
+            bridge: { request in
+                sent.requests.append(request)
+                return ["verified": true, "kind": request.args["card"] as? Bool == true ? "card" : "link"]
+            },
+            cards: StubCards(preview: preview)
+        )
+        return (sent.requests, result)
+    }
+
+    private final class SentRequests: @unchecked Sendable {
+        var requests: [NotesPrivate.Request] = []
+    }
+
+    func testALinkCardCarriesThePreviewToTheBridge() async throws {
+        let preview = NotesLinkCards.Preview(
+            title: "Page", summary: nil, metadata: Data([1, 2]), image: Data([3]), imageWidth: 640, imageHeight: 360
+        )
+        let ran = try await insertURL(preview: preview)
+        let args = try XCTUnwrap(ran.requests.last?.args)
+        XCTAssertEqual(args["card"] as? Bool, true)
+        XCTAssertEqual(args["cardMetadata"] as? String, Data([1, 2]).base64EncodedString())
+        XCTAssertEqual(args["cardTitle"] as? String, "Page")
+        XCTAssertNil(args["cardSummary"])
+        XCTAssertEqual(args["cardImage"] as? String, Data([3]).base64EncodedString())
+        XCTAssertEqual(args["cardImageWidth"] as? Int, 640)
+        XCTAssertEqual(args["cardImageHeight"] as? Int, 360)
+        XCTAssertNil(ran.result["cardNote"])
+        XCTAssertEqual(ran.result["kind"] as? String, "card")
+    }
+
+    func testALinkCardFallsBackToAPlainLinkWhenThePreviewCannotBeFetched() async throws {
+        let ran = try await insertURL(preview: nil)
+        let args = try XCTUnwrap(ran.requests.last?.args)
+        XCTAssertEqual(args["card"] as? Bool, false)
+        XCTAssertNil(args["cardMetadata"])
+        XCTAssertEqual(ran.result["cardNote"] as? String, NotesLinkCards.fallbackNote)
+        XCTAssertEqual(ran.result["kind"] as? String, "link")
+    }
+
+    func testAPlainLinkNeverFetchesAPreview() async throws {
+        let preview = NotesLinkCards.Preview(title: "Page", summary: nil, metadata: Data([1]))
+        let ran = try await insertURL(preview: preview, card: false)
+        XCTAssertNil(ran.requests.last?.args["cardMetadata"])
+        XCTAssertNil(ran.result["cardNote"])
+    }
+
+    func testAnImageWithoutASizeIsLeftOut() {
+        let preview = NotesLinkCards.Preview(title: nil, summary: nil, metadata: Data([1]), image: Data([3]))
+        let args = NotesLinkCards.args(["url": "https://example.com"], adding: preview)
+        XCTAssertNil(args["cardImage"])
+        XCTAssertNil(args["cardTitle"])
+    }
+
+    // MARK: Link attribute (bridge rules)
+
+    private typealias Linker = @convention(c) (AnyObject, Selector, NSAttributedString, NSRange, UnsafeMutablePointer<UInt>?)
+        -> NSAttributedString
+
+    private func linked(_ text: NSAttributedString, range: NSRange? = nil) throws -> (NSAttributedString, UInt) {
+        let target = try XCTUnwrap(NSClassFromString("IMCPNotesRules")) as AnyObject
+        let selector = Selector(("linkedAttributedString:inRange:added:"))
+        let method = try XCTUnwrap(class_getClassMethod(NSClassFromString("IMCPNotesRules"), selector))
+        let call = unsafeBitCast(method_getImplementation(method), to: Linker.self)
+        var added: UInt = 0
+        let result = call(target, selector, text, range ?? NSRange(location: 0, length: text.length), &added)
+        return (result, added)
+    }
+
+    func testAddressesAreFoundAsRangesOfTheText() throws {
+        let text = "Map https://www.gtabase.com/gta-6/map/ (zoomable), readme.md, a@b.example"
+        let found = try XCTUnwrap(try rules("linkRangesInText:", text) as? [[String: Any]])
+        XCTAssertEqual(found.map { $0["url"] as? String }, ["https://www.gtabase.com/gta-6/map/", "mailto:a@b.example"])
+        let first = try XCTUnwrap(found.first)
+        let range = NSRange(location: try XCTUnwrap(first["location"] as? Int), length: try XCTUnwrap(first["length"] as? Int))
+        XCTAssertEqual((text as NSString).substring(with: range), "https://www.gtabase.com/gta-6/map/")
+    }
+
+    func testTheLinkAttributeIsNSLinkOnTheAddressOnly() throws {
+        let text = NSAttributedString(string: "Best map: https://www.gtabase.com/gta-6/map/ (zoomable)")
+        let (result, added) = try linked(text)
+        XCTAssertEqual(added, 1)
+        var found: [(String, URL)] = []
+        result.enumerateAttribute(.link, in: NSRange(location: 0, length: result.length)) { value, range, _ in
+            if let url = value as? URL { found.append(((result.string as NSString).substring(with: range), url)) }
+        }
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(found.first?.0, "https://www.gtabase.com/gta-6/map/")
+        XCTAssertEqual(found.first?.1.absoluteString, "https://www.gtabase.com/gta-6/map/")
+        // Nothing else about the text changes.
+        XCTAssertEqual(result.string, text.string)
+    }
+
+    func testAnExistingLinkAndTextOutsideTheRangeAreLeftAlone() throws {
+        let existing = NSMutableAttributedString(string: "https://a.example https://b.example")
+        existing.addAttribute(.link, value: URL(string: "https://elsewhere.example")!, range: NSRange(location: 0, length: 17))
+        let (result, added) = try linked(existing)
+        XCTAssertEqual(added, 1)
+        XCTAssertEqual(result.attribute(.link, at: 0, effectiveRange: nil) as? URL, URL(string: "https://elsewhere.example"))
+        XCTAssertEqual(result.attribute(.link, at: 20, effectiveRange: nil) as? URL, URL(string: "https://b.example"))
+
+        let both = NSAttributedString(string: "https://a.example https://b.example")
+        let (partial, count) = try linked(both, range: NSRange(location: 18, length: 17))
+        XCTAssertEqual(count, 1)
+        XCTAssertNil(partial.attribute(.link, at: 0, effectiveRange: nil))
+        XCTAssertNotNil(partial.attribute(.link, at: 20, effectiveRange: nil))
+    }
+
 }
 
 /// A note held in memory, which records every change that iMCP asks Notes for.

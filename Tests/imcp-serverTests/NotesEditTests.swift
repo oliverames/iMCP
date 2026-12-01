@@ -602,7 +602,8 @@ final class NotesEditTests: XCTestCase {
         editor: Result<Data, Error> = .success(Data([1, 2, 3])),
         hash: String = "Plan",
         apply: [String: Any] = ["verified": true, "changed": true],
-        replicas: Any? = nil
+        replicas: Any? = nil,
+        extra: [String: Any] = [:]
     ) async -> (calls: Calls, result: [String: Any]?, error: Error?) {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
@@ -615,7 +616,7 @@ final class NotesEditTests: XCTestCase {
                 arguments: [
                     "id": id, "expectedContentHash": NotesContentHash.hash(of: hash), "dryRun": dryRun,
                     "edits": [["op": "replace_paragraph", "paragraph": ["index": 1], "with": "Pack light"]],
-                ],
+                ].merging(extra) { _, new in new },
                 defaults: defaults,
                 bridge: { request in
                     calls.requests.append(request)
@@ -989,5 +990,14 @@ final class NotesEditTests: XCTestCase {
             XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, expected)
             XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_restyle"))
         }
+    }
+
+    func testAnEditAsksTheBridgeToLinkAddressesUnlessTheCallTurnsItOff() async throws {
+        let on = await call(dryRun: false, writes: true)
+        XCTAssertEqual(on.calls.requests.last?.args["linkify"] as? Bool, true)
+        let off = await call(dryRun: false, writes: true, extra: ["linkify": false])
+        XCTAssertEqual(off.calls.requests.last?.args["linkify"] as? Bool, false)
+        let bad = await call(dryRun: false, writes: true, extra: ["linkify": "no"])
+        XCTAssertEqual((bad.error as? NotesPrivate.Failure)?.code, "invalid_linkify")
     }
 }

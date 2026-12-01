@@ -19,4 +19,15 @@
 /// as a `code` and a `message`, or nil when the text is there.
 + (NSDictionary<NSString *, NSString *> *)bodyProblemForNote:(id)note;
 
+/// The web and mail addresses in `text` that become links: each as `location` and `length` (UTF-16 units)
+/// and `url`. `NSDataDetector` finds them. One is kept when it starts with http://, https://, mailto: or www.,
+/// or is a bare mail address, so that a bare domain or a file name such as readme.md stays text.
+/// The Swift side applies the same rule to the HTML that scripting takes (`NotesLinks.accepts`).
++ (NSArray<NSDictionary *> *)linkRangesInText:(NSString *)text;
+
+/// `text` with Notes' link attribute (`NSLinkAttributeName`, an `NSURL`, the key Notes stores in a run's link field)
+/// on each address inside `range` that has no link yet. Nothing else about the text changes.
+/// `added`, when given, receives how many links were added.
++ (NSAttributedString *)linkedAttributedString:(NSAttributedString *)text inRange:(NSRange)range added:(NSUInteger *)added;
+
 @end

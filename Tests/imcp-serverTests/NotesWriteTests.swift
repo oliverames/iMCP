@@ -33,23 +33,32 @@ final class NotesWriteTests: XCTestCase {
     }
 
     func testLinksKeepTheirAddressesInTheText() {
-        XCTAssertEqual(html("[iMCP](https://imcp.app)"), "<div>iMCP (https://imcp.app)</div>")
-        XCTAssertEqual(html("[https://a.example](https://a.example)"), "<div>https://a.example</div>")
+        XCTAssertEqual(
+            html("[iMCP](https://imcp.app)"),
+            "<div>iMCP (<a href=\"https://imcp.app\">https://imcp.app</a>)</div>"
+        )
+        XCTAssertEqual(
+            html("[https://a.example](https://a.example)"),
+            "<div><a href=\"https://a.example\">https://a.example</a></div>"
+        )
         XCTAssertEqual(
             html("[x](https://en.wikipedia.org/wiki/Foo_(bar))"),
-            "<div>x (https://en.wikipedia.org/wiki/Foo_(bar))</div>"
+            "<div>x (<a href=\"https://en.wikipedia.org/wiki/Foo_(bar)\">https://en.wikipedia.org/wiki/Foo_(bar)</a>)</div>"
         )
         // A bare address keeps its closing parenthesis, and a title after the address is still dropped.
         XCTAssertEqual(
             html("[https://e.com/a_(b)](https://e.com/a_(b))"),
-            "<div>https://e.com/a_(b)</div>"
+            "<div><a href=\"https://e.com/a_(b)\">https://e.com/a_(b)</a></div>"
         )
         XCTAssertEqual(
             html(#"[x](https://e.com/a_(b) "title") after"#),
-            "<div>x (https://e.com/a_(b)) after</div>"
+            "<div>x (<a href=\"https://e.com/a_(b)\">https://e.com/a_(b)</a>) after</div>"
         )
         XCTAssertEqual(html("![a chart](chart.png)"), "<div>a chart (chart.png)</div>")
-        XCTAssertEqual(html("[**x**](https://e.com?a=1&b=2)"), "<div><b>x</b> (https://e.com?a=1&amp;b=2)</div>")
+        XCTAssertEqual(
+            html("[**x**](https://e.com?a=1&b=2)"),
+            "<div><b>x</b> (<a href=\"https://e.com?a=1&amp;b=2\">https://e.com?a=1&amp;b=2</a>)</div>"
+        )
     }
 
     func testDeeplyNestedLinksStopNestingAsPlainText() {
@@ -429,5 +438,99 @@ final class NotesWriteTests: XCTestCase {
             }
         }
         XCTAssertTrue(runner.recorded.isEmpty)
+    }
+
+    // MARK: - Links
+
+    func testAddressesInPlainTextBecomeLinks() {
+        XCTAssertEqual(
+            NotesHTML.html(fromPlainText: "Best map: https://www.gtabase.com/gta-6/map/ (zoomable)"),
+            "<div>Best map: <a href=\"https://www.gtabase.com/gta-6/map/\">https://www.gtabase.com/gta-6/map/</a> (zoomable)</div>"
+        )
+        // The sentence's period is not part of the address, and an & in the address is escaped in the attribute.
+        XCTAssertEqual(
+            NotesHTML.html(fromPlainText: "See https://example.com/a?x=1&y=2."),
+            "<div>See <a href=\"https://example.com/a?x=1&amp;y=2\">https://example.com/a?x=1&amp;y=2</a>.</div>"
+        )
+        XCTAssertEqual(
+            NotesHTML.html(fromPlainText: "www.example.com or me@example.com"),
+            "<div><a href=\"https://www.example.com\">www.example.com</a> or <a href=\"mailto:me@example.com\">me@example.com</a></div>"
+        )
+    }
+
+    func testBareDomainsAndFileNamesStayText() {
+        XCTAssertEqual(
+            NotesHTML.html(fromPlainText: "example.com and readme.md and node.js"),
+            "<div>example.com and readme.md and node.js</div>"
+        )
+    }
+
+    func testLinkifyFalseKeepsAddressesAsText() throws {
+        XCTAssertEqual(
+            NotesHTML.html(fromPlainText: "https://example.com", linkify: false),
+            "<div>https://example.com</div>"
+        )
+        XCTAssertEqual(
+            NotesMarkdown.html(from: "[a](https://example.com) https://b.example", linkify: false),
+            "<div>a (https://example.com) https://b.example</div>"
+        )
+        let request = try NotesNoteRequest(
+            title: "T",
+            body: "https://example.com",
+            format: .plaintext,
+            folder: nil,
+            account: nil,
+            createMissingFolders: false,
+            linkify: false
+        )
+        XCTAssertFalse(request.bodyHTML.contains("<a "))
+    }
+
+    func testANewNoteLinksItsAddressesByDefault() throws {
+        let request = try NotesNoteRequest(
+            title: "T",
+            body: "https://example.com",
+            format: .plaintext,
+            folder: nil,
+            account: nil,
+            createMissingFolders: false
+        )
+        XCTAssertTrue(request.bodyHTML.contains("<a href=\"https://example.com\">https://example.com</a>"))
+    }
+
+    func testMarkdownLinksKeepTheirAddressAsALinkInTheText() {
+        XCTAssertEqual(
+            html("[docs](https://example.com/docs)"),
+            "<div>docs (<a href=\"https://example.com/docs\">https://example.com/docs</a>)</div>"
+        )
+        XCTAssertEqual(
+            html("[https://example.com](https://example.com)"),
+            "<div><a href=\"https://example.com\">https://example.com</a></div>"
+        )
+        XCTAssertEqual(
+            html("- see https://example.com/x"),
+            "<ul><li>see <a href=\"https://example.com/x\">https://example.com/x</a></li></ul>"
+        )
+        XCTAssertEqual(
+            html("| a | b |\n| - | - |\n| https://example.com | 2 |"),
+            "<table><tbody><tr><td><b>a</b></td><td><b>b</b></td></tr>"
+                + "<tr><td><a href=\"https://example.com\">https://example.com</a></td><td>2</td></tr></tbody></table>"
+        )
+    }
+
+    func testCodeIsNotLinked() {
+        XCTAssertEqual(html("`https://example.com`"), "<div><tt>https://example.com</tt></div>")
+        XCTAssertEqual(html("```\nhttps://example.com\n```"), "<div><tt>https://example.com</tt></div>")
+    }
+
+    func testOnlyWebAndMailAddressesAreAccepted() {
+        XCTAssertTrue(NotesLinks.accepts("https://example.com", scheme: "https"))
+        XCTAssertTrue(NotesLinks.accepts("HTTP://example.com", scheme: "http"))
+        XCTAssertTrue(NotesLinks.accepts("www.example.com", scheme: "http"))
+        XCTAssertTrue(NotesLinks.accepts("me@example.com", scheme: "mailto"))
+        XCTAssertFalse(NotesLinks.accepts("example.com", scheme: "http"))
+        XCTAssertFalse(NotesLinks.accepts("ftp://example.com", scheme: "ftp"))
+        XCTAssertFalse(NotesLinks.accepts("tel:5551234", scheme: "tel"))
+        XCTAssertFalse(NotesLinks.accepts("x", scheme: nil))
     }
 }
