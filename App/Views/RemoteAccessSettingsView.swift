@@ -226,22 +226,21 @@ private struct FunnelACLGuidanceView: View {
 }
 
 /// Primary and fallback Macs that share the Cloudflare hostname.
-/// Three rows: this Mac's role, the other Mac's state, and the names behind them (closed by default,
-/// since the fork's bootstrap fills them in).
+/// At most three rows: this Mac's role, the other Mac's state, and Set Up Failover, which opens
+/// a sheet for the names and the shared key.
 private struct FailoverSettingsSection: View {
     @ObservedObject var failover: FailoverController
     @ObservedObject var cloudflare: CloudflareTunnelController
-    @State private var keyDraft = ""
-    @State private var keyRejected = false
-    @State private var showsDetails = false
-    // Names apply on Return, so a half-typed name never provisions a DNS record.
-    @State private var ownDraft = ""
-    @State private var peerDraft = ""
-    @State private var domainDraft = ""
+    @State private var setup: SetupRequest?
+
+    private struct SetupRequest: Identifiable {
+        let id = UUID()
+        var role: FailoverRole?
+    }
 
     var body: some View {
         Section {
-            Picker(selection: Binding(get: { failover.role }, set: { failover.setRole($0) })) {
+            Picker(selection: Binding(get: { failover.role }, set: choose)) {
                 ForEach(FailoverRole.allCases) { role in
                     Text(role.title).tag(role)
                 }
@@ -261,81 +260,41 @@ private struct FailoverSettingsSection: View {
                         SettingsIcon(symbol: "desktopcomputer", color: peerColor)
                     }
                 }
+            }
 
-                if !failover.hasKey {
-                    LabeledContent {
-                        HStack {
-                            SecureField("Shared key", text: $keyDraft, prompt: Text("Same on both Macs"))
-                                .labelsHidden()
-                                .frame(maxWidth: 200)
-                            Button("Save") {
-                                keyRejected = !failover.setKey(base64: keyDraft)
-                                if !keyRejected { keyDraft = "" }
-                            }
-                            .disabled(keyDraft.isEmpty)
-                        }
-                    } label: {
-                        RowLabel(
-                            title: "Shared key",
-                            subtitle: keyRejected ? "Must be base64, at least 16 bytes" : "Needed on both Macs"
-                        ) {
-                            SettingsIcon(symbol: "key", color: keyRejected ? .red : .gray)
-                        }
-                    }
+            LabeledContent {
+                Button("Set Up Failover…") { setup = SetupRequest(role: nil) }
+            } label: {
+                RowLabel(title: "Setup", subtitle: setupSummary) {
+                    SettingsIcon(symbol: "key", color: failover.hasKey ? .gray : .orange)
                 }
+            }
 
-                if let error = failover.lastError {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
-
-                ExpandableRow(isExpanded: $showsDetails) {
-                    RowLabel(title: "Details", subtitle: failover.ownHost) {
-                        SettingsIcon(symbol: "list.bullet", color: .gray)
-                    }
-                } content: {
-                    nameField("This Mac's name", text: $ownDraft, prompt: "macbook-pro") {
-                        failover.ownNode = ownDraft
-                    }
-                    nameField("Other Mac's name", text: $peerDraft, prompt: "home-server") {
-                        failover.peerNode = peerDraft
-                    }
-                    nameField("Domain", text: $domainDraft, prompt: "imcp.dev") {
-                        failover.nodeDomain = domainDraft
-                    }
-                    if let synced = failover.lastGrantSync {
-                        LabeledContent(
-                            "Connected apps shared",
-                            value: synced.formatted(date: .omitted, time: .shortened)
-                        )
-                    }
-                }
+            if let error = failover.lastError {
+                Text(error).font(.caption).foregroundStyle(.red)
             }
         } header: {
             Text("Failover")
-                .onAppear {
-                    ownDraft = failover.ownNode
-                    peerDraft = failover.peerNode
-                    domainDraft = failover.nodeDomain
-                }
         } footer: {
             Text("A fallback Mac takes over the address when the primary stops answering, and hands it back.")
         }
+        .sheet(item: $setup) { request in
+            FailoverSetupSheet(failover: failover, cloudflare: cloudflare, role: request.role)
+        }
     }
 
-    /// A name that applies on Return. The label is hidden on the field itself, so it isn't drawn twice.
-    private func nameField(
-        _ title: String,
-        text: Binding<String>,
-        prompt: String,
-        apply: @escaping () -> Void
-    ) -> some View {
-        LabeledContent(title) {
-            TextField(title, text: text, prompt: Text(prompt))
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: 220)
-                .onSubmit(apply)
+    /// Picking a role on a Mac that isn't set up yet opens the setup sheet with that role chosen.
+    private func choose(_ role: FailoverRole) {
+        if role != .off, !failover.hasKey || failover.peerNode.isEmpty || failover.nodeDomain.isEmpty {
+            setup = SetupRequest(role: role)
+        } else {
+            failover.setRole(role)
         }
+    }
+
+    private var setupSummary: String {
+        guard let own = failover.ownHost else { return "Names and shared key" }
+        return failover.hasKey ? own : "\(own) · no shared key yet"
     }
 
     private var address: String {
@@ -363,7 +322,8 @@ private struct FailoverSettingsSection: View {
         case .unknown:
             return failover.isReady ? "Checking…" : "Not set up"
         case .reachable:
-            return "Answering"
+            guard let synced = failover.lastGrantSync else { return "Answering" }
+            return "Answering; connected apps shared at \(synced.formatted(date: .omitted, time: .shortened))"
         case .unreachable(_, let since, _):
             return "Not answering since \(since.formatted(date: .omitted, time: .shortened))"
         }

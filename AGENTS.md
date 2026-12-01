@@ -146,6 +146,12 @@ Waiting for upstream, then switch to Mattt's version:
 
 The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
 
+Mac failover stays fork-only, like Cloudflare Tunnel: a primary and a fallback Mac share the Cloudflare
+address (`MacFailover.swift`, `PublicSite.swift`). So does its Set Up Failover sheet
+(`FailoverSetupSheet.swift`), which opens from Settings → Remote Access → Failover and is not part of the
+Setup Assistant. The sheet's shared key is 16 random bytes typed as 28 Crockford base32 characters with a
+check byte. It is kept only in the Keychain and is never logged or written to defaults.
+
 ## Working rules
 
 - Verify before claiming done: build the app, run `imcp-serverTests`, and run

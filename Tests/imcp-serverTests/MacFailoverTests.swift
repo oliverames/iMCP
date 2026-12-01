@@ -741,3 +741,222 @@ final class PublicSiteTests: XCTestCase {
         XCTAssertNil(PublicSite.response(for: message(path: "/mcp"), bundle: bundleWithoutIcons))
     }
 }
+
+// MARK: - Setup
+
+final class FailoverRecoveryKeyTests: XCTestCase {
+    func testNewKeysRoundTripAsSevenGroupsOfFour() throws {
+        for _ in 0 ..< 50 {
+            let key = FailoverRecoveryKey.generate()
+            let text = try XCTUnwrap(FailoverRecoveryKey.encode(key))
+            XCTAssertEqual(text.count, 34)
+            XCTAssertEqual(text.split(separator: "-").map(\.count), [4, 4, 4, 4, 4, 4, 4])
+            let decoded = try XCTUnwrap(FailoverRecoveryKey.decode(text))
+            XCTAssertEqual(decoded.withUnsafeBytes { Data($0) }, key.withUnsafeBytes { Data($0) })
+            XCTAssertEqual(FailoverRecoveryKey.read(text), .valid)
+        }
+    }
+
+    func testReadingForgivesCaseSpacesAndLookAlikes() throws {
+        let key = SymmetricKey(data: Data(0 ..< 16))
+        let text = try XCTUnwrap(FailoverRecoveryKey.encode(key))
+        let typed = text.lowercased().replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: "1", with: "l").replacingOccurrences(of: "0", with: "o")
+        let decoded = try XCTUnwrap(FailoverRecoveryKey.decode(typed))
+        XCTAssertEqual(decoded.withUnsafeBytes { Data($0) }, Data(0 ..< 16))
+    }
+
+    func testAMistypedCharacterFailsTheCheck() throws {
+        let text = try XCTUnwrap(FailoverRecoveryKey.encode(SymmetricKey(data: Data(0 ..< 16))))
+        var characters = Array(text)
+        characters[5] = characters[5] == "A" ? "B" : "A"
+        let mistyped = String(characters)
+        XCTAssertNil(FailoverRecoveryKey.decode(mistyped))
+        XCTAssertEqual(FailoverRecoveryKey.read(mistyped), .invalid)
+    }
+
+    func testPartialForeignAndOverlongInput() {
+        XCTAssertEqual(FailoverRecoveryKey.read(""), .incomplete(typed: 0))
+        XCTAssertEqual(FailoverRecoveryKey.read("ABCD-EF"), .incomplete(typed: 6))
+        XCTAssertEqual(FailoverRecoveryKey.read("ABCU"), .invalid)
+        XCTAssertEqual(FailoverRecoveryKey.read(String(repeating: "A", count: 29)), .invalid)
+        XCTAssertNil(FailoverRecoveryKey.decode("ABCD"))
+    }
+
+    func testOnlySixteenByteKeysHaveATypedForm() {
+        XCTAssertNil(FailoverRecoveryKey.encode(testKey))
+        XCTAssertNotNil(FailoverRecoveryKey.encode(SymmetricKey(size: .bits128)))
+    }
+}
+
+final class FailoverSetupDraftTests: XCTestCase {
+    private func draft(
+        role: FailoverRole = .primary,
+        own: String = "macbook-pro",
+        peer: String = "home-server",
+        domain: String = "imcp.dev",
+        key: FailoverSetupDraft.KeySource = .create
+    ) -> FailoverSetupDraft {
+        FailoverSetupDraft(role: role, ownNode: own, peerNode: peer, domain: domain, keySource: key)
+    }
+
+    func testInitialChoicesFollowTheRoleAndTheKey() {
+        let fresh = FailoverSetupDraft.initial(
+            role: .off,
+            ownNode: "macbook-pro",
+            peerNode: "",
+            nodeDomain: "",
+            sharedHostname: "imcp.dev",
+            zoneNames: [],
+            hasKey: false
+        )
+        XCTAssertEqual(fresh.role, .primary)
+        XCTAssertEqual(fresh.keySource, .create)
+        XCTAssertEqual(fresh.domain, "imcp.dev")
+
+        let fallback = FailoverSetupDraft.initial(
+            role: .fallback,
+            ownNode: "home-server",
+            peerNode: "macbook-pro",
+            nodeDomain: "nodes.example.com",
+            sharedHostname: "imcp.dev",
+            zoneNames: [],
+            hasKey: false
+        )
+        XCTAssertEqual(fallback.keySource, .enter)
+        XCTAssertEqual(fallback.domain, "nodes.example.com")
+
+        let configured = FailoverSetupDraft.initial(
+            role: .fallback,
+            ownNode: "home-server",
+            peerNode: "macbook-pro",
+            nodeDomain: "imcp.dev",
+            sharedHostname: "imcp.dev",
+            zoneNames: [],
+            hasKey: true
+        )
+        XCTAssertEqual(configured.keySource, .keepCurrent)
+    }
+
+    func testDefaultDomainIsTheZoneThatHoldsTheSharedHostname() {
+        XCTAssertEqual(FailoverSetupDraft.defaultDomain(sharedHostname: "imcp.dev", zoneNames: []), "imcp.dev")
+        XCTAssertEqual(
+            FailoverSetupDraft.defaultDomain(sharedHostname: "MCP.Example.com.", zoneNames: ["example.com"]),
+            "example.com"
+        )
+        XCTAssertEqual(
+            FailoverSetupDraft.defaultDomain(
+                sharedHostname: "mcp.lab.example.com",
+                zoneNames: ["example.com", "lab.example.com"]
+            ),
+            "lab.example.com"
+        )
+        XCTAssertEqual(
+            FailoverSetupDraft.defaultDomain(sharedHostname: "mcp.example.com", zoneNames: []),
+            "example.com"
+        )
+        XCTAssertEqual(FailoverSetupDraft.defaultDomain(sharedHostname: "", zoneNames: ["imcp.dev"]), "")
+    }
+
+    func testRoleChangesMoveTheKeyStepUnlessAKeyIsKept() {
+        var choice = draft(key: .create)
+        choice.setRole(.fallback)
+        XCTAssertEqual(choice.keySource, .enter)
+        choice.setRole(.primary)
+        XCTAssertEqual(choice.keySource, .create)
+        choice.setRole(.off)
+        XCTAssertEqual(choice.role, .primary)
+
+        var kept = draft(key: .keepCurrent)
+        kept.setRole(.fallback)
+        XCTAssertEqual(kept.role, .fallback)
+        XCTAssertEqual(kept.keySource, .keepCurrent)
+    }
+
+    func testNamesAreCleanedIntoAddresses() {
+        let choice = draft(own: "MacBook Pro", peer: "Home Server", domain: "IMCP.dev.")
+        XCTAssertEqual(choice.nameProblems(sharedHostname: "imcp.dev"), [])
+        XCTAssertEqual(choice.ownAddress, "macbook-pro.imcp.dev")
+        XCTAssertEqual(choice.peerAddress, "home-server.imcp.dev")
+    }
+
+    func testNameProblems() {
+        XCTAssertEqual(draft(peer: "").nameProblems(sharedHostname: "imcp.dev"), [.peerName])
+        XCTAssertEqual(draft(own: "—").nameProblems(sharedHostname: "imcp.dev"), [.ownName])
+        XCTAssertEqual(draft(peer: "MacBook Pro").nameProblems(sharedHostname: "imcp.dev"), [.sameNames])
+        XCTAssertEqual(draft(domain: "imcp").nameProblems(sharedHostname: "imcp.dev"), [.domain])
+        XCTAssertEqual(draft(domain: "imcp..dev").nameProblems(sharedHostname: "imcp.dev"), [.domain])
+        XCTAssertEqual(draft(domain: "im cp.dev").nameProblems(sharedHostname: "imcp.dev"), [.domain])
+        XCTAssertEqual(draft(own: "imcp", domain: "dev.").nameProblems(sharedHostname: "imcp.dev"), [.domain])
+        XCTAssertEqual(
+            draft(own: "mcp", domain: "example.com").nameProblems(sharedHostname: "mcp.example.com"),
+            [.ownAddressIsShared]
+        )
+        XCTAssertEqual(
+            draft(peer: "mcp", domain: "example.com").nameProblems(sharedHostname: "mcp.example.com"),
+            [.peerAddressIsShared]
+        )
+        XCTAssertEqual(draft(role: .off).nameProblems(sharedHostname: ""), [.noRole])
+    }
+
+    func testKeyProblems() throws {
+        XCTAssertNil(draft(key: .create).keyProblem(hasCurrentKey: false))
+        XCTAssertNil(draft(key: .keepCurrent).keyProblem(hasCurrentKey: true))
+        XCTAssertEqual(draft(key: .keepCurrent).keyProblem(hasCurrentKey: false), .noCurrentKey)
+
+        var entering = draft(key: .enter)
+        XCTAssertEqual(entering.keyProblem(hasCurrentKey: true), .keyIncomplete)
+        entering.enteredKey = "ABCU"
+        XCTAssertEqual(entering.keyProblem(hasCurrentKey: true), .keyInvalid)
+        entering.enteredKey = try XCTUnwrap(FailoverRecoveryKey.encode(FailoverRecoveryKey.generate()))
+        XCTAssertNil(entering.keyProblem(hasCurrentKey: false))
+    }
+}
+
+@MainActor
+final class FailoverControllerSetupTests: XCTestCase {
+    func testApplySetupStoresNamesAndRoleTogether() throws {
+        let suite = "FailoverControllerSetupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let tunnel = CloudflareTunnelController(
+            secretStorage: InMemoryCloudflareSecretStorage(),
+            defaults: defaults,
+            containerCertURL: URL(fileURLWithPath: "/nonexistent/cert.pem"),
+            certSearchURLs: [],
+            computerName: "Test Mac"
+        )
+        let failover = FailoverController(tunnel: tunnel, defaults: defaults, computerName: "Test Mac")
+        XCTAssertEqual(failover.role, .off)
+
+        try failover.applySetup(
+            role: .fallback,
+            ownNode: "home-server",
+            peerNode: "macbook-pro",
+            nodeDomain: "imcp.dev",
+            newKey: nil
+        )
+        XCTAssertEqual(failover.role, .fallback)
+        XCTAssertEqual(defaults.string(forKey: "failoverRole"), "fallback")
+        XCTAssertEqual(defaults.string(forKey: "failoverOwnNode"), "home-server")
+        XCTAssertEqual(defaults.string(forKey: "failoverPeerNode"), "macbook-pro")
+        XCTAssertEqual(defaults.string(forKey: "failoverNodeDomain"), "imcp.dev")
+        XCTAssertEqual(failover.peerHost, "macbook-pro.imcp.dev")
+        XCTAssertEqual(tunnel.nodeHostname, "home-server.imcp.dev")
+        XCTAssertEqual(tunnel.sharedPolicy, .serveOnly)
+        XCTAssertFalse(failover.isServingShared)
+        // No key on this test Mac, so failover can't run its checks yet.
+        XCTAssertFalse(failover.isReady)
+        XCTAssertNil(failover.currentRecoveryKey)
+
+        try failover.applySetup(
+            role: .primary,
+            ownNode: "home-server",
+            peerNode: "macbook-pro",
+            nodeDomain: "imcp.dev",
+            newKey: nil
+        )
+        XCTAssertTrue(failover.isServingShared)
+        XCTAssertEqual(tunnel.sharedPolicy, .claim)
+    }
+}
