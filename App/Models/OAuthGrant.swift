@@ -25,6 +25,10 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// When the refresh token last rotated, so that two Macs that share grants can tell which copy is newer.
     /// `nil` for a grant that never rotated (or was saved before this field existed).
     var rotatedAt: Date? = nil
+    /// When the current refresh token was issued because a client presented the one before it a second time
+    /// within the grace window (see ``OAuthAuthority/refreshGraceWindow``), or `nil` if a normal refresh issued it.
+    /// The grace works once, so while this is set, presenting the previous token again ends the grant.
+    var graceRotatedAt: Date? = nil
 }
 
 /// What two Macs that share a public hostname exchange, so that each one honors the grants the other made.

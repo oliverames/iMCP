@@ -99,6 +99,9 @@ final class OAuthAuthority: @unchecked Sendable {
     /// Retired refresh tokens that each grant remembers. A presented one ends the grant, and two Macs that share
     /// grants use them to tell which copy is further along; 64 covers days of hourly refreshes on one Mac.
     static let maximumRetiredRefreshTokens = 64
+    /// How long after a refresh token rotates that iMCP accepts the token it replaced, once, in case the
+    /// response with the new token got lost. After that, or a second time, the old token ends the grant.
+    static let refreshGraceWindow: TimeInterval = 60
     static let accessPrefix = "imcpat_"
     static let refreshPrefix = "imcprt_"
     static let clientPrefix = "imcpc_"
@@ -161,6 +164,10 @@ final class OAuthAuthority: @unchecked Sendable {
     private let storage: any OAuthGrantStorage
     private let fetchMetadata: MetadataFetch
     private let now: @Sendable () -> Date
+    /// How long a refresh token lasts without being used, or `nil` for no limit.
+    /// Each refresh issues a new token, so a client that keeps using its grant never reaches it.
+    private let refreshLifetime: TimeInterval?
+    private let refreshGrace: TimeInterval
     private let lock = NSLock()
 
     private var grants: [OAuthGrant] = []
@@ -189,11 +196,15 @@ final class OAuthAuthority: @unchecked Sendable {
     init(
         storage: any OAuthGrantStorage = KeychainOAuthGrantStorage(),
         fetchMetadata: @escaping MetadataFetch = { try await ClientMetadataFetcher.fetch($0) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        refreshLifetime: TimeInterval? = nil,
+        refreshGrace: TimeInterval = OAuthAuthority.refreshGraceWindow
     ) {
         self.storage = storage
         self.fetchMetadata = fetchMetadata
         self.now = now
+        self.refreshLifetime = refreshLifetime
+        self.refreshGrace = refreshGrace
         lock.withLock { _ = try? loadIfNeeded(force: true) }
     }
 
@@ -665,14 +676,26 @@ final class OAuthAuthority: @unchecked Sendable {
     }
 
     /// Trades a refresh token for new tokens. The old refresh token stops working.
-    /// A refresh token that rotation already replaced ends the grant.
+    /// A refresh token that rotation already replaced ends the grant, except once, shortly after it was replaced:
+    /// the client may never have received the response with the new token, so iMCP accepts the previous token
+    /// one time within ``refreshGraceWindow``. That rotation retires the new token too, so neither can be used again.
+    /// A grant whose refresh token wasn't used for longer than the authority's refresh lifetime ends.
     func refresh(refreshToken: String, clientID: String, resource: String?, host: String) throws -> OAuthTokens {
         defer { notifyChange() }
         return try lock.withLock {
             let time = now()
             let digest = Self.hash(refreshToken)
             try loadIfNeeded()
-            guard let index = grants.firstIndex(where: { $0.refreshHash == digest }) else {
+            var viaGrace = false
+            var found = grants.firstIndex(where: { $0.refreshHash == digest })
+            if found == nil, let index = grants.firstIndex(where: { $0.retiredRefreshHashes.last == digest }),
+                grants[index].graceRotatedAt == nil, let rotatedAt = grants[index].rotatedAt,
+                (0 ... refreshGrace).contains(time.timeIntervalSince(rotatedAt))
+            {
+                found = index
+                viaGrace = true
+            }
+            guard let index = found else {
                 if let reused = grants.first(where: { $0.retiredRefreshHashes.contains(digest) }) {
                     try? revokeLocked(reused.id)
                     log.notice("A retired refresh token came back, so iMCP revoked its grant")
@@ -682,6 +705,11 @@ final class OAuthAuthority: @unchecked Sendable {
             let grant = grants[index]
             guard !suspended.contains(grant.id), grant.clientID == clientID else {
                 throw OAuthError.invalidGrant("The refresh token isn't valid.")
+            }
+            if let refreshLifetime, time.timeIntervalSince(grant.rotatedAt ?? grant.createdAt) > refreshLifetime {
+                try? revokeLocked(grant.id)
+                log.notice("A refresh token expired unused, so iMCP ended its grant")
+                throw OAuthError.invalidGrant("The refresh token expired.")
             }
             if let resource, Self.canonicalResource(resource, host: host) != grant.resource {
                 throw OAuthError.invalidTarget("The grant is for another resource.")
@@ -694,6 +722,7 @@ final class OAuthAuthority: @unchecked Sendable {
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
             rotated.rotatedAt = time
+            rotated.graceRotatedAt = viaGrace ? time : nil
             var changed = grants
             changed[index] = rotated
             try save(changed)

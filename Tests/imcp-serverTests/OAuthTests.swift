@@ -337,7 +337,8 @@ final class OAuthTests: XCTestCase {
 
     func testRefreshRotatesAndReuseEndsTheGrant() throws {
         let storage = InMemoryOAuthGrantStorage()
-        let authority = makeAuthority(storage: storage)
+        let clock = Clock()
+        let authority = makeAuthority(storage: storage, clock: clock)
         let client = try register(authority)
         let first = try exchange(authority, code: try issueCode(authority, client: client), client: client)
 
@@ -355,7 +356,8 @@ final class OAuthTests: XCTestCase {
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(second.refreshToken))
         XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains(first.refreshToken))
 
-        // The replaced token comes back: someone kept a copy, so the whole grant ends.
+        // The replaced token comes back after the grace window: someone kept a copy, so the whole grant ends.
+        clock.advance(OAuthAuthority.refreshGraceWindow + 1)
         XCTAssertThrowsError(
             try authority.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
         )
@@ -1078,6 +1080,132 @@ final class OAuthTests: XCTestCase {
             )
             XCTFail("Expected a refusal")
         } catch is ClientMetadataFetcher.Refused {}
+    }
+
+    // MARK: Refresh grace and expiry
+
+    private func refreshRequest(_ authority: OAuthAuthority, _ token: String, client: OAuthClient) throws
+        -> OAuthTokens
+    {
+        try authority.refresh(refreshToken: token, clientID: client.id, resource: nil, host: host)
+    }
+
+    func testAPreviousRefreshTokenWorksOnceShortlyAfterRotation() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        let client = try register(authority)
+        let first = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let second = try refreshRequest(authority, first.refreshToken, client: client)
+
+        // The response with `second` never arrived, so the client presents `first` again.
+        clock.advance(20)
+        let third = try refreshRequest(authority, first.refreshToken, client: client)
+        XCTAssertNotNil(authority.authenticate(accessToken: third.accessToken, resource: resource))
+        XCTAssertNotEqual(third.refreshToken, second.refreshToken)
+        // Rotation stays: only hashes are saved, and the chain keeps every token.
+        let saved = String(decoding: try JSONEncoder().encode(storage.grants), as: UTF8.self)
+        for token in [first.refreshToken, second.refreshToken, third.refreshToken] {
+            XCTAssertFalse(saved.contains(token))
+        }
+        XCTAssertEqual(storage.grants.first?.retiredRefreshHashes.count, 2)
+
+        // The grace works once: both earlier tokens now end the grant.
+        XCTAssertThrowsError(try refreshRequest(authority, second.refreshToken, client: client))
+        XCTAssertTrue(storage.grants.isEmpty)
+        XCTAssertNil(authority.authenticate(accessToken: third.accessToken, resource: resource))
+        XCTAssertThrowsError(try refreshRequest(authority, third.refreshToken, client: client))
+    }
+
+    func testAfterAGraceRefreshTheNewTokenKeepsWorkingAndTheOldOnesStayRetired() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        let client = try register(authority)
+        let first = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        _ = try refreshRequest(authority, first.refreshToken, client: client)
+        clock.advance(5)
+        let third = try refreshRequest(authority, first.refreshToken, client: client)
+        // A normal refresh restores the grace for the token it replaces.
+        clock.advance(5)
+        let fourth = try refreshRequest(authority, third.refreshToken, client: client)
+        XCTAssertNotNil(authority.authenticate(accessToken: fourth.accessToken, resource: resource))
+        XCTAssertNil(storage.grants.first?.graceRotatedAt)
+        // `first` is two rotations back, so it is reuse, not a lost response.
+        XCTAssertThrowsError(try refreshRequest(authority, first.refreshToken, client: client))
+        XCTAssertTrue(storage.grants.isEmpty)
+    }
+
+    func testThePreviousRefreshTokenEndsTheGrantOnceTheGraceWindowPasses() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        let client = try register(authority)
+        let first = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        _ = try refreshRequest(authority, first.refreshToken, client: client)
+        clock.advance(OAuthAuthority.refreshGraceWindow + 1)
+        XCTAssertThrowsError(try refreshRequest(authority, first.refreshToken, client: client)) {
+            XCTAssertEqual(($0 as? OAuthError)?.code, "invalid_grant")
+        }
+        XCTAssertTrue(storage.grants.isEmpty)
+    }
+
+    func testAnotherClientCannotUseTheGraceWindow() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        let client = try register(authority)
+        let other = try authority.register(name: "Other", redirectURIs: [redirect])
+        let first = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        _ = try refreshRequest(authority, first.refreshToken, client: client)
+        XCTAssertThrowsError(try refreshRequest(authority, first.refreshToken, client: other))
+        XCTAssertEqual(authority.allGrants.count, 1)
+    }
+
+    func testRefreshTokensExpireWhenUnusedAndOnlyWhenALifetimeIsSet() throws {
+        let lifetime: TimeInterval = 3600
+        let clock = Clock()
+        let storage = InMemoryOAuthGrantStorage()
+        let limited = OAuthAuthority(
+            storage: storage,
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            refreshLifetime: lifetime
+        )
+        let client = try register(limited)
+        var tokens = try exchange(limited, code: try issueCode(limited, client: client), client: client)
+        // Using the grant keeps it alive: the lifetime counts from the last refresh.
+        for _ in 0 ..< 3 {
+            clock.advance(lifetime - 10)
+            tokens = try refreshRequest(limited, tokens.refreshToken, client: client)
+        }
+        clock.advance(lifetime + 1)
+        XCTAssertThrowsError(try refreshRequest(limited, tokens.refreshToken, client: client)) {
+            XCTAssertEqual(($0 as? OAuthError)?.code, "invalid_grant")
+        }
+        // An expired grant is gone, and its access tokens too.
+        XCTAssertTrue(storage.grants.isEmpty)
+        XCTAssertNil(limited.authenticate(accessToken: tokens.accessToken, resource: resource))
+
+        // With no lifetime, an unused grant never expires.
+        let unlimited = makeAuthority(clock: clock)
+        let other = try register(unlimited)
+        let kept = try exchange(unlimited, code: try issueCode(unlimited, client: other), client: other)
+        clock.advance(400 * 24 * 3600)
+        XCTAssertNoThrow(try refreshRequest(unlimited, kept.refreshToken, client: other))
+    }
+
+    func testRefreshExpiryCountsFromTheGrantWhenItNeverRotated() throws {
+        let clock = Clock()
+        let authority = OAuthAuthority(
+            storage: InMemoryOAuthGrantStorage(),
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            refreshLifetime: 100
+        )
+        let client = try register(authority)
+        let tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        clock.advance(101)
+        XCTAssertThrowsError(try refreshRequest(authority, tokens.refreshToken, client: client))
     }
 
     // MARK: CORS
