@@ -329,3 +329,83 @@ final class TerminalServiceTests: XCTestCase {
         }
     }
 }
+
+final class TerminalCatalogTests: XCTestCase {
+    private var templates: [(entry: TerminalCatalogEntry, template: TerminalCatalogEntry.Template)] {
+        TerminalCatalog.entries.flatMap { entry in entry.templates.map { (entry, $0) } }
+    }
+
+    func testEveryShippedTemplateIsAValidTool() throws {
+        XCTAssertEqual(Set(templates.map(\.template.name)).count, templates.count, "Tool names are unique.")
+        XCTAssertEqual(Set(TerminalCatalog.entries.map(\.program)).count, TerminalCatalog.entries.count)
+        for (entry, template) in templates {
+            let definition = template.definition(programPath: entry.program)
+            let command = try definition.validate(against: [])
+            XCTAssertTrue(
+                entry.program.hasSuffix(command.program) || entry.program == command.program,
+                "\(template.name) runs \(command.program), not \(entry.program)"
+            )
+            if template.isReadOnly {
+                XCTAssertFalse(command.acceptsOptions, "\(template.name) lets a client add options.")
+                XCTAssertTrue(definition.isEffectivelyReadOnly(command))
+            }
+            // Every described parameter exists, so none is left over after a rename.
+            let names = Set(command.parameters.map(\.name))
+            XCTAssertTrue(
+                Set(template.parameterDescriptions.keys).isSubset(of: names),
+                "\(template.name) describes a parameter it doesn't have."
+            )
+            XCTAssertFalse(template.summary.contains("—"))
+        }
+    }
+
+    func testXcodebuildUsesOnlyApplesCopyAndFfmpegUsesVideoToolbox() throws {
+        let xcodebuild = try XCTUnwrap(TerminalCatalog.entries.first { $0.title == "xcodebuild" })
+        XCTAssertEqual(xcodebuild.program, "/usr/bin/xcodebuild")
+        XCTAssertEqual(Set(xcodebuild.templates.map(\.name)).count, 4)
+        for template in xcodebuild.templates { XCTAssertTrue(template.command.hasPrefix("/usr/bin/xcodebuild ")) }
+        let ffmpeg = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "ffmpeg" })
+        let video = ffmpeg.templates.filter { $0.command.contains("-c:v") }
+        XCTAssertEqual(video.count, 2)
+        for template in video { XCTAssertTrue(template.command.contains("_videotoolbox"), template.name) }
+    }
+
+    func testDiscoveryOffersOnlyWhatIsInstalled() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("catalog-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (name, mode) in [("rg", 0o755), ("jq", 0o755), ("fd", 0o644), ("git", 0o755)] {
+            let url = directory.appendingPathComponent(name)
+            try Data().write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+        }
+        let root = directory.path
+        let suggestions = await TerminalDiscovery.discover(
+            locate: { program in
+                let path = "\(root)/\((program as NSString).lastPathComponent)"
+                return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+            },
+            // A stand-in that only asks for developer tools fails to print a version.
+            version: { path, _ in path.hasSuffix("/git") ? nil : "v1" }
+        )
+        // In the catalog's order: not-executable fd and the stand-in git are left out.
+        XCTAssertEqual(suggestions.map(\.entry.title), ["ripgrep (rg)", "jq"])
+        XCTAssertEqual(suggestions.map(\.version), ["v1", "v1"])
+        XCTAssertEqual(suggestions.first?.path, "\(root)/rg")
+    }
+
+    func testAddedCommandsAreNotOfferedAgain() throws {
+        let entry = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
+        let suggestion = TerminalSuggestion(entry: entry, path: "/opt/homebrew/bin/rg", version: nil)
+        XCTAssertEqual(TerminalDiscovery.remainingTemplates(of: suggestion, given: []).count, entry.templates.count)
+        let added = entry.templates[0].definition(programPath: suggestion.path)
+        let renamed = TerminalToolDefinition(name: "mine", command: entry.templates[1].command)
+        XCTAssertTrue(TerminalDiscovery.remainingTemplates(of: suggestion, given: [added, renamed]).isEmpty)
+    }
+
+    func testVersionLineTakesTheFirstLine() {
+        XCTAssertEqual(TerminalDiscovery.versionLine(from: "\nffmpeg version 9.1 Copyright\nbuilt with\n"), "ffmpeg version 9.1 Copyright")
+        XCTAssertNil(TerminalDiscovery.versionLine(from: " \n"))
+    }
+}
