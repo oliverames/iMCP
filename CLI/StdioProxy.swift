@@ -18,6 +18,9 @@ actor StdioProxy {
     /// and `imcp-server` must not continue it on another one.
     private(set) var hasReadInput = false
 
+    /// Fork-only: runs if the app doesn't answer the client's first message at once.
+    private let pendingNotice: DelayedNotice?
+
     /// Creates a proxy that forwards stdin to `socket` and socket data to stdout.
     ///
     /// The proxy owns `socket` and closes it when it stops.
@@ -25,7 +28,9 @@ actor StdioProxy {
     /// - Parameters:
     ///   - socket: A socket connected to an app that passed the code-signing check.
     ///   - stdinBufferSize: Buffer size for reading from stdin.
-    init(socket: Int32, stdinBufferSize: Int = 10 * 1024 * 1024) {
+    ///   - pendingNotice: Armed when the client first writes and cancelled when the app first answers.
+    init(socket: Int32, stdinBufferSize: Int = 10 * 1024 * 1024, pendingNotice: DelayedNotice? = nil) {
+        self.pendingNotice = pendingNotice
         self.channel = DispatchIO(type: .stream, fileDescriptor: socket, queue: queue) { _ in
             close(socket)
         }
@@ -89,6 +94,7 @@ actor StdioProxy {
     /// Stops the proxy and closes the socket.
     func stop() async {
         isRunning = false
+        pendingNotice?.cancel()
         channel.close(flags: .stop)
     }
 
@@ -151,6 +157,7 @@ actor StdioProxy {
             hasReadInput = true
             for frame in try frames.append(Data(buffer[0 ..< bytesRead])) {
                 try await write(frame)
+                pendingNotice?.arm()
                 await log.debug("Sent \(frame.count) bytes to iMCP")
             }
         }
@@ -173,6 +180,7 @@ actor StdioProxy {
 
         do {
             for try await chunk in chunks {
+                pendingNotice?.cancel()
                 await log.debug("Received \(chunk.count) bytes from iMCP")
                 try await writeToStdout(Data(chunk))
             }

@@ -293,3 +293,121 @@ enum PairingEncoding {
         return Data(base64Encoded: base64)
     }
 }
+
+/// The name under which `imcp-server` keeps a client's credential.
+///
+/// A client signed by a team keeps its signing identifier, which survives updates.
+/// An unsigned or ad hoc signed client is often an interpreter that many clients share, such as Python or Node,
+/// and an ad hoc identifier can end in the code hash, which changes with every update.
+/// For those, the key is the identifier without that hash, plus a hash of the script the interpreter runs,
+/// so two scripts don't share one credential and an interpreter update keeps the pairing.
+enum PairingClientKey {
+    /// Returns the key, or `nil` if nothing identifies the client well enough to keep a credential for it.
+    ///
+    /// - Parameters:
+    ///   - identifier: The client's signing identifier.
+    ///   - team: The client's team identifier, or `nil` for ad hoc and Apple platform code.
+    ///   - commandLine: The client's arguments, starting with the command it was run as,
+    ///     or `nil` if they can't be read.
+    static func key(identifier: String?, team: String?, commandLine: [String]?) -> String? {
+        if let identifier, !identifier.isEmpty, team != nil {
+            return identifier
+        }
+        // Fail closed: without its command line, an unsigned client could share another's credential.
+        guard let commandLine, let command = commandLine.first else { return nil }
+        guard let stem = stem(identifier: identifier, command: command) else { return nil }
+        guard let script = commandLine.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.isEmpty }) else {
+            return stem
+        }
+        let digest = SHA256.hash(data: Data(script.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(stem).\(digest)"
+    }
+
+    /// The identifier without an ad hoc code hash suffix, or else the command's name without a version.
+    static func stem(identifier: String?, command: String) -> String? {
+        if let identifier, !identifier.isEmpty {
+            // An ad hoc signature without an identifier gets "<name>-<40 hexadecimal digits>".
+            let parts = identifier.split(separator: "-")
+            if parts.count > 1, let last = parts.last, last.count == 40, last.allSatisfy(\.isHexDigit) {
+                return parts.dropLast().joined(separator: "-")
+            }
+            return identifier
+        }
+        let name = (command as NSString).lastPathComponent
+        let stem = name.trimmingCharacters(in: CharacterSet(charactersIn: "0123456789."))
+        return stem.isEmpty ? nil : stem
+    }
+}
+
+/// Reads another process's command line, which `imcp-server` can do for the person's own processes.
+enum ProcessCommandLine {
+    /// Returns the arguments of `pid`, starting with the command it was run as, or `nil`.
+    ///
+    /// The arguments can hold anything, so callers only hash them and never log them.
+    static func arguments(of pid: pid_t) -> [String]? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        // The buffer holds the argument count, the executable's path, padding, then the arguments.
+        let count = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        var index = MemoryLayout<Int32>.size
+        while index < size, buffer[index] != 0 { index += 1 }
+        while index < size, buffer[index] == 0 { index += 1 }
+        var arguments: [String] = []
+        while arguments.count < count, index < size {
+            let start = index
+            while index < size, buffer[index] != 0 { index += 1 }
+            arguments.append(String(decoding: buffer[start ..< index], as: UTF8.self))
+            index += 1
+        }
+        return arguments.count == count && count > 0 ? arguments : nil
+    }
+}
+
+/// Runs an action once, after a delay, unless it's cancelled first.
+///
+/// `imcp-server` uses it to print the pairing code only when iMCP doesn't answer the client at once,
+/// which is when iMCP may be showing the approval window.
+/// The window keeps Allow off for its first second, so a delay under a second prints the code in time.
+final class DelayedNotice: @unchecked Sendable {
+    private let delay: Duration
+    private let action: @Sendable () -> Void
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    private var isFinished = false
+
+    init(delay: Duration, action: @escaping @Sendable () -> Void) {
+        self.delay = delay
+        self.action = action
+    }
+
+    /// Starts the delay the first time it's called.
+    func arm() {
+        lock.withLock {
+            guard !isFinished, task == nil else { return }
+            task = Task { [delay] in
+                guard (try? await Task.sleep(for: delay)) != nil else { return }
+                self.fire()
+            }
+        }
+    }
+
+    /// Makes sure the action never runs.
+    func cancel() {
+        lock.withLock {
+            isFinished = true
+            task?.cancel()
+        }
+    }
+
+    private func fire() {
+        let shouldRun = lock.withLock {
+            guard !isFinished else { return false }
+            isFinished = true
+            return true
+        }
+        if shouldRun { action() }
+    }
+}

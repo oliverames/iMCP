@@ -372,6 +372,89 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(decoded.credential, "imcp_abc")
     }
 
+    func testClientKeyKeepsSignedIdentifierAndSeparatesInterpreterScripts() {
+        // A team-signed client keeps its identifier, whatever its arguments.
+        XCTAssertEqual(
+            PairingClientKey.key(identifier: "com.anthropic.claude-code", team: "Q6L2SF6YDW", commandLine: nil),
+            "com.anthropic.claude-code"
+        )
+
+        let oldPython = "Python-55554944b8e7fffc7c40383381a8fe73c31fd236"
+        let newPython = "Python-0123456789abcdef0123456789abcdef01234567"
+        let first = PairingClientKey.key(
+            identifier: oldPython,
+            team: nil,
+            commandLine: ["/usr/bin/python3", "-I", "/Users/me/first.py", "150"]
+        )
+        XCTAssertEqual(first?.hasPrefix("Python."), true)
+        // An interpreter update changes the code hash but keeps the key.
+        XCTAssertEqual(
+            PairingClientKey.key(identifier: newPython, team: nil, commandLine: ["python3", "/Users/me/first.py"]),
+            first
+        )
+        // Another script on the same interpreter gets its own key.
+        XCTAssertNotEqual(
+            PairingClientKey.key(identifier: oldPython, team: nil, commandLine: ["python3", "/Users/me/second.py"]),
+            first
+        )
+        // The script's path isn't in the key, only its hash.
+        XCTAssertFalse(first?.contains("first") ?? true)
+
+        // Without a signing identifier, the command's name without its version stands in.
+        XCTAssertEqual(
+            PairingClientKey.key(identifier: nil, team: nil, commandLine: ["/opt/homebrew/bin/node22", "server.js"])?
+                .hasPrefix("node."),
+            true
+        )
+        // A client binary without a script argument is keyed by its own name.
+        XCTAssertEqual(PairingClientKey.key(identifier: "myclient", team: nil, commandLine: ["./myclient"]), "myclient")
+
+        // Fail closed: an unsigned client whose command line can't be read gets no credential.
+        XCTAssertNil(PairingClientKey.key(identifier: oldPython, team: nil, commandLine: nil))
+        XCTAssertNil(PairingClientKey.key(identifier: oldPython, team: nil, commandLine: []))
+        XCTAssertNil(PairingClientKey.key(identifier: nil, team: nil, commandLine: ["3.12"]))
+    }
+
+    func testCommandLineOfThisProcess() {
+        XCTAssertEqual(ProcessCommandLine.arguments(of: getpid()), CommandLine.arguments)
+        XCTAssertNil(ProcessCommandLine.arguments(of: -1))
+    }
+
+    func testDelayedNoticeFiresOnceUnlessCancelled() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+
+        // No answer from the app: the notice runs once, however often it's armed.
+        let fired = Counter()
+        let notice = DelayedNotice(delay: .milliseconds(20)) { fired.increment() }
+        notice.arm()
+        notice.arm()
+        try await Task.sleep(for: .milliseconds(200))
+        notice.arm()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fired.count, 1)
+
+        // The app answers in time: nothing is printed.
+        let answered = Counter()
+        let quiet = DelayedNotice(delay: .milliseconds(50)) { answered.increment() }
+        quiet.arm()
+        quiet.cancel()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(answered.count, 0)
+
+        // The app answered before the client's first message was relayed.
+        let early = Counter()
+        let never = DelayedNotice(delay: .milliseconds(10)) { early.increment() }
+        never.cancel()
+        never.arm()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(early.count, 0)
+    }
+
     func testCredentialFileIsCreatedOnceAndPrivate() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("imcp-pairing-\(UUID().uuidString)", isDirectory: true)

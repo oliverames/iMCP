@@ -101,12 +101,16 @@ to `mattt/iMCP`:
   are Mattt's design and are upstream (#377).
 - **Client pairing** (Oliver, 2026-11-30): replaces upstream 1.9.0's "Always allow this
   client" credential flow, where iMCP showed an `IMCP_CLIENT_CREDENTIAL` value to copy into
-  the client's settings. `imcp-server` now keeps its own credential per client app in
+  the client's settings. `imcp-server` now keeps its own credential per client in
   `~/Library/Application Support/imcp-server/clients/` (0600) and sends it with a
   single-use six-digit pairing code (`CLI/ClientPairing.swift`: `ConfirmationCode`,
-  `PairingOffer`, `PairingLedger`, `PairingCredentialFile`). The approval window shows the
-  code, `imcp-server` writes it to the client's MCP log, and "Always allow" trusts that
-  credential. A missing, mismatched, replayed or expired offer fails closed (allow once
+  `PairingOffer`, `PairingLedger`, `PairingCredentialFile`). `PairingClientKey` names the
+  credential: a team-signed client by its signing identifier; an unsigned or ad hoc client
+  (often a shared interpreter) by its identifier without the `-<cdhash>` suffix plus a hash
+  of its script argument, and not at all if its command line can't be read. The approval
+  window shows the code, `imcp-server` writes it to the client's MCP log only when iMCP
+  hasn't answered within 0.75 s (`DelayedNotice` in `StdioProxy`; the window keeps Allow
+  off for 1 s), and "Always allow" trusts that credential. A missing, mismatched, replayed or expired offer fails closed (allow once
   only). Signed clients keep upstream's signature path, and credentials already in a
   client's settings keep working. The OAuth consent page and window use the same six-digit
   codes. The approval window is restyled as a macOS 26+ alert panel. When merging upstream

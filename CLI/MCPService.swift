@@ -42,13 +42,31 @@ actor MCPService: Service {
         hello: LocalSocketHello
     ) async throws -> MCPServiceLoop.Decision {
         await log.info("Connected to iMCP at \(connection.path)")
-        let proxy = StdioProxy(socket: connection.descriptor, stdinBufferSize: 10 * 1024 * 1024)
+        // Fork-only: print the pairing code only if iMCP doesn't answer the client at once,
+        // which is when it may be showing the approval window.
+        let wire = try hello.encodedWithinLimit()
+        let sentOffer = (try? LocalSocketHello.decode(wire.dropLast()))?.pairing
+        let notice = sentOffer.map { offer in
+            DelayedNotice(delay: .milliseconds(750)) {
+                let line = """
+                    iMCP pairing code: \(ConfirmationCode.grouped(offer.code)). \
+                    If iMCP asks to allow this client, allow it only if iMCP shows the same code.
+
+                    """
+                FileHandle.standardError.write(Data(line.utf8))
+            }
+        }
+        let proxy = StdioProxy(
+            socket: connection.descriptor,
+            stdinBufferSize: 10 * 1024 * 1024,
+            pendingNotice: notice
+        )
         self.currentProxy = proxy
 
         let sessionError: (any Swift.Error)?
         do {
             // Send the client's credential and evidence only to an app that passed the check.
-            try await proxy.start(hello: hello.encodedWithinLimit())
+            try await proxy.start(hello: wire)
             sessionError = nil
         } catch {
             sessionError = error
@@ -103,31 +121,32 @@ actor MCPService: Service {
     }
 
     /// Fork-only: adds the credential that `imcp-server` keeps for this client, if the client's settings
-    /// don't set one, and a pairing offer for it, and writes the offer's code to standard error.
+    /// don't set one, and a pairing offer for it. ``session(on:hello:)`` prints the offer's code when it may be needed.
     ///
-    /// The credential itself is never logged.
+    /// The credential and the client's command line are never logged.
     private static func withPairingOffer(_ hello: LocalSocketHello, evidence: ClientEvidence?) async -> LocalSocketHello {
         var hello = hello
         if hello.credential == nil {
-            let client = evidence?.client.identifier ?? evidence?.launcher?.identifier
+            let client = evidence?.client
+            let key = PairingClientKey.key(
+                identifier: client?.identifier,
+                team: client?.team,
+                commandLine: client.flatMap { ProcessCommandLine.arguments(of: $0.token.processID) }
+            )
+            guard let key else {
+                await log.notice("Nothing identifies this client well enough to pair it, so iMCP can allow it only once")
+                return hello
+            }
             do {
                 hello.credential = try PairingCredentialFile(directory: PairingCredentialFile.defaultDirectory)
-                    .credential(forClient: client)
+                    .credential(forClient: key)
             } catch {
                 await log.error("Couldn't keep a pairing credential, so iMCP can allow this client only once: \(error)")
                 return hello
             }
         }
         guard let credential = hello.credential else { return hello }
-        let offer = PairingOffer.make(credential: credential)
-        hello.pairing = offer
-        // The log level of a release build hides notices, and the person needs this line to compare the codes.
-        let line = """
-            iMCP pairing code: \(ConfirmationCode.grouped(offer.code)). \
-            If iMCP asks to allow this client, allow it only if iMCP shows the same code.
-
-            """
-        FileHandle.standardError.write(Data(line.utf8))
+        hello.pairing = PairingOffer.make(credential: credential)
         return hello
     }
 }
