@@ -1300,7 +1300,8 @@ final class OAuthTests: XCTestCase {
         )
         XCTAssertTrue(
             try two.mergePeerSnapshot(
-                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good, wrongID, badRedirect, none])
+                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good, wrongID, badRedirect, none]),
+                publicResources: []
             )
         )
         let resolved = await two.resolveClient(id: good.id)
@@ -1310,7 +1311,10 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(rejected)
         // Merging it again changes nothing.
         XCTAssertFalse(
-            try two.mergePeerSnapshot(OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good]))
+            try two.mergePeerSnapshot(
+                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good]),
+                publicResources: []
+            )
         )
     }
 

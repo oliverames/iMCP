@@ -96,6 +96,9 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
     static let maximumRegisteredClients = 100
+    /// The most grants that iMCP reads from a peer Mac's snapshot. Each client may hold a grant for each
+    /// public address, so this is far more than a real snapshot holds.
+    static let maximumPeerGrants = 500
     /// Retired refresh tokens that each grant remembers. A presented one ends the grant, and two Macs that share
     /// grants use them to tell which copy is further along; 64 covers days of hourly refreshes on one Mac.
     static let maximumRetiredRefreshTokens = 64
@@ -855,8 +858,13 @@ final class OAuthAuthority: @unchecked Sendable {
 
     /// Merges a peer Mac's snapshot. The newer copy of each grant wins, and a tombstone on either Mac ends the grant.
     /// Returns whether anything changed.
+    ///
+    /// The snapshot comes from another machine, so a grant is taken only if it names one of this Mac's own
+    /// public MCP URLs (`publicResources`), its client name is cleaned like a registered one, and no more than
+    /// ``maximumPeerGrants`` are read.
     @discardableResult
-    func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot) throws -> Bool {
+    func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot, publicResources: Set<String>) throws -> Bool {
+        let peerGrants = Self.screenedPeerGrants(snapshot.grants, publicResources: publicResources)
         let changed: Bool = try lock.withLock {
             try loadIfNeeded()
             // Without its tombstones, this Mac could bring back a grant it revoked.
@@ -868,7 +876,7 @@ final class OAuthAuthority: @unchecked Sendable {
             }
             // A revocation that couldn't be saved counts as a tombstone, so this save retries it.
             for id in suspended where mergedTombstones[id] == nil { mergedTombstones[id] = time }
-            let result = Self.mergeGrants(local: grants, peer: snapshot.grants, tombstones: mergedTombstones)
+            let result = Self.mergeGrants(local: grants, peer: peerGrants, tombstones: mergedTombstones)
             for id in result.forked {
                 log.notice("A grant's refresh token rotated on both Macs, so iMCP revoked it")
                 mergedTombstones[id] = time
@@ -891,6 +899,20 @@ final class OAuthAuthority: @unchecked Sendable {
         }
         if changed { notifyChange() }
         return changed
+    }
+
+    /// The peer's grants that this Mac may take: only for one of its own public resources, with a clean client
+    /// name, and at most ``maximumPeerGrants`` of them.
+    static func screenedPeerGrants(_ grants: [OAuthGrant], publicResources: Set<String>) -> [OAuthGrant] {
+        if grants.count > maximumPeerGrants {
+            log.notice("The peer sent \(grants.count) grants, so iMCP read only \(maximumPeerGrants)")
+        }
+        return grants.prefix(maximumPeerGrants).compactMap { grant in
+            guard publicResources.contains(grant.resource) else { return nil }
+            var clean = grant
+            clean.clientName = ClientName.sanitized(grant.clientName)
+            return clean
+        }
     }
 
     /// The pure merge rule, for tests: drop tombstoned grants, add the peer's new ones,

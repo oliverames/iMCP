@@ -266,6 +266,33 @@ final class FailoverPeerClientTests: XCTestCase {
         XCTAssertEqual(snapshot.grants, [grant])
     }
 
+    func testAnswerLargerThanTheCapIsRefusedEvenWhenSigned() async {
+        let service = makeService()
+        let transport = bridge(service) { body, headers in
+            // Pad the JSON with spaces and sign the result, so that only the size is wrong.
+            var padded = body
+            padded.append(Data(repeating: 0x20, count: 5_000_000))
+            var headers = headers
+            let time = Int(headers[FailoverPeerAuth.timeHeader] ?? "") ?? 0
+            headers[FailoverPeerAuth.signatureHeader] = FailoverPeerAuth.sign(
+                FailoverPeerAuth.responseMessage(
+                    path: FailoverPeerService.statusPath,
+                    time: time,
+                    node: "mac-b",
+                    body: padded
+                ),
+                key: testKey
+            )
+            return (padded, headers)
+        }
+        do {
+            _ = try await makeClient(transport: transport).status()
+            XCTFail("Expected tooLarge")
+        } catch {
+            XCTAssertEqual(error as? FailoverPeerClient.PeerError, .tooLarge)
+        }
+    }
+
     func testAnswerFromAnotherNodeThrowsWrongNode() async {
         let service = makeService(node: "mac-b")
         let client = makeClient(peerNode: "mac-c", transport: bridge(service))
@@ -443,6 +470,57 @@ final class OAuthPeerMergeTests: XCTestCase {
         return (client, tokens)
     }
 
+    // MARK: Screening a peer's grants
+
+    private func peerGrant(
+        resource: String,
+        name: String = "Claude",
+        id: UUID = UUID()
+    ) -> OAuthGrant {
+        var grant = makeGrant(id: id)
+        grant.resource = resource
+        grant.clientName = name
+        return grant
+    }
+
+    func testPeerGrantsForAnotherResourceAreDropped() throws {
+        let clock = Clock()
+        let macB = makeAuthority(clock: clock)
+        let ours = peerGrant(resource: resource)
+        let snapshot = OAuthPeerSnapshot(
+            grants: [ours, peerGrant(resource: "https://evil.example/mcp"), peerGrant(resource: "https://other/mcp")],
+            tombstones: [:]
+        )
+        XCTAssertTrue(try macB.mergePeerSnapshot(snapshot, publicResources: [resource]))
+        XCTAssertEqual(macB.peerSnapshot().grants.map(\.id), [ours.id])
+        // With no public address of its own, this Mac takes none.
+        let macC = makeAuthority(clock: clock)
+        XCTAssertFalse(try macC.mergePeerSnapshot(snapshot, publicResources: []))
+        XCTAssertTrue(macC.peerSnapshot().grants.isEmpty)
+    }
+
+    func testPeerGrantNamesAreCleanedLikeRegisteredOnes() throws {
+        let macB = makeAuthority(clock: Clock())
+        let spoof = "Approve\u{202E}\n\tiMCP Admin " + String(repeating: "x", count: 200)
+        let snapshot = OAuthPeerSnapshot(grants: [peerGrant(resource: resource, name: spoof)], tombstones: [:])
+        try macB.mergePeerSnapshot(snapshot, publicResources: [resource])
+        let name = try XCTUnwrap(macB.peerSnapshot().grants.first?.clientName)
+        XCTAssertEqual(name, ClientName.sanitized(spoof))
+        XCTAssertLessThanOrEqual(name.count, ClientName.maximumLength)
+        XCTAssertFalse(name.contains("\n"))
+        XCTAssertFalse(name.unicodeScalars.contains("\u{202E}"))
+    }
+
+    func testOnlyTheFirstPeerGrantsUpToTheCapAreRead() throws {
+        let macB = makeAuthority(clock: Clock())
+        let grants = (0 ..< OAuthAuthority.maximumPeerGrants + 25).map { _ in peerGrant(resource: resource) }
+        try macB.mergePeerSnapshot(
+            OAuthPeerSnapshot(grants: grants, tombstones: [:]),
+            publicResources: [resource]
+        )
+        XCTAssertEqual(macB.peerSnapshot().grants.map(\.id), grants.prefix(OAuthAuthority.maximumPeerGrants).map(\.id))
+    }
+
     // MARK: Pure merge rule
 
     func testPeerGrantThisMacLacksIsAdded() {
@@ -489,11 +567,11 @@ final class OAuthPeerMergeTests: XCTestCase {
         let storageB = InMemoryOAuthGrantStorage()
         let macB = makeAuthority(storage: storageB, clock: clock)
         let (client, tokens) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
 
         try macA.revoke(id: try XCTUnwrap(macA.allGrants.first).id)
         storageB.failsToSave = true
-        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         XCTAssertThrowsError(
             try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
         )
@@ -563,13 +641,13 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macA = makeAuthority(storage: storageA, clock: clock)
         let macB = makeAuthority(clock: clock)
         let (client, tokens) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         let id = try XCTUnwrap(macA.allGrants.first).id
 
         storageA.failsToSave = true
         XCTAssertThrowsError(try macA.revoke(id: id))
         XCTAssertNotNil(macA.peerSnapshot().tombstones[id])
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         XCTAssertTrue(macB.allGrants.isEmpty)
         XCTAssertThrowsError(
             try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
@@ -591,7 +669,7 @@ final class OAuthPeerMergeTests: XCTestCase {
             fetchMetadata: { _ in throw URLError(.cannotFindHost) },
             now: { clock.now }
         )
-        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         XCTAssertTrue(macB.allGrants.isEmpty)
     }
 
@@ -600,7 +678,7 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macA = makeAuthority(clock: clock)
         let macB = makeAuthority(clock: clock)
         let (client, first) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
 
         // The client rotates on A; someone holding the old token uses it on B before the Macs sync.
         clock.advance(10)
@@ -608,9 +686,9 @@ final class OAuthPeerMergeTests: XCTestCase {
         _ = try macB.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
 
         clock.advance(10)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         XCTAssertTrue(macB.allGrants.isEmpty)
-        try macA.mergePeerSnapshot(macB.peerSnapshot())
+        try macA.mergePeerSnapshot(macB.peerSnapshot(), publicResources: [resource])
         XCTAssertTrue(macA.allGrants.isEmpty)
     }
 
@@ -622,9 +700,9 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macB = makeAuthority(clock: clock)
         let (client, tokens) = try connect(macA)
 
-        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         // Merging the same snapshot again changes nothing.
-        XCTAssertFalse(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertFalse(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         let onB = try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
         XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
     }
@@ -634,13 +712,13 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macA = makeAuthority(clock: clock)
         let macB = makeAuthority(clock: clock)
         let (client, first) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
 
         clock.advance(60)
         let rotated = try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
         XCTAssertEqual(macA.allGrants.first?.rotatedAt, clock.now)
 
-        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         let onB = try macB.refresh(
             refreshToken: rotated.refreshToken,
             clientID: client.id,
@@ -655,20 +733,20 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macA = makeAuthority(clock: clock)
         let macB = makeAuthority(clock: clock)
         let (client, tokens) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         XCTAssertEqual(macB.allGrants.count, 1)
 
         clock.advance(5)
         try macA.revoke(id: try XCTUnwrap(macA.allGrants.first).id)
-        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot()))
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
         XCTAssertTrue(macB.allGrants.isEmpty)
         XCTAssertThrowsError(
             try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
         )
         // The revoked grant doesn't come back when B's snapshot returns to A, or A's again to B.
-        try macA.mergePeerSnapshot(macB.peerSnapshot())
+        try macA.mergePeerSnapshot(macB.peerSnapshot(), publicResources: [resource])
         XCTAssertTrue(macA.allGrants.isEmpty)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         XCTAssertTrue(macB.allGrants.isEmpty)
     }
 
@@ -677,12 +755,12 @@ final class OAuthPeerMergeTests: XCTestCase {
         let macA = makeAuthority(clock: clock)
         let macB = makeAuthority(clock: clock)
         let (client, _) = try connect(macA)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         let old = try XCTUnwrap(macB.allGrants.first).id
 
         clock.advance(30)
         _ = try connect(macA, client: client)
-        try macB.mergePeerSnapshot(macA.peerSnapshot())
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
         XCTAssertEqual(macB.allGrants.count, 1)
         XCTAssertNotEqual(macB.allGrants.first?.id, old)
     }

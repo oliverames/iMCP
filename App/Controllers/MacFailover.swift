@@ -189,12 +189,14 @@ struct FailoverPeerClient: Sendable {
         case badStatus(Int)
         case badSignature
         case wrongNode(String)
+        case tooLarge
 
         var errorDescription: String? {
             switch self {
             case .badStatus(let code): "The other Mac answered with HTTP \(code)."
             case .badSignature: "The other Mac's answer wasn't signed with the shared key."
             case .wrongNode(let node): "The address answered as \(node), not the other Mac."
+            case .tooLarge: "The other Mac's answer was larger than iMCP reads."
             }
         }
     }
@@ -207,6 +209,9 @@ struct FailoverPeerClient: Sendable {
     var now: @Sendable () -> Date = { Date() }
 
     static let timeout: TimeInterval = 6
+    /// The most bytes of an answer that iMCP reads. A real snapshot is far smaller: ``OAuthAuthority/maximumPeerGrants``
+    /// grants with every retired token hash come to about 2 MB.
+    static let maximumResponseBytes = 4 * 1024 * 1024
 
     static func defaultTransport() -> Transport {
         let configuration = URLSessionConfiguration.ephemeral
@@ -214,7 +219,16 @@ struct FailoverPeerClient: Sendable {
         configuration.timeoutIntervalForResource = timeout
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let session = URLSession(configuration: configuration)
-        return { try await session.data(for: $0) }
+        return { request in
+            let (bytes, response) = try await session.bytes(for: request)
+            if response.expectedContentLength > Int64(maximumResponseBytes) { throw PeerError.tooLarge }
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > maximumResponseBytes { throw PeerError.tooLarge }
+            }
+            return (data, response)
+        }
     }
 
     func get(_ path: String) async throws -> Data {
@@ -233,6 +247,7 @@ struct FailoverPeerClient: Sendable {
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else { throw PeerError.badStatus(http.statusCode) }
+        guard data.count <= Self.maximumResponseBytes else { throw PeerError.tooLarge }
         guard let timeText = http.value(forHTTPHeaderField: FailoverPeerAuth.timeHeader), let time = Int(timeText),
             FailoverPeerAuth.isFresh(time, now: now()),
             let node = http.value(forHTTPHeaderField: FailoverPeerAuth.nodeHeader),
@@ -882,7 +897,8 @@ final class FailoverController: ObservableObject {
     private func syncGrants(_ client: FailoverPeerClient) async {
         do {
             let snapshot = try await client.grants()
-            try oauth.mergePeerSnapshot(snapshot)
+            let hosts = [tunnel.activeHostname].compactMap { $0 } + tunnel.activeAliasHostnames
+            try oauth.mergePeerSnapshot(snapshot, publicResources: Set(hosts.map(FunnelPolicy.publicURL(host:))))
             lastGrantSync = Date()
         } catch {
             log.error("Sharing OAuth grants with the peer failed: \(error.localizedDescription, privacy: .public)")
