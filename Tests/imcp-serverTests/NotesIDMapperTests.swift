@@ -241,6 +241,16 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertEqual(try NotesIDTable.scriptIDs(databaseAt: url, uuids: [attachmentUUID], kind: .note), [:])
     }
 
+    func testAnAttachmentUUIDMapsToItsScriptingID() throws {
+        let url = try makeDatabase(in: try makeFolder())
+        XCTAssertEqual(
+            try NotesIDTable.scriptIDs(databaseAt: url, uuids: [attachmentUUID], kind: .attachment),
+            [attachmentUUID: "x-coredata://\(store)/ICAttachment/p9"]
+        )
+        XCTAssertEqual(try NotesIDTable.scriptIDs(databaseAt: url, uuids: [noteUUID], kind: .attachment), [:])
+        XCTAssertEqual(NotesScriptID("x-coredata://\(store)/ICAttachment/p9")?.kind, .attachment)
+    }
+
     func testUUIDsComeFromTheEntityAndTheRowKey() throws {
         let url = try makeDatabase(in: try makeFolder())
         let note = "x-coredata://\(store)/ICNote/p3"

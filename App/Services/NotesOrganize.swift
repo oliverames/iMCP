@@ -610,11 +610,21 @@ enum NotesOrganizeScripts {
         end showAttachment
 
         -- A note's attachments, as id, name, content identifier, URL, and created date for each.
+        -- Some attachments, tables among them, have no name or no id, which scripting reports as missing value,
+        -- so each field is read in a try and left empty when it has no value. A field is never missing from the list.
         on listAttachments(noteID)
         	set theNote to my findNote(noteID)
         	set results to {}
         	tell application "Notes"
         		repeat with theAttachment in (attachments of theNote)
+        			set theID to ""
+        			try
+        				set theID to (id of theAttachment) as text
+        			end try
+        			set theName to ""
+        			try
+        				set theName to (name of theAttachment) as text
+        			end try
         			set theURL to ""
         			try
         				set theURL to (URL of theAttachment) as text
@@ -627,8 +637,8 @@ enum NotesOrganizeScripts {
         			try
         				set theCreated to my isoDate(creation date of theAttachment)
         			end try
-        			set end of results to id of theAttachment
-        			set end of results to name of theAttachment
+        			set end of results to theID
+        			set end of results to theName
         			set end of results to theCID
         			set end of results to theURL
         			set end of results to theCreated

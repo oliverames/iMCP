@@ -262,7 +262,7 @@ enum NotesOrganizeTools {
                         "id": idValue,
                         "attachmentId": .string(
                             description:
-                                "The attachment's id, from notes_list_attachments"
+                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
                         ),
                     ],
                     required: ["id", "attachmentId"],
@@ -270,7 +270,7 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(title: "Show Note Attachment", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
-                let attachment = try requiredString("attachmentId", in: arguments)
+                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
@@ -837,7 +837,7 @@ enum NotesOrganizeTools {
                         "id": idValue,
                         "attachmentId": .string(
                             description:
-                                "The attachment's id, from notes_list_attachments"
+                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
                         ),
                         "path": .string(
                             description: "The absolute path of the new file to write, inside \(attachmentFolder.path)"
@@ -855,7 +855,7 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let id = try await requiredNote(in: arguments, mapper: mapper).scriptID
-                let attachment = try requiredString("attachmentId", in: arguments)
+                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
                 let path = try NotesAttachmentFolder.resolveNew(
                     try NotesOrganizeInput.validatedPath(
                         try requiredString("path", in: arguments),
@@ -990,6 +990,17 @@ enum NotesOrganizeTools {
     ) async throws -> NotesResolved {
         let reference = try NotesOrganizeInput.validatedNoteReference(try requiredString("id", in: arguments))
         return try await mapper.resolve(reference, kind: .note)
+    }
+
+    /// The attachment's scripting id. `notes_attachments` reports a database UUID as `@id` and
+    /// `notes_list_attachments` the x-coredata:// id, so a UUID is translated and anything else is passed on as given.
+    static func requiredAttachment(
+        in arguments: [String: Value],
+        mapper: any NotesIDMapping
+    ) async throws -> String {
+        let given = try requiredString("attachmentId", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard UUID(uuidString: given) != nil else { return given }
+        return try await mapper.resolve(.uuid(given.uppercased()), kind: .attachment).scriptID
     }
 
     private static func string(_ name: String, in arguments: [String: Value]) throws -> String? {

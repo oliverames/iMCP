@@ -13,12 +13,23 @@ import SQLite3
 enum NotesIDKind: Sendable, Equatable {
     case note
     case folder
+    case attachment
 
     /// The Core Data entity, which is also the middle part of a script id.
     var entityName: String {
         switch self {
         case .note: "ICNote"
         case .folder: "ICFolder"
+        case .attachment: "ICAttachment"
+        }
+    }
+
+    /// What the kind is called in a message.
+    var label: String {
+        switch self {
+        case .note: "note"
+        case .folder: "folder"
+        case .attachment: "attachment"
         }
     }
 }
@@ -42,7 +53,7 @@ struct NotesScriptID: Equatable, Sendable {
         guard text.hasPrefix(Self.prefix) else { return nil }
         let parts = text.dropFirst(Self.prefix.count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 3, !parts[0].isEmpty, parts[0].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
-            let kind = [NotesIDKind.note, .folder].first(where: { $0.entityName == parts[1] }),
+            let kind = [NotesIDKind.note, .folder, .attachment].first(where: { $0.entityName == parts[1] }),
             parts[2].hasPrefix("p"), parts[2].count > 1, parts[2].dropFirst().allSatisfy(\.isASCII),
             parts[2].dropFirst().allSatisfy(\.isNumber),
             let key = Int64(parts[2].dropFirst())
@@ -425,7 +436,7 @@ enum NotesReference: Equatable, Sendable {
         let noControls = !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
         if text.hasPrefix(NotesScriptID.prefix), text.count <= 500, noControls { return .script(text) }
         throw NotesWriteError.invalid(
-            "\(label) must be a \(kind == .note ? "note" : "folder")'s UUID, or its id as the Notes app reports it, starting with x-coredata://"
+            "\(label) must be a \(kind.label)'s UUID, or its id as the Notes app reports it, starting with x-coredata://"
         )
     }
 }
@@ -464,7 +475,7 @@ extension NotesIDMapping {
                     guard let id = ids[uuid.uppercased()] else {
                         return .failure(
                             NotesWriteError.invalid(
-                                "no \(kind == .note ? "note" : "folder") has the UUID \(uuid); use a UUID or x-coredata:// id that Notes reported"
+                                "no \(kind.label) has the UUID \(uuid); use a UUID or x-coredata:// id that Notes reported"
                             )
                         )
                     }
