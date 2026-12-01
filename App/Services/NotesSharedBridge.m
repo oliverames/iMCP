@@ -84,6 +84,10 @@ typedef NSUInteger (*UL2)(id, SEL, id, id);
 static id send0(id o, SEL s) { need(o, s); return ((F0)objc_msgSend)(o, s); }
 static id send1(id o, SEL s, id a) { need(o, s); return ((F1)objc_msgSend)(o, s, a); }
 static BOOL sendB0(id o, SEL s) { need(o, s); return ((B0)objc_msgSend)(o, s); }
+/// For methods that return void. Sending them through `send0` or `send1` makes ARC retain whatever is left in the
+/// return register, which crashes when it isn't an object.
+static void sendV0(id o, SEL s) { need(o, s); ((void (*)(id, SEL))objc_msgSend)(o, s); }
+static void sendV1(id o, SEL s, id a) { need(o, s); ((V1)objc_msgSend)(o, s, a); }
 
 #pragma mark - Generic readers
 
@@ -1681,12 +1685,12 @@ static void useEditReplica(id note, NSDictionary *args) {
     NSString *text = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
     NSUUID *replica = text ? [[NSUUID alloc] initWithUUIDString:text] : nil;
     if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
-    send1(note, SEL_(setCurrentReplicaID:), replica);
+    sendV1(note, SEL_(setCurrentReplicaID:), replica);
     if (![note respondsToSelector:SEL_(hasLoadedDocument)] || !sendB0(note, SEL_(hasLoadedDocument))) return;
     id string = send0(note, SEL_(mergeableString));
     if (!string || ![string respondsToSelector:SEL_(replicaUUID)] || ![string respondsToSelector:SEL_(setReplicaUUID:)]) return;
     if ([send0(string, SEL_(replicaUUID)) isEqual:replica]) return;
-    send1(string, SEL_(setReplicaUUID:), replica);
+    sendV1(string, SEL_(setReplicaUUID:), replica);
     // Our clocks for this replica come from the timestamp, as they do when a document loads.
     if ([string respondsToSelector:SEL_(resetLocalReplicaClocksToTimestampValues)]) ((void (*)(id, SEL))objc_msgSend)(string, SEL_(resetLocalReplicaClocksToTimestampValues));
 }
@@ -1946,8 +1950,8 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
             for (id f in [m executeFetchRequest:r error:nil] ?: @[]) {
                 NSFetchRequest *nr = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
                 nr.predicate = [NSPredicate predicateWithFormat:@"folder == %@ AND markedForDeletion == NO", f];
-                for (id n in [m executeFetchRequest:nr error:nil] ?: @[]) { send0(n, SEL_(markForDeletion)); notes++; }
-                send0(f, SEL_(markForDeletion));
+                for (id n in [m executeFetchRequest:nr error:nil] ?: @[]) { sendV0(n, SEL_(markForDeletion)); notes++; }
+                sendV0(f, SEL_(markForDeletion));
                 folders++;
             }
             // The tags the self-test made (all named iMCPtest…), so none stay in Oliver's tag list.
@@ -1955,7 +1959,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
             NSFetchRequest *hr = [NSFetchRequest fetchRequestWithEntityName:@"ICHashtag"];
             hr.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
             for (id h in [m executeFetchRequest:hr error:nil] ?: @[]) {
-                if ([[stripHash(strVal(h, @"displayText") ?: @"") lowercaseString] hasPrefix:@"imcptest"]) { send0(h, SEL_(markForDeletion)); tags++; }
+                if ([[stripHash(strVal(h, @"displayText") ?: @"") lowercaseString] hasPrefix:@"imcptest"]) { sendV0(h, SEL_(markForDeletion)); tags++; }
             }
             saveContext(m);
             NSManagedObjectContext *f = freshContext();
