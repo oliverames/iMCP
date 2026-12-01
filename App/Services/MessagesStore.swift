@@ -565,7 +565,8 @@ enum MessagesDecoding {
     /// What an app balloon (`balloon_bundle_id`, with any `:TEAMID:bundle` suffix) is.
     static func appKind(_ bundleID: String?) -> (kind: String, name: String)? {
         guard let raw = bundleID, !raw.isEmpty else { return nil }
-        let id = raw.hasPrefix("com.apple.messages.MSMessageExtensionBalloonPlugin:")
+        let id =
+            raw.hasPrefix("com.apple.messages.MSMessageExtensionBalloonPlugin:")
             ? String(raw.split(separator: ":").last ?? "") : raw
         switch id {
         case urlBalloonBundleID: return ("link", "Link")

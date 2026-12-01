@@ -35,7 +35,7 @@ enum ConfirmationCode {
 
     /// Whether `code` is exactly six ASCII digits.
     static func isWellFormed(_ code: String) -> Bool {
-        code.utf8.count == digitCount && code.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        code.utf8.count == digitCount && code.utf8.allSatisfy { (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains($0) }
     }
 
     /// The code with a space in the middle, which is easier to compare: "123 456".
@@ -221,7 +221,7 @@ struct PairingCredentialFile {
         )
         let path = directory.appendingPathComponent(Self.fileName(forClient: identifier)).path
         // Two copies of `imcp-server` can start at once, so the loser of the race reads the winner's file.
-        for _ in 0..<2 {
+        for _ in 0 ..< 2 {
             if let existing = Self.read(path) { return existing }
             let credential = Self.generateCredential()
             if try Self.create(path, contents: credential) { return credential }

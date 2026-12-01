@@ -185,7 +185,7 @@ final class ClientCredentialsTests: XCTestCase {
     // MARK: - Pairing (fork-only)
 
     func testConfirmationCodesAreSixDigits() {
-        for _ in 0..<200 {
+        for _ in 0 ..< 200 {
             let code = ConfirmationCode.random()
             XCTAssertTrue(ConfirmationCode.isWellFormed(code), code)
         }
@@ -205,7 +205,10 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertTrue(ConfirmationCode.isWellFormed(offer.code))
         XCTAssertEqual(try offer.verify(credential: credential, now: Self.epoch), offer.code)
         // The same inputs give the same code, so iMCP can check it.
-        XCTAssertEqual(PairingOffer.code(credential: credential, nonce: offer.nonce, issuedAt: offer.issuedAt), offer.code)
+        XCTAssertEqual(
+            PairingOffer.code(credential: credential, nonce: offer.nonce, issuedAt: offer.issuedAt),
+            offer.code
+        )
 
         let another = PairingOffer.make(credential: credential, now: Self.epoch)
         XCTAssertNotEqual(another.nonce, offer.nonce)
@@ -225,7 +228,10 @@ final class ClientCredentialsTests: XCTestCase {
         }
 
         // Another credential, or a changed code, nonce or time, doesn't match.
-        XCTAssertEqual(failure(offer, credential: PairingCredentialFile.generateCredential(), at: Self.epoch), .mismatch)
+        XCTAssertEqual(
+            failure(offer, credential: PairingCredentialFile.generateCredential(), at: Self.epoch),
+            .mismatch
+        )
         var wrongCode = offer
         wrongCode.code = offer.code == "000000" ? "000001" : "000000"
         XCTAssertEqual(failure(wrongCode, credential: credential, at: Self.epoch), .mismatch)
@@ -243,10 +249,17 @@ final class ClientCredentialsTests: XCTestCase {
         // The offer works for its lifetime, then stops.
         let lifetime = PairingOffer.lifetime
         XCTAssertNil(failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(lifetime)))
-        XCTAssertEqual(failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(lifetime + 1)), .expired)
+        XCTAssertEqual(
+            failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(lifetime + 1)),
+            .expired
+        )
         // An offer from the future beyond the allowed skew fails too.
         XCTAssertEqual(
-            failure(offer, credential: credential, at: Self.epoch.addingTimeInterval(-PairingOffer.allowedClockSkew - 1)),
+            failure(
+                offer,
+                credential: credential,
+                at: Self.epoch.addingTimeInterval(-PairingOffer.allowedClockSkew - 1)
+            ),
             .expired
         )
     }

@@ -718,12 +718,18 @@ final class MessagesStoreTests: XCTestCase {
         func plist(_ value: [String: Any]) throws -> Data {
             try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
         }
-        XCTAssertEqual(MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.apple.messages.genmoji"])), "genmoji")
+        XCTAssertEqual(
+            MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.apple.messages.genmoji"])),
+            "genmoji"
+        )
         XCTAssertEqual(
             MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.apple.Jellyfish.Animoji"])),
             "memoji"
         )
-        XCTAssertEqual(MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.example.stickers"])), "appSticker")
+        XCTAssertEqual(
+            MessagesDecoding.stickerSource(userInfo: try plist(["pid": "com.example.stickers"])),
+            "appSticker"
+        )
         XCTAssertEqual(MessagesDecoding.attributionName(try plist(["name": "Stickerpack"])), "Stickerpack")
     }
 

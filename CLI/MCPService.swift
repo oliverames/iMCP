@@ -124,7 +124,8 @@ actor MCPService: Service {
     /// don't set one, and a pairing offer for it. ``session(on:hello:)`` prints the offer's code when it may be needed.
     ///
     /// The credential and the client's command line are never logged.
-    private static func withPairingOffer(_ hello: LocalSocketHello, evidence: ClientEvidence?) async -> LocalSocketHello {
+    private static func withPairingOffer(_ hello: LocalSocketHello, evidence: ClientEvidence?) async -> LocalSocketHello
+    {
         var hello = hello
         if hello.credential == nil {
             let client = evidence?.client
@@ -134,7 +135,9 @@ actor MCPService: Service {
                 commandLine: client.flatMap { ProcessCommandLine.arguments(of: $0.token.processID) }
             )
             guard let key else {
-                await log.notice("Nothing identifies this client well enough to pair it, so iMCP can allow it only once")
+                await log.notice(
+                    "Nothing identifies this client well enough to pair it, so iMCP can allow it only once"
+                )
                 return hello
             }
             do {

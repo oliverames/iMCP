@@ -73,7 +73,8 @@ extension MessageService {
                     let attachments = try store.attachments(ofMessages: rows.map(\.rowID))
                     var items: [Value] = []
                     for row in rows {
-                        for attachment in attachments[row.rowID] ?? [] where filter.attachmentKinds.contains(attachment.kind) {
+                        for attachment in attachments[row.rowID] ?? []
+                        where filter.attachmentKinds.contains(attachment.kind) {
                             guard items.count < limit, case .object(var object) = Self.attachmentObject(attachment)
                             else { continue }
                             var message: [String: Value] = [
@@ -347,7 +348,9 @@ extension MessageService {
                 if let title = app["title"]?.stringValue { line += ": \(title)" }
                 if let options = app["option"]?.arrayValue {
                     line += options.compactMap { option in
-                        guard let object = option.objectValue, let text = object["text"]?.stringValue else { return nil }
+                        guard let object = option.objectValue, let text = object["text"]?.stringValue else {
+                            return nil
+                        }
                         let voters = (object["voter"]?.arrayValue ?? []).map(name)
                         return "\n  - \(text)" + (voters.isEmpty ? "" : " (\(voters.joined(separator: ", ")))")
                     }.joined()
