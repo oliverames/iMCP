@@ -6,7 +6,7 @@
 - Refused with clear messages: deleting the table, the chip and the tag; text that would remove the chip; a stale hash after a text change; a note in Recently Deleted.
 - Edit while Notes shows the note: kept 70 seconds later.
 
-**Open**: the first insert_text into a paragraph that held only a note-link chip wrote the right text but returned `verified: false`; a repeat verified. Upload to iCloud is unconfirmed: Notes' pending count stayed at 7 to 8 with Notes open, as for every out-of-process write today. A Notes relaunch moved them earlier. Typing in Notes between iMCP edits (test 15) and replica growth (test 14) were not run.
+**Open**: the first insert_text into a paragraph that held only a note-link chip wrote the right text but returned `verified: false`; a repeat verified. Upload to iCloud is unconfirmed: Notes' pending count stayed at 7 to 8 with Notes open, as for every out-of-process write today. A Notes relaunch moved them earlier. Follow-up the same day: relaunching Notes cut the pending count from 11 to 5, where it stayed even after typing in Notes, so the fixture most likely uploaded; that is inferred, since no tool reports one note's upload state. Test 15 passed: text typed in the Notes window, an iMCP edit, then more typing in Notes were all present a minute later, with the link, chip, table, image, tag and checklist states intact, and Notes showed iMCP's edit live. Replica growth (test 14) was not measured. The test notes and folder are in Recently Deleted.
 
 ---
 
