@@ -201,6 +201,76 @@ final class FailoverPeerServiceTests: XCTestCase {
         XCTAssertEqual(service.respond(to: request).statusCode, 404)
     }
 
+    func testReplayedSignedRequestIsRefused() {
+        let service = makeService()
+        let request = signedRequest(path: FailoverPeerService.statusPath)
+        XCTAssertEqual(service.respond(to: request).statusCode, 200)
+        // The same bytes again, inside the freshness window: a replay.
+        XCTAssertEqual(service.respond(to: request).statusCode, 404)
+        // A new request from the same Mac has its own nonce.
+        XCTAssertEqual(service.respond(to: signedRequest(path: FailoverPeerService.statusPath)).statusCode, 200)
+    }
+
+    func testRequestWithoutANonceIsRefusedNotCrashed() {
+        let service = makeService()
+        var headers = FailoverPeerAuth.requestHeaders(
+            method: "GET",
+            path: FailoverPeerService.statusPath,
+            node: "mac-a",
+            key: testKey,
+            now: testNow
+        )
+        headers.removeValue(forKey: "X-iMCP-Peer-Nonce")
+        let stripped = message(path: FailoverPeerService.statusPath, headers: headers)
+        XCTAssertEqual(service.respond(to: stripped).statusCode, 404)
+        // The old signature format, which had no nonce, doesn't pass either.
+        let old = FailoverPeerAuth.sign(
+            Data(
+                "imcp-peer-v1\nGET\n\(FailoverPeerService.statusPath)\n\(Int(testNow.timeIntervalSince1970))\nmac-a"
+                    .utf8
+            ),
+            key: testKey
+        )
+        headers["X-iMCP-Peer-Signature"] = old
+        XCTAssertEqual(
+            service.respond(to: message(path: FailoverPeerService.statusPath, headers: headers)).statusCode,
+            404
+        )
+        // A swapped nonce breaks the signature, and a malformed one is refused.
+        var swapped = FailoverPeerAuth.requestHeaders(
+            method: "GET",
+            path: FailoverPeerService.statusPath,
+            node: "mac-a",
+            key: testKey,
+            now: testNow
+        )
+        swapped["X-iMCP-Peer-Nonce"] = "0123456789abcdef"
+        XCTAssertEqual(
+            service.respond(to: message(path: FailoverPeerService.statusPath, headers: swapped)).statusCode,
+            404
+        )
+        swapped["X-iMCP-Peer-Nonce"] = String(repeating: "a", count: 500)
+        XCTAssertEqual(
+            service.respond(to: message(path: FailoverPeerService.statusPath, headers: swapped)).statusCode,
+            404
+        )
+    }
+
+    func testNonceCacheForgetsAfterTheWindowAndRefusesWhenFull() {
+        var cache = PeerNonceCache()
+        let time = Int(testNow.timeIntervalSince1970)
+        XCTAssertTrue(cache.admit(nonce: "nonce-one", requestTime: time, now: testNow))
+        XCTAssertFalse(cache.admit(nonce: "nonce-one", requestTime: time, now: testNow))
+        // Once the request could no longer pass the freshness check, the nonce can go.
+        XCTAssertTrue(cache.admit(nonce: "nonce-one", requestTime: time, now: testNow.addingTimeInterval(122)))
+        var full = PeerNonceCache()
+        for index in 0 ..< PeerNonceCache.maximumEntries {
+            XCTAssertTrue(full.admit(nonce: "n\(index)-xxxxxxxx", requestTime: time, now: testNow))
+        }
+        XCTAssertFalse(full.admit(nonce: "one-too-many", requestTime: time, now: testNow))
+        XCTAssertTrue(full.admit(nonce: "after-expiry", requestTime: time, now: testNow.addingTimeInterval(122)))
+    }
+
     func testNonGetAndUnknownPathsAnswer404() {
         let service = makeService()
         XCTAssertEqual(

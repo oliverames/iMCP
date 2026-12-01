@@ -33,18 +33,20 @@ enum FailoverRole: String, CaseIterable, Identifiable, Sendable {
 
 /// HMAC signatures for the requests and responses between the two Macs.
 ///
-/// Both Macs hold the same random key. A request names the sending Mac and the time,
+/// Both Macs hold the same random key. A request names the sending Mac, the time and a random nonce,
 /// and is refused when the time is more than `maximumSkew` away from now.
-/// The peer paths only read, so a replay within that window changes nothing.
+/// The receiving Mac remembers each nonce for as long as the request would still be fresh
+/// (see ``PeerNonceCache``), so a copy of a signed request is refused instead of answered again.
 enum FailoverPeerAuth {
-    static let version = "imcp-peer-v1"
+    static let version = "imcp-peer-v2"
     static let timeHeader = "X-iMCP-Peer-Time"
     static let nodeHeader = "X-iMCP-Peer-Node"
+    static let nonceHeader = "X-iMCP-Peer-Nonce"
     static let signatureHeader = "X-iMCP-Peer-Signature"
     static let maximumSkew: TimeInterval = 120
 
-    static func requestMessage(method: String, path: String, time: Int, node: String) -> Data {
-        Data("\(version)\n\(method.uppercased())\n\(path)\n\(time)\n\(node)".utf8)
+    static func requestMessage(method: String, path: String, time: Int, node: String, nonce: String) -> Data {
+        Data("\(version)\n\(method.uppercased())\n\(path)\n\(time)\n\(node)\n\(nonce)".utf8)
     }
 
     static func responseMessage(path: String, time: Int, node: String, body: Data) -> Data {
@@ -66,26 +68,79 @@ enum FailoverPeerAuth {
         abs(now.timeIntervalSince1970 - TimeInterval(time)) <= maximumSkew
     }
 
+    static func makeNonce() -> String {
+        (0 ..< 16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
+    }
+
+    /// A nonce is 8 to 64 letters, digits, hyphens or underscores, so it can't carry anything else into the signature.
+    static func isWellFormed(nonce: String) -> Bool {
+        (8 ... 64).contains(nonce.utf8.count)
+            && nonce.utf8.allSatisfy {
+                ($0 >= 0x30 && $0 <= 0x39) || ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x7a) || $0 == 0x2d || $0 == 0x5f
+            }
+    }
+
     /// The headers for a signed request from `node`.
-    static func requestHeaders(method: String, path: String, node: String, key: SymmetricKey, now: Date)
-        -> [String: String]
-    {
+    static func requestHeaders(
+        method: String,
+        path: String,
+        node: String,
+        key: SymmetricKey,
+        now: Date,
+        nonce: String = makeNonce()
+    ) -> [String: String] {
         let time = Int(now.timeIntervalSince1970)
         return [
             timeHeader: String(time),
             nodeHeader: node,
-            signatureHeader: sign(requestMessage(method: method, path: path, time: time, node: node), key: key),
+            nonceHeader: nonce,
+            signatureHeader: sign(
+                requestMessage(method: method, path: path, time: time, node: node, nonce: nonce),
+                key: key
+            ),
         ]
     }
 
-    /// The sending Mac's name, if the request is signed with `key` and fresh.
-    static func verifiedNode(of message: HTTPRequestMessage, key: SymmetricKey, now: Date) -> String? {
+    /// The sending Mac's name, the request's time and its nonce, if the request is signed with `key` and fresh.
+    /// A request without a nonce, like one from a Mac on an older build, is refused.
+    static func verifiedRequest(of message: HTTPRequestMessage, key: SymmetricKey, now: Date)
+        -> (node: String, time: Int, nonce: String)?
+    {
         guard let timeText = message.header(timeHeader), let time = Int(timeText), isFresh(time, now: now),
             let node = message.header(nodeHeader), !node.isEmpty,
             let signature = message.header(signatureHeader)
         else { return nil }
-        let signed = requestMessage(method: message.method, path: message.path, time: time, node: node)
-        return isValid(signature, for: signed, key: key) ? node : nil
+        guard let nonce = message.header(nonceHeader), isWellFormed(nonce: nonce) else {
+            log.notice("A peer request had no usable nonce, so iMCP refused it. Both Macs need the same iMCP build.")
+            return nil
+        }
+        let signed = requestMessage(method: message.method, path: message.path, time: time, node: node, nonce: nonce)
+        return isValid(signature, for: signed, key: key) ? (node, time, nonce) : nil
+    }
+
+    /// The sending Mac's name, if the request is signed with `key` and fresh. It doesn't check for a replay.
+    static func verifiedNode(of message: HTTPRequestMessage, key: SymmetricKey, now: Date) -> String? {
+        verifiedRequest(of: message, key: key, now: now)?.node
+    }
+}
+
+/// The nonces of recent signed requests, so that a copy of one isn't answered a second time.
+///
+/// A nonce is kept until its request could no longer pass the freshness check. Only requests with a good
+/// signature are recorded, so a stranger can't fill the table. If it is full anyway, new requests are refused
+/// instead of old nonces being forgotten.
+struct PeerNonceCache {
+    static let maximumEntries = 4096
+
+    private var expiries: [String: Date] = [:]
+
+    /// Records the nonce and returns `true`, or returns `false` if it was seen already or there's no room.
+    mutating func admit(nonce: String, requestTime: Int, now: Date) -> Bool {
+        expiries = expiries.filter { $0.value > now }
+        guard expiries[nonce] == nil, expiries.count < Self.maximumEntries else { return false }
+        let lastFresh = Date(timeIntervalSince1970: TimeInterval(requestTime) + FailoverPeerAuth.maximumSkew)
+        expiries[nonce] = max(lastFresh, now).addingTimeInterval(1)
+        return true
     }
 }
 
@@ -120,6 +175,7 @@ final class FailoverPeerService: @unchecked Sendable {
 
     private let lock = NSLock()
     private var configuration = Configuration(key: nil, node: "", role: .off, servingShared: false)
+    private var nonces = PeerNonceCache()
     private let oauth: OAuthAuthority
     private let now: @Sendable () -> Date
 
@@ -137,9 +193,11 @@ final class FailoverPeerService: @unchecked Sendable {
     func respond(to message: HTTPRequestMessage) -> ServedResponse {
         let config = lock.withLock { configuration }
         let notFound = ServedResponse.raw(status: 404, headers: [:], body: Data())
+        let received = now()
         guard config.role != .off, let key = config.key, !config.node.isEmpty, message.method == "GET",
-            let peer = FailoverPeerAuth.verifiedNode(of: message, key: key, now: now()),
-            peer != config.node
+            let request = FailoverPeerAuth.verifiedRequest(of: message, key: key, now: received),
+            request.node != config.node,
+            lock.withLock({ nonces.admit(nonce: request.nonce, requestTime: request.time, now: received) })
         else { return notFound }
 
         let body: Data
