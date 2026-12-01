@@ -676,7 +676,8 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
             @[ @"ICTTMergeableStringVersionedDocument", @"initWithData:replicaID:", @0 ], @[ @"ICTTMergeableStringVersionedDocument", @"mergeableString", @0 ],
             @[ @"ICTTMergeableString", @"attributedString", @0 ], @[ @"ICNote", @"setCurrentReplicaID:", @0 ],
-            @[ @"ICTTMergeableString", @"setReplicaUUID:", @0 ],
+            @[ @"ICTTMergeableString", @"setReplicaUUID:", @0 ], @[ @"ICTTFont", @"initWithName:size:hints:", @0 ],
+            @[ @"ICTTFont", @"fontHints", @0 ], @[ @"ICTTParagraphStyle", @"setTodo:", @0 ], @[ @"ICTTParagraphStyle", @"setStyle:", @0 ],
         ];
         for (NSArray *c in checks) {
             Class k = NSClassFromString(c[0]);
@@ -1781,6 +1782,137 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
     });
 }
 
+/// The style number for a name that notes_edit's set_style takes, or NSNotFound.
+/// The numbers are Notes' own: ICTTParagraphStyle reports title 0, heading 1, subheading 2, body 3 (its default
+/// style), monospaced 4, and the lists 100 to 103, as styleName reads them back.
+static NSUInteger styleNumberNamed(NSString *name) {
+    NSArray *all = @[ @(kStyleTitle), @(kStyleHeading), @(kStyleSubheading), @(kStyleBody), @(kStyleMono), @(kStyleBullet), @(kStyleDash), @(kStyleNumber), @(kStyleChecklist) ];
+    for (NSNumber *n in all) if ([styleName(n.unsignedIntegerValue) isEqualToString:name]) return n.unsignedIntegerValue;
+    return NSNotFound;
+}
+
+/// The range of the paragraph at `index` (as editParagraphs counts them): its text, or, when it has none, its line feed.
+static NSRange paragraphRangeAt(NSString *s, NSUInteger index) {
+    NSUInteger start = 0, n = 0;
+    while (YES) {
+        NSRange lf = [s rangeOfString:@"\n" options:NSLiteralSearch range:NSMakeRange(start, s.length - start)];
+        NSUInteger end = lf.location == NSNotFound ? s.length : lf.location;
+        if (n == index) {
+            if (end > start) return NSMakeRange(start, end - start);
+            if (lf.location != NSNotFound) return NSMakeRange(start, 1);
+            return NSMakeRange(NSNotFound, 0);
+        }
+        if (lf.location == NSNotFound) return NSMakeRange(NSNotFound, 0);
+        n++;
+        start = end + 1;
+    }
+}
+
+/// Whether any of the range's text is bold in the attributed string.
+static BOOL hasBold(NSAttributedString *body, NSRange range) {
+    __block BOOL bold = NO;
+    [body enumerateAttribute:@"ICTTFont" inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        if (v && [v respondsToSelector:SEL_(fontHints)] && (((U0)objc_msgSend)(v, SEL_(fontHints)) & 1)) { bold = YES; *stop = YES; }
+    }];
+    return bold;
+}
+
+/// Changes one paragraph's style and optionally its bold, keeping its text, links and the rest of its formatting.
+/// Guarded like edit_apply: the revision, the saved bytes' digest and the text's digest must still be the ones the
+/// caller read. The paragraph must not hold an attachment (U+FFFC). Nothing is written when a guard fails.
+static NSDictionary *actionEditRestyle(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
+        requireUnchanged(note, args, m);
+        requireEditable(note);
+        useEditReplica(note, args);
+        NSData *saved = savedNoteData(note);
+        if (!saved || ![sha256OfData(saved) isEqualToString:args[@"baseDataSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+        NSAttributedString *before = bodyOf(note);
+        if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+
+        NSUInteger want = styleNumberNamed([args[@"style"] isKindOfClass:[NSString class]] ? args[@"style"] : @"");
+        if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
+        BOOL clearBold = [args[@"clearBold"] boolValue];
+        if (![args[@"paragraph"] isKindOfClass:[NSNumber class]]) fail(@"invalid_request", @"A restyle needs the paragraph's index.");
+        NSUInteger index = [args[@"paragraph"] unsignedIntegerValue];
+        NSRange range = paragraphRangeAt(before.string, index);
+        if (range.location == NSNotFound) fail(@"paragraph_not_found", @"The note has no paragraph at that index.");
+        NSString *text = [before.string substringWithRange:range];
+        if ([text rangeOfString:@"\uFFFC"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"That paragraph holds an attachment, a tag, or a link card. Nothing was written.");
+        NSString *current = [text isEqualToString:@"\n"] ? @"" : text;
+        NSString *expectedText = [args[@"expectedText"] isKindOfClass:[NSString class]] ? args[@"expectedText"] : @"";
+        if (![current isEqualToString:expectedText]) fail(@"stale", kStaleMessage);
+
+        NSString *key = paragraphStyleKey();
+        id old = [before attribute:key atIndex:range.location effectiveRange:nil];
+        id style = old ? send0(old, SEL_(mutableCopy)) : send0(send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+        need(style, SEL_(setStyle:));
+        need(style, SEL_(setTodo:));
+        if (want == kStyleChecklist) {
+            NSString *ignored = nil;
+            id fresh = newTodoStyle(NO, &ignored);
+            id todo = safeValue(fresh, @"todo");
+            ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
+        } else {
+            ((V1)objc_msgSend)(style, SEL_(setTodo:), nil);
+        }
+        ((VU)objc_msgSend)(style, SEL_(setStyle:), want);
+
+        NSMutableAttributedString *replacement = [[before attributedSubstringFromRange:range] mutableCopy];
+        [replacement addAttribute:key value:style range:NSMakeRange(0, replacement.length)];
+        if (clearBold && current.length) {
+            Class fc = cls(@"ICTTFont");
+            NSMutableArray *boldRuns = [NSMutableArray array];
+            [replacement enumerateAttribute:@"ICTTFont" inRange:NSMakeRange(0, replacement.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+                if (v && (((U0)objc_msgSend)(v, SEL_(fontHints)) & 1)) [boldRuns addObject:@[ [NSValue valueWithRange:r], v ]];
+            }];
+            for (NSArray *run in boldRuns) {
+                id v = run[1];
+                id font = send0(fc, SEL_(alloc));
+                need(font, SEL_(initWithName:size:hints:));
+                font = ((id (*)(id, SEL, id, double, unsigned))objc_msgSend)(font, SEL_(initWithName:size:hints:), send0(v, SEL_(fontName)), ((double (*)(id, SEL))objc_msgSend)(v, SEL_(pointSize)), ((U0)objc_msgSend)(v, SEL_(fontHints)) & ~1u);
+                if (!font) fail(@"notes_private_changed", @"ICTTFont could not be created.");
+                [replacement addAttribute:@"ICTTFont" value:font range:[run[0] rangeValue]];
+            }
+        }
+        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+        need(note, sel);
+        NSError *e = nil;
+        if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        saveContext(m);
+
+        NSArray *attachmentsBefore = attachmentIdentifiers(before), *paragraphsBefore = editParagraphs(before, NO);
+        NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            NSAttributedString *now = bodyOf(fn);
+            NSArray *got = editParagraphs(now, NO);
+            BOOL textOk = [now.string isEqualToString:before.string], count = got.count == paragraphsBefore.count;
+            BOOL styleOk = count && index < got.count && [got[index][@"style"] isEqualToString:styleName(want)];
+            BOOL othersOk = count;
+            for (NSUInteger i = 0; othersOk && i < got.count; i++) {
+                if (i != index && ![got[i][@"key"] isEqualToString:paragraphsBefore[i][@"key"]]) othersOk = NO;
+            }
+            BOOL boldOk = !clearBold || !hasBold(now, range);
+            return @{ @"textOk" : YN(textOk), @"styleOk" : YN(styleOk), @"othersOk" : YN(othersOk), @"boldOk" : YN(boldOk),
+                      @"attachmentsKept" : YN([attachmentsBefore isEqualToArray:attachmentIdentifiers(now)]),
+                      @"styleNow" : count && index < got.count ? got[index][@"style"] : @"unknown",
+                      @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) };
+        });
+        BOOL ok = [check[@"textOk"] boolValue] && [check[@"styleOk"] boolValue] && [check[@"othersOk"] boolValue] && [check[@"boldOk"] boolValue] && [check[@"attachmentsKept"] boolValue];
+        NSString *detail = ![check[@"textOk"] boolValue] ? @"The note's text did not read back as it was."
+            : ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
+            : ![check[@"styleOk"] boolValue] ? [NSString stringWithFormat:@"The paragraph read back as %@, not %@.", check[@"styleNow"], styleName(want)]
+            : ![check[@"othersOk"] boolValue] ? @"Another paragraph's style changed."
+            : @"The paragraph is still bold.";
+        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"paragraph" : @(index), @"style" : check[@"styleNow"], @"replicasAfter" : check[@"replicasAfter"], @"cloudSync" : check[@"cloudSync"] } mutableCopy];
+        NSMutableDictionary *written = [writeResult(result, ok, detail) mutableCopy];
+        if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"textOk" : check[@"textOk"], @"styleOk" : check[@"styleOk"], @"othersOk" : check[@"othersOk"], @"boldOk" : check[@"boldOk"], @"attachmentsKept" : check[@"attachmentsKept"] };
+        return written;
+    });
+}
+
 #pragma mark - Debug actions (self-test only)
 
 #if DEBUG
@@ -1877,6 +2009,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);
     if ([action isEqualToString:@"edit_decode"]) return actionEditDecode(args);
     if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
+    if ([action isEqualToString:@"edit_restyle"]) return actionEditRestyle(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
 #if DEBUG
