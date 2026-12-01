@@ -259,6 +259,51 @@ func attachmentValues(
             if let size = fileSize(attachment) {
                 object["contentSize"] = .int(size)
             }
+            object.merge(recognizedTextProperties(of: attachment)) { current, _ in current }
+            values.append(.object(object))
+        }
+    }
+    return values
+}
+
+/// The most characters of an image's recognized text that a tool result carries for one attachment.
+let recognizedTextLimit = 4_000
+
+/// The text that Notes recognized in an image or scan, labeled as such, or nothing if there is none.
+///
+/// This is not note text: Notes finds it by reading the picture, so it can be wrong or incomplete.
+/// A long text is cut at `limit` characters and flagged with `recognizedTextTruncated`.
+func recognizedTextProperties(
+    of attachment: TopoText.Note.Attachment,
+    limit: Int = recognizedTextLimit
+) -> [String: Value] {
+    guard let text = attachment.recognizedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !text.isEmpty
+    else { return [:] }
+    guard text.count > limit else { return ["recognizedText": .string(text)] }
+    return [
+        "recognizedText": .string(String(text.prefix(limit))),
+        "recognizedTextTruncated": true,
+    ]
+}
+
+/// The attachments of a note that have recognized text, for `notes_read`, in the order they appear.
+///
+/// Each has the attachment's `@id` (the same one `notes_attachments` lists), its `kind`,
+/// and the properties of `recognizedTextProperties(of:limit:)`.
+func imageTextValues(in content: TopoText.Note.Content) -> [Value] {
+    var seen: Set<TopoText.Note.Attachment.ID> = []
+    var values: [Value] = []
+    for paragraph in content.paragraphs {
+        for attachment in paragraph.runs.compactMap(\.attachment) {
+            guard !attachment.kind.isInline, seen.insert(attachment.id).inserted else { continue }
+            let text = recognizedTextProperties(of: attachment)
+            guard !text.isEmpty else { continue }
+            var object: [String: Value] = [
+                "@id": .string(attachment.id.description),
+                "kind": .string(attachment.kind.label),
+            ]
+            object.merge(text) { current, _ in current }
             values.append(.object(object))
         }
     }

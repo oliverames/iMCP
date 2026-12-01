@@ -115,6 +115,50 @@ final class NotesTests: XCTestCase {
         XCTAssertNil(web?["contentSize"])
     }
 
+    private func scan(_ id: String, type: String, recognized: String?) -> Run {
+        Run(
+            text: "\u{FFFC}",
+            attachment: Attachment(id: Attachment.ID(id)!, typeIdentifier: type, recognizedText: recognized)
+        )
+    }
+
+    func testRecognizedTextIsLabeledTrimmedAndOmittedWhenEmpty() {
+        let image = Attachment(id: Attachment.ID("I1")!, typeIdentifier: "public.jpeg", recognizedText: "  GTA tip\n")
+        XCTAssertEqual(recognizedTextProperties(of: image), ["recognizedText": "GTA tip"])
+        for empty in [nil, "", " \n "] {
+            let blank = Attachment(id: Attachment.ID("I2")!, typeIdentifier: "public.jpeg", recognizedText: empty)
+            XCTAssertTrue(recognizedTextProperties(of: blank).isEmpty)
+        }
+    }
+
+    func testRecognizedTextIsCutAndFlaggedPastTheLimit() {
+        let long = Attachment(id: Attachment.ID("I1")!, recognizedText: String(repeating: "a", count: 25))
+        let cut = recognizedTextProperties(of: long, limit: 10)
+        XCTAssertEqual(cut["recognizedText"], .string(String(repeating: "a", count: 10)))
+        XCTAssertEqual(cut["recognizedTextTruncated"], true)
+        let exact = recognizedTextProperties(of: long, limit: 25)
+        XCTAssertNil(exact["recognizedTextTruncated"])
+    }
+
+    func testAttachmentValuesAndImageTextCarryRecognizedText() {
+        let content = Content(paragraphs: [
+            Paragraph(runs: [scan("I1", type: "public.jpeg", recognized: "Heist payout")]),
+            Paragraph(runs: [scan("I1", type: "public.jpeg", recognized: "Heist payout")]),
+            Paragraph(runs: [scan("I2", type: "public.png", recognized: nil)]),
+            Paragraph(runs: [attachment("T1", type: "com.apple.notes.inlinetextattachment.hashtag", text: "#gta")]),
+        ])
+        let listed = attachmentValues(in: content) { _ in nil }.compactMap(\.objectValue)
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertEqual(listed[0]["recognizedText"], "Heist payout")
+        XCTAssertNil(listed[1]["recognizedText"])
+
+        let imageText = imageTextValues(in: content).compactMap(\.objectValue)
+        XCTAssertEqual(imageText.count, 1)
+        XCTAssertEqual(imageText[0]["@id"], .string("I1"))
+        XCTAssertEqual(imageText[0]["kind"], "image")
+        XCTAssertEqual(imageText[0]["recognizedText"], "Heist payout")
+    }
+
     func testFolderPathStopsAtUnknownParentsAndLoops() {
         let a = TopoText.Folder.ID("A")!
         let b = TopoText.Folder.ID("B")!

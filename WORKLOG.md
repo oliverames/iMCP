@@ -1,3 +1,13 @@
+## 2026-12-01 - Notes: return the text recognized in images (#20)
+
+**What changed** (branch `feat/notes-image-text`): `notes_attachments` adds `recognizedText` to each image or scan entry that has text Notes recognized in it, and `notes_read` adds `imageText` (per attachment: `@id`, `kind`, `recognizedText`). The text comes from TopoText 0.3.0's `Attachment.recognizedText` (the store's ZOCRSUMMARY), so no new store reads and no TopoText fork. It is trimmed, omitted when empty, cut at 4,000 characters per attachment with `recognizedTextTruncated: true`. Descriptions say it is recognized text, not note text.
+
+**Not done**: `matchedIn` on `notes_fetch` (matching happens inside TopoText's query; reporting the field would mean re-reading every matched note). `notes_get`, `notes_markdown` and `notes_list_attachments` are scripting-based and don't share this path. Handwriting text in drawings (`handwritingText`) is not included.
+
+**Verified**: `NotesTests` (17 tests, 4 new) pass. **Not verified**: against real Notes data (not allowed in this task).
+
+---
+
 ## 2026-12-01 - Live Notes checks on the installed build
 
 **What changed**: Nothing in code. Main `1273168` (the #19 work above) was built in Release with the private engines, installed to /Applications, and checked against real Notes through `imcp-server`, using throwaway notes in a folder made for the test. The test notes are in Recently Deleted and the folder is removed.
