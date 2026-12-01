@@ -174,6 +174,20 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(move.contains("return {newID, theName, folderName}"))
     }
 
+    func testOnlyTheShowHandlersActivateOrRevealNotes() throws {
+        let source = NotesOrganizeScripts.source
+        let showing: Set<String> = ["showNote", "showFolder", "showAccount", "showAttachment"]
+        let names = source.components(separatedBy: "\n").compactMap { line -> String? in
+            guard line.hasPrefix("on "), let paren = line.firstIndex(of: "(") else { return nil }
+            return String(line[line.index(line.startIndex, offsetBy: 3) ..< paren])
+        }
+        XCTAssertGreaterThan(names.count, 15)
+        for name in names {
+            let text = try handler(name)
+            let raises = text.contains("activate") || text.contains("reveal") || text.contains("show ")
+            XCTAssertEqual(raises, showing.contains(name), name)
+        }
+    }
 
     func testAMoveTargetIsAPathOrAFolderID() throws {
         XCTAssertEqual(

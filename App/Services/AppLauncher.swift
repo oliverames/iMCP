@@ -232,30 +232,48 @@ struct LiveAppWorkspace: AppLaunching {
         await MainActor.run { !Self.instances(of: bundleID).isEmpty }
     }
 
-    func launchHidden(_ bundleID: String) async throws {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            throw NotInstalled(bundleID: bundleID)
-        }
+    /// How the app is opened: in the background, hidden, out of Recent Items, and without asking the person anything.
+    static func openConfiguration() -> NSWorkspace.OpenConfiguration {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.hides = true
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
-        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        return configuration
+    }
+
+    /// How long after a launch the app is kept out of view, counted in checks a quarter second apart.
+    static let guardChecks = 40
+
+    /// Whether a launched app needs hiding again: it is running and in view.
+    static func needsHiding(isTerminated: Bool, isHidden: Bool) -> Bool {
+        !isTerminated && !isHidden
+    }
+
+    func launchHidden(_ bundleID: String) async throws {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            throw NotInstalled(bundleID: bundleID)
+        }
+        let previous = await MainActor.run { NSWorkspace.shared.frontmostApplication }
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: Self.openConfiguration())
+        // Some apps show their window, and take the front, once they have launched, whatever the
+        // configuration asked, and that can happen while iMCP still waits for the launch to finish.
+        // So the guard starts now, and runs for guardChecks checks: it hides the app and gives the front back
+        // to the app that had it.
+        Task { @MainActor in
+            for _ in 0 ..< Self.guardChecks {
+                if app.isTerminated { return }
+                if app.isActive, let previous, previous != app, !previous.isTerminated {
+                    previous.activate()
+                }
+                if Self.needsHiding(isTerminated: app.isTerminated, isHidden: app.isHidden) { app.hide() }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         // Apple events wait for an app that is still starting, but only so long.
         for _ in 0 ..< 40 {
             if await MainActor.run(body: { app.isFinishedLaunching }) { break }
             try await Task.sleep(for: .milliseconds(250))
-        }
-        // Some apps, Music among them, show their window once they have launched
-        // whatever the configuration asked. Hide them again for a few seconds,
-        // unless the person has switched to the app in the meantime.
-        Task { @MainActor in
-            for _ in 0 ..< 12 {
-                if app.isTerminated || app.isActive { return }
-                if !app.isHidden { app.hide() }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
         }
     }
 

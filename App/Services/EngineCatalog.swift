@@ -96,6 +96,12 @@ final class EngineCatalog: @unchecked Sendable {
         }
     }
 
+    /// Whether a call that only reads is held open through ``AppLauncher`` too.
+    ///
+    /// The Notes engine can send Apple events to Notes when it reads, and an engine opens an app that isn't
+    /// running in view of the person. Holding Notes opens it hidden, and in the background, for every call.
+    static func holdsAppForReads(_ engine: String) -> Bool { engine == notesEngine }
+
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
     func setCompanions(_ tools: [Tool], for engine: String) {
         lock.withLock { companions[engine] = tools }
@@ -402,8 +408,9 @@ final class EngineCatalog: @unchecked Sendable {
         ) { [weak self] arguments in
             guard let self else { throw EngineError("The engine catalog is gone.") }
             let request = EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
+            let holdsApp = !description.readOnly || Self.holdsAppForReads(engine)
             let response =
-                if !description.readOnly, let launcher = self.launcher, let app = Self.app(for: engine) {
+                if holdsApp, let launcher = self.launcher, let app = Self.app(for: engine) {
                     try await launcher.withApp(app) { try await self.send(request) }
                 } else {
                     try await self.send(request)
