@@ -45,6 +45,16 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var remoteTools: [EngineRemoteRule]?
     /// Tools that carry out other tools' changes.
     var relays: [EngineRelay]?
+    /// For a tool's name as iMCP offers it, whether the tool needs its app running.
+    /// `false` says that the tool changes data without the app, so iMCP doesn't open the app for the call.
+    /// A tool that isn't listed needs the app, as before. Tools that only read never open it.
+    var needsApp: [String: Bool]?
+
+    /// Whether iMCP holds the engine's app open for a call of `tool`.
+    func holdsApp(for tool: String, readOnly: Bool) -> Bool {
+        if readOnly { return false }
+        return needsApp?[tool] ?? true
+    }
 }
 
 /// A tool that carries out another tool's change, such as one that doesn't repeat a change on a retry.

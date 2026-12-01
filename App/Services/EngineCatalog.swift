@@ -85,7 +85,8 @@ final class EngineCatalog: @unchecked Sendable {
     ///
     /// The engines run in iMCP Helper and open the app themselves when it isn't running,
     /// in view of the person, or refuse to work without it (Mail).
-    /// iMCP holds the app open through ``AppLauncher`` for each call that can change something,
+    /// iMCP holds the app open through ``AppLauncher`` for each call that can change something
+    /// and that the engine's description (`needsApp`) doesn't mark as working without the app,
     /// so it opens hidden and closes afterwards. Calls that only read don't open it.
     static func app(for engine: String) -> String? {
         switch engine {
@@ -94,6 +95,13 @@ final class EngineCatalog: @unchecked Sendable {
         case mailEngine: "com.apple.mail"
         default: nil
         }
+    }
+
+    /// Whether a call of the engine's tool holds the app open: it changes something,
+    /// and the engine's description doesn't say that the tool works without the app.
+    func holdsApp(for tool: String, engine: String, readOnly: Bool) -> Bool {
+        guard let spec = specs.first(where: { $0.id == engine }) else { return !readOnly }
+        return spec.holdsApp(for: tool, readOnly: readOnly)
     }
 
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
@@ -403,7 +411,9 @@ final class EngineCatalog: @unchecked Sendable {
             guard let self else { throw EngineError("The engine catalog is gone.") }
             let request = EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
             let response =
-                if !description.readOnly, let launcher = self.launcher, let app = Self.app(for: engine) {
+                if self.holdsApp(for: name, engine: engine, readOnly: description.readOnly),
+                    let launcher = self.launcher, let app = Self.app(for: engine)
+                {
                     try await launcher.withApp(app) { try await self.send(request) }
                 } else {
                     try await self.send(request)

@@ -1317,5 +1317,35 @@
         ]
       }
     }
-  ]
+  ],
+  "needsApp": {
+    "remctl_today": false,
+    "remctl_upcoming": false,
+    "remctl_overdue": false,
+    "remctl_flagged": false,
+    "remctl_search": false,
+    "remctl_show_list": false,
+    "remctl_lists": false,
+    "remctl_get_list": false,
+    "remctl_get_reminder": false,
+    "remctl_resolve_location": false,
+    "remctl_recently_deleted": false,
+    "remctl_doctor": false,
+    "remctl_workspace_query": false,
+    "remctl_workspace_detail": false,
+    "remctl_preview_smart_filter": false,
+    "remctl_export_remctl_file": false,
+    "remctl_export_attachment": false,
+    "remctl_create_reminder": true,
+    "remctl_update_reminder": true,
+    "remctl_set_completion": true,
+    "remctl_set_flagged": true,
+    "remctl_restore_reminder": true,
+    "remctl_delete_reminder": true,
+    "remctl_create_list": true,
+    "remctl_update_list": true,
+    "remctl_run": true,
+    "remctl_workspace_attach_image": true,
+    "remctl_workspace_mutate": true
+  }
 }
