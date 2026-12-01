@@ -72,6 +72,7 @@ struct ContentView: View {
                 view(for: section)
             }
         }
+        .font(MenuMetrics.font)
         .frame(minWidth: MenuMetrics.width, maxWidth: .infinity)
         .padding(.vertical, MenuMetrics.edge)
         .onGeometryChange(for: CGSize.self) { proxy in
@@ -101,14 +102,13 @@ struct ContentView: View {
             .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
             ForEach(status, id: \.self) { line in
                 Text(line)
-                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
                     .frame(minHeight: MenuMetrics.rowHeight, alignment: .leading)
             }
         case .services(let items):
             Text("Services")
-                .font(.subheadline.weight(.semibold))
+                .fontWeight(.semibold)
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
@@ -181,6 +181,10 @@ enum MenuMetrics {
     /// on this system: about 6.5 pt and 10 pt.
     static let highlightRadius: CGFloat = 6.5
     static let panelRadius: CGFloat = 10
+    /// Every line of the panel and its flyout, as in a native menu: the system menu font,
+    /// San Francisco at the size macOS gives menu items. Headers and secondary lines differ
+    /// only in weight and color.
+    static let font = Font(NSFont.menuFont(ofSize: 0))
 }
 
 /// Resizes the panel that shows ``ContentView`` to fit its content, keeping its top edge in place.
@@ -381,7 +385,7 @@ private struct ActivityMenuRow: View {
             Text("Activity")
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
+                .fontWeight(.semibold)
                 .foregroundStyle(isHovering ? Color(nsColor: .selectedMenuItemTextColor) : .secondary)
         }
         .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
@@ -556,7 +560,7 @@ private struct ActivityFlyoutView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Recent Activity")
-                .font(.subheadline.weight(.semibold))
+                .fontWeight(.semibold)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, MenuMetrics.rowInset + MenuMetrics.edge)
                 .frame(minHeight: MenuMetrics.rowHeight, alignment: .leading)
@@ -571,6 +575,7 @@ private struct ActivityFlyoutView: View {
                 }
             }
         }
+        .font(MenuMetrics.font)
         .padding(.vertical, MenuMetrics.edge)
         .frame(width: 320, alignment: .leading)
         .onHover(perform: hover)
@@ -593,21 +598,18 @@ private struct ActivityEventRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(event.serviceName)
                 Text("\(event.clientName) · \(event.toolName)")
-                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if event.isWrite {
-                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "pencil").foregroundStyle(.secondary)
             }
             if event.outcome != .succeeded {
                 Image(systemName: event.outcome == .denied ? "hand.raised.fill" : "exclamationmark.circle.fill")
-                    .font(.caption)
                     .foregroundStyle(.red)
             }
             Text(event.timestamp, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .frame(minHeight: MenuMetrics.serviceRowHeight)
