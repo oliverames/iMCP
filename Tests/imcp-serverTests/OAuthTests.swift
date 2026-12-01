@@ -168,6 +168,39 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(web.redirectHost, "claude.ai")
     }
 
+    func testApprovalFlagsAnAppThatRegisteredItselfAndWasNeverApproved() throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        func asked(_ client: OAuthClient) throws -> OAuthApprovalRequest {
+            try XCTUnwrap(
+                authority.beginPending(
+                    client: client,
+                    redirectURI: client.redirectURIs[0],
+                    state: nil,
+                    challenge: challenge,
+                    resource: resource
+                )
+            )
+        }
+        let first = try asked(client)
+        XCTAssertTrue(first.isNewSelfRegisteredApp)
+        // Once the owner has approved a grant for the app, later requests carry no warning.
+        let secret = authority.takePollSecret(forPending: first.id)
+        authority.setDecision(.approved(readOnly: true), for: first.id)
+        guard case .approved(_, _, let code) = authority.outcome(ofPending: first.id, pollSecret: secret) else {
+            return XCTFail("Not approved")
+        }
+        _ = try exchange(authority, code: code, client: client)
+        XCTAssertFalse(try asked(client).isNewSelfRegisteredApp)
+        // A client ID that is a URL wasn't registered through /register, and has its own line.
+        let metadata = OAuthClient(id: "https://app.example/c.json", name: "App", redirectURIs: [redirect])
+        XCTAssertFalse(try asked(metadata).isNewSelfRegisteredApp)
+        XCTAssertEqual(
+            OAuthApprovalRequest.newSelfRegisteredAppWarning,
+            "New app that registered itself. Approve only if you just started connecting it."
+        )
+    }
+
     func testLoopbackRedirectsMatchIgnoringOnlyThePort() async throws {
         // RFC 8252 section 7.3: the port may differ, nothing else may.
         for (registered, presented) in [
@@ -208,9 +241,11 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(header(refused, "Location"))
 
         // The code stays tied to the URI that was presented, so the token request must repeat it exactly.
+        // The request above was denied, which cools that app down, so another registration makes the code.
+        let second = try authority.register(name: "CLI", redirectURIs: ["http://127.0.0.1/cb"])
         let pending = try XCTUnwrap(
             authority.beginPending(
-                client: client,
+                client: second,
                 redirectURI: "http://127.0.0.1:51234/cb",
                 state: nil,
                 challenge: challenge,
@@ -226,7 +261,7 @@ final class OAuthTests: XCTestCase {
         XCTAssertThrowsError(
             try authority.exchange(
                 code: code,
-                clientID: client.id,
+                clientID: second.id,
                 redirectURI: "http://127.0.0.1/cb",
                 verifier: verifier,
                 resource: nil,
@@ -254,9 +289,28 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(second.statusCode, 400)
     }
 
+    func testAuthorizeErrorsShowAPageUntilTheOwnerHasApprovedTheApp() async throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
+        let base =
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))&state=x"
+        // An app that registered itself and was never approved can't use the error path to redirect a visitor.
+        let before = await endpoints.handle(get("/authorize", query: base), host: host)
+        XCTAssertEqual(before.statusCode, 400)
+        XCTAssertNil(header(before, "Location"))
+        XCTAssertTrue(String(decoding: try rawBody(before), as: UTF8.self).contains("PKCE"))
+        // After the owner approves a grant, errors go back to the app as RFC 6749 describes.
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let after = await endpoints.handle(get("/authorize", query: base), host: host)
+        XCTAssertEqual(after.statusCode, 302)
+        XCTAssertTrue(header(after, "Location")?.contains("error=invalid_request") == true)
+    }
+
     func testAuthorizeRequiresS256AndTheResource() async throws {
         let authority = makeAuthority()
         let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
         let base =
             "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))&state=x"
@@ -615,7 +669,26 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(refreshed.statusCode, 200)
     }
 
-    func testDenialRedirectsWithAnError() async throws {
+    func testDenialRedirectsWithAnErrorOnlyForAnApprovedApp() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(500))
+        endpoints.setApprovalHandler { _ in .denied }
+        let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let query =
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+            + "&code_challenge=\(challenge)&code_challenge_method=S256&state=z"
+        let waiting = await endpoints.handle(get("/authorize", query: query), host: host)
+        let page = String(decoding: try rawBody(waiting), as: UTF8.self)
+        let pendingID = try XCTUnwrap(page.components(separatedBy: "pending=").dropFirst().first?.prefix { $0 != "\"" })
+        let cookie = String(try XCTUnwrap(header(waiting, "Set-Cookie")?.split(separator: ";").first))
+        let done = await endpoints.handle(get("/authorize", query: "pending=\(pendingID)", cookie: cookie), host: host)
+        let location = try XCTUnwrap(header(done, "Location"))
+        XCTAssertTrue(location.contains("error=access_denied"), location)
+        XCTAssertTrue(location.contains("state=z"), location)
+    }
+
+    func testDenialShowsAPageForAnAppTheOwnerNeverApproved() async throws {
         let authority = makeAuthority()
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(500))
         endpoints.setApprovalHandler { _ in .denied }
@@ -628,9 +701,8 @@ final class OAuthTests: XCTestCase {
         let pendingID = try XCTUnwrap(page.components(separatedBy: "pending=").dropFirst().first?.prefix { $0 != "\"" })
         let cookie = String(try XCTUnwrap(header(waiting, "Set-Cookie")?.split(separator: ";").first))
         let done = await endpoints.handle(get("/authorize", query: "pending=\(pendingID)", cookie: cookie), host: host)
-        let location = try XCTUnwrap(header(done, "Location"))
-        XCTAssertTrue(location.contains("error=access_denied"), location)
-        XCTAssertTrue(location.contains("state=z"), location)
+        XCTAssertEqual(done.statusCode, 400)
+        XCTAssertNil(header(done, "Location"))
     }
 
     func testPendingRequestExpires() async throws {
@@ -950,23 +1022,25 @@ final class OAuthTests: XCTestCase {
         }
     }
 
-    func testUnknownSendersCanNeitherSilenceNorReplaceAnotherRequest() throws {
+    func testUnknownSendersAreKeyedByClientIDSoOneAppHoldsOneRequest() throws {
         let authority = makeAuthority()
         let client = try register(authority)
-        guard case .started(let owner, _) = pendingRequest(authority, client) else {
+        guard case .started(let first, _) = pendingRequest(authority, client) else {
             return XCTFail("Expected a started request")
         }
-        // A stranger on Funnel asks for the same app; the owner's request must survive.
-        guard case .started(let stranger, let superseded) = pendingRequest(authority, client) else {
+        // A flood of requests that reuse one client_id replaces the earlier request each time.
+        guard case .started(let second, let superseded) = pendingRequest(authority, client) else {
             return XCTFail("Expected a started request")
         }
-        XCTAssertTrue(superseded.isEmpty)
-        // Denying the stranger must not lock the app out for everyone else on Funnel.
-        authority.setDecision(.denied, for: stranger.id)
-        guard case .started = pendingRequest(authority, client) else {
-            return XCTFail("An unknown sender's denial must not cool the app down")
+        XCTAssertEqual(superseded, [first.id])
+        // A denial cools that app down, even with no sender address.
+        authority.setDecision(.denied, for: second.id)
+        XCTAssertEqual(pendingRequest(authority, client), .coolingDown)
+        // Another app is not affected.
+        let other = try register(authority)
+        guard case .started = pendingRequest(authority, other) else {
+            return XCTFail("Another app should be asked")
         }
-        XCTAssertNotEqual(owner.id, stranger.id)
     }
 
     func testNewRequestReplacesTheEarlierOneFromTheSameAppAndSender() throws {
@@ -1013,6 +1087,7 @@ final class OAuthTests: XCTestCase {
         }
         endpoints.setCancelHandler { canceled.value.append($0) }
         let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
         let query =
             "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
             + "&code_challenge=\(challenge)&code_challenge_method=S256&state=z&resource=\(OAuthEndpoints.formEncode(resource))"
@@ -1276,7 +1351,8 @@ final class OAuthTests: XCTestCase {
         )
         XCTAssertTrue(
             try two.mergePeerSnapshot(
-                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good, wrongID, badRedirect, none])
+                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good, wrongID, badRedirect, none]),
+                publicResources: []
             )
         )
         let resolved = await two.resolveClient(id: good.id)
@@ -1286,7 +1362,10 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(rejected)
         // Merging it again changes nothing.
         XCTAssertFalse(
-            try two.mergePeerSnapshot(OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good]))
+            try two.mergePeerSnapshot(
+                OAuthPeerSnapshot(grants: [], tombstones: [:], clients: [good]),
+                publicResources: []
+            )
         )
     }
 

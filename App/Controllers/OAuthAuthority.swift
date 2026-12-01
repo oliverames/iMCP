@@ -68,6 +68,13 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     var remote: String = ""
     /// Whether the redirect URI uses an app's own scheme, which any app on the device could claim.
     var redirectsToCustomScheme: Bool = false
+    /// Whether the app registered itself through `/register` and the owner has never approved a grant for it.
+    /// Anyone can register with any name, so a prompt for such an app is the one a phishing page would cause.
+    var isNewSelfRegisteredApp: Bool = false
+
+    /// What the approval window and the iPhone prompt say about ``isNewSelfRegisteredApp``.
+    static let newSelfRegisteredAppWarning =
+        "New app that registered itself. Approve only if you just started connecting it."
 
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
     var confirmationPrompt: String {
@@ -91,11 +98,14 @@ final class OAuthAuthority: @unchecked Sendable {
     static let usedCodeMemory: TimeInterval = 600
     static let pendingLifetime: TimeInterval = 130
     static let maximumPending = 16
-    /// The most requests that wait at once for one sender, where the sender's address is known.
+    /// The most requests that wait at once for one sender, or for one app where the sender's address is not known.
     static let maximumPendingPerRemote = 3
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
     static let maximumRegisteredClients = 100
+    /// The most grants that iMCP reads from a peer Mac's snapshot. Each client may hold a grant for each
+    /// public address, so this is far more than a real snapshot holds.
+    static let maximumPeerGrants = 500
     /// Retired refresh tokens that each grant remembers. A presented one ends the grant, and two Macs that share
     /// grants use them to tell which copy is further along; 64 covers days of hourly refreshes on one Mac.
     static let maximumRetiredRefreshTokens = 64
@@ -160,7 +170,7 @@ final class OAuthAuthority: @unchecked Sendable {
     enum PendingOutcome: Equatable {
         case unknown
         case waiting
-        case denied(redirectURI: String, state: String?)
+        case denied(redirectURI: String, state: String?, clientID: String)
         case approved(redirectURI: String, state: String?, code: String)
     }
 
@@ -418,6 +428,11 @@ final class OAuthAuthority: @unchecked Sendable {
         return client
     }
 
+    /// Whether the owner has approved a grant for this client that is still in force.
+    func hasApprovedGrant(clientID: String) -> Bool {
+        lock.withLock { grants.contains { $0.clientID == clientID } }
+    }
+
     /// The client with this ID, fetching its metadata document if the ID is an HTTPS URL.
     func resolveClient(id: String) async -> OAuthClient? {
         if let known = lock.withLock({ registered[id]?.client }) { return known }
@@ -503,22 +518,24 @@ final class OAuthAuthority: @unchecked Sendable {
             pending = pending.filter { $0.value.expires > time }
             pollSecrets = pollSecrets.filter { pending[$0.key] != nil }
             denials = denials.filter { $0.value > time }
-            // With no sender address (Funnel), every sender would share one key, so a stranger who
-            // knows a client_id could silence that app or replace the owner's own request.
-            // Cooldowns and replacement apply only where the sender is known.
-            if !remote.isEmpty, denials[throttleKey] != nil { return .coolingDown }
-            let superseded =
-                remote.isEmpty
-                ? []
-                : Array(pending.filter { $0.value.decision == nil && $0.value.throttleKey == throttleKey }.keys)
+            // With no sender address (Funnel, or a header that can't be trusted), every sender shares
+            // one key, so the key is the app: it holds one waiting request and one denial cooldown,
+            // and a flood that reuses one client_id can't stack up prompts. Where the sender is known,
+            // the key is the app and sender together.
+            if denials[throttleKey] != nil { return .coolingDown }
+            let superseded = Array(
+                pending.filter { $0.value.decision == nil && $0.value.throttleKey == throttleKey }.keys
+            )
             for id in superseded {
                 pending.removeValue(forKey: id)
                 pollSecrets.removeValue(forKey: id)
             }
             guard pending.count < Self.maximumPending else { return .full }
-            if !remote.isEmpty, pending.values.count(where: { $0.remote == remote }) >= Self.maximumPendingPerRemote {
-                return .full
-            }
+            let held =
+                remote.isEmpty
+                ? pending.values.count(where: { $0.throttleKey == throttleKey })
+                : pending.values.count(where: { $0.remote == remote })
+            if held >= Self.maximumPendingPerRemote { return .full }
             let request = OAuthApprovalRequest(
                 id: Self.makeSecret(prefix: "imcpa_"),
                 clientName: client.name,
@@ -529,7 +546,9 @@ final class OAuthAuthority: @unchecked Sendable {
                 redirectURI: redirectURI,
                 verificationCode: Self.makeVerificationCode(),
                 remote: remote,
-                redirectsToCustomScheme: Self.usesCustomScheme(redirectURI)
+                redirectsToCustomScheme: Self.usesCustomScheme(redirectURI),
+                isNewSelfRegisteredApp: client.id.hasPrefix(Self.clientPrefix)
+                    && !grants.contains { $0.clientID == client.id }
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret
@@ -555,7 +574,7 @@ final class OAuthAuthority: @unchecked Sendable {
         lock.withLock {
             guard pending[id] != nil else { return }
             pending[id]?.decision = decision
-            if decision == .denied, let entry = pending[id], !entry.remote.isEmpty {
+            if decision == .denied, let entry = pending[id] {
                 // Don't ask again about this app for a while, so that it can't keep prompting the owner.
                 denials[Self.throttleKey(clientID: entry.client.id, remote: entry.remote)] =
                     now().addingTimeInterval(Self.denialCooldown)
@@ -575,14 +594,14 @@ final class OAuthAuthority: @unchecked Sendable {
             let time = now()
             guard entry.expires > time else {
                 pending.removeValue(forKey: id)
-                return .denied(redirectURI: entry.redirectURI, state: entry.state)
+                return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
             }
             switch entry.decision {
             case nil:
                 return .waiting
             case .denied:
                 pending.removeValue(forKey: id)
-                return .denied(redirectURI: entry.redirectURI, state: entry.state)
+                return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
             case .approved(let readOnly):
                 pending.removeValue(forKey: id)
                 let code = Self.makeSecret(prefix: "imcpx_")
@@ -848,8 +867,13 @@ final class OAuthAuthority: @unchecked Sendable {
 
     /// Merges a peer Mac's snapshot. The newer copy of each grant wins, and a tombstone on either Mac ends the grant.
     /// Returns whether anything changed.
+    ///
+    /// The snapshot comes from another machine, so a grant is taken only if it names one of this Mac's own
+    /// public MCP URLs (`publicResources`), its client name is cleaned like a registered one, and no more than
+    /// ``maximumPeerGrants`` are read.
     @discardableResult
-    func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot) throws -> Bool {
+    func mergePeerSnapshot(_ snapshot: OAuthPeerSnapshot, publicResources: Set<String>) throws -> Bool {
+        let peerGrants = Self.screenedPeerGrants(snapshot.grants, publicResources: publicResources)
         let changed: Bool = try lock.withLock {
             try loadIfNeeded()
             // Without its tombstones, this Mac could bring back a grant it revoked.
@@ -861,7 +885,7 @@ final class OAuthAuthority: @unchecked Sendable {
             }
             // A revocation that couldn't be saved counts as a tombstone, so this save retries it.
             for id in suspended where mergedTombstones[id] == nil { mergedTombstones[id] = time }
-            let result = Self.mergeGrants(local: grants, peer: snapshot.grants, tombstones: mergedTombstones)
+            let result = Self.mergeGrants(local: grants, peer: peerGrants, tombstones: mergedTombstones)
             for id in result.forked {
                 log.notice("A grant's refresh token rotated on both Macs, so iMCP revoked it")
                 mergedTombstones[id] = time
@@ -884,6 +908,20 @@ final class OAuthAuthority: @unchecked Sendable {
         }
         if changed { notifyChange() }
         return changed
+    }
+
+    /// The peer's grants that this Mac may take: only for one of its own public resources, with a clean client
+    /// name, and at most ``maximumPeerGrants`` of them.
+    static func screenedPeerGrants(_ grants: [OAuthGrant], publicResources: Set<String>) -> [OAuthGrant] {
+        if grants.count > maximumPeerGrants {
+            log.notice("The peer sent \(grants.count) grants, so iMCP read only \(maximumPeerGrants)")
+        }
+        return grants.prefix(maximumPeerGrants).compactMap { grant in
+            guard publicResources.contains(grant.resource) else { return nil }
+            var clean = grant
+            clean.clientName = ClientName.sanitized(grant.clientName)
+            return clean
+        }
     }
 
     /// The pure merge rule, for tests: drop tombstoned grants, add the peer's new ones,

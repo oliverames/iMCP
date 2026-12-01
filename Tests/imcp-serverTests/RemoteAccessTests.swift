@@ -1687,6 +1687,69 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         XCTAssertEqual(loopbackUpdates.last, .stopped)
     }
 
+    func testCloudflareHostRefusesMetadataClientIDsWithoutFetchingButFunnelFetches() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore(publicAccess: true)
+        let local = FakeLocalListener()
+        let fetched = LockedBox<[URL]>([])
+        let authority = OAuthAuthority(
+            storage: InMemoryOAuthGrantStorage(),
+            fetchMetadata: { url in
+                fetched.value.append(url)
+                throw URLError(.cannotFindHost)
+            }
+        )
+        let server = makeFunnelServer(store: store, node: node, local: local, oauth: authority)
+        await server.configure(
+            .init(
+                isEnabled: true,
+                port: 4627,
+                hostname: "mac-imcp",
+                funnelEnabled: true,
+                cloudflareHostname: "imcp.ames.consulting"
+            )
+        )
+        try await waitUntil {
+            await server.publicHosts == ["mac-imcp.example.ts.net", "imcp.ames.consulting"]
+        }
+        func text(_ response: ServedResponse) -> String {
+            guard case .raw(_, _, let body) = response else { return "" }
+            return String(decoding: body, as: UTF8.self)
+        }
+        func authorize(host: String) -> HTTPRequestMessage {
+            HTTPRequestMessage(
+                method: "GET",
+                path: "/authorize",
+                query: "response_type=code&client_id=https%3A%2F%2Fattacker.example%2Fclient.json",
+                headers: ["Host": host],
+                body: Data(),
+                keepAlive: false
+            )
+        }
+        // Over Cloudflare the Mac must not connect to a host that the sender picked.
+        let cloudflare = await server.respondPublic(to: authorize(host: "imcp.ames.consulting"))
+        XCTAssertEqual(cloudflare.statusCode, 400)
+        XCTAssertTrue(text(cloudflare).contains("/register"), text(cloudflare))
+        XCTAssertTrue(fetched.value.isEmpty, "Fetched \(fetched.value)")
+        let cloudflareMetadata = await server.respondPublic(
+            to: HTTPRequestMessage(
+                method: "GET",
+                path: "/.well-known/oauth-authorization-server",
+                headers: ["Host": "imcp.ames.consulting"],
+                body: Data(),
+                keepAlive: false
+            )
+        )
+        XCTAssertTrue(
+            text(cloudflareMetadata).contains("\"client_id_metadata_document_supported\":false"),
+            text(cloudflareMetadata)
+        )
+        // Funnel and the tailnet keep metadata client IDs.
+        _ = await server.respondPublic(to: authorize(host: "mac-imcp.example.ts.net"))
+        XCTAssertEqual(fetched.value.map(\.host), ["attacker.example"])
+        await server.stop()
+    }
+
     func testSharedLoopbackServesBothTailscaleFunnelAndCloudflareWithIsolatedOAuth() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, secret) = try makeStore(publicAccess: true)

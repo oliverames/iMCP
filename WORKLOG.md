@@ -61,6 +61,19 @@
 
 **Not verified live**: a real engine call with its app closed. Nothing was installed or launched.
 
+## 2026-12-01 - Security review fixes (#4) (branch `fix/security-review`, cut from `f7ba25e`; not pushed)
+
+**What changed** (one commit per finding, each with tests):
+1. Approval flood over Funnel: with no sender address, `startPending` keys supersede, the denial cooldown and the per-sender pending cap by `client_id` (key `"<client_id>|"`). One app holds one waiting request and one dialog (the superseded one is closed through the cancel handler). Keyed by sender and app where the address is known, unchanged. The earlier rule (an unknown sender can't silence or replace another request) is gone on purpose: a stranger who knows a client_id can now silence that app for the cooldown. A registered client_id is a random secret; a metadata-document client_id is a public URL, so that case is open.
+3. Metadata client IDs: `OAuthEndpoints.handle(allowsMetadataClients:)`. `RemoteAccessServer` passes `false` for the Cloudflare hosts. `/authorize` answers 400 with a page that names `POST /register` and never calls the fetcher; the authorization server metadata on those hosts says `client_id_metadata_document_supported: false`. Funnel and the tailnet are unchanged.
+4. Open redirect: `/authorize` errors after the client and redirect checks (`fail`, including the cooldown `access_denied`) redirect only if `OAuthAuthority.hasApprovedGrant(clientID:)`. Otherwise they show the error page. A client whose only grant was revoked counts as never approved. The redirect after the owner denies or lets a pending request expire (`continuePending`) follows the same rule (added afterwards; `PendingOutcome.denied` carries the client ID).
+5. Peer merge: `mergePeerSnapshot(_:publicResources:)` (required argument; `FailoverController` passes the tunnel's active hostname and aliases as `https://<host>/mcp`). Peer grants for any other resource are dropped, `clientName` goes through `ClientName.sanitized`, and only the first `maximumPeerGrants` (500) are read. `FailoverPeerClient` refuses an answer over 4 MiB (`maximumResponseBytes`, error `tooLarge`); the default transport streams and stops at the limit. Tombstones are not capped.
+7. Peer replay: signed material now includes a random nonce (`X-iMCP-Peer-Nonce`, 16 random bytes in hex) and the version string is `imcp-peer-v2`. `FailoverPeerService` keeps a `PeerNonceCache` (4096 entries, each kept until its request could no longer pass the 120 s window; refuses new requests when full, only after the signature checks out). A request without a well-formed nonce, such as one from a Mac on the old build, gets the usual 404 and a log line. Both Macs must run this build.
+2 (partial). Consent phishing: `OAuthApprovalRequest.isNewSelfRegisteredApp` (client_id from `/register` and no grant for it) shows "New app that registered itself. Approve only if you just started connecting it." in the Mac window and the iPhone prompt details. The code-matching flow is untouched.
+
+**Not changed (as asked)**: refresh grace window, bootstrap secrets, reserved-slot logic.
+
+**Not verified live**: the approval window's new line (compiled, not looked at); a real Funnel or Cloudflare request; two Macs syncing with the nonce.
 ## 2026-12-01 - OAuth items from #3 (branch `fix/oauth-items`, cut from `b435209`)
 
 **What changed** (one commit per item, each with its own test):
