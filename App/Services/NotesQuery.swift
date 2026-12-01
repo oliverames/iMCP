@@ -272,19 +272,30 @@ let recognizedTextLimit = 4_000
 /// The text that Notes recognized in an image or scan, labeled as such, or nothing if there is none.
 ///
 /// This is not note text: Notes finds it by reading the picture, so it can be wrong or incomplete.
-/// A long text is cut at `limit` characters and flagged with `recognizedTextTruncated`.
+/// Notes follows each recognized line with its other readings of that line, indented by a tab;
+/// only the first reading is kept. A long text is cut at `limit` characters and flagged
+/// with `recognizedTextTruncated`.
 func recognizedTextProperties(
     of attachment: TopoText.Note.Attachment,
     limit: Int = recognizedTextLimit
 ) -> [String: Value] {
-    guard let text = attachment.recognizedText?.trimmingCharacters(in: .whitespacesAndNewlines),
-        !text.isEmpty
-    else { return [:] }
+    guard let recognized = attachment.recognizedText else { return [:] }
+    let text = firstReadings(of: recognized)
+    guard !text.isEmpty else { return [:] }
     guard text.count > limit else { return ["recognizedText": .string(text)] }
     return [
         "recognizedText": .string(String(text.prefix(limit))),
         "recognizedTextTruncated": true,
     ]
+}
+
+/// Recognized text without the alternative readings that Notes stores after each line,
+/// on lines that start with a tab, and without surrounding whitespace.
+func firstReadings(of recognized: String) -> String {
+    recognized.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { !$0.hasPrefix("\t") }
+        .joined(separator: "\n")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// The attachments of a note that have recognized text, for `notes_read`, in the order they appear.

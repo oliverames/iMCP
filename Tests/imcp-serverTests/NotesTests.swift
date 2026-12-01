@@ -131,6 +131,18 @@ final class NotesTests: XCTestCase {
         }
     }
 
+    func testRecognizedTextKeepsOnlyTheFirstReadingOfEachLine() {
+        // As Notes stores it: each line, then its other readings indented by a tab.
+        let stored = "rob a gas station\n\trob a gas statlon\n\trob agas station\nthen the tapes\n\tthen the tape5"
+        let image = Attachment(id: Attachment.ID("I1")!, typeIdentifier: "public.png", recognizedText: stored)
+        XCTAssertEqual(
+            recognizedTextProperties(of: image),
+            ["recognizedText": "rob a gas station\nthen the tapes"]
+        )
+        let onlyAlternates = Attachment(id: Attachment.ID("I2")!, recognizedText: "\tstray reading")
+        XCTAssertTrue(recognizedTextProperties(of: onlyAlternates).isEmpty)
+    }
+
     func testRecognizedTextIsCutAndFlaggedPastTheLimit() {
         let long = Attachment(id: Attachment.ID("I1")!, recognizedText: String(repeating: "a", count: 25))
         let cut = recognizedTextProperties(of: long, limit: 10)
