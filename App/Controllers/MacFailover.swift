@@ -317,6 +317,229 @@ enum FailoverKeyStore {
     }
 }
 
+// MARK: - Recovery key
+
+/// The shared key written out for a person to type on the other Mac.
+///
+/// A new key has 16 random bytes. With one check byte added, it's 28 Crockford base32 characters
+/// (no I, L, O or U) in groups of four, such as `7GQ4-K2MX-…`. Reading forgives case, spaces and
+/// dashes, and takes I and L as 1 and O as 0. The check byte catches a mistyped character.
+enum FailoverRecoveryKey {
+    static let keyLength = 16
+    static let characterCount = 28
+    static let groupLength = 4
+    private static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    enum Reading: Equatable {
+        /// Fewer characters than a key has, so far.
+        case incomplete(typed: Int)
+        /// A character that isn't in a key, too many characters, or a failed check.
+        case invalid
+        case valid
+    }
+
+    static func generate() -> SymmetricKey { SymmetricKey(size: .bits128) }
+
+    /// The typed form of a 16-byte key, or `nil` for a key of another length, such as a 32-byte bootstrap key.
+    static func encode(_ key: SymmetricKey) -> String? {
+        let bytes = key.withUnsafeBytes { Array($0) }
+        guard bytes.count == keyLength else { return nil }
+        var characters: [Character] = []
+        var buffer = 0
+        var bits = 0
+        for byte in bytes + [checkByte(bytes)] {
+            buffer = (buffer << 8) | Int(byte)
+            bits += 8
+            while bits >= 5 {
+                bits -= 5
+                characters.append(alphabet[(buffer >> bits) & 31])
+            }
+            buffer &= (1 << bits) - 1
+        }
+        if bits > 0 { characters.append(alphabet[(buffer << (5 - bits)) & 31]) }
+        return stride(from: 0, to: characters.count, by: groupLength)
+            .map { String(characters[$0 ..< min($0 + groupLength, characters.count)]) }
+            .joined(separator: "-")
+    }
+
+    /// The key that `text` spells, if it's complete and passes the check.
+    static func decode(_ text: String) -> SymmetricKey? {
+        guard let values = values(in: text), values.count == characterCount else { return nil }
+        var bytes: [UInt8] = []
+        var buffer = 0
+        var bits = 0
+        for value in values {
+            buffer = (buffer << 5) | value
+            bits += 5
+            if bits >= 8 {
+                bits -= 8
+                bytes.append(UInt8((buffer >> bits) & 0xFF))
+            }
+            buffer &= (1 << bits) - 1
+        }
+        // The last character's spare bits are always zero.
+        guard buffer == 0, bytes.count == keyLength + 1 else { return nil }
+        let key = Array(bytes.prefix(keyLength))
+        guard bytes[keyLength] == checkByte(key) else { return nil }
+        return SymmetricKey(data: Data(key))
+    }
+
+    static func read(_ text: String) -> Reading {
+        guard let values = values(in: text) else { return .invalid }
+        if values.count < characterCount { return .incomplete(typed: values.count) }
+        return decode(text) == nil ? .invalid : .valid
+    }
+
+    /// Each character's value, skipping spaces and dashes, or `nil` if a character can't be in a key.
+    private static func values(in text: String) -> [Int]? {
+        var values: [Int] = []
+        for character in text.uppercased() {
+            if character == "-" || character.isWhitespace { continue }
+            let mapped: Character =
+                switch character {
+                case "I", "L": "1"
+                case "O": "0"
+                default: character
+                }
+            guard let value = alphabet.firstIndex(of: mapped) else { return nil }
+            values.append(value)
+        }
+        return values
+    }
+
+    private static func checkByte(_ bytes: [UInt8]) -> UInt8 {
+        SHA256.hash(data: Data(bytes)).withUnsafeBytes { $0[0] }
+    }
+}
+
+// MARK: - Setup
+
+/// The choices in the Set Up Failover sheet, and the rules they must meet before iMCP applies them.
+struct FailoverSetupDraft: Equatable {
+    enum KeySource: Equatable {
+        /// Keep the key this Mac already has.
+        case keepCurrent
+        /// Make a new key here and type it on the other Mac.
+        case create
+        /// Type the key that the other Mac showed.
+        case enter
+    }
+
+    enum Problem: Equatable {
+        case noRole
+        case ownName
+        case peerName
+        case sameNames
+        case domain
+        case ownAddressIsShared
+        case peerAddressIsShared
+        case noCurrentKey
+        case keyIncomplete
+        case keyInvalid
+    }
+
+    var role: FailoverRole
+    var ownNode: String
+    var peerNode: String
+    var domain: String
+    var keySource: KeySource
+    var enteredKey = ""
+
+    /// The sheet's first state: what this Mac has now, with this Mac's name and the Cloudflare domain filled in.
+    static func initial(
+        role: FailoverRole,
+        ownNode: String,
+        peerNode: String,
+        nodeDomain: String,
+        sharedHostname: String,
+        zoneNames: [String],
+        hasKey: Bool
+    ) -> FailoverSetupDraft {
+        let role = role == .off ? FailoverRole.primary : role
+        let domain =
+            nodeDomain.isEmpty ? defaultDomain(sharedHostname: sharedHostname, zoneNames: zoneNames) : nodeDomain
+        return FailoverSetupDraft(
+            role: role,
+            ownNode: ownNode,
+            peerNode: peerNode,
+            domain: domain,
+            keySource: hasKey ? .keepCurrent : defaultKeySource(for: role)
+        )
+    }
+
+    /// The Cloudflare domain that holds the shared hostname, such as `imcp.dev` for `imcp.dev` or `mcp.imcp.dev`.
+    /// Each Mac's own address is one level below it, where Cloudflare's certificate covers it.
+    static func defaultDomain(sharedHostname: String, zoneNames: [String]) -> String {
+        let host = FunnelPolicy.normalizedHost(sharedHostname.trimmingCharacters(in: .whitespaces))
+        guard !host.isEmpty else { return "" }
+        let zone = zoneNames.map(FunnelPolicy.normalizedHost)
+            .filter { host == $0 || host.hasSuffix(".\($0)") }
+            .max { $0.count < $1.count }
+        if let zone { return zone }
+        let labels = host.split(separator: ".")
+        return labels.count > 2 ? labels.dropFirst().joined(separator: ".") : host
+    }
+
+    /// The first Mac makes the key; the second types it.
+    static func defaultKeySource(for role: FailoverRole) -> KeySource {
+        role == .fallback ? .enter : .create
+    }
+
+    /// Changes the role. A key that this Mac already has stays; otherwise the key step follows the role.
+    mutating func setRole(_ newRole: FailoverRole) {
+        guard newRole != .off else { return }
+        role = newRole
+        if keySource != .keepCurrent { keySource = Self.defaultKeySource(for: newRole) }
+    }
+
+    var cleanOwnNode: String? { RemoteAccessServer.sanitizedHostname(ownNode) }
+    var cleanPeerNode: String? { RemoteAccessServer.sanitizedHostname(peerNode) }
+
+    var cleanDomain: String? {
+        let domain = FunnelPolicy.normalizedHost(domain.trimmingCharacters(in: .whitespaces))
+        let labels = domain.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2,
+            labels.allSatisfy({ !$0.isEmpty && RemoteAccessServer.sanitizedHostname(String($0)) == String($0) })
+        else { return nil }
+        return domain
+    }
+
+    var ownAddress: String? { cleanOwnNode.flatMap { node in cleanDomain.map { "\(node).\($0)" } } }
+    var peerAddress: String? { cleanPeerNode.flatMap { node in cleanDomain.map { "\(node).\($0)" } } }
+
+    /// What's wrong with the role and names, in the order the sheet shows them.
+    func nameProblems(sharedHostname: String) -> [Problem] {
+        var problems: [Problem] = []
+        if role == .off { problems.append(.noRole) }
+        if cleanOwnNode == nil { problems.append(.ownName) }
+        if cleanPeerNode == nil { problems.append(.peerName) }
+        if let own = cleanOwnNode, own == cleanPeerNode { problems.append(.sameNames) }
+        if cleanDomain == nil { problems.append(.domain) }
+        let shared = FunnelPolicy.normalizedHost(sharedHostname)
+        if !shared.isEmpty {
+            if ownAddress == shared { problems.append(.ownAddressIsShared) }
+            if peerAddress == shared { problems.append(.peerAddressIsShared) }
+        }
+        return problems
+    }
+
+    /// What's wrong with the key step, if anything.
+    func keyProblem(hasCurrentKey: Bool) -> Problem? {
+        switch keySource {
+        case .keepCurrent:
+            return hasCurrentKey ? nil : .noCurrentKey
+        case .create:
+            return nil
+        case .enter:
+            switch FailoverRecoveryKey.read(enteredKey) {
+            case .valid: return nil
+            case .incomplete: return .keyIncomplete
+            case .invalid: return .keyInvalid
+            }
+        }
+    }
+}
+
 // MARK: - Decisions
 
 /// The pure failover rules, kept apart from timers and the network so that tests can drive them.
@@ -383,13 +606,13 @@ final class FailoverController: ObservableObject {
 
     @Published private(set) var role: FailoverRole
     @Published var peerNode: String {
-        didSet { defaults.set(peerNode, forKey: DefaultsKey.peerNode); reconfigure() }
+        didSet { defaults.set(peerNode, forKey: DefaultsKey.peerNode); if !isApplyingSetup { reconfigure() } }
     }
     @Published var ownNode: String {
-        didSet { defaults.set(ownNode, forKey: DefaultsKey.ownNode); reconfigure() }
+        didSet { defaults.set(ownNode, forKey: DefaultsKey.ownNode); if !isApplyingSetup { reconfigure() } }
     }
     @Published var nodeDomain: String {
-        didSet { defaults.set(nodeDomain, forKey: DefaultsKey.nodeDomain); reconfigure() }
+        didSet { defaults.set(nodeDomain, forKey: DefaultsKey.nodeDomain); if !isApplyingSetup { reconfigure() } }
     }
     @Published private(set) var peerState: PeerState = .unknown
     @Published private(set) var isServingShared = false
@@ -406,6 +629,8 @@ final class FailoverController: ObservableObject {
     private var policy = FailoverPolicy()
     private var loop: Task<Void, Never>?
     private var tick = 0
+    /// Set while the setup sheet's choices are applied, so the tunnel is provisioned once.
+    private var isApplyingSetup = false
 
     init(
         tunnel: CloudflareTunnelController,
@@ -482,6 +707,51 @@ final class FailoverController: ObservableObject {
     /// Checks the peer now instead of waiting for the next check.
     func checkNow() {
         Task { await self.step() }
+    }
+
+    /// Checks the peer and returns when the check is done, for the setup sheet.
+    func check() async {
+        await step()
+    }
+
+    /// The current key in the form the setup sheet shows, if it's a 16-byte key made by the sheet.
+    var currentRecoveryKey: String? { key.flatMap(FailoverRecoveryKey.encode) }
+
+    /// Applies the setup sheet's choices at once. A new key is saved first, so a Keychain failure changes nothing.
+    func applySetup(
+        role newRole: FailoverRole,
+        ownNode: String,
+        peerNode: String,
+        nodeDomain: String,
+        newKey: SymmetricKey?
+    )
+        throws
+    {
+        if let newKey {
+            try FailoverKeyStore.save(newKey)
+            key = newKey
+            hasKey = true
+        }
+        isApplyingSetup = true
+        self.ownNode = ownNode
+        self.peerNode = peerNode
+        self.nodeDomain = nodeDomain
+        isApplyingSetup = false
+        lastError = nil
+        if newRole != role {
+            role = newRole
+            defaults.set(newRole.rawValue, forKey: DefaultsKey.role)
+            policy = FailoverPolicy()
+            isServingShared = newRole == .primary
+        }
+        reconfigure()
+    }
+
+    /// Points the shared hostname at this Mac now and says whether Cloudflare took the change. Primary only.
+    func claimSharedHostname() async -> Bool {
+        guard role == .primary else { return false }
+        await assertShared()
+        return isServingShared && lastError == nil
     }
 
     // MARK: Wiring

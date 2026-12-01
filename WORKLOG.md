@@ -1,3 +1,15 @@
+## 2026-11-30 - Set Up Failover sheet
+
+**What changed** (branch `feat/failover-setup`, cut from `origin/main` at `45760a5`): Settings → Remote Access → Failover has a "Set Up Failover…" row that opens a five-step sheet: this Mac's role, the two Macs' names and the domain (this Mac's name and the Cloudflare zone filled in), the shared key, a check that the other Mac answers, and the address. On a primary, the last step points the shared address at this Mac and reports Cloudflare's answer. On a fallback, it shows the standby rule. Picking Primary or Fallback in the role menu on a Mac without a key, other Mac or domain opens the sheet with that role. The section loses its shared-key field and Details row. The last shared-grant time moved into the other Mac's row. The controller gains `applySetup` (one tunnel reconfigure for all choices; the key is saved first), `check()`, `claimSharedHostname()` and `currentRecoveryKey`. The model is `FailoverRecoveryKey` and `FailoverSetupDraft` in `MacFailover.swift`. Screenshot: `Assets/imcp-screenshot-failover-setup.png` (Xcode preview with a throwaway key).
+
+**Decisions made**: Oliver chose a typed key over a code sent through imcp.dev, Bonjour pairing, or iCloud Keychain sync. A new key is 16 bytes plus one check byte, shown as 28 Crockford base32 characters in seven groups of four. Reading ignores case and dashes and takes I/L as 1 and O as 0. A 32-byte key from the developer bootstrap file can't be shown in that form, so the sheet offers to keep it or make a new one. Fork-only (noted in AGENTS.md).
+
+**Verified**: 31 failover tests pass with `/usr/bin/xcodebuild` (12 new: key round trip, typo check, forgiving input, draft defaults, domain choice, name problems, key problems, role changes, `applySetup` on a test tunnel). The iMCP scheme built in Xcode. Both sheet previews rendered on macOS 27.3. `swift format lint --strict` is clean on the changed files.
+
+**Not verified**: The sheet in the installed app, a key typed on Home Server, the live peer check and the Point Here claim. Later preview renders failed because Xcode couldn't launch the preview host while /Applications/iMCP.app was running.
+
+---
+
 # Worklog
 
 ## 2026-11-30 - Messages: conversations, reactions, replies, edits, attachments
