@@ -105,6 +105,10 @@ struct NoteFilter: Sendable, Equatable {
     var maximumWords: Int?
     var createdStart: Date?
     var createdEnd: Date?
+    var isShared: Bool?
+    /// The uppercased UUIDs of the shared notes, which `isShared` is compared with. TopoText doesn't
+    /// read sharing, so `NotesIDTable.sharedNoteUUIDs` supplies them when `isShared` is set.
+    var sharedNoteIDs: Set<String> = []
 
     /// Whether a note's contents have to be read to apply the filter.
     /// Tags come from the database's tag records, so a tag filter does not
@@ -118,7 +122,13 @@ struct NoteFilter: Sendable, Equatable {
 
     var isEmpty: Bool {
         !needsContents && !needsTags && isPinned == nil && isLocked == nil
-            && createdStart == nil && createdEnd == nil
+            && createdStart == nil && createdEnd == nil && isShared == nil
+    }
+
+    /// Whether the note passes the shared filter.
+    func matches(sharingOf id: TopoText.Note.ID) -> Bool {
+        guard let isShared else { return true }
+        return sharedNoteIDs.contains(id.description.uppercased()) == isShared
     }
 
     /// Returns a tag as Notes compares it: without `#` or surrounding white space.
@@ -465,6 +475,7 @@ func searchNotes<Source: NoteSearchSource>(
             guard
                 filter.matches(isPinned: note.isPinned, isLocked: note.isLocked, creationDate: note.creationDate)
             else { continue }
+            guard filter.matches(sharingOf: note.id) else { continue }
             guard filter.matches(tags: tags[note.id] ?? []) else { continue }
             guard filter.needsContents else {
                 page.notes.append(note)

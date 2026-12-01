@@ -37,6 +37,9 @@ enum NotesPrivate {
     struct Request {
         let action: String
         let args: [String: Any]
+        /// The content hash that the caller read for each note that this write changes, keyed by the
+        /// note's id as `args` names it. `run` checks them before the write reaches the bridge.
+        var expectedHashes: [String: String] = [:]
 
         var json: String {
             let object: [String: Any] = ["action": action, "args": args]
@@ -220,6 +223,50 @@ enum NotesPrivate {
 
     static let maxContentLength = 200_000
 
+    // MARK: - Expected content
+
+    /// The content hash given for the one note `id`, as that note's entry, or no entry without one.
+    private static func expectedHash(_ args: [String: Any], for id: String) throws -> [String: String] {
+        guard let hash = try string(args, "expectedContentHash", limit: 128) else { return [:] }
+        return [id: hash]
+    }
+
+    /// The content hashes of a call that changes several notes: `expectedContentHashes`, keyed by
+    /// note id, or `expectedContentHash` when there is one note. Given at all, they cover every note.
+    private static func expectedHashes(_ args: [String: Any], for ids: [String]) throws -> [String: String] {
+        let notes = Set(ids.map { $0.uppercased() })
+        guard let raw = args["expectedContentHashes"], !(raw is NSNull) else {
+            let one = try expectedHash(args, for: ids[0])
+            guard one.isEmpty || notes.count == 1 else {
+                throw fail(
+                    "invalid_arguments",
+                    "expectedContentHash is for one note. Pass expectedContentHashes, keyed by note id, for several."
+                )
+            }
+            return one
+        }
+        guard args["expectedContentHash"] == nil else {
+            throw fail("invalid_arguments", "Pass expectedContentHash or expectedContentHashes, not both.")
+        }
+        let wrong = fail(
+            "invalid_expectedContentHashes",
+            "expectedContentHashes must be an object of content hashes keyed by note id."
+        )
+        guard let object = raw as? [String: Any] else { throw wrong }
+        var given: [String: String] = [:]
+        for (key, value) in object {
+            guard let hash = value as? String, !hash.isEmpty else { throw wrong }
+            given[try noteIdentifier(key).uppercased()] = hash
+        }
+        guard Set(given.keys) == notes else {
+            throw fail(
+                "invalid_expectedContentHashes",
+                "expectedContentHashes needs one entry for each note in ids (and id), keyed as given there, and no others."
+            )
+        }
+        return Dictionary(ids.map { ($0, given[$0.uppercased()]!) }, uniquingKeysWith: { first, _ in first })
+    }
+
     // MARK: - Request builders, one per tool
 
     /// Turns one tool call into a bridge request, or throws a clear input error.
@@ -242,15 +289,21 @@ enum NotesPrivate {
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
         case "notes_append_rich":
-            try reject(args, allowed: ["id", "content", "format"])
+            try reject(args, allowed: ["id", "content", "format", "expectedContentHash"])
             let format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
+            let id = try noteID(args)
+            let content = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
+            let expected = try expectedHash(args, for: id)
+            guard !expected.isEmpty else {
+                throw fail(
+                    "missing_expectedContentHash",
+                    "expectedContentHash is required: read the note with notes_get and pass its contentHash."
+                )
+            }
             return Request(
                 action: "append",
-                args: [
-                    "id": try noteID(args),
-                    "content": try string(args, "content", required: true, limit: maxContentLength, trim: false)!,
-                    "format": format,
-                ]
+                args: ["id": id, "content": content, "format": format],
+                expectedHashes: expected
             )
         case "notes_create_markdown":
             try reject(args, allowed: ["markdown", "title", "folder", "account"])
@@ -276,10 +329,19 @@ enum NotesPrivate {
     }
 
     private static func tags(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "ids", "folder", "account", "tags", "old", "new"])
+        try reject(
+            args,
+            allowed: [
+                "action", "id", "ids", "folder", "account", "tags", "old", "new", "expectedContentHash",
+                "expectedContentHashes",
+            ]
+        )
         let action = try oneOf(args, "action", ["list", "add", "remove", "replace"])
         switch action {
         case "list":
+            if args["expectedContentHash"] != nil || args["expectedContentHashes"] != nil {
+                throw fail("invalid_arguments", "list changes nothing, so it takes no content hash.")
+            }
             if args["tags"] != nil || args["old"] != nil || args["new"] != nil || args["ids"] != nil {
                 throw fail("invalid_arguments", "list takes id, folder, or neither (the account-wide inventory).")
             }
@@ -297,12 +359,16 @@ enum NotesPrivate {
             }
             return Request(action: "tags.list", args: out)
         case "add", "remove":
-            if args["ids"] != nil || args["old"] != nil || args["new"] != nil || args["folder"] != nil {
-                throw fail("invalid_arguments", "\(action) takes id and tags.")
+            if args["ids"] != nil || args["old"] != nil || args["new"] != nil || args["folder"] != nil
+                || args["expectedContentHashes"] != nil
+            {
+                throw fail("invalid_arguments", "\(action) takes id, tags, and optionally expectedContentHash.")
             }
+            let id = try noteID(args)
             return Request(
                 action: "tags.change",
-                args: ["mode": action, "id": try noteID(args), "tags": try tagList(args)]
+                args: ["mode": action, "id": id, "tags": try tagList(args)],
+                expectedHashes: try expectedHash(args, for: id)
             )
         default:
             if args["tags"] != nil || args["folder"] != nil {
@@ -325,13 +391,14 @@ enum NotesPrivate {
             }
             return Request(
                 action: "tags.change",
-                args: ["mode": "replace", "ids": ids, "old": try cleanTag(old), "new": try cleanTag(new)]
+                args: ["mode": "replace", "ids": ids, "old": try cleanTag(old), "new": try cleanTag(new)],
+                expectedHashes: try expectedHashes(args, for: ids)
             )
         }
     }
 
     private static func checklist(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "items", "done", "index", "text"])
+        try reject(args, allowed: ["action", "id", "items", "done", "index", "text", "expectedContentHash"])
         let action = try oneOf(args, "action", ["get", "add", "set"])
         let id = try noteID(args)
         switch action {
@@ -340,14 +407,20 @@ enum NotesPrivate {
             return Request(action: "checklist.get", args: ["id": id])
         case "add":
             if args["index"] != nil || args["text"] != nil {
-                throw fail("invalid_arguments", "add takes id, items, and optionally done.")
+                throw fail("invalid_arguments", "add takes id, items, and optionally done and expectedContentHash.")
             }
             return Request(
                 action: "checklist.add",
-                args: ["id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false]
+                args: ["id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false],
+                expectedHashes: try expectedHash(args, for: id)
             )
         default:
-            if args["items"] != nil { throw fail("invalid_arguments", "set takes id, done, and index or text.") }
+            if args["items"] != nil {
+                throw fail(
+                    "invalid_arguments",
+                    "set takes id, done, index or text, and optionally expectedContentHash."
+                )
+            }
             guard let done = try bool(args, "done") else { throw fail("missing_done", "done is required for set.") }
             var out: [String: Any] = ["id": id, "done": done]
             let text = try string(args, "text", limit: maxChecklistItemLength)
@@ -364,28 +437,34 @@ enum NotesPrivate {
             } else {
                 throw fail("missing_item", "Pass index (from 0) or text to say which item.")
             }
-            return Request(action: "checklist.set", args: out)
+            return Request(action: "checklist.set", args: out, expectedHashes: try expectedHash(args, for: id))
         }
     }
 
     private static func table(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "rows"])
+        try reject(args, allowed: ["action", "id", "rows", "expectedContentHash"])
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
         if action == "get" {
-            if args["rows"] != nil { throw fail("invalid_arguments", "get takes only id.") }
+            if args["rows"] != nil || args["expectedContentHash"] != nil {
+                throw fail("invalid_arguments", "get takes only id.")
+            }
             return Request(action: "table.get", args: ["id": id])
         }
-        return Request(action: "table.create", args: ["id": id, "rows": try tableRows(args)])
+        return Request(
+            action: "table.create",
+            args: ["id": id, "rows": try tableRows(args)],
+            expectedHashes: try expectedHash(args, for: id)
+        )
     }
 
     private static func link(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "target", "label"])
+        try reject(args, allowed: ["action", "id", "target", "label", "expectedContentHash"])
         let action = try oneOf(args, "action", ["get", "list", "insert"])
         let id = try noteID(args)
         switch action {
         case "get", "list":
-            if args["target"] != nil || args["label"] != nil {
+            if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil {
                 throw fail("invalid_arguments", "\(action) takes only id.")
             }
             return Request(action: action == "get" ? "link.get" : "link.list", args: ["id": id])
@@ -395,7 +474,7 @@ enum NotesPrivate {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
             }
-            return Request(action: "link.insert", args: out)
+            return Request(action: "link.insert", args: out, expectedHashes: try expectedHash(args, for: id))
         }
     }
 
@@ -475,11 +554,45 @@ enum NotesPrivate {
         return try parse(response: reply)
     }
 
+    /// What carries a request to the bridge: `perform`, or a stand-in in tests.
+    typealias Bridge = (Request) async throws -> [String: Any]
+
+    /// Ties a write to the text that the caller read, and returns the request that the bridge
+    /// refuses once that text has changed.
+    ///
+    /// The content hash is of the plain text that the Notes app's scripting reports (`notes_get`),
+    /// which the bridge can't compute. So each note takes three steps, in this order: the bridge
+    /// gives a revision of the saved note, the caller's hash is checked through scripting, and the
+    /// bridge makes the change only while the note still has that revision, checked in the Core Data
+    /// context that writes it. A change at any point after the caller's read fails one of the checks.
+    static func holdingRevisions(
+        _ request: Request,
+        bridge: Bridge,
+        runner: any NotesScriptRunning
+    ) async throws -> Request {
+        guard !request.expectedHashes.isEmpty else { return request }
+        var revisions: [String: String] = [:]
+        for (note, hash) in request.expectedHashes.sorted(by: { $0.key < $1.key }) {
+            let read = try await bridge(Request(action: "revision", args: ["id": note]))
+            guard let scriptID = read["id"] as? String, let revision = read["revision"] as? String else {
+                throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
+            }
+            let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+            try NotesContentHash.requireCurrent(current, expected: hash)
+            revisions[note] = revision
+        }
+        var args = request.args
+        args["expectedRevisions"] = revisions
+        return Request(action: request.action, args: args)
+    }
+
     /// Validates a tool call, runs it, and shapes the result. The settings are checked first.
     static func run(
         tool: String,
         arguments: [String: Any],
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        bridge: Bridge = NotesPrivate.perform,
+        runner: any NotesScriptRunning = AppleNotesScriptRunner()
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         let request = try request(tool: tool, arguments: arguments)
@@ -487,7 +600,7 @@ enum NotesPrivate {
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)
         }
-        let result = try await perform(request)
+        let result = try await bridge(try await holdingRevisions(request, bridge: bridge, runner: runner))
         return shape(result, isWrite: write)
     }
 }

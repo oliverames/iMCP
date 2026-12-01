@@ -70,7 +70,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned or locked state, word counts, and what a note contains (checklists, tables, links, attachments). Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -107,6 +107,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "locked": .boolean(
                         description:
                             "Only notes locked with a password when true, only notes that are not locked when false"
+                    ),
+                    "shared": .boolean(
+                        description:
+                            "Only shared notes when true (a note shared itself or in a shared folder), only notes that are not shared when false"
                     ),
                     "minWords": .integer(
                         description: "Fewest words in a note's contents. Reads the contents of each candidate note",
@@ -178,9 +182,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             } else {
                 folderArgument = givenFolder
             }
-            let filter = try self.noteFilter(from: arguments)
+            var filter = try self.noteFilter(from: arguments)
 
             try self.checkDatabaseAccess()
+            if filter.isShared != nil {
+                filter.sharedNoteIDs = try await self.sharedNoteUUIDs()
+            }
+            let noteFilter = filter
             let baseRequest = request
             let (page, folders, tags, links) = try await self.withStore { store in
                 // The folders and the notes come from one snapshot, so they agree.
@@ -198,7 +206,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     }
                     let page = try searchNotes(
                         request,
-                        filter: filter,
+                        filter: noteFilter,
                         scanLimit: Self.metadataScanLimit,
                         contentReadLimit: Self.contentReadLimit,
                         in: SnapshotNoteSource(snapshot: snapshot)
@@ -515,6 +523,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The shared notes, read from the database's own rows, because TopoText doesn't read sharing.
+    private func sharedNoteUUIDs() async throws -> Set<String> {
+        try await withNotesFolder { folder in
+            try NotesIDTable.sharedNoteUUIDs(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
     // MARK: - Database Access
 
     /// Ensures the Notes database is readable, asking the user to grant access if needed.
@@ -756,6 +773,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
         filter.isPinned = try argument("pinned", in: arguments, as: \.boolValue)
         filter.isLocked = try argument("locked", in: arguments, as: \.boolValue)
+        filter.isShared = try argument("shared", in: arguments, as: \.boolValue)
         filter.minimumWords = try argument("minWords", in: arguments, as: \.intValue)
         filter.maximumWords = try argument("maxWords", in: arguments, as: \.intValue)
         if let minimum = filter.minimumWords, let maximum = filter.maximumWords, minimum > maximum {

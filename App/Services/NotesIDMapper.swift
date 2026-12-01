@@ -167,6 +167,38 @@ enum NotesIDTable {
         }
     }
 
+    /// The uppercased UUIDs of the shared notes: those that carry a share of their own, and those
+    /// in a folder that does, at any depth.
+    static func sharedNoteUUIDs(databaseAt url: URL) throws -> Set<String> {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection),
+                let folder = try entity(named: NotesIDKind.folder.entityName, connection)
+            else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: Set<String> = []
+            // UNION, not UNION ALL, so that folders whose parents form a loop end the recursion.
+            try run(
+                connection,
+                """
+                WITH RECURSIVE shared(folder) AS (
+                    SELECT Z_PK FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ?1 AND ZSERVERSHAREDATA IS NOT NULL
+                    UNION
+                    SELECT child.Z_PK FROM ZICCLOUDSYNCINGOBJECT child
+                    JOIN shared ON child.ZPARENT = shared.folder WHERE child.Z_ENT = ?1
+                )
+                SELECT ZIDENTIFIER FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ?2 AND ZIDENTIFIER IS NOT NULL
+                    AND (ZSERVERSHAREDATA IS NOT NULL OR ZFOLDER IN (SELECT folder FROM shared))
+                """,
+                [.integer(folder), .integer(note)]
+            ) { statement in
+                if let uuid = text(statement, 0) { found.insert(uuid.uppercased()) }
+            }
+            return found
+        }
+    }
+
     // MARK: SQLite
 
     private enum Binding {

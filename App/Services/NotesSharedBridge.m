@@ -593,7 +593,73 @@ static id readFresh(id note, id (^block)(id freshNote, NSManagedObjectContext *f
     });
 }
 
+#pragma mark - Revisions
+
+static NSString *revisionOf(id note) {
+    id modified = safeValue(note, @"modificationDate");
+    return [IMCPNotesRules revisionOfText:bodyOf(note).string
+                                 modified:[modified isKindOfClass:[NSDate class]] ? modified : nil
+                                   blocks:blocksOf(note, NSUIntegerMax)];
+}
+
+/// The revision of the note as it is saved now, read through a new context that takes nothing from
+/// what this process read earlier.
+static NSString *savedRevision(id note) {
+    NSManagedObjectID *oid = [note objectID];
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        NSError *e = nil;
+        id n = [f existingObjectWithID:oid error:&e];
+        if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
+        return revisionOf(n);
+    });
+}
+
+/// Drops what the writing context holds of a note and returns the revision of what it then reads.
+static NSString *revisionAfterReload(NSManagedObject *note, NSManagedObjectContext *m) {
+    NSTimeInterval staleness = m.stalenessInterval;
+    m.stalenessInterval = 0;
+    @try {
+        id data = safeValue(note, @"noteData");
+        if ([data isKindOfClass:[NSManagedObject class]]) [m refreshObject:data mergeChanges:NO];
+        [m refreshObject:note mergeChanges:NO];
+        return revisionOf(note);
+    } @finally {
+        m.stalenessInterval = staleness;
+    }
+}
+
+/// Whether the note still has the revision that was taken before the caller's content hash was
+/// checked. `args[@"expectedRevisions"]` holds it, keyed by the note id as given; without that key
+/// the caller asked for no check. Call it on the writing context's queue, just before the edit.
+static BOOL isUnchanged(id note, id ident, NSDictionary *args, NSManagedObjectContext *m) {
+    id expected = args[@"expectedRevisions"];
+    if (!expected) return YES;
+    id want = [expected isKindOfClass:[NSDictionary class]] && ident ? expected[ident] : nil;
+    if (![want isKindOfClass:[NSString class]] || ![savedRevision(note) isEqualToString:want]) return NO;
+    if ([revisionOf(note) isEqualToString:want]) return YES;
+    // The writing context is behind the saved note, so it must not edit its old copy.
+    return [revisionAfterReload(note, m) isEqualToString:want];
+}
+
+static NSString *const kStaleMessage = @"The note changed after it was read, so nothing was written. Read the note again with notes_get, and make the change to its current text.";
+
+static void requireUnchanged(id note, NSDictionary *args, NSManagedObjectContext *m) {
+    if (!isUnchanged(note, args[@"id"], args, m)) fail(@"stale", kStaleMessage);
+}
+
 #pragma mark - Actions: reads
+
+/// The note's Notes-app id and the revision of its saved state, for a guarded write.
+static NSDictionary *actionRevision(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireReadable(note);
+        return @{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note) };
+    });
+}
 
 static NSDictionary *actionStatus(NSDictionary *args) {
     NSManagedObjectContext *m = store();
@@ -843,13 +909,26 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
         // Check the mode and every note before changing any, so a locked or missing note later
         // in the list refuses the whole call instead of failing after earlier notes changed.
         if (![@[ @"add", @"remove", @"replace" ] containsObject:mode ?: @""]) fail(@"invalid_mode", @"Unknown tag action.");
-        NSMutableArray *notes = [NSMutableArray array];
+        NSMutableArray *notes = [NSMutableArray array], *idents = [NSMutableArray array];
         for (id ident in ids) {
             id candidate = findNote(ident);
+            // A note named twice is changed once.
+            if ([notes containsObject:candidate]) continue;
+            if (!isUnchanged(candidate, ident, args, m)) fail(@"stale", kStaleMessage);
             requireEditable(candidate);
             [notes addObject:candidate];
+            [idents addObject:ident];
         }
-        for (id note in notes) {
+        BOOL anyChanged = NO;
+        for (NSUInteger i = 0; i < notes.count; i++) {
+            id note = notes[i];
+            // Checked again just before this note's edit, because earlier notes take time to save.
+            if (!isUnchanged(note, idents[i], args, m)) {
+                if (!anyChanged) fail(@"stale", kStaleMessage);
+                allVerified = NO;
+                [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @NO, @"skipped" : @"The note changed after it was read, so it was not changed.", @"verified" : @NO }];
+                continue;
+            }
             NSArray *before = tagsOf(bodyObjects(note, m, NO));
             NSMutableArray *expectPresent = [NSMutableArray array], *expectAbsent = [NSMutableArray array];
             NSMutableArray *changed = [NSMutableArray array];
@@ -863,6 +942,7 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
                 [expectPresent addObject:newTag];
                 // Remove the old tag only after the new one is saved and read back.
                 saveContext(m);
+                anyChanged = YES;
                 BOOL newOk = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(hasTag(tagsOf(bodyObjects(fn, f, NO)), newTag)); }) boolValue];
                 if (!newOk) { [results addObject:@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"verified" : @NO, @"verifyDetail" : @"The new tag did not read back, so the old tag was left in place." }]; allVerified = NO; break; }
                 if (![oldTag isEqualToString:newTag] && [oldTag caseInsensitiveCompare:newTag] != NSOrderedSame) { removeTagFrom(note, oldTag, m); [expectAbsent addObject:oldTag]; }
@@ -871,6 +951,7 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
                 fail(@"invalid_mode", @"Unknown tag action.");
             }
             saveContext(m);
+            if (changed.count) anyChanged = YES;
             NSArray *after = readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return tagsOf(bodyObjects(fn, f, NO)); });
             BOOL ok = YES;
             for (NSString *t in expectPresent) if (!hasTag(after, t)) ok = NO;
@@ -993,6 +1074,7 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         NSArray *items = args[@"items"];
         NSString *key = paragraphStyleKey();
@@ -1031,6 +1113,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         BOOL done = [args[@"done"] boolValue];
         NSAttributedString *body = bodyOf(note);
@@ -1090,6 +1173,7 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         NSArray *rows = args[@"rows"];
         NSMutableArray *lines = [NSMutableArray array];
@@ -1128,6 +1212,7 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         id target = findNote(args[@"target"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
         if ([note objectID] == [target objectID] || [noteURI(note) isEqualToString:noteURI(target)]) fail(@"invalid_target", @"A note cannot link to itself.");
@@ -1191,6 +1276,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         NSString *content = args[@"content"];
         NSAttributedString *add = [args[@"format"] isEqualToString:@"markdown"] ? styledFromMarkdown(content) : [[NSAttributedString alloc] initWithString:content];
@@ -1330,6 +1416,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
 
 + (NSDictionary *)dispatch:(NSString *)action args:(NSDictionary *)args {
     if ([action isEqualToString:@"status"]) return actionStatus(args);
+    if ([action isEqualToString:@"revision"]) return actionRevision(args);
     if ([action isEqualToString:@"structure"]) return actionStructure(args);
     if ([action isEqualToString:@"tags.list"]) return actionTagsList(args);
     if ([action isEqualToString:@"tags.change"]) return actionTagsChange(args);

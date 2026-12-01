@@ -131,6 +131,43 @@ final class NotesIDMapperTests: XCTestCase {
         return url
     }
 
+    func testSharedNotesAreThoseSharedThemselvesOrInASharedFolderAtAnyDepth() throws {
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let statements = [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR, ZFOLDER INTEGER, ZPARENT INTEGER, ZSERVERSHAREDATA BLOB)",
+            // A shared folder, a folder inside it, a folder beside it, and two folders that hold each other.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 11, 'shared-folder', NULL, NULL, x'01')",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 11, 'inner', NULL, 1, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 11, 'private', NULL, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (4, 11, 'loop-a', NULL, 5, x'01')",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (5, 11, 'loop-b', NULL, 4, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (10, 12, 'direct', 3, NULL, x'01')",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (11, 12, 'in-shared', 1, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (12, 12, 'deeper', 2, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (13, 12, 'looped', 5, NULL, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (14, 12, 'own', 3, NULL, NULL)",
+        ]
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        XCTAssertEqual(
+            try NotesIDTable.sharedNoteUUIDs(databaseAt: url),
+            ["DIRECT", "IN-SHARED", "DEEPER", "LOOPED"]
+        )
+    }
+
+    func testADatabaseThatCantSayWhatIsSharedFailsTheFilter() throws {
+        let folder = try makeFolder()
+        let url = try makeDatabase(in: folder)
+        XCTAssertThrowsError(try NotesIDTable.sharedNoteUUIDs(databaseAt: url))
+    }
+
     private func makeFolder() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-ids-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

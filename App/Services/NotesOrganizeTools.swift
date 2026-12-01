@@ -19,7 +19,8 @@ enum NotesOrganizeTools {
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
-        "notes_show", "notes_show_folder", "notes_list_attachments", "notes_markdown", "notes_export",
+        "notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment",
+        "notes_list_attachments", "notes_markdown", "notes_export",
     ]
 
     private static let accountValue: JSONSchema =
@@ -61,7 +62,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_get",
                 description:
-                    "Read one note through the Notes app by its id (UUID or x-coredata:// id): title, folder, account, dates, plain text, and a contentHash of the text. Pass the contentHash back as expectedContentHash to notes_update or notes_append so that a write is refused if the note changed. Set includeHTML for the note's HTML. A note locked with a password has no text.",
+                    "Read one note through the Notes app by its id (UUID or x-coredata:// id): title, folder, account, dates, plain text, and a contentHash of the text. Pass the contentHash back as expectedContentHash to the tools that change or delete a note, so that a write is refused if the note changed. Set includeHTML for the note's HTML. A note locked with a password has no text and no contentHash.",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -226,6 +227,56 @@ enum NotesOrganizeTools {
                 ]
                 object.merge(await identifiers(fields.first ?? "", mapper: mapper)) { $1 }
                 return Value.object(object)
+            },
+
+            Tool(
+                name: "notes_show_account",
+                description: "Show an account in the Notes window and bring Notes to the front.",
+                inputSchema: .object(
+                    properties: [
+                        "account": .string(
+                            description:
+                                "The account's name, such as iCloud, as notes_accounts lists it. Leave it out for the default account"
+                        )
+                    ],
+                    additionalProperties: false
+                ),
+                annotations: .init(title: "Show Note Account", readOnlyHint: true, openWorldHint: false)
+            ) { arguments in
+                let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let fields = try await runner.run(
+                    NotesOrganizeScripts.source,
+                    calling: NotesOrganizeScripts.showAccount(account)
+                )
+                return [
+                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
+                ] as Value
+            },
+
+            Tool(
+                name: "notes_show_attachment",
+                description:
+                    "Show one of a note's attachments in the Notes window and bring Notes to the front. List the attachment ids with notes_list_attachments.",
+                inputSchema: .object(
+                    properties: [
+                        "id": idValue,
+                        "attachmentId": .string(description: "The attachment's id, from notes_list_attachments"),
+                    ],
+                    required: ["id", "attachmentId"],
+                    additionalProperties: false
+                ),
+                annotations: .init(title: "Show Note Attachment", readOnlyHint: true, openWorldHint: false)
+            ) { arguments in
+                let attachment = try requiredString("attachmentId", in: arguments)
+                let resolved = try await requiredNote(in: arguments, mapper: mapper)
+                let fields = try await runner.run(
+                    NotesOrganizeScripts.source,
+                    calling: NotesOrganizeScripts.showAttachment(id: resolved.scriptID, attachmentID: attachment)
+                )
+                return [
+                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
+                    "note": .object(await identifiers(resolved.scriptID, known: resolved, mapper: mapper)),
+                ] as Value
             },
 
             Tool(
@@ -462,8 +513,18 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. \(changesNotice)",
-                inputSchema: .object(properties: ["id": idValue], required: ["id"], additionalProperties: false),
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "id": idValue,
+                        "expectedContentHash": .string(
+                            description:
+                                "The contentHash that notes_get returned for the note. Required unless the note is locked with a password"
+                        ),
+                    ],
+                    required: ["id"],
+                    additionalProperties: false
+                ),
                 annotations: .init(
                     title: "Delete Note",
                     readOnlyHint: false,
@@ -474,9 +535,10 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.deleteNote(id)
+                let fields = try await deleteReviewedNote(
+                    id,
+                    expected: try string("expectedContentHash", in: arguments),
+                    runner: runner
                 )
                 var object: [String: Value] = ["deleted": .string(id), "name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
@@ -601,9 +663,16 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_delete",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted. Each note has its own result, so one that fails doesn't stop the others. \(changesNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted. Each note needs the contentHash of its current text in expectedContentHashes, except a note locked with a password, which has none. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. \(changesNotice)",
                 inputSchema: .object(
-                    properties: ["ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string())],
+                    properties: [
+                        "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
+                        "expectedContentHashes": .object(
+                            description:
+                                "The contentHash that notes_get returned for each note, keyed by the note's id as given in ids. Required for every note that isn't locked with a password",
+                            additionalProperties: .schema(.string())
+                        ),
+                    ],
                     required: ["ids"],
                     additionalProperties: false
                 ),
@@ -616,14 +685,16 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let references = try NotesOrganizeInput.validatedNoteReferences(try strings("ids", in: arguments) ?? [])
+                let hashes = try noteHashes("expectedContentHashes", in: arguments)
                 let resolved = await mapper.resolve(references, kind: .note)
                 var results: [Value] = []
                 for (reference, outcome) in zip(references, resolved) {
                     do {
                         let note = try outcome.get()
-                        _ = try await runner.run(
-                            NotesOrganizeScripts.source,
-                            calling: NotesOrganizeScripts.deleteNote(note.scriptID)
+                        _ = try await deleteReviewedNote(
+                            note.scriptID,
+                            expected: hashes[reference.text],
+                            runner: runner
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(note.scriptID, known: note, mapper: mapper)) { $1 }
@@ -787,6 +858,21 @@ enum NotesOrganizeTools {
         return try NotesScriptNote(fields: fields)
     }
 
+    /// Deletes a note only while it still holds the text behind the caller's hash. The note is read
+    /// to compare the hash, and the script compares the text again in the run that deletes it.
+    private static func deleteReviewedNote(
+        _ id: String,
+        expected: String?,
+        runner: any NotesScriptRunning
+    ) async throws -> [String] {
+        let note = try await fetchNote(id, runner: runner)
+        let text = try NotesContentHash.requireCurrentForDelete(note, expected: expected)
+        return try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: text)
+        )
+    }
+
     static func noteValue(_ note: NotesScriptNote, uuids: [String: String]) -> [String: Value] {
         var object: [String: Value] = [
             "@context": "https://schema.org",
@@ -914,6 +1000,19 @@ enum NotesOrganizeTools {
             }
             return string
         }
+    }
+
+    /// An object of content hashes keyed by note id, with each key written as `NotesReference.text` is.
+    private static func noteHashes(_ name: String, in arguments: [String: Value]) throws -> [String: String] {
+        guard let value = arguments[name], !value.isNull else { return [:] }
+        let wrong = NotesWriteError.invalid("\(name) must be an object of content hashes keyed by note id")
+        guard let object = value.objectValue else { throw wrong }
+        var hashes: [String: String] = [:]
+        for (id, hash) in object {
+            guard let hash = hash.stringValue else { throw wrong }
+            hashes[try NotesOrganizeInput.validatedNoteReference(id).text] = hash
+        }
+        return hashes
     }
 
     private static func format(in arguments: [String: Value]) throws -> NotesContentFormat {

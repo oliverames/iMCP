@@ -1160,6 +1160,7 @@ and a result leaves out `identifier` when the database can't be read.
 Filters on word counts and on what a note contains
 need to read each candidate note's contents,
 so a call reads the contents of at most 500 notes.
+The `shared` filter keeps the notes that are shared themselves or sit in a shared folder, or leaves them out.
 Every `notes_fetch` call, whatever its filters, examines at most 2,000 notes,
 and returns a `nextCursor` to continue when it stops before filling the page.
 
@@ -1182,9 +1183,16 @@ so it takes the `contentHash` that `notes_get` returned
 and refuses the write if the note changed since;
 a note with attachments or a password is refused,
 and checklist state, tags, and tables aren't carried through the rewrite.
+`notes_delete` and `notes_batch_delete` need the same hash, as `expectedContentHash`
+or, for a batch, `expectedContentHashes` keyed by note id,
+and the script compares the text again in the run that deletes.
+A note locked with a password has no hash, so it is deleted without one.
+`notes_append` takes the hash too, but doesn't require it.
+The hash covers a note's plain text, so a change that leaves the text alone,
+such as new bold type, doesn't change it.
 Without the setting, `notes_get`, `notes_list_recent`, `notes_selected`,
 `notes_folder_tree`, `notes_default_location`, `notes_show`, `notes_show_folder`,
-`notes_list_attachments`, `notes_markdown`, and `notes_export`
+`notes_show_account`, `notes_show_attachment`, `notes_list_attachments`, `notes_markdown`, and `notes_export`
 read through the Notes app, and export to JSON, Markdown, or HTML.
 Even a new note keeps less than you might write,
 because Notes drops what it can't store:
@@ -1217,6 +1225,13 @@ so tags, tables, links, and checklists stay),
 `notes_create_markdown` (Notes' own Markdown importer),
 and `notes_structure` (pinned state, paragraph styles, checklist state, tables, links).
 Changing a note also needs **Allow tools that make changes**.
+The changes to an existing note take the `contentHash` that `notes_get` returned
+as `expectedContentHash` and refuse a note that changed since it was read.
+`notes_append_rich` requires it; checklist add and set, table create, tag add, remove, and replace,
+and link insert accept it (`expectedContentHashes` for a tag replace on several notes),
+and `notes_pin` has `expected_pinned`.
+Checking the hash reads the note through the Notes app, so it needs the same Automation permission,
+and iMCP then makes the change only while the saved note is still as it was when the hash was checked.
 Every change is read back through a second Core Data context
 and the result says `verified: true` or `false`.
 They use the Notes folder access that the Notes service already asks for,

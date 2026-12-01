@@ -270,17 +270,24 @@
                 await call("link list", tool: "notes_link", ["action": "list", "id": aID])
 
                 // Rich append.
+                let beforeAppend = await contentHash(aID)
                 await call(
                     "append plaintext",
                     tool: "notes_append_rich",
-                    ["id": aID, "content": "Appended plain line"]
+                    ["id": aID, "content": "Appended plain line", "expectedContentHash": beforeAppend]
+                )
+                await call(
+                    "append with a stale hash refused",
+                    tool: "notes_append_rich",
+                    ["id": aID, "content": "Never written", "expectedContentHash": beforeAppend],
+                    expectFailure: true
                 )
                 await call(
                     "append markdown",
                     tool: "notes_append_rich",
                     [
                         "id": aID, "content": "## Appended heading\n\n- [ ] md todo\n\n**bold** and *italic*",
-                        "format": "markdown",
+                        "format": "markdown", "expectedContentHash": await contentHash(aID),
                     ]
                 )
                 if let s = await call(
@@ -328,6 +335,12 @@
                 check("nothing left live", (cleaned["liveRemaining"] as? Int) == 0, cleaned)
             }
             return output(steps, folderName)
+        }
+
+        /// The contentHash that `notes_get` gives for a note, or a stand-in that no note matches.
+        private static func contentHash(_ id: String) async -> String {
+            let note = try? await NotesOrganizeTools.fetchNote(id, runner: AppleNotesScriptRunner())
+            return note?.contentHash ?? "unreadable"
         }
 
         /// The ids Notes' own scripting gives the notes in the throwaway folder, or nil on failure or timeout.

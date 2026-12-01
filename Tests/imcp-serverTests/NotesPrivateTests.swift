@@ -181,7 +181,7 @@ final class NotesPrivateTests: XCTestCase {
             ("notes_table", ["action": "create", "id": note, "rows": [["a"]]]),
             ("notes_link", ["action": "insert", "id": note, "target": .string(other)]),
             ("notes_pin", ["id": note, "pinned": true]),
-            ("notes_append_rich", ["id": note, "content": "a"]),
+            ("notes_append_rich", ["id": note, "content": "a", "expectedContentHash": "0"]),
             ("notes_create_markdown", ["markdown": "a"]),
         ]
     }
@@ -308,6 +308,24 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertTrue(items[1]["id"] is NSNull)
     }
 
+    func testARevisionTracksTheTextTheDateAndChecklistState() throws {
+        let target = try XCTUnwrap(NSClassFromString("IMCPNotesRules")) as AnyObject
+        typealias Digest = @convention(c) (AnyObject, Selector, NSString, NSDate, NSArray) -> NSString
+        let selector = Selector(("revisionOfText:modified:blocks:"))
+        let method = try XCTUnwrap(class_getClassMethod(NSClassFromString("IMCPNotesRules"), selector))
+        let digest = unsafeBitCast(method_getImplementation(method), to: Digest.self)
+        func revision(_ text: String = "Milk", at seconds: Double = 1, done: Bool = false) -> String {
+            let blocks: NSArray = [["index": 0, "style": "checklist", "text": text, "done": done]]
+            let date = NSDate(timeIntervalSinceReferenceDate: seconds)
+            return digest(target, selector, text as NSString, date, blocks) as String
+        }
+        XCTAssertEqual(revision(), revision())
+        XCTAssertEqual(revision().count, 64)
+        XCTAssertNotEqual(revision(), revision("Eggs"))
+        XCTAssertNotEqual(revision(), revision(at: 2))
+        XCTAssertNotEqual(revision(), revision(done: true))
+    }
+
     private final class StandInNoteData: NSObject {
         @objc var data: Data?
         init(_ data: Data?) { self.data = data }
@@ -376,6 +394,137 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(r.args["expectedPinned"] as? Bool, true)
         XCTAssertEqual(failure("notes_pin", ["id": id])?.code, "missing_pinned")
         XCTAssertEqual(failure("notes_pin", ["id": id, "pinned": "yes"])?.code, "invalid_pinned")
+    }
+
+    // MARK: Expected content
+
+    func testTheContentHashIsKeptOutOfTheBridgesArguments() throws {
+        let hash = "abc"
+        let writes: [(String, [String: Any])] = [
+            ("notes_append_rich", ["id": id, "content": "a"]),
+            ("notes_checklist", ["action": "add", "id": id, "items": ["a"]]),
+            ("notes_checklist", ["action": "set", "id": id, "index": 0, "done": true]),
+            ("notes_table", ["action": "create", "id": id, "rows": [["a"]]]),
+            ("notes_link", ["action": "insert", "id": id, "target": other]),
+            ("notes_native_tags", ["action": "add", "id": id, "tags": ["a"]]),
+            ("notes_native_tags", ["action": "remove", "id": id, "tags": ["a"]]),
+            ("notes_native_tags", ["action": "replace", "id": id, "old": "a", "new": "b"]),
+        ]
+        for (tool, arguments) in writes {
+            var arguments = arguments
+            arguments["expectedContentHash"] = hash
+            let r = try request(tool, arguments)
+            // Only the note that changes is held, never a link's target.
+            XCTAssertEqual(r.expectedHashes, [id: hash], "\(tool) \(arguments)")
+            XCTAssertNil(r.args["expectedContentHash"], tool)
+        }
+    }
+
+    func testOnlyTheRichAppendRequiresAContentHash() throws {
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "a"])?.code,
+            "missing_expectedContentHash"
+        )
+        XCTAssertEqual(
+            try request("notes_checklist", ["action": "add", "id": id, "items": ["a"]]).expectedHashes,
+            [:]
+        )
+    }
+
+    func testReadsTakeNoContentHash() {
+        for (tool, actions) in NotesPrivate.readActions {
+            for action in actions {
+                let arguments: [String: Any] = ["action": action, "id": id, "expectedContentHash": "a"]
+                XCTAssertEqual(failure(tool, arguments)?.code, "invalid_arguments", "\(tool) \(action)")
+            }
+        }
+    }
+
+    func testReplacingTagsOnSeveralNotesNeedsAHashForEachOrNone() throws {
+        let replace: [String: Any] = ["action": "replace", "ids": [id, other], "old": "a", "new": "b"]
+        func with(_ key: String, _ value: Any) -> [String: Any] {
+            replace.merging([key: value]) { $1 }
+        }
+        XCTAssertEqual(try request("notes_native_tags", replace).expectedHashes, [:])
+        XCTAssertEqual(
+            try request("notes_native_tags", with("expectedContentHashes", [id: "1", other: "2"])).expectedHashes,
+            [id: "1", other: "2"]
+        )
+        XCTAssertEqual(
+            failure("notes_native_tags", with("expectedContentHash", "1"))?.code,
+            "invalid_arguments"
+        )
+        for hashes in [[id: "1"], [id: "1", other: "2", "8F3C2D10-1111-4222-8333-444455556666": "3"]] {
+            XCTAssertEqual(
+                failure("notes_native_tags", with("expectedContentHashes", hashes))?.code,
+                "invalid_expectedContentHashes"
+            )
+        }
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                ["action": "add", "id": id, "tags": ["a"], "expectedContentHashes": [id: "1"]]
+            )?.code,
+            "invalid_arguments"
+        )
+    }
+
+    /// Answers `getNote` with a note that holds `plain`, and records the notes it was asked for.
+    private final class NoteRunner: NotesScriptRunning, @unchecked Sendable {
+        var plain = "Plan"
+        var read: [NSAppleScript.Subroutine] = []
+        var log: (String) -> Void = { _ in }
+
+        func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            read.append(subroutine)
+            log(subroutine.name)
+            return ["n", "Plan", "f", "Work", "", "", plain, "", "false", "false", "0", "iCloud"]
+        }
+    }
+
+    private func guardedAppend(hashOf text: String) async -> (log: [String], writes: [NotesPrivate.Request], Error?) {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        var log: [String] = []
+        var writes: [NotesPrivate.Request] = []
+        let runner = NoteRunner()
+        runner.log = { log.append($0) }
+        let scriptID = other
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_append_rich",
+                arguments: [
+                    "id": id, "content": "more", "expectedContentHash": NotesContentHash.hash(of: text),
+                ],
+                defaults: defaults,
+                bridge: { request in
+                    log.append(request.action)
+                    if request.action == "revision" { return ["id": scriptID, "revision": "r1"] }
+                    writes.append(request)
+                    return ["verified": true]
+                },
+                runner: runner
+            )
+            // The note is read by the id that the bridge reports, which is the Notes app's.
+            XCTAssertEqual(runner.read.first?.parameters, [.string(scriptID)])
+            return (log, writes, nil)
+        } catch { return (log, writes, error) }
+    }
+
+    func testAGuardedWriteTakesTheRevisionThenChecksTheHashThenHoldsTheWriteToIt() async throws {
+        let (log, writes, error) = await guardedAppend(hashOf: "Plan")
+        XCTAssertNil(error)
+        // The revision comes first, so a change during the hash check still fails the write.
+        XCTAssertEqual(log, ["revision", "getNote", "append"])
+        XCTAssertEqual(writes.first?.args["expectedRevisions"] as? [String: String], [id: "r1"])
+    }
+
+    func testAChangedNoteNeverReachesTheWrite() async {
+        let (log, writes, error) = await guardedAppend(hashOf: "before")
+        XCTAssertEqual(error as? NotesWriteError, .stale)
+        XCTAssertEqual(log, ["revision", "getNote"])
+        XCTAssertTrue(writes.isEmpty)
     }
 
     // MARK: Tags
@@ -567,14 +716,16 @@ final class NotesPrivateTests: XCTestCase {
     // MARK: Append and Markdown
 
     func testAppendKeepsContentUntrimmed() throws {
-        let r = try request("notes_append_rich", ["id": id, "content": "  line one\nline two\n", "format": "markdown"])
+        func append(_ content: String, format: String? = nil) throws -> NotesPrivate.Request {
+            var arguments = ["id": id, "content": content, "expectedContentHash": "a"]
+            arguments["format"] = format
+            return try request("notes_append_rich", arguments)
+        }
+        let r = try append("  line one\nline two\n", format: "markdown")
         XCTAssertEqual(r.action, "append")
         XCTAssertEqual(r.args["content"] as? String, "  line one\nline two\n")
         XCTAssertEqual(r.args["format"] as? String, "markdown")
-        XCTAssertEqual(
-            try request("notes_append_rich", ["id": id, "content": "x"]).args["format"] as? String,
-            "plaintext"
-        )
+        XCTAssertEqual(try append("x").args["format"] as? String, "plaintext")
         XCTAssertEqual(
             failure("notes_append_rich", ["id": id, "content": "x", "format": "html"])?.code,
             "invalid_format"

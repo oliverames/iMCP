@@ -181,8 +181,8 @@ enum NotesDates {
 
 /// A code of a note's text.
 ///
-/// A write that replaces a note's text takes the code of the text that the caller read.
-/// It is refused when the note has changed since, so that an edit never overwrites a newer one.
+/// A write that changes or removes a note takes the code of the text that the caller read.
+/// It is refused when the note has changed since, so that it never acts on a note the caller hasn't seen.
 enum NotesContentHash {
     static func hash(of text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -199,6 +199,19 @@ enum NotesContentHash {
         guard expected == note.contentHash else {
             throw NotesWriteError.stale
         }
+    }
+
+    /// The plain text that a delete must still find, once the caller's hash matches it.
+    ///
+    /// A note locked with a password has no readable text, so there is no hash to give for it, and
+    /// the result is `nil`. A hash for a locked note is from before it was locked, so it is stale.
+    static func requireCurrentForDelete(_ note: NotesScriptNote, expected: String?) throws -> String? {
+        if note.isPasswordProtected {
+            guard expected == nil else { throw NotesWriteError.stale }
+            return nil
+        }
+        try requireCurrent(note, expected: expected ?? "")
+        return note.plainText
     }
 }
 
@@ -426,9 +439,16 @@ enum NotesOrganizeScripts {
         end appendToNote
 
         -- Moves a note to Recently Deleted, from which Notes can restore it. Nothing is erased.
-        on deleteNote(noteID)
+        -- With checkExpected, only while the note's plain text is still expectedPlain.
+        on deleteNote(noteID, expectedPlain, checkExpected)
         	set theNote to my findNote(noteID)
         	tell application "Notes"
+        		if checkExpected then
+        			considering case
+        				set isCurrent to ((plaintext of theNote) is expectedPlain)
+        			end considering
+        			if not isCurrent then error "The note changed after it was read" number 4007
+        		end if
         		set theName to name of theNote
         		delete theNote
         		return {noteID, theName}
@@ -501,6 +521,31 @@ enum NotesOrganizeScripts {
         		return {id of theFolder, name of theFolder}
         	end tell
         end showFolder
+
+        -- Shows an account in the Notes window.
+        on showAccount(accountName)
+        	set theAccount to my resolveAccount(accountName)
+        	tell application "Notes"
+        		activate
+        		show theAccount
+        		return {id of theAccount, name of theAccount}
+        	end tell
+        end showAccount
+
+        -- Shows one of a note's attachments in the Notes window.
+        on showAttachment(noteID, attachmentID)
+        	set theNote to my findNote(noteID)
+        	tell application "Notes"
+        		set found to missing value
+        		repeat with theAttachment in (attachments of theNote)
+        			if (id of theAttachment) is attachmentID then set found to contents of theAttachment
+        		end repeat
+        		if found is missing value then error "The note has no attachment with the id: " & attachmentID number 4004
+        		activate
+        		show found
+        		return {attachmentID, name of found}
+        	end tell
+        end showAttachment
 
         -- A note's attachments, as id, name, content identifier, URL, and created date for each.
         on listAttachments(noteID)
@@ -586,7 +631,12 @@ enum NotesOrganizeScripts {
         )
     }
 
-    static func deleteNote(_ id: String) -> NSAppleScript.Subroutine { call("deleteNote", [.string(id)]) }
+    static func deleteNote(_ id: String, expectedPlainText: String?) -> NSAppleScript.Subroutine {
+        call(
+            "deleteNote",
+            [.string(id), .string(expectedPlainText ?? ""), .boolean(expectedPlainText != nil)]
+        )
+    }
 
     static func moveNote(id: String, account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
         call("moveNote", [.string(id), .string(account ?? ""), .strings(folder.components)])
@@ -606,6 +656,14 @@ enum NotesOrganizeScripts {
 
     static func showFolder(account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
         call("showFolder", [.string(account ?? ""), .strings(folder.components)])
+    }
+
+    static func showAccount(_ account: String?) -> NSAppleScript.Subroutine {
+        call("showAccount", [.string(account ?? "")])
+    }
+
+    static func showAttachment(id: String, attachmentID: String) -> NSAppleScript.Subroutine {
+        call("showAttachment", [.string(id), .string(attachmentID)])
     }
 
     static func listAttachments(_ id: String) -> NSAppleScript.Subroutine { call("listAttachments", [.string(id)]) }

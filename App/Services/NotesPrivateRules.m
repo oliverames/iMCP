@@ -1,4 +1,5 @@
 #import "NotesPrivateRules.h"
+#import <CommonCrypto/CommonDigest.h>
 
 static NSDictionary *changed(NSString *selector) {
     return @{
@@ -22,6 +23,20 @@ static NSDictionary *changed(NSString *selector) {
         }];
     }
     return items;
+}
+
++ (NSString *)revisionOfText:(NSString *)text modified:(NSDate *)modified blocks:(NSArray<NSDictionary *> *)blocks {
+    NSDictionary *state = @{
+        @"text" : text ?: @"",
+        @"modified" : [NSString stringWithFormat:@"%.6f", modified.timeIntervalSinceReferenceDate],
+        @"blocks" : blocks ?: @[],
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingSortedKeys error:nil];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:2 * CC_SHA256_DIGEST_LENGTH];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
 }
 
 + (NSDictionary<NSString *, NSString *> *)bodyProblemForNote:(id)note {

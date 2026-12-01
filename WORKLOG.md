@@ -1,3 +1,19 @@
+## 2026-11-30 - Notes: stale-note checks for the remaining writes, shared filter, show account and attachment (#19)
+
+**What changed** (branch `feat/notes-reviewed-writes`):
+- `notes_delete`, `notes_batch_delete`, and `notes_append_rich` require the `contentHash` that `notes_get` returns (`expectedContentHash`; `expectedContentHashes` keyed by id for a batch). A password-locked note has no hash and is deleted without one. `notes_checklist` add and set, `notes_table` create, `notes_native_tags` add, remove, and replace, and `notes_link` insert accept it.
+- Deletes compare in Swift, then the script compares the plain text again in the run that deletes, as `notes_update` does.
+- The NotesShared writes can't compute a hash of scripting's plain text. The bridge gives a revision of the saved note (`IMCPNotesRules revisionOfText:modified:blocks:`), the hash is checked through scripting, and the write is refused unless the note still has that revision, compared in the writing Core Data context just before the edit. That context is reloaded first if it is behind the saved note.
+- `notes_fetch` has a `shared` filter, read from `ZSERVERSHAREDATA` on the note or any parent folder (`NotesIDTable.sharedNoteUUIDs`), because TopoText doesn't read sharing. The column is the one TopoText's store notes name.
+- New `notes_show_account` and `notes_show_attachment` use Notes' scripting `show` command, which its dictionary lists for accounts and attachments.
+
+**Decisions made**: Required where apple-notes-mcp required a hash (deletes, rich appends); optional elsewhere, as for `notes_append` and `notes_pin`. Breaking: callers of the three required tools must now read the note first.
+
+**Verified**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests, the six Notes test classes: 158 of 158 passed. A Debug build of the iMCP scheme, unsigned and without the Home helper, succeeded. `swift format lint --strict` clean on the changed Swift files.
+
+**Not verified**: nothing ran against real Notes data, and the app wasn't launched. Live checks needed: a guarded rich write succeeds on an unchanged note and refuses after an edit in Notes; the revision is the same from a new context and the shared one; a delete with a hash; the `shared` filter against `notes_get`'s `shared`; both show tools.
+
+
 ## 2026-11-30 - Set Up Failover sheet
 
 **What changed** (branch `feat/failover-setup`, cut from `origin/main` at `45760a5`): Settings → Remote Access → Failover has a "Set Up Failover…" row that opens a five-step sheet: this Mac's role, the two Macs' names and the domain (this Mac's name and the Cloudflare zone filled in), the shared key, a check that the other Mac answers, and the address. On a primary, the last step points the shared address at this Mac and reports Cloudflare's answer. On a fallback, it shows the standby rule. Picking Primary or Fallback in the role menu on a Mac without a key, other Mac or domain opens the sheet with that role. The section loses its shared-key field and Details row. The last shared-grant time moved into the other Mac's row. The controller gains `applySetup` (one tunnel reconfigure for all choices; the key is saved first), `check()`, `claimSharedHostname()` and `currentRecoveryKey`. The model is `FailoverRecoveryKey` and `FailoverSetupDraft` in `MacFailover.swift`. Screenshot: `Assets/imcp-screenshot-failover-setup.png` (Xcode preview with a throwaway key).

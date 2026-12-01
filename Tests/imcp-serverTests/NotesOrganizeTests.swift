@@ -136,7 +136,10 @@ final class NotesOrganizeTests: XCTestCase {
     func testEveryHandlerTheToolsCallIsInTheScript() {
         let calls = [
             NotesOrganizeScripts.getNote("x"), NotesOrganizeScripts.selectedNotes, NotesOrganizeScripts.defaultLocation,
-            NotesOrganizeScripts.listFolders(account: nil), NotesOrganizeScripts.deleteNote("x"),
+            NotesOrganizeScripts.listFolders(account: nil),
+            NotesOrganizeScripts.deleteNote("x", expectedPlainText: nil),
+            NotesOrganizeScripts.showAccount(nil),
+            NotesOrganizeScripts.showAttachment(id: "x", attachmentID: "y"),
             NotesOrganizeScripts.showNote("x"), NotesOrganizeScripts.listAttachments("x"),
             NotesOrganizeScripts.addAttachment(id: "x", path: "/a"),
             NotesOrganizeScripts.saveAttachment(id: "x", attachmentID: "y", path: "/a"),
@@ -238,17 +241,20 @@ final class NotesOrganizeTests: XCTestCase {
         let plain: String
         let html: String
         let shared: Bool
+        let locked: Bool
         let failingIDs: Set<String>
 
         init(
             plain: String = "Plan\nline",
             html: String = "<div><h1>Plan</h1></div>",
             shared: Bool = false,
+            locked: Bool = false,
             failingIDs: Set<String> = []
         ) {
             self.plain = plain
             self.html = html
             self.shared = shared
+            self.locked = locked
             self.failingIDs = failingIDs
         }
 
@@ -262,7 +268,8 @@ final class NotesOrganizeTests: XCTestCase {
                 return [
                     "x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", "Work",
                     "2026-11-16T09:30:00", "2026-11-17T10:00:00",
-                    plain, html, "false", shared ? "true" : "false", "0", "iCloud",
+                    locked ? "" : plain, locked ? "" : html, locked ? "true" : "false", shared ? "true" : "false",
+                    "0", "iCloud",
                 ]
             case "updateNote", "appendToNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "2026-11-17T11:00:00"]
             case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
@@ -275,6 +282,8 @@ final class NotesOrganizeTests: XCTestCase {
             case "listFolders": return ["x-coredata://ABC/ICFolder/p3", "Work", "", "iCloud", "2"]
             case "defaultLocation": return ["acct", "iCloud", "x-coredata://ABC/ICFolder/p3", "Notes"]
             case "showNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
+            case "showAccount": return ["acct", "iCloud"]
+            case "showAttachment": return ["att", "photo.jpg"]
             default: return []
             }
         }
@@ -355,6 +364,77 @@ final class NotesOrganizeTests: XCTestCase {
         // Only the read happened.
         XCTAssertEqual(runner.recorded.count, before + 1)
         XCTAssertEqual(runner.recorded.last?.name, "getNote")
+    }
+
+    func testDeleteActsOnlyOnTheNoteThatWasRead() async throws {
+        let runner = FakeRunner(plain: "Plan\nline")
+        let delete = try XCTUnwrap(tools(runner: runner)["notes_delete"])
+
+        for (label, arguments) in [
+            ("no hash", ["id": Value.string(noteID)]),
+            (
+                "old hash",
+                ["id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "older"))]
+            ),
+        ] {
+            do {
+                _ = try await delete(arguments)
+                XCTFail("deleted with \(label)")
+            } catch {
+                XCTAssertNotNil(error as? NotesWriteError, label)
+            }
+        }
+        XCTAssertEqual(runner.recorded.map(\.name), ["getNote", "getNote"])
+
+        _ = try await delete([
+            "id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+        ])
+        // The script is given the text to compare again in the run that deletes.
+        XCTAssertEqual(runner.recorded.last?.name, "deleteNote")
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string("Plan\nline"), .boolean(true)])
+    }
+
+    func testALockedNoteIsDeletedWithoutAHashAndRefusesAnOldOne() async throws {
+        let runner = FakeRunner(locked: true)
+        let delete = try XCTUnwrap(tools(runner: runner)["notes_delete"])
+        do {
+            _ = try await delete([
+                "id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+            ])
+            XCTFail("deleted a note that was locked after it was read")
+        } catch {
+            XCTAssertEqual(error as? NotesWriteError, .stale)
+        }
+        _ = try await delete(["id": .string(noteID)])
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string(""), .boolean(false)])
+    }
+
+    func testBatchDeleteChecksEachNotesOwnHash() async throws {
+        let runner = FakeRunner(plain: "Plan\nline")
+        let result = try await tools(runner: runner)["notes_batch_delete"]!([
+            "ids": [.string(noteUUID), .string(movedScriptID), .string("x-coredata://ABC/ICNote/p14")],
+            "expectedContentHashes": [
+                // A UUID key matches however it is capitalized.
+                noteUUID.lowercased(): .string(NotesContentHash.hash(of: "Plan\nline")),
+                movedScriptID: .string(NotesContentHash.hash(of: "older")),
+            ],
+        ])
+        let rows = try XCTUnwrap(result.objectValue?["results"]?.arrayValue)
+        XCTAssertEqual(rows.map { $0.objectValue?["ok"]?.boolValue }, [true, false, false])
+        XCTAssertTrue(try XCTUnwrap(rows[1].objectValue?["error"]?.stringValue).contains("changed"))
+        XCTAssertTrue(try XCTUnwrap(rows[2].objectValue?["error"]?.stringValue).contains("expectedContentHash"))
+        XCTAssertEqual(runner.recorded.filter { $0.name == "deleteNote" }.map(\.parameters.first), [.string(noteID)])
+    }
+
+    func testShowingAnAccountOrAttachmentPassesItToTheScript() async throws {
+        let runner = FakeRunner()
+        let all = tools(runner: runner)
+        _ = try await all["notes_show_account"]!(["account": "iCloud"])
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string("iCloud")])
+        let shown = try await all["notes_show_attachment"]!(["id": .string(noteUUID), "attachmentId": "att"])
+        XCTAssertEqual(runner.recorded.last?.name, "showAttachment")
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string("att")])
+        XCTAssertEqual(shown.objectValue?["name"]?.stringValue, "photo.jpg")
     }
 
     // MARK: - Rewrite guard
@@ -575,7 +655,7 @@ final class NotesOrganizeTests: XCTestCase {
         let hash = NotesContentHash.hash(of: "Plan\nline")
         let calls: [(String, [String: Value])] = [
             ("notes_get", [:]), ("notes_show", [:]), ("notes_list_attachments", [:]), ("notes_markdown", [:]),
-            ("notes_delete", [:]), ("notes_move", ["folder": "Archive"]),
+            ("notes_delete", ["expectedContentHash": .string(hash)]), ("notes_move", ["folder": "Archive"]),
             ("notes_append", ["text": "x"]),
             ("notes_update", ["expectedContentHash": .string(hash), "body": "x"]),
         ]
@@ -638,7 +718,10 @@ final class NotesOrganizeTests: XCTestCase {
                 ])
             ),
             ("append", try await all["notes_append"]!(["id": .string(noteID), "text": "x"])),
-            ("delete", try await all["notes_delete"]!(["id": .string(noteID)])),
+            (
+                "delete",
+                try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": .string(hash)])
+            ),
             ("show", try await all["notes_show"]!(["id": .string(noteID)])),
         ]
         for (label, value) in results {
@@ -706,15 +789,19 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(runner.recorded.isEmpty)
         // The Notes app's own id needs no translation, so it works while the database can't be read.
         let broken = tools(runner: runner, mapper: FakeNotesIDMapper(failure: .unavailable("no access")))
-        _ = try await broken["notes_delete"]!(["id": .string(noteID)])
-        XCTAssertEqual(runner.recorded.map(\.name), ["deleteNote"])
+        _ = try await broken["notes_delete"]!([
+            "id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+        ])
+        XCTAssertEqual(runner.recorded.map(\.name), ["getNote", "deleteNote"])
     }
 
     func testABatchWithAnUnknownUUIDFailsOnlyThatNote() async throws {
         let runner = FakeRunner()
         let stranger = "6C2E9D18-3F7A-4B50-A1D4-8E0B5F2C7A93"
+        let hash = Value.string(NotesContentHash.hash(of: runner.plain))
         let result = try await tools(runner: runner)["notes_batch_delete"]!([
-            "ids": [.string(noteUUID), .string(stranger), .string(movedScriptID)]
+            "ids": [.string(noteUUID), .string(stranger), .string(movedScriptID)],
+            "expectedContentHashes": [noteUUID: hash, stranger: hash, movedScriptID: hash],
         ])
         let object = try XCTUnwrap(result.objectValue)
         XCTAssertEqual(object["succeeded"]?.intValue, 2)
@@ -725,7 +812,8 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(rows[1].objectValue?["ok"]?.boolValue, false)
         XCTAssertNil(rows[1].objectValue?["scriptIdentifier"])
         XCTAssertEqual(rows[2].objectValue?["scriptIdentifier"]?.stringValue, movedScriptID)
-        XCTAssertEqual(scriptedNotes(runner), [noteID, movedScriptID])
+        // Each note is read to compare its hash, then deleted.
+        XCTAssertEqual(scriptedNotes(runner), [noteID, noteID, movedScriptID, movedScriptID])
     }
 
     func testDescriptionsSayBothIDsAreAccepted() throws {

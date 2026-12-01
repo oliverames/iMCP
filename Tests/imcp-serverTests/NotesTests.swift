@@ -84,6 +84,20 @@ final class NotesTests: XCTestCase {
         XCTAssertFalse(NoteFilter(isLocked: false).matches(isPinned: false, isLocked: true, creationDate: nil))
     }
 
+    func testFilterBySharing() {
+        let shared = TopoText.Note.ID("ABC-1")!
+        let own = TopoText.Note.ID("ABC-2")!
+        var filter = NoteFilter()
+        XCTAssertTrue(filter.matches(sharingOf: own))
+        filter.isShared = true
+        filter.sharedNoteIDs = [shared.description.uppercased()]
+        XCTAssertFalse(filter.isEmpty)
+        XCTAssertFalse(filter.needsContents)
+        XCTAssertEqual([shared, own].map { filter.matches(sharingOf: $0) }, [true, false])
+        filter.isShared = false
+        XCTAssertEqual([shared, own].map { filter.matches(sharingOf: $0) }, [false, true])
+    }
+
     func testNormalizedTag() {
         XCTAssertEqual(NoteFilter.normalizedTag(" ##Groceries "), "Groceries")
         XCTAssertNil(NoteFilter.normalizedTag("#"))
