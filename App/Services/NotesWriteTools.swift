@@ -12,11 +12,17 @@ protocol NotesScriptRunning: Sendable {
 
 /// Runs the script in the Notes app, which asks the person to allow it the first time.
 struct AppleNotesScriptRunner: NotesScriptRunning {
+    /// The strings of a list reply. An item that has no text, such as `missing value`, is an empty string,
+    /// so that the items that follow it keep their places (a handler's fields are read by position).
+    static func strings(of result: NSAppleEventDescriptor) -> [String] {
+        guard result.descriptorType == typeAEList else { return [] }
+        return (0 ..< result.numberOfItems).map { result.atIndex($0 + 1)?.stringValue ?? "" }
+    }
+
     func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
         do {
             let result = try await NSAppleScript.execute(source, calling: subroutine, in: "com.apple.Notes")
-            guard result.descriptorType == typeAEList else { return [] }
-            return (0 ..< result.numberOfItems).compactMap { result.atIndex($0 + 1)?.stringValue }
+            return Self.strings(of: result)
         } catch let error as NSAppleScript.ExecutionError {
             if error.number == Int(errAEEventNotPermitted) {
                 throw NotesWriteError.automationDenied

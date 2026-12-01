@@ -4,6 +4,20 @@ import XCTest
 /// These tests use a stand-in for `NSWorkspace` and a sleep that only ends when a test says so,
 /// so nothing real opens or quits.
 final class AppLauncherTests: XCTestCase {
+    func testAnAppIsOpenedInTheBackgroundHiddenAndWithoutPrompts() {
+        let configuration = LiveAppWorkspace.openConfiguration()
+        XCTAssertFalse(configuration.activates)
+        XCTAssertTrue(configuration.hides)
+        XCTAssertFalse(configuration.addsToRecentItems)
+        XCTAssertFalse(configuration.promptsUserIfNeeded)
+    }
+
+    func testALaunchedAppIsHiddenAgainOnlyWhileItIsInView() {
+        XCTAssertTrue(LiveAppWorkspace.needsHiding(isTerminated: false, isHidden: false))
+        XCTAssertFalse(LiveAppWorkspace.needsHiding(isTerminated: false, isHidden: true))
+        XCTAssertFalse(LiveAppWorkspace.needsHiding(isTerminated: true, isHidden: false))
+    }
+
     private let app = "com.example.Music"
 
     func testOpensHiddenForACallAndQuitsAfterTheGracePeriod() async throws {

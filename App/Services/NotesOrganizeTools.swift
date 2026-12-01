@@ -260,14 +260,17 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "attachmentId": .string(description: "The attachment's id, from notes_list_attachments"),
+                        "attachmentId": .string(
+                            description:
+                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
+                        ),
                     ],
                     required: ["id", "attachmentId"],
                     additionalProperties: false
                 ),
                 annotations: .init(title: "Show Note Attachment", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
-                let attachment = try requiredString("attachmentId", in: arguments)
+                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
@@ -552,7 +555,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "folder": .string(description: "The destination folder, written as Parent/Child"),
+                        "folder": .string(
+                            description:
+                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                        ),
                         "account": accountValue,
                     ],
                     required: ["id", "folder"],
@@ -568,11 +574,17 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.moveNote(id: id, account: account, folder: path)
+                    calling: NotesOrganizeScripts.moveNote(
+                        id: id,
+                        account: account,
+                        folder: destination.path,
+                        folderID: destination.folderID
+                    )
                 )
                 guard fields.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
@@ -715,7 +727,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
-                        "folder": .string(description: "The destination folder, written as Parent/Child"),
+                        "folder": .string(
+                            description:
+                                "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
+                        ),
                         "account": accountValue,
                     ],
                     required: ["ids", "folder"],
@@ -730,8 +745,9 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let references = try NotesOrganizeInput.validatedNoteReferences(try strings("ids", in: arguments) ?? [])
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
                 let resolved = await mapper.resolve(references, kind: .note)
                 var results: [Value] = []
                 for (reference, outcome) in zip(references, resolved) {
@@ -739,7 +755,12 @@ enum NotesOrganizeTools {
                         let note = try outcome.get()
                         let fields = try await runner.run(
                             NotesOrganizeScripts.source,
-                            calling: NotesOrganizeScripts.moveNote(id: note.scriptID, account: account, folder: path)
+                            calling: NotesOrganizeScripts.moveNote(
+                                id: note.scriptID,
+                                account: account,
+                                folder: destination.path,
+                                folderID: destination.folderID
+                            )
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(fields.first ?? note.scriptID, known: note, mapper: mapper)) {
@@ -814,7 +835,10 @@ enum NotesOrganizeTools {
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
-                        "attachmentId": .string(description: "The attachment's id, from notes_list_attachments"),
+                        "attachmentId": .string(
+                            description:
+                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
+                        ),
                         "path": .string(
                             description: "The absolute path of the new file to write, inside \(attachmentFolder.path)"
                         ),
@@ -831,7 +855,7 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let id = try await requiredNote(in: arguments, mapper: mapper).scriptID
-                let attachment = try requiredString("attachmentId", in: arguments)
+                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
                 let path = try NotesAttachmentFolder.resolveNew(
                     try NotesOrganizeInput.validatedPath(
                         try requiredString("path", in: arguments),
@@ -966,6 +990,17 @@ enum NotesOrganizeTools {
     ) async throws -> NotesResolved {
         let reference = try NotesOrganizeInput.validatedNoteReference(try requiredString("id", in: arguments))
         return try await mapper.resolve(reference, kind: .note)
+    }
+
+    /// The attachment's scripting id. `notes_attachments` reports a database UUID as `@id` and
+    /// `notes_list_attachments` the x-coredata:// id, so a UUID is translated and anything else is passed on as given.
+    static func requiredAttachment(
+        in arguments: [String: Value],
+        mapper: any NotesIDMapping
+    ) async throws -> String {
+        let given = try requiredString("attachmentId", in: arguments).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard UUID(uuidString: given) != nil else { return given }
+        return try await mapper.resolve(.uuid(given.uppercased()), kind: .attachment).scriptID
     }
 
     private static func string(_ name: String, in arguments: [String: Value]) throws -> String? {

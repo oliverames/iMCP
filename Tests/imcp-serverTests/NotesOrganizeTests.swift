@@ -155,6 +155,130 @@ final class NotesOrganizeTests: XCTestCase {
         }
     }
 
+    // MARK: - Live-check regressions
+
+    /// The text of one handler of the script, from its `on` line to its `end` line.
+    private func handler(_ name: String) throws -> String {
+        let source = NotesOrganizeScripts.source
+        let start = try XCTUnwrap(source.range(of: "on \(name)("), name)
+        let end = try XCTUnwrap(source.range(of: "end \(name)", range: start.lowerBound ..< source.endIndex), name)
+        return String(source[start.lowerBound ..< end.upperBound])
+    }
+
+    func testMoveDoesNotUseTheMoveCommandsResult() throws {
+        let move = try handler("moveNote")
+        // Notes' move command returns nothing on some versions, so a variable set from it is never defined.
+        XCTAssertFalse(move.contains("set moved"))
+        XCTAssertFalse(move.contains("to move"))
+        XCTAssertTrue(move.contains("\t\tmove theNote to targetFolder"))
+        XCTAssertTrue(move.contains("return {newID, theName, folderName}"))
+    }
+
+    func testOnlyTheShowHandlersActivateOrRevealNotes() throws {
+        let source = NotesOrganizeScripts.source
+        let showing: Set<String> = ["showNote", "showFolder", "showAccount", "showAttachment"]
+        let names = source.components(separatedBy: "\n").compactMap { line -> String? in
+            guard line.hasPrefix("on "), let paren = line.firstIndex(of: "(") else { return nil }
+            return String(line[line.index(line.startIndex, offsetBy: 3) ..< paren])
+        }
+        XCTAssertGreaterThan(names.count, 15)
+        for name in names {
+            let text = try handler(name)
+            let raises = text.contains("activate") || text.contains("reveal") || text.contains("show ")
+            XCTAssertEqual(raises, showing.contains(name), name)
+        }
+    }
+
+    func testAMoveTargetIsAPathOrAFolderID() throws {
+        XCTAssertEqual(
+            try NotesOrganizeInput.moveTarget("Work/Plans"),
+            .path(NotesFolderPath(components: ["Work", "Plans"]))
+        )
+        XCTAssertEqual(try NotesOrganizeInput.moveTarget(folderUUID.lowercased()), .folder(.uuid(folderUUID)))
+        XCTAssertEqual(try NotesOrganizeInput.moveTarget(folderScriptID), .folder(.script(folderScriptID)))
+    }
+
+    func testNotesMoveAcceptsAFolderUUIDOrScriptID() async throws {
+        for given in [folderUUID, folderScriptID] {
+            let runner = FakeRunner()
+            let all = tools(runner: runner)
+            let result = try await all["notes_move"]!(["id": .string(noteUUID), "folder": .string(given)])
+            XCTAssertEqual(result.objectValue?["folder"]?.stringValue, "Archive")
+            let call = try XCTUnwrap(runner.recorded.last)
+            XCTAssertEqual(call.name, "moveNote")
+            XCTAssertEqual(call.parameters.last, .string(folderScriptID), given)
+            XCTAssertEqual(call.parameters[2], .strings([]), given)
+        }
+        let runner = FakeRunner()
+        _ = try await tools(runner: runner)["notes_move"]!(["id": .string(noteUUID), "folder": "Work/Plans"])
+        XCTAssertEqual(
+            runner.recorded.last?.parameters,
+            [.string(noteID), .string(""), .strings(["Work", "Plans"]), .string("")]
+        )
+    }
+
+    func testBatchMoveReportsSuccessAndAcceptsAFolderID() async throws {
+        let runner = FakeRunner()
+        let result = try await tools(runner: runner)["notes_batch_move"]!([
+            "ids": [.string(noteUUID)], "folder": .string(folderUUID),
+        ])
+        XCTAssertEqual(result.objectValue?["succeeded"]?.intValue, 1)
+        XCTAssertEqual(result.objectValue?["failed"]?.intValue, 0)
+        XCTAssertEqual(runner.recorded.last?.parameters.last, .string(folderScriptID))
+    }
+
+    func testAnAttachmentWithNoNameKeepsItsPlaceInTheList() throws {
+        // Scripting reports a missing name as missing value, which has no text.
+        let list = NSAppleEventDescriptor.list()
+        for (index, value) in ["x-coredata://ABC/ICAttachment/p1", "", "", "", ""].enumerated() {
+            list.insert(
+                value.isEmpty ? NSAppleEventDescriptor.null() : NSAppleEventDescriptor(string: value),
+                at: index + 1
+            )
+        }
+        for (index, value) in ["x-coredata://ABC/ICAttachment/p2", "photo.jpg", "", "", ""].enumerated() {
+            list.insert(NSAppleEventDescriptor(string: value), at: index + 6)
+        }
+        let fields = AppleNotesScriptRunner.strings(of: list)
+        XCTAssertEqual(fields.count, 10)
+        let attachments = try NotesScriptAttachment.list(from: fields)
+        XCTAssertEqual(attachments.map(\.id), ["x-coredata://ABC/ICAttachment/p1", "x-coredata://ABC/ICAttachment/p2"])
+        XCTAssertEqual(attachments.map(\.name), ["", "photo.jpg"])
+        let script = try handler("listAttachments")
+        XCTAssertTrue(script.contains("set theName to (name of theAttachment) as text"))
+        XCTAssertTrue(script.contains("set theID to (id of theAttachment) as text"))
+    }
+
+    func testSaveAndShowAttachmentAcceptTheDatabaseUUIDOrTheScriptingID() async throws {
+        let attachmentUUID = "E1A5F3B7-0C28-4D96-B4E2-6A9D1C7F3085"
+        let attachmentScript = "x-coredata://ABC/ICAttachment/p9"
+        let mapper = FakeNotesIDMapper(
+            uuidByScriptID: [noteID: noteUUID, attachmentScript: attachmentUUID]
+        )
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("att-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = FakeRunner()
+        let all = tools(runner: runner, attachmentFolder: folder, mapper: mapper)
+        for (index, given) in [attachmentUUID.lowercased(), attachmentScript].enumerated() {
+            _ = try await all["notes_save_attachment"]!([
+                "id": .string(noteUUID), "attachmentId": .string(given),
+                "path": .string(folder.path + "/a\(index).png"),
+            ])
+            XCTAssertEqual(runner.recorded.last?.parameters[1], .string(attachmentScript), given)
+            _ = try await all["notes_show_attachment"]!(["id": .string(noteUUID), "attachmentId": .string(given)])
+            XCTAssertEqual(runner.recorded.last?.parameters[1], .string(attachmentScript), given)
+        }
+        do {
+            _ = try await all["notes_show_attachment"]!([
+                "id": .string(noteUUID), "attachmentId": "11111111-2222-3333-4444-555555555555",
+            ])
+            XCTFail("an unknown UUID was passed on")
+        } catch {
+            XCTAssertNotNil(error as? NotesWriteError)
+        }
+    }
+
     // MARK: - Markdown and exports
 
     func testNotesHTMLBecomesMarkdown() {

@@ -357,6 +357,27 @@ struct FolderNode: Sendable, Hashable {
     var name: String
     var parentID: TopoText.Folder.ID?
     var accountName: String?
+    /// Whether this is an account's Recently Deleted folder.
+    var isRecentlyDeleted = false
+}
+
+/// The folders that sit inside a Recently Deleted folder, at any depth: folders that were deleted
+/// and that Notes keeps there until they are removed for good. A parent loop ends the walk.
+func foldersInRecentlyDeleted(_ folders: [FolderNode]) -> Set<TopoText.Folder.ID> {
+    let nodes = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var hidden: Set<TopoText.Folder.ID> = []
+    for folder in folders {
+        var visited: Set<TopoText.Folder.ID> = [folder.id]
+        var parentID = folder.parentID
+        while let id = parentID, let parent = nodes[id], visited.insert(id).inserted {
+            if parent.isRecentlyDeleted {
+                hidden.insert(folder.id)
+                break
+            }
+            parentID = parent.parentID
+        }
+    }
+    return hidden
 }
 
 /// Returns the names from the outermost folder to the folder, joined with `/`.

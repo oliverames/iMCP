@@ -2,6 +2,12 @@ import MCP
 import XCTest
 
 final class EngineTests: XCTestCase {
+    func testOnlyTheNotesEngineHoldsItsAppForCallsThatRead() {
+        XCTAssertTrue(EngineCatalog.holdsAppForReads(EngineCatalog.notesEngine))
+        XCTAssertFalse(EngineCatalog.holdsAppForReads(EngineCatalog.mailEngine))
+        XCTAssertFalse(EngineCatalog.holdsAppForReads(EngineCatalog.remindersEngine))
+    }
+
     private var directory: URL!
     private var host: EngineHost!
 

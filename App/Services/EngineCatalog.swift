@@ -97,12 +97,20 @@ final class EngineCatalog: @unchecked Sendable {
         }
     }
 
-    /// Whether a call of the engine's tool holds the app open: it changes something,
-    /// and the engine's description doesn't say that the tool works without the app.
+    /// Whether a call of the engine's tool holds the app open through ``AppLauncher``.
+    ///
+    /// A change holds it unless the engine's description says the tool works without the app.
+    /// A read holds it only for the Notes engine, which can send Apple events to Notes when it reads
+    /// (an engine opens an app that isn't running in view of the person, and holding it opens Notes hidden),
+    /// and then only when the description doesn't mark the tool as working without the app.
     func holdsApp(for tool: String, engine: String, readOnly: Bool) -> Bool {
-        guard let spec = specs.first(where: { $0.id == engine }) else { return !readOnly }
-        return spec.holdsApp(for: tool, readOnly: readOnly)
+        guard let spec = specs.first(where: { $0.id == engine }) else { return !readOnly || Self.holdsAppForReads(engine) }
+        if readOnly { return Self.holdsAppForReads(engine) && spec.needsApp?[tool] != false }
+        return spec.holdsApp(for: tool, readOnly: false)
     }
+
+    /// Whether the engine's reads can open its app, so a read is held too unless marked as not needing it.
+    static func holdsAppForReads(_ engine: String) -> Bool { engine == notesEngine }
 
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
     func setCompanions(_ tools: [Tool], for engine: String) {
