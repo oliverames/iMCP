@@ -55,9 +55,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     @ToolBuilder var readTools: [Tool] {
         Tool(
             name: "notes_folders",
-            description: "List the folders in the Notes app, with their accounts and how many notes each holds",
+            description:
+                "List the folders in the Notes app, with their accounts and how many notes each holds. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
             inputSchema: .object(
-                properties: [:],
+                properties: [
+                    "includeRecentlyDeleted": .boolean(
+                        description: "Also list folders that were deleted and are kept in Recently Deleted",
+                        default: false
+                    )
+                ],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -65,9 +71,21 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { _ in
+        ) { arguments in
             try self.checkDatabaseAccess()
-            let folders = try await self.withStore { try await $0.folders() }
+            let includesDeleted = try self.argument("includeRecentlyDeleted", in: arguments, as: \.boolValue) ?? false
+            let all = try await self.withStore { try await $0.folders() }
+            let nodes = all.map {
+                FolderNode(
+                    id: $0.id,
+                    name: $0.name,
+                    parentID: $0.parentID,
+                    accountName: $0.account?.name,
+                    isRecentlyDeleted: $0.isRecentlyDeleted
+                )
+            }
+            let hidden = includesDeleted ? [] : foldersInRecentlyDeleted(nodes)
+            let folders = all.filter { !hidden.contains($0.id) }
 
             let list: Value = [
                 "@context": "https://schema.org",

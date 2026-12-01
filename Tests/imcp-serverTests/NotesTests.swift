@@ -306,6 +306,25 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(folderPath(of: a, in: loop), "B/A")
     }
 
+    func testFoldersDeletedIntoRecentlyDeletedAreFoundAtAnyDepth() {
+        let work = TopoText.Folder.ID("W")!
+        let trash = TopoText.Folder.ID("T")!
+        let gone = TopoText.Folder.ID("G")!
+        let deeper = TopoText.Folder.ID("D")!
+        let loopA = TopoText.Folder.ID("LA")!
+        let loopB = TopoText.Folder.ID("LB")!
+        let nodes = [
+            FolderNode(id: work, name: "Work", parentID: nil),
+            FolderNode(id: trash, name: "Recently Deleted", parentID: nil, isRecentlyDeleted: true),
+            FolderNode(id: gone, name: "Old", parentID: trash),
+            FolderNode(id: deeper, name: "Older", parentID: gone),
+            FolderNode(id: loopA, name: "A", parentID: loopB),
+            FolderNode(id: loopB, name: "B", parentID: loopA),
+        ]
+        XCTAssertEqual(foldersInRecentlyDeleted(nodes), [gone, deeper])
+        XCTAssertEqual(foldersInRecentlyDeleted([]), [])
+    }
+
     func testStatisticsCountRecentlyDeletedApart() {
         var statistics = NoteStatistics()
         let early = Date(timeIntervalSinceReferenceDate: 1_000)
