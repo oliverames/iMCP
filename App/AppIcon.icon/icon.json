@@ -25,7 +25,7 @@
           "glass" : true,
           "image-name" : "knot.svg",
           "name" : "knot",
-          "position" : { "scale" : 1.1, "translation-in-points" : [ 0, 0 ] },
+          "position" : { "scale" : 0.92, "translation-in-points" : [ 0, 0 ] },
           "fill" : { "solid" : "srgb:1.00000,1.00000,1.00000,1.00000" }
         }
       ],
