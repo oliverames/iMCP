@@ -171,7 +171,7 @@ struct ApprovalsSection: View {
                 Text("The first answer from this device or the Mac counts. A request nobody answers is denied.")
             }
             .sheet(item: $confirming) { request in
-                ApprovalConfirmation(request: request) { approvals.answer(request.id, .approve) }
+                ApprovalConfirmation(request: request) { approvals.answer(request.id, $0) }
             }
         }
     }
@@ -231,7 +231,7 @@ private struct ApprovalDetails: View {
 /// Approving asks once more, showing the whole request, one request at a time.
 private struct ApprovalConfirmation: View {
     let request: RemoteApprovalRequest
-    let onApprove: () -> Void
+    let onApprove: (RemoteApprovalDecision) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var canApprove = false
 
@@ -243,11 +243,26 @@ private struct ApprovalConfirmation: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Approve") {
-                            onApprove()
-                            dismiss()
+                        if request.offersFullAccess == true {
+                            // The request lets the person choose how much to allow.
+                            Menu("Approve") {
+                                Button("Read-only") {
+                                    onApprove(.approve)
+                                    dismiss()
+                                }
+                                Button("Full access") {
+                                    onApprove(.approveFull)
+                                    dismiss()
+                                }
+                            }
+                            .disabled(!canApprove)
+                        } else {
+                            Button("Approve") {
+                                onApprove(.approve)
+                                dismiss()
+                            }
+                            .disabled(!canApprove)
                         }
-                        .disabled(!canApprove)
                     }
                 }
                 .task {

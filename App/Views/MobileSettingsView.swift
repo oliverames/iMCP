@@ -13,6 +13,7 @@ struct MobileSettingsView: View {
     @State private var error: String?
     @State private var removing: MobileDevice?
     @AppStorage(RemoteApprovals.defaultsKey) private var approveOnIPhone = true
+    @AppStorage(RemoteApprovals.fullAccessDefaultsKey) private var iPhoneGrantsFullAccess = false
     @AppStorage(MobileService.transportModeKey) private var transportModeRaw = MobileTransportMode.automatic.rawValue
     @State private var routes: [MobileConfigurationBuilder.Entry] = []
     @AppStorage(MobileService.activityHistoryKey) private var activityHistoryEnabled = true
@@ -90,6 +91,17 @@ struct MobileSettingsView: View {
                 .onChange(of: approveOnIPhone) {
                     Task { await MobileService.shared.servicesChanged() }
                 }
+
+                Toggle(isOn: $iPhoneGrantsFullAccess) {
+                    RowLabel(
+                        title: "Let iPhone approvals grant full access",
+                        subtitle:
+                            "When an app asks for public access, the iPhone can approve full access as well as read-only. Off, an iPhone approval is read-only."
+                    ) {
+                        SettingsIcon(symbol: "lock.open.fill", color: .red)
+                    }
+                }
+                .disabled(devices.isEmpty || !approveOnIPhone)
 
                 Toggle(isOn: $activityHistoryEnabled) {
                     RowLabel(title: "Activity history on iPhone") {

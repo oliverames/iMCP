@@ -15,6 +15,9 @@ enum RemoteApprovalKind: String, Codable, Sendable {
 
 enum RemoteApprovalDecision: String, Codable, Sendable {
     case approve
+    /// Approve with full access, where the request offers it (`RemoteApprovalRequest.offersFullAccess`).
+    /// A Mac that doesn't offer it never sees this answer.
+    case approveFull
     case deny
 }
 
@@ -29,8 +32,21 @@ struct RemoteApprovalRequest: Codable, Equatable, Identifiable, Sendable {
     var details: [String]
     var body: String?
     var expiresAt: Date
+    /// Whether the phone should offer approving with full access beside approving read-only.
+    /// Only an OAuth request sets it, and only while the Mac's setting allows it. `nil` is the same as `false`,
+    /// so an older Mac or phone keeps working.
+    var offersFullAccess: Bool?
 
-    init(id: String, kind: RemoteApprovalKind, title: String, details: [String], body: String? = nil, expiresAt: Date) {
+    init(
+        id: String,
+        kind: RemoteApprovalKind,
+        title: String,
+        details: [String],
+        body: String? = nil,
+        expiresAt: Date,
+        offersFullAccess: Bool? = nil
+    ) {
+        self.offersFullAccess = offersFullAccess
         self.id = id
         self.kind = kind
         self.title = title
@@ -67,11 +83,13 @@ struct RemoteApprovalSyncResponse: Codable, Equatable, Sendable {
 /// How an approval on the Mac ended when the phone, or the clock, decided it.
 enum RemoteApprovalOutcome: Equatable, Sendable {
     case approved
+    /// The phone approved with full access. It is an approval for anything that doesn't tell the two apart.
+    case approvedFullAccess
     case denied
     /// The request expired. It counts as a denial.
     case expired
 
-    var isApproved: Bool { self == .approved }
+    var isApproved: Bool { self == .approved || self == .approvedFullAccess }
 }
 
 /// What the Mac did with an answer from a device.
@@ -133,7 +151,13 @@ final class ApprovalBroker: @unchecked Sendable {
         guard let entry = lock.withLock({ entries.removeValue(forKey: answer.id) }) else {
             return .unknownRequest
         }
-        entry.onResolved(answer.decision == .approve ? .approved : .denied)
+        switch answer.decision {
+        case .approve: entry.onResolved(.approved)
+        case .approveFull:
+            // Only a request that offered full access can be answered that way.
+            entry.onResolved(entry.request.offersFullAccess == true ? .approvedFullAccess : .approved)
+        case .deny: entry.onResolved(.denied)
+        }
         return .accepted
     }
 
