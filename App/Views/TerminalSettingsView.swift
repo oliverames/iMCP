@@ -11,8 +11,40 @@ struct TerminalToolsSection: View {
 
     @State private var definitions: [TerminalToolDefinition] = []
     @State private var edited: TerminalToolDefinition?
+    @State private var found: [TerminalSuggestion] = []
+    @State private var isLooking = false
+
+    /// Found tools with at least one command that isn't added yet.
+    private var suggestions: [(suggestion: TerminalSuggestion, templates: [TerminalCatalogEntry.Template])] {
+        found.compactMap { suggestion in
+            let templates = TerminalDiscovery.remainingTemplates(of: suggestion, given: definitions)
+            return templates.isEmpty ? nil : (suggestion, templates)
+        }
+    }
 
     var body: some View {
+        Group {
+            toolsSection
+            if isHelperBundled, !suggestions.isEmpty || isLooking {
+                foundSection
+            }
+        }
+        .task {
+            definitions = store.definitions
+            if isHelperBundled { await look() }
+        }
+        .sheet(item: $edited) { definition in
+            TerminalToolEditor(
+                original: definition,
+                isNew: !definitions.contains { $0.id == definition.id },
+                others: definitions,
+                onSave: save,
+                onDelete: delete
+            )
+        }
+    }
+
+    private var toolsSection: some View {
         Section {
             if definitions.isEmpty {
                 Text("No tools yet. Add a command-line tool to offer it to AI apps.")
@@ -32,16 +64,73 @@ struct TerminalToolsSection: View {
                     : "This build of iMCP doesn't include iMCP Helper, which runs Terminal tools."
             )
         }
-        .task { definitions = store.definitions }
-        .sheet(item: $edited) { definition in
-            TerminalToolEditor(
-                original: definition,
-                isNew: !definitions.contains { $0.id == definition.id },
-                others: definitions,
-                onSave: save,
-                onDelete: delete
+    }
+
+    private var foundSection: some View {
+        Section {
+            if isLooking, suggestions.isEmpty {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Looking for tools…").foregroundStyle(.secondary)
+                }
+            }
+            ForEach(suggestions, id: \.suggestion.id) { item in
+                suggestionRow(item.suggestion, templates: item.templates)
+            }
+            Button("Look Again") { Task { await look() } }
+                .disabled(isLooking)
+        } header: {
+            Text("Found on this Mac")
+        } footer: {
+            Text(
+                "iMCP looked in the usual folders for common command-line tools. Nothing is added until you choose Add, and you can change anything before you save."
             )
         }
+    }
+
+    private func suggestionRow(_ suggestion: TerminalSuggestion, templates: [TerminalCatalogEntry.Template])
+        -> some View
+    {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(suggestion.entry.title)
+                Text(suggestion.entry.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text([suggestion.version, suggestion.path].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            if templates.count == 1, let template = templates.first {
+                Button("Add…") { prefill(template, path: suggestion.path) }
+            } else {
+                Menu("Add…") {
+                    ForEach(templates) { template in
+                        Button(template.title) { prefill(template, path: suggestion.path) }
+                    }
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    /// Opens the add sheet with the command filled in. Nothing is saved until the person saves it.
+    private func prefill(_ template: TerminalCatalogEntry.Template, path: String) {
+        edited = template.definition(programPath: path)
+    }
+
+    private func look() async {
+        guard !isLooking else { return }
+        isLooking = true
+        defer { isLooking = false }
+        let service = TerminalService.shared
+        found = await TerminalDiscovery.discover(
+            locate: { await service.locate($0) },
+            version: { await service.versionLine(of: $0, arguments: $1) }
+        )
     }
 
     private func row(_ definition: TerminalToolDefinition) -> some View {

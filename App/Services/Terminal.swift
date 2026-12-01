@@ -128,7 +128,7 @@ final class TerminalService: Service {
     )
 
     let store: TerminalToolStore
-    private let transport: Transport
+    let transport: Transport
     private let confirmer: any OutboundConfirming
     private let home: String
 
