@@ -104,7 +104,9 @@ final class EngineCatalog: @unchecked Sendable {
     /// (an engine opens an app that isn't running in view of the person, and holding it opens Notes hidden),
     /// and then only when the description doesn't mark the tool as working without the app.
     func holdsApp(for tool: String, engine: String, readOnly: Bool) -> Bool {
-        guard let spec = specs.first(where: { $0.id == engine }) else { return !readOnly || Self.holdsAppForReads(engine) }
+        guard let spec = specs.first(where: { $0.id == engine }) else {
+            return !readOnly || Self.holdsAppForReads(engine)
+        }
         if readOnly { return Self.holdsAppForReads(engine) && spec.needsApp?[tool] != false }
         return spec.holdsApp(for: tool, readOnly: false)
     }
