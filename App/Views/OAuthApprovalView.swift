@@ -59,6 +59,12 @@ struct OAuthApprovalView: View {
                     .foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 }
+                if request.isNewSelfRegisteredApp {
+                    Text(OAuthApprovalRequest.newSelfRegisteredAppWarning)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if request.usesMetadataDocument {
                     Text("This app identifies itself with a web address, which iMCP didn't register.")
                         .font(.caption)

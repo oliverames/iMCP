@@ -68,6 +68,13 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     var remote: String = ""
     /// Whether the redirect URI uses an app's own scheme, which any app on the device could claim.
     var redirectsToCustomScheme: Bool = false
+    /// Whether the app registered itself through `/register` and the owner has never approved a grant for it.
+    /// Anyone can register with any name, so a prompt for such an app is the one a phishing page would cause.
+    var isNewSelfRegisteredApp: Bool = false
+
+    /// What the approval window and the iPhone prompt say about ``isNewSelfRegisteredApp``.
+    static let newSelfRegisteredAppWarning =
+        "New app that registered itself. Approve only if you just started connecting it."
 
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
     var confirmationPrompt: String {
@@ -539,7 +546,9 @@ final class OAuthAuthority: @unchecked Sendable {
                 redirectURI: redirectURI,
                 verificationCode: Self.makeVerificationCode(),
                 remote: remote,
-                redirectsToCustomScheme: Self.usesCustomScheme(redirectURI)
+                redirectsToCustomScheme: Self.usesCustomScheme(redirectURI),
+                isNewSelfRegisteredApp: client.id.hasPrefix(Self.clientPrefix)
+                    && !grants.contains { $0.clientID == client.id }
             )
             let secret = Self.makeSecret(prefix: "")
             pollSecrets[request.id] = secret

@@ -168,6 +168,39 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(web.redirectHost, "claude.ai")
     }
 
+    func testApprovalFlagsAnAppThatRegisteredItselfAndWasNeverApproved() throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        func asked(_ client: OAuthClient) throws -> OAuthApprovalRequest {
+            try XCTUnwrap(
+                authority.beginPending(
+                    client: client,
+                    redirectURI: client.redirectURIs[0],
+                    state: nil,
+                    challenge: challenge,
+                    resource: resource
+                )
+            )
+        }
+        let first = try asked(client)
+        XCTAssertTrue(first.isNewSelfRegisteredApp)
+        // Once the owner has approved a grant for the app, later requests carry no warning.
+        let secret = authority.takePollSecret(forPending: first.id)
+        authority.setDecision(.approved(readOnly: true), for: first.id)
+        guard case .approved(_, _, let code) = authority.outcome(ofPending: first.id, pollSecret: secret) else {
+            return XCTFail("Not approved")
+        }
+        _ = try exchange(authority, code: code, client: client)
+        XCTAssertFalse(try asked(client).isNewSelfRegisteredApp)
+        // A client ID that is a URL wasn't registered through /register, and has its own line.
+        let metadata = OAuthClient(id: "https://app.example/c.json", name: "App", redirectURIs: [redirect])
+        XCTAssertFalse(try asked(metadata).isNewSelfRegisteredApp)
+        XCTAssertEqual(
+            OAuthApprovalRequest.newSelfRegisteredAppWarning,
+            "New app that registered itself. Approve only if you just started connecting it."
+        )
+    }
+
     func testLoopbackRedirectsMatchIgnoringOnlyThePort() async throws {
         // RFC 8252 section 7.3: the port may differ, nothing else may.
         for (registered, presented) in [

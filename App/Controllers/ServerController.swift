@@ -883,6 +883,9 @@ final class ServerController: ObservableObject {
         if request.redirectsToCustomScheme {
             details.append("The response goes to an app's own address, so any app that claims it could receive it.")
         }
+        if request.isNewSelfRegisteredApp {
+            details.append(OAuthApprovalRequest.newSelfRegisteredAppWarning)
+        }
         details.append("Approving on iPhone gives read-only access. Approve on the Mac to allow changes.")
         offerOnPhone(
             key: key,
