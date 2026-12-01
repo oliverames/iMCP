@@ -1312,13 +1312,15 @@ final class ServerController: ObservableObject {
         } else {
             connectionNotifications.disconnected(client: key, now: Date())
         }
-        guard shouldNotify else { return }
+        guard shouldNotify, !MutedConnectionApps.load().isMuted(key) else { return }
 
         let message = ConnectionNotificationContent(info)
         let content = UNMutableNotificationContent()
         content.title = message.title
         content.body = message.body
         content.threadIdentifier = message.threadIdentifier
+        content.categoryIdentifier = ConnectionNotificationContent.categoryIdentifier
+        content.userInfo = message.userInfo
 
         let request = UNNotificationRequest(
             identifier: "\(message.threadIdentifier)-\(Date().timeIntervalSince1970)",

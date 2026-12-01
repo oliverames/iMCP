@@ -1,3 +1,11 @@
+## 2026-12-01 - Connection notification wording, buttons, mute list (branch `feat/notification-wording`, cut from `25bc209`; not pushed)
+
+**What changed**: the banner body is one plain line: what kind of app, then what it may do. Local signed: "An app from Anthropic on this Mac."; local unsigned: "A script on this Mac."; tailnet: "From “MacBook Pro” over Tailscale."; OAuth: "Over the internet, approved with sign-in."; access token on a public route: "Over the internet, with an access token." Remote sessions add "Read only.", "It can read and change your data." or "Limited to the tools you chose." from the token's or grant's `ToolPermissions` (`RemoteAccess.Caller.permissions`). A client on this Mac has no permission record, so its access is left out. The banner has a category with "Don't Notify for This App" and "Show in Settings"; a click on the banner also opens Settings > Clients. `AppDelegate` registers the category and is the `UNUserNotificationCenter` delegate (there was none). Muting stores the client identity and display name in `mutedConnectionNotificationApps` (`MutedConnectionApps`); `announceConnection` still records the connection in the coalescer but posts nothing for a muted app. Settings > General > Notifications lists each muted app under the picker with a Remove button.
+
+**Verified**: scheme imcp-serverTests, ConnectionNotificationTests: 12 of 12. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` fails on base too in `NotesSharedBridge.m` (`-Werror`, unused `sendV0`, from fcac4e5); with `GCC_TREAT_WARNINGS_AS_ERRORS=NO OTHER_CFLAGS='$(inherited) -Wno-error'` it succeeds.
+
+**Not verified live**: the banner buttons, the delegate callbacks, the Settings list.
+
 ## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; not pushed)
 
 **What changed** (one commit per item):

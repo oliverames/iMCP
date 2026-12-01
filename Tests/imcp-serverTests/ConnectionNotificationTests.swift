@@ -56,11 +56,13 @@ final class ConnectionNotificationTests: XCTestCase {
             )
         )
         XCTAssertEqual(content.title, "Claude Code connected")
-        XCTAssertEqual(content.body, "On this Mac, signed by Anthropic PBC.\nAlready trusted.")
+        XCTAssertEqual(content.body, "An app from Anthropic on this Mac.")
         XCTAssertEqual(content.threadIdentifier, "client-connection-com.anthropic.claude-code")
+        XCTAssertEqual(content.clientKey, "com.anthropic.claude-code")
+        XCTAssertEqual(content.userInfo[ConnectionNotificationContent.clientTitleInfoKey], "Claude Code")
     }
 
-    func test_unsignedLocalCredentialClient() throws {
+    func test_unsignedLocalClientLeavesAccessOutWhenUnknown() throws {
         let content = ConnectionNotificationContent(
             .init(
                 clientName: "orchestrator-livecheck",
@@ -71,7 +73,7 @@ final class ConnectionNotificationTests: XCTestCase {
             )
         )
         XCTAssertEqual(content.title, "orchestrator-livecheck connected")
-        XCTAssertEqual(content.body, "On this Mac, unsigned.\nTrusted by its iMCP credential.")
+        XCTAssertEqual(content.body, "A script on this Mac.")
     }
 
     func test_remoteClients() throws {
@@ -81,20 +83,90 @@ final class ConnectionNotificationTests: XCTestCase {
                 publisher: nil,
                 isSigned: false,
                 route: .tailnet(device: "MacBook Pro"),
-                trust: .accessToken
+                trust: .accessToken,
+                access: .canChange
             )
         )
-        XCTAssertEqual(tailnet.body, "From “MacBook Pro” over your tailnet.\nUses an access token.")
+        XCTAssertEqual(tailnet.body, "From “MacBook Pro” over Tailscale. It can read and change your data.")
         let web = ConnectionNotificationContent(
             .init(
                 clientName: "ChatGPT",
                 publisher: nil,
                 isSigned: false,
                 route: .internet,
-                trust: .oauth
+                trust: .oauth,
+                access: .readOnly
             )
         )
         XCTAssertEqual(web.title, "ChatGPT connected")
-        XCTAssertEqual(web.body, "Over the internet.\nApproved through OAuth.")
+        XCTAssertEqual(web.body, "Over the internet, approved with sign-in. Read only.")
+        let token = ConnectionNotificationContent(
+            .init(
+                clientName: "Script",
+                publisher: nil,
+                isSigned: false,
+                route: .internet,
+                trust: .accessToken,
+                access: .limited
+            )
+        )
+        XCTAssertEqual(token.body, "Over the internet, with an access token. Limited to the tools you chose.")
+    }
+
+    func test_accessFromPermissions() throws {
+        XCTAssertEqual(ConnectionNotificationInfo.Access(.readOnly), .readOnly)
+        XCTAssertEqual(ConnectionNotificationInfo.Access(.allTools), .canChange)
+        XCTAssertEqual(ConnectionNotificationInfo.Access(.custom(["a"])), .limited)
+    }
+
+    func test_shortPublisher() throws {
+        XCTAssertEqual(ConnectionNotificationContent.shortPublisher("Anthropic PBC"), "Anthropic")
+        XCTAssertEqual(ConnectionNotificationContent.shortPublisher("Acme, Inc."), "Acme")
+        XCTAssertEqual(ConnectionNotificationContent.shortPublisher("Inc"), "Inc")
+    }
+
+    func test_actions() throws {
+        XCTAssertEqual(
+            ConnectionNotificationAction(actionIdentifier: ConnectionNotificationContent.muteActionIdentifier),
+            .mute
+        )
+        XCTAssertEqual(
+            ConnectionNotificationAction(actionIdentifier: ConnectionNotificationContent.settingsActionIdentifier),
+            .showSettings
+        )
+        XCTAssertEqual(
+            ConnectionNotificationAction(actionIdentifier: "com.apple.UNNotificationDefaultActionIdentifier"),
+            .showSettings
+        )
+        XCTAssertEqual(
+            ConnectionNotificationAction(actionIdentifier: "com.apple.UNNotificationDismissActionIdentifier"),
+            .none
+        )
+        let category = ConnectionNotificationContent.category
+        XCTAssertEqual(category.identifier, ConnectionNotificationContent.categoryIdentifier)
+        XCTAssertEqual(
+            category.actions.map(\.identifier),
+            [
+                ConnectionNotificationContent.muteActionIdentifier,
+                ConnectionNotificationContent.settingsActionIdentifier,
+            ]
+        )
+    }
+
+    func test_mutedAppsPersistAndUndo() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "ConnectionNotificationTests-\(UUID())"))
+        var muted = MutedConnectionApps.load(defaults)
+        XCTAssertFalse(muted.isMuted("b"))
+        muted.mute("b", name: "Beta")
+        muted.mute("a", name: "Alpha")
+        muted.save(defaults)
+
+        var reloaded = MutedConnectionApps.load(defaults)
+        XCTAssertTrue(reloaded.isMuted("a"))
+        XCTAssertEqual(reloaded.entries.map(\.name), ["Alpha", "Beta"])
+        reloaded.unmute("a")
+        reloaded.save(defaults)
+        XCTAssertFalse(MutedConnectionApps.load(defaults).isMuted("a"))
+        XCTAssertTrue(MutedConnectionApps.load(defaults).isMuted("b"))
     }
 }
