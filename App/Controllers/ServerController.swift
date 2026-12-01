@@ -270,7 +270,7 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Voice Memos",
-                summary: "Fetch recordings from Voice Memos, with their transcripts and audio.",
+                summary: "Fetch recordings from Voice Memos, with their transcripts and audio, and rename them.",
                 iconName: "waveform",
                 color: .red,
                 service: VoiceMemosService.shared,

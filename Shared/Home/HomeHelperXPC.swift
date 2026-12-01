@@ -34,6 +34,10 @@ protocol HomeHelperXPC {
     /// The helper opens a conversation in Messages and does one thing to one message through Accessibility,
     /// which the sandboxed app can't hold: a tapback, a threaded reply, an edit, or Undo Send.
     func messagesAction(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
+    /// Takes a JSON-encoded `VoiceMemoRenameRequest` and replies with a JSON-encoded `VoiceMemoRenameResponse`.
+    /// The helper renames one voice memo through Core Data, after a backup of the library.
+    /// The sandboxed app can't write to the Voice Memos library, and the helper has Full Disk Access.
+    func voiceMemoRename(_ request: Data, reply: @escaping @Sendable (Data) -> Void)
 }
 
 /// A request to stage, or to remove, a file that Messages sends.
@@ -192,7 +196,7 @@ struct HomeXPCStatus: Codable, Equatable, Sendable {
 /// so a build with its own identifiers finds its own helper and not the upstream one.
 enum HomeHelperIdentity {
     /// The version of the XPC interface. The helper reports it in its status.
-    static let protocolVersion = 9
+    static let protocolVersion = 10
     /// The Info.plist key that marks an app as iMCP Helper.
     static let markerKey = "iMCPHelper"
 

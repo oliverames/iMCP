@@ -200,6 +200,30 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         }
     }
 
+    func voiceMemoRename(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        let response: VoiceMemoRenameResponse
+        if let decoded = try? JSONDecoder().decode(VoiceMemoRenameRequest.self, from: request) {
+            let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            response = VoiceMemoWriter.perform(
+                decoded,
+                recordingsDirectory: home.appendingPathComponent(
+                    "Library/Group Containers/group.com.apple.VoiceMemos.shared/Recordings",
+                    isDirectory: true
+                ),
+                backupsDirectory: home.appendingPathComponent(
+                    "Library/Application Support/iMCP/VoiceMemosBackups",
+                    isDirectory: true
+                )
+            )
+        } else {
+            response = .failure("iMCP Helper couldn't read the request.")
+        }
+        reply(
+            (try? JSONEncoder().encode(response))
+                ?? Data(#"{"ok":false,"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+        )
+    }
+
     func status(reply: @escaping @Sendable (Data) -> Void) {
         reply((try? JSONEncoder().encode(status.current)) ?? Data())
     }
