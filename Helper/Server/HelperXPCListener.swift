@@ -164,6 +164,22 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         }
     }
 
+    func stageFile(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
+        let response: StageFileResponse
+        if let decoded = try? JSONDecoder().decode(StageFileRequest.self, from: request) {
+            response = MessagesFileStaging.perform(
+                decoded,
+                in: MessagesFileStaging.directory(home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
+            )
+        } else {
+            response = StageFileResponse(error: "iMCP Helper couldn't read the request.")
+        }
+        reply(
+            (try? JSONEncoder().encode(response))
+                ?? Data(#"{"error":"iMCP Helper couldn't encode its response."}"#.utf8)
+        )
+    }
+
     func status(reply: @escaping @Sendable (Data) -> Void) {
         reply((try? JSONEncoder().encode(status.current)) ?? Data())
     }

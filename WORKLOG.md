@@ -1,3 +1,15 @@
+## 2026-12-01 - messages_send_attachment staging through the helper (branch `fix/messages-attachment-staging`, cut from `6043ec0`; not pushed)
+
+**Cause**: the sandboxed app wrote the file into `~/Library/Messages/Attachments/iMCP/` itself. The entitlement exception for `/Users/*/Library/Messages/` did not make that write work on the signed build (live error: "You don't have permission to save the file ... in the folder iMCP"), and Full Disk Access does not lift the App Sandbox. The folder is Messages' own Attachments folder, which is where Messages reads a file it is handed to send.
+
+**What changed**: the unsandboxed helper stages the file. New XPC method `stageFile` (protocol version 7 to 8) with `StageFileRequest` (`stage` or `remove`) and `StageFileResponse`; the request never names a folder. `MessagesFileStaging` (in HomeHelperXPC.swift, shared by app and helper so it is testable) holds the decisions: fixed folder, plain file names only, a UUID folder per file, `remove` only for a file one level inside a UUID folder directly under the staging folder, and every `stage` first sweeps folders older than an hour (folders it didn't make are left alone). `MessageService.AttachmentStager` (default `.helper`, replaceable in tests) calls `HomeService.stageFile`; a failed send removes its staged copy through the helper. A sent file is not removed at once, since Messages may still read it; the sweep removes it on a later send. The confirmation dialog is unchanged. No entitlement change, so the app sandbox is not widened.
+
+**Needs**: a signed build (the helper only accepts a client signed by its own team), and the helper running with Full Disk Access, since it writes under `~/Library/Messages`. The helper is rebuilt and embedded with the app, so protocol 8 matches.
+
+**Verified**: scheme imcp-serverTests, MessagesTests, MessagesStoreTests, MessagesFileStagingTests, HomeXPCProtocolTests, HomeHelperIdentityTests: 101 of 101. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded.
+
+**Not verified live**: the helper write under `~/Library/Messages` (needs the helper's Full Disk Access), Messages accepting the file from there, the sweep on a real folder.
+
 ## 2026-12-01 - Notes live-check bugs (branch `fix/notes-live-bugs`, one commit per bug)
 
 **What changed**:

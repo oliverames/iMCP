@@ -400,6 +400,24 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
+    // MARK: - Staging files for Messages
+
+    /// Asks the helper to run one staging request, which the sandboxed app can't do itself.
+    func stageFile(_ request: StageFileRequest) async throws -> StageFileResponse {
+        let link = try await openLink()
+        let data = try JSONEncoder().encode(request)
+        let reply: Data
+        do {
+            reply = try await Self.ask(link) { proxy, reply in proxy.stageFile(data, reply: reply) }
+        } catch is ConnectionLost {
+            drop(link)
+            throw EngineError("The iMCP Helper connection was lost. Nothing was sent.")
+        }
+        do { return try JSONDecoder().decode(StageFileResponse.self, from: reply) } catch {
+            throw EngineError("iMCP Helper returned an unreadable response.")
+        }
+    }
+
     /// Reads the helper's status until HomeKit is ready, for at most 30 seconds.
     /// It doesn't wait for access that nobody asked for, or that was refused.
     private func waitUntilReady(over connection: NSXPCConnection) async throws {
