@@ -2,6 +2,26 @@ import CryptoKit
 import Foundation
 import TopoText
 
+/// The sync identity (replica UUID) that iMCP's edits are attributed to, one per install.
+///
+/// Notes picks a replica for a local edit in `-[ICCloudSyncingObject currentReplicaID]`. It looks the
+/// replica up by the running app's bundle identifier in the account's stored table, which holds only
+/// the Notes app's own identifiers. iMCP is not in that table, so Notes falls back to a new random
+/// UUID for every note object, and each one adds a replica to that note's vector timestamp for good.
+/// iMCP keeps one UUID of its own instead and hands it to the bridge on every edit.
+enum NotesReplicaIdentity {
+    static let defaultsKey = "notesEditReplicaID"
+
+    /// The stored identity, created on first use. Never Notes.app's replica: two writers on one replica
+    /// can give one clock value to two characters.
+    static func current(in defaults: UserDefaults) -> UUID {
+        if let stored = defaults.string(forKey: defaultsKey), let id = UUID(uuidString: stored) { return id }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: defaultsKey)
+        return id
+    }
+}
+
 /// The pure half of `notes_edit`, which changes a note's text in place while keeping its links,
 /// checklists, tables, tags, and attachments.
 ///
@@ -772,6 +792,7 @@ enum NotesEdit {
                 ]
             },
             "after": after.map { ["text": $0.text, "key": $0.key] },
+            "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString,
         ]
         args["expectedRevisions"] = held.args["expectedRevisions"]
         let written = try await bridge(NotesPrivate.Request(action: "edit_apply", args: args))

@@ -665,6 +665,7 @@ final class NotesEditTests: XCTestCase {
         let apply = ran.calls.requests[3]
         XCTAssertEqual(apply.args["expectedRevisions"] as? [String: String], [id: "r1"])
         XCTAssertEqual(apply.args["baseDataSHA256"] as? String, "sha")
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(apply.args["replicaID"] as? String)))
         XCTAssertEqual(apply.args["dataBase64"] as? String, Data([1, 2, 3]).base64EncodedString())
         XCTAssertEqual(
             apply.args["beforeTextSHA256"] as? String,
@@ -679,6 +680,22 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.result?["verified"] as? Bool, true)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, false)
         XCTAssertEqual(ran.result?["contentHash"] as? String, NotesContentHash.hash(of: "Plan"))
+    }
+
+    func testTheReplicaIdentityIsCreatedOnceAndKept() {
+        let defaults = suite()
+        let first = NotesReplicaIdentity.current(in: defaults)
+        XCTAssertEqual(NotesReplicaIdentity.current(in: defaults), first)
+        XCTAssertEqual(defaults.string(forKey: NotesReplicaIdentity.defaultsKey), first.uuidString)
+        // Another install has its own.
+        XCTAssertNotEqual(NotesReplicaIdentity.current(in: suite()), first)
+    }
+
+    func testAnUnreadableStoredReplicaIdentityIsReplacedAndThenKept() {
+        let defaults = suite()
+        defaults.set("not a uuid", forKey: NotesReplicaIdentity.defaultsKey)
+        let made = NotesReplicaIdentity.current(in: defaults)
+        XCTAssertEqual(NotesReplicaIdentity.current(in: defaults), made)
     }
 
     func testAWriteThatReadsBackWrongSaysSo() async {
@@ -703,7 +720,10 @@ final class NotesEditTests: XCTestCase {
             ],
         ]
         let ran = await call(
-            dryRun: false, writes: true, apply: ["verified": false, "verifyDetail": detail, "differingParagraphs": [1]])
+            dryRun: false,
+            writes: true,
+            apply: ["verified": false, "verifyDetail": detail, "differingParagraphs": [1]]
+        )
         XCTAssertEqual(ran.result?["verified"] as? Bool, false)
         XCTAssertNotNil(ran.result?["warning"])
         let shaped = try XCTUnwrap(ran.result?["verifyDetail"] as? [String: Any])
@@ -721,8 +741,11 @@ final class NotesEditTests: XCTestCase {
             "notePending": true, "attachmentsPending": 2, "everPushed": true, "inICloudAccount": true,
         ]
         let ran = await call(
-            dryRun: false, writes: true, apply: ["verified": true, "replicasAfter": 4, "cloudSync": sync],
-            replicas: 3)
+            dryRun: false,
+            writes: true,
+            apply: ["verified": true, "replicasAfter": 4, "cloudSync": sync],
+            replicas: 3
+        )
         XCTAssertNil(ran.error)
         XCTAssertEqual(ran.result?["replicasBefore"] as? Int, 3)
         XCTAssertEqual(ran.result?["replicasAfter"] as? Int, 4)
