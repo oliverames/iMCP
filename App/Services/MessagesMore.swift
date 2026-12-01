@@ -159,7 +159,8 @@ extension MessageService {
                         Array(rows.reversed()),
                         in: store,
                         includeAttachments: true,
-                        names: names
+                        names: names,
+                        attachmentSizes: self.attachmentSizes
                     )
                     return (chat, described)
                 }

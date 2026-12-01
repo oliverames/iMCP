@@ -785,4 +785,42 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(MessageService.exportFileName("Crag/Rats: 2026"), "Crag-Rats- 2026.md")
     }
 
+    func testListingReportsTheFileSizeOnDiskAndFallsBackToTheDatabaseCount() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("a.bin")
+        try Data(count: 112_750).write(to: file)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bin")
+        try Data(count: 9).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        func attachment(_ guid: String, _ filename: String?) -> MessagesStore.AttachmentRow {
+            .init(
+                messageRowID: 1,
+                guid: guid,
+                filename: filename,
+                transferName: nil,
+                mimeType: nil,
+                uti: nil,
+                totalBytes: 111_180,
+                isSticker: false,
+                createdAt: nil
+            )
+        }
+        let rows = [
+            attachment("onDisk", file.path),
+            attachment("missing", root.appendingPathComponent("gone.bin").path),
+            attachment("outside", outside.path),
+            attachment("noPath", nil),
+        ]
+
+        let sizes = MessageService.onDiskSizes(of: rows, under: root.resolvingSymlinksInPath().path)
+        XCTAssertEqual(sizes, ["onDisk": 112_750], "Only a readable file inside the root has a size")
+
+        let listed = MessageService.attachmentObject(rows[0], onDiskSize: sizes["onDisk"])
+        XCTAssertEqual(listed.objectValue?["contentSize"]?.intValue, 112_750)
+        let fallback = MessageService.attachmentObject(rows[1], onDiskSize: sizes["missing"])
+        XCTAssertEqual(fallback.objectValue?["contentSize"]?.intValue, 111_180)
+    }
 }

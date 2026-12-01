@@ -366,7 +366,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         guard !filter.handles.isEmpty else { return nil }
                     }
                     let rows = try store.messages(filter, limit: limit, accept: Self.isWorthShowing)
-                    return try Self.describe(rows, in: store, includeAttachments: includeAttachments, names: names)
+                    return try Self.describe(
+                        rows,
+                        in: store,
+                        includeAttachments: includeAttachments,
+                        names: names,
+                        attachmentSizes: self.attachmentSizes
+                    )
                 }
             }
 
@@ -649,10 +655,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// An attachment as `messages_fetch` lists it. Its file path is never included:
     /// clients read the bytes with `messages_attachment_read`.
-    static func attachmentObject(_ attachment: MessagesStore.AttachmentRow) -> Value {
+    /// `contentSize` is the size of the file on disk when `onDiskSize` has it, which is what
+    /// `messages_attachment_read` returns. Otherwise it is the byte count chat.db recorded,
+    /// which can differ from the file (an edited or re-encoded image, for one).
+    static func attachmentObject(_ attachment: MessagesStore.AttachmentRow, onDiskSize: Int? = nil) -> Value {
         var object: [String: Value] = [
             "@id": .string(attachment.guid),
-            "contentSize": .int(Int(attachment.totalBytes)),
+            "contentSize": .int(onDiskSize ?? Int(attachment.totalBytes)),
         ]
         if let name = attachment.name, !name.isEmpty { object["name"] = .string(name) }
         if let mime = attachment.mimeType, !mime.isEmpty {
@@ -728,13 +737,39 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             || row.itemType != 0
     }
 
+    /// The sizes of attachment files that can be read, by attachment guid.
+    /// A file counts only when it resolves to a regular file inside `root`
+    /// (the Messages folder by default), as `messages_attachment_read` requires.
+    /// The caller must have the Attachments scope active; without it nothing is found.
+    static func onDiskSizes(of attachments: [MessagesStore.AttachmentRow], under root: String? = nil) -> [String: Int] {
+        let root = root ?? messagesDirectoryPath
+        var sizes: [String: Int] = [:]
+        for attachment in attachments {
+            guard var path = attachment.filename, !path.isEmpty else { continue }
+            if path.hasPrefix("~/") {
+                path = FileManager.userHomeDirectoryURL.appendingPathComponent(String(path.dropFirst(2))).path
+            }
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            guard url.path.hasPrefix(root + "/"),
+                FileManager.default.isReadableFile(atPath: url.path),
+                let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                attributes[.type] as? FileAttributeType == .typeRegular,
+                let size = attributes[.size] as? Int
+            else { continue }
+            sizes[attachment.guid] = size
+        }
+        return sizes
+    }
+
     /// Describes a page of messages, with what takes more queries: reactions, reply counts,
     /// the messages that replies answer, attachments, and the conversations.
+    /// `attachmentSizes` looks up the on-disk sizes of the listed attachments, once for the page.
     static func describe(
         _ rows: [MessagesStore.MessageRow],
         in store: MessagesStore,
         includeAttachments: Bool,
-        names: MessagesContactNames?
+        names: MessagesContactNames?,
+        attachmentSizes: ([MessagesStore.AttachmentRow]) -> [String: Int] = { _ in [:] }
     ) throws -> [[String: Value]] {
         let guids = rows.map(\.guid)
         let reactions = MessagesDecoding.currentReactions(try store.reactions(to: guids))
@@ -743,6 +778,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         let missingOriginals = Set(rows.compactMap(\.threadOriginatorGUID)).subtracting(originals.keys)
         for row in try store.messages(guids: Array(missingOriginals)) { originals[row.guid] = row }
         let attachments = try store.attachments(ofMessages: rows.map(\.rowID))
+        let diskSizes = includeAttachments ? attachmentSizes(attachments.values.flatMap { $0 }) : [:]
         let polls = rows.filter { row in
             MessagesDecoding.appKind(row.balloonBundleID)?.kind == "poll"
                 && (MessagesDecoding.associatedTarget(row.associatedGUID).map { $0.guid == row.guid } ?? true)
@@ -885,7 +921,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
             if !rowAttachments.isEmpty {
                 if includeAttachments {
-                    object["attachment"] = .array(rowAttachments.map(attachmentObject))
+                    object["attachment"] = .array(
+                        rowAttachments.map { attachmentObject($0, onDiskSize: diskSizes[$0.guid]) }
+                    )
                 } else {
                     object["attachmentCount"] = .int(rowAttachments.count)
                 }
@@ -1027,6 +1065,12 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(handle.fileDescriptor, F_GETPATH, &buffer) != -1 else { return nil }
         return buffer.withUnsafeBufferPointer { $0.baseAddress.map { String(cString: $0) } }
+    }
+
+    /// The on-disk sizes of attachment files, read through the Attachments grant.
+    /// Without that grant the listing keeps chat.db's byte counts.
+    func attachmentSizes(_ attachments: [MessagesStore.AttachmentRow]) -> [String: Int] {
+        (try? withAttachmentsGrantScope { Self.onDiskSizes(of: attachments) }) ?? [:]
     }
 
     /// `~/Library/Messages/Attachments` is walled off from a grant on the Messages folder:
