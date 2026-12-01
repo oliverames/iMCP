@@ -1,3 +1,13 @@
+## 2026-12-01 - iPhone first-run guide (#7, iPhone part)
+
+**What changed** (branch `feat/ios-onboarding`): New `iOS/Onboarding.swift`: a five-step SwiftUI guide (what iMCP for iPhone does, pairing with the Mac using the existing `PairingView`, Health and Alarms, approvals on iPhone, done). Health and Alarms each show the service's own disclosure first and call `PhoneBackend.setEnabled` only when the person taps, the same path as the toggle in the status screen. The approvals step has an "Allow Notifications" button. `iOS/App.swift`: `StatusView` opens the guide once (flag `hasSeenOnboarding` in `UserDefaults.standard`), never for a phone that is already paired or has a service on, and a "Setup Guide" row at the bottom of the status screen opens it again. The notification prompt that `StatusView` made at every launch now waits until the guide has been seen, so it no longer covers the guide. No new permissions or Info.plist keys. Strings are plain `Text` literals, as in the rest of the iOS app (it has no String Catalog).
+
+**Verified**: `/usr/bin/xcodebuild -scheme "iMCP iOS"` for generic iOS Simulator with CODE_SIGNING_ALLOWED=NO: BUILD SUCCEEDED. `swift format lint --strict` clean on both files. Six `#Preview`s rendered with the Xcode MCP RenderPreview on an iOS 27.3 simulator.
+
+**Not verified**: nothing ran on a device. To check on a device: the first-launch sheet appears and Skip/Done set the flag; Turn On Health and Turn On Alarms show the system prompts; notification prompt appears only from the guide; pairing sheet scans a code from the guide; VoiceOver order and labels; Dynamic Type at accessibility sizes on a small iPhone.
+
+---
+
 ## 2026-12-01 - notes_edit sync checks, live
 
 **Fixed during the live check**: the replica count read `allUUIDs`, but a note's timestamp is an ICTTVectorMultiTimestamp, which answers only `sortedUUIDs`. A note read in a fresh context also hasn't loaded its document. `replicaCountOf` now decodes the saved note data, with no replica of its own, and counts `sortedUUIDs` (checked offline on TopoText's sample documents first: 1 identity, then 2 after an edit).

@@ -89,6 +89,7 @@ struct StatusView: View {
     @ObservedObject var activity: PhoneActivityStore
     @State private var showingPairing = false
     @State private var confirmingUnpair = false
+    @State private var showingOnboarding = false
 
     var body: some View {
         NavigationStack {
@@ -129,6 +130,10 @@ struct StatusView: View {
                 ForEach(MobileDomain.allCases, id: \.self) { domain in
                     ServiceSection(domain: domain)
                 }
+
+                Section {
+                    Button("Setup Guide") { showingOnboarding = true }
+                }
             }
             .navigationTitle("iMCP")
             .refreshable {
@@ -136,6 +141,9 @@ struct StatusView: View {
             }
             .sheet(isPresented: $showingPairing) {
                 PairingView(connection: connection) { showingPairing = false }
+            }
+            .sheet(isPresented: $showingOnboarding, onDismiss: { OnboardingGate.hasSeen = true }) {
+                OnboardingView(connection: connection, approvals: approvals) { showingOnboarding = false }
             }
             .confirmationDialog(
                 "Unpair from \(connection.credentials?.macName ?? "this Mac")?",
@@ -149,8 +157,18 @@ struct StatusView: View {
                 )
             }
             .task {
+                // A first launch opens the guide, which asks for notifications itself.
+                if OnboardingGate.shouldOpenAutomatically(
+                    hasSeen: OnboardingGate.hasSeen,
+                    isPaired: connection.credentials != nil,
+                    hasServiceOn: MobileDomain.allCases.contains { PhoneSettings.isEnabled($0) }
+                ) {
+                    showingOnboarding = true
+                } else {
+                    OnboardingGate.hasSeen = true
+                    approvals.requestNotificationPermission()
+                }
                 await connection.refreshQueue()
-                approvals.requestNotificationPermission()
                 // Expired requests leave the screen on their own.
                 while !Task.isCancelled {
                     approvals.refresh()
