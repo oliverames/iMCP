@@ -1988,7 +1988,7 @@ actor ServerNetworkManager {
     /// The app reads the parents itself, so a client can't choose the icon by what it reports.
     private nonisolated static func clientApplication(serverProcessID: pid_t) -> URL? {
         var pid = serverProcessID
-        for _ in 0..<8 {
+        for _ in 0 ..< 8 {
             guard let parent = ProcessInspection.parentProcessID(of: pid), parent > 1 else { return nil }
             // `NSRunningApplication` is safe to use off the main thread.
             if let app = NSRunningApplication(processIdentifier: parent), app.activationPolicy != .prohibited,
