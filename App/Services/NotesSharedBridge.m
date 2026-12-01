@@ -781,6 +781,62 @@ static id replicaCountOf(id note) {
     return @"unknown";
 }
 
+/// How many notes wait to upload, per account (read only, never forces a sync). Read through a fresh context so
+/// Notes' own uploads in another process show up. Notes with no folder (abandoned Quick Note drafts) and notes
+/// marked for deletion are not counted. Stops after `syncStatusNoteLimit` notes and says so.
+static const NSUInteger syncStatusNoteLimit = 20000;
+
+static NSDictionary *actionSyncStatus(NSDictionary *args) {
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
+        r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
+        r.fetchLimit = syncStatusNoteLimit + 1;
+        r.fetchBatchSize = 200;
+        NSError *e = nil;
+        NSArray *notes = [f executeFetchRequest:r error:&e];
+        if (!notes) fail(@"sync_status_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+        BOOL truncated = notes.count > syncStatusNoteLimit;
+        NSMutableDictionary<NSString *, NSMutableDictionary *> *byAccount = [NSMutableDictionary dictionary];
+        NSUInteger seen = 0;
+        for (id note in notes) {
+            if (seen >= syncStatusNoteLimit) break;
+            seen++;
+            @autoreleasepool {
+                if (!safeValue(note, @"folder")) continue;
+                NSString *account = accountName(note);
+                if (account.length == 0) account = @"Unknown";
+                NSMutableDictionary *row = byAccount[account];
+                if (!row) {
+                    row = [@{ @"notes" : @0, @"uploadPending" : @0, @"notePending" : @0, @"attachmentsPending" : @0, @"unknown" : @0 } mutableCopy];
+                    byAccount[account] = row;
+                }
+                NSDictionary *sync = cloudSyncOf(note);
+                id notePending = sync[@"notePending"], attachments = sync[@"attachmentsPending"];
+                BOOL noteIsPending = [notePending isEqual:@YES];
+                BOOL noteUnknown = ![notePending isKindOfClass:[NSNumber class]];
+                BOOL attachmentsUnknown = ![attachments isKindOfClass:[NSNumber class]];
+                NSUInteger attachmentCount = attachmentsUnknown ? 0 : [attachments unsignedIntegerValue];
+                row[@"notes"] = @([row[@"notes"] unsignedIntegerValue] + 1);
+                if (noteIsPending) row[@"notePending"] = @([row[@"notePending"] unsignedIntegerValue] + 1);
+                row[@"attachmentsPending"] = @([row[@"attachmentsPending"] unsignedIntegerValue] + attachmentCount);
+                if (noteIsPending || attachmentCount > 0) row[@"uploadPending"] = @([row[@"uploadPending"] unsignedIntegerValue] + 1);
+                else if (noteUnknown || attachmentsUnknown) row[@"unknown"] = @([row[@"unknown"] unsignedIntegerValue] + 1);
+                // Let go of what this note loaded, so a large library stays small in memory.
+                [f refreshObject:note mergeChanges:NO];
+            }
+        }
+        NSMutableArray *accounts = [NSMutableArray array];
+        for (NSString *name in [byAccount.allKeys sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)]) {
+            NSMutableDictionary *row = [byAccount[name] mutableCopy];
+            row[@"account"] = name;
+            [accounts addObject:row];
+        }
+        return @{ @"accounts" : accounts, @"truncated" : YN(truncated) };
+    });
+}
+
 static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -1804,6 +1860,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"status"]) return actionStatus(args);
     if ([action isEqualToString:@"revision"]) return actionRevision(args);
     if ([action isEqualToString:@"structure"]) return actionStructure(args);
+    if ([action isEqualToString:@"sync.status"]) return actionSyncStatus(args);
     if ([action isEqualToString:@"tags.list"]) return actionTagsList(args);
     if ([action isEqualToString:@"tags.change"]) return actionTagsChange(args);
     if ([action isEqualToString:@"pin"]) return actionPin(args);

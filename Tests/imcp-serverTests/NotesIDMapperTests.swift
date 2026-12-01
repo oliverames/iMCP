@@ -162,6 +162,35 @@ final class NotesIDMapperTests: XCTestCase {
         )
     }
 
+    func testQuickNotesAreTheNotesWithTheSystemPaperFlag() throws {
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let statements = [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR, ZISSYSTEMPAPER INTEGER)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 12, 'quick', 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 12, 'plain', 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 12, 'unset', NULL)",
+            // A folder with the flag set is not a note.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (4, 11, 'folder', 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (5, 12, NULL, 1)",
+        ]
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        XCTAssertEqual(try NotesIDTable.quickNoteUUIDs(databaseAt: url), ["QUICK"])
+    }
+
+    func testADatabaseWithoutTheQuickNoteColumnFailsTheFilter() throws {
+        let folder = try makeFolder()
+        let url = try makeDatabase(in: folder)
+        XCTAssertThrowsError(try NotesIDTable.quickNoteUUIDs(databaseAt: url))
+    }
+
     func testADatabaseThatCantSayWhatIsSharedFailsTheFilter() throws {
         let folder = try makeFolder()
         let url = try makeDatabase(in: folder)

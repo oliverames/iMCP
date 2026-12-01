@@ -71,19 +71,83 @@ final class NotesPrivateTests: XCTestCase {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
         let read = try await NotesPrivate.run(
-            tool: "notes_structure", arguments: ["id": id], defaults: defaults,
+            tool: "notes_structure",
+            arguments: ["id": id],
+            defaults: defaults,
             bridge: { _ in
-                ["cloudSync": ["notePending": false, "attachmentsPending": 0, "everPushed": true, "inICloudAccount": true]]
-            })
+                [
+                    "cloudSync": [
+                        "notePending": false, "attachmentsPending": 0, "everPushed": true, "inICloudAccount": true,
+                    ]
+                ]
+            }
+        )
         let sync = try XCTUnwrap(read["cloudSync"] as? [String: Any])
         XCTAssertEqual(sync["uploadPending"] as? Bool, false)
         XCTAssertEqual(sync["everPushed"] as? Bool, true)
 
         let silent = try await NotesPrivate.run(
-            tool: "notes_structure", arguments: ["id": id], defaults: defaults, bridge: { _ in [:] })
+            tool: "notes_structure",
+            arguments: ["id": id],
+            defaults: defaults,
+            bridge: { _ in [:] }
+        )
         let unknown = try XCTUnwrap(silent["cloudSync"] as? [String: Any])
         XCTAssertEqual(unknown["uploadPending"] as? String, "unknown")
         XCTAssertEqual(unknown["notePending"] as? String, "unknown")
+    }
+
+    func testSyncStatusIsRefusedWhileOffAndNeverTouchesTheBridge() async {
+        do {
+            _ = try await NotesPrivate.syncStatus(
+                defaults: suite(),
+                bridge: { _ in
+                    XCTFail("bridge called"); return [:]
+                }
+            )
+            XCTFail("expected a refusal")
+        } catch let error as NotesPrivate.Failure {
+            XCTAssertEqual(error.code, "private_disabled")
+        } catch { XCTFail("\(error)") }
+    }
+
+    func testSyncStatusTotalsTheAccountsAndAsksForTheReadAction() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        var asked: String?
+        let status = try await NotesPrivate.syncStatus(
+            defaults: defaults,
+            bridge: { request in
+                asked = request.action
+                return [
+                    "accounts": [
+                        [
+                            "account": "iCloud", "notes": 10, "uploadPending": 2, "notePending": 1,
+                            "attachmentsPending": 3, "unknown": 1,
+                        ],
+                        [
+                            "account": "On My Mac", "notes": 4, "uploadPending": 0, "notePending": 0,
+                            "attachmentsPending": 0, "unknown": "bad",
+                        ],
+                        ["notes": 99],
+                    ],
+                    "truncated": true,
+                ]
+            }
+        )
+        XCTAssertEqual(asked, "sync.status")
+        let accounts = try XCTUnwrap(status["accounts"] as? [[String: Any]])
+        XCTAssertEqual(accounts.map { $0["account"] as? String }, ["iCloud", "On My Mac"])
+        XCTAssertEqual(accounts[0]["uploadPending"] as? Int, 2)
+        // A count that isn't one is 0, not carried through.
+        XCTAssertEqual(accounts[1]["unknown"] as? Int, 0)
+        let total = try XCTUnwrap(status["total"] as? [String: Int])
+        XCTAssertEqual(total["notes"], 14)
+        XCTAssertEqual(total["uploadPending"], 2)
+        XCTAssertEqual(total["attachmentsPending"], 3)
+        XCTAssertEqual(status["truncated"] as? Bool, true)
+        // The summary is the kind of object a tool result carries.
+        XCTAssertNoThrow(try NotesPrivateArguments.value(status))
     }
 
     func testValidationHappensBeforeTheBridge() async {

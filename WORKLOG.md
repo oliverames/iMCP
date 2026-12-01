@@ -1,3 +1,14 @@
+## 2026-12-01 - Notes coverage gaps (#9) (branch `fix/notes-coverage-gaps`, cut from `f7ba25e`)
+
+**What changed**:
+- `notes_fetch` takes `quickNote` (true or false) beside `locked`, `pinned` and `shared`. TopoText doesn't expose the flag, so `NotesIDTable.quickNoteUUIDs` reads `ZISSYSTEMPAPER = 1` from the note rows, the same way `sharedNoteUUIDs` does for `shared`. Quick Note drafts with no folder are not notes any tool lists, so they never match; a database without the column fails the filter with the usual "unexpected layout" error.
+- `notes_stats` takes `sync: true` and then adds `syncStatus`: per account, `notes`, `uploadPending` (the note or an attachment waits to upload), `notePending`, `attachmentsPending` and `unknown`, plus `total` and `truncated`. New bridge action `sync.status` reads each note's existing `cloudSync` source (`needsToBePushedToCloud`) through a fresh context, never forces a sync, skips folderless notes, and stops after 20000 notes. It needs Private Notes features; without them `syncStatus` is `{available: false, reason}` and the statistics still return.
+- Audio transcripts: not built. Notes does store them (on the audio attachment row, `ZMERGEABLEDATA1`, a CRDT protobuf), but TopoText 0.4.1 documents that it doesn't read them and has no public API for them; NotesIDTable only maps ids.
+
+**Verified**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests, NotesTests, NotesIDMapperTests, NotesPrivateTests, NotesEditTests, NotesInlineTests : 152 of 152 passed. The iMCP scheme builds in Release with `CODE_SIGNING_ALLOWED=NO`. `swift format lint --strict` clean on the changed Swift files (NotesPrivateTests.swift was reformatted: it had 9 existing violations).
+
+**Not verified live**: the `sync.status` bridge action (compiled, never run; it walks every note, so check its time on the real library); `quickNote` against a real store with Quick Notes.
+
 ## 2026-12-01 - OAuth items from #3 (branch `fix/oauth-items`, cut from `b435209`)
 
 **What changed** (one commit per item, each with its own test):
