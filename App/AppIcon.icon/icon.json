@@ -1,8 +1,8 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "srgb:0.60784,0.60784,0.62353,1.00000",
-      "srgb:0.43137,0.43137,0.45098,1.00000"
+      "srgb:0.61176,0.61176,0.62745,1.00000",
+      "srgb:0.47843,0.47843,0.49804,1.00000"
     ],
     "orientation" : { "start" : { "x" : 0.5, "y" : 0 }, "stop" : { "x" : 0.5, "y" : 1 } }
   },
@@ -25,6 +25,7 @@
           "glass" : true,
           "image-name" : "knot.svg",
           "name" : "knot",
+          "position" : { "scale" : 1.1, "translation-in-points" : [ 0, 0 ] },
           "fill" : { "solid" : "srgb:1.00000,1.00000,1.00000,1.00000" }
         }
       ],
