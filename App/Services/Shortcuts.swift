@@ -13,9 +13,15 @@ final class ShortcutsService: Service {
     var tools: [Tool] {
         Tool(
             name: "shortcuts_list",
-            description: "List all available shortcuts on this Mac",
+            description:
+                "List the shortcuts on this Mac, or only those in one folder. Use shortcuts_folders to find folder names",
             inputSchema: .object(
-                properties: [:],
+                properties: [
+                    "folder": .string(
+                        description:
+                            "Optional folder name or identifier. Use \"none\" for shortcuts that are not in a folder"
+                    )
+                ],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -23,8 +29,105 @@ final class ShortcutsService: Service {
                 readOnlyHint: true,
                 openWorldHint: false
             )
+        ) { arguments in
+            try await self.listShortcuts(folder: arguments["folder"]?.stringValue)
+        }
+
+        Tool(
+            name: "shortcuts_folders",
+            description: "List the folders in the Shortcuts app, with their identifiers",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Shortcut Folders",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
         ) { _ in
-            try await self.listShortcuts()
+            try await self.listFolders()
+        }
+
+        Tool(
+            name: "shortcuts_view",
+            description: "Open a shortcut in the Shortcuts editor and bring Shortcuts to the front",
+            inputSchema: .object(
+                properties: [
+                    "name": .string(description: "The name of the shortcut to open")
+                ],
+                required: ["name"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "View Shortcut",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            guard let name = arguments["name"]?.stringValue, !name.isEmpty else {
+                throw ShortcutsCreateError.invalid("name is required")
+            }
+            return try await self.viewShortcut(name: name)
+        }
+
+        Tool(
+            name: ShortcutsCreate.toolName,
+            description: Self.createDescription,
+            inputSchema: .object(
+                properties: [
+                    "name": .string(
+                        description:
+                            "The new shortcut's name, up to \(ShortcutsCreate.maximumNameLength) characters"
+                    ),
+                    "color": .string(
+                        description:
+                            "Optional icon color: \(ShortcutsCreate.colors.keys.sorted().joined(separator: ", "))"
+                    ),
+                    "glyph": .integer(
+                        description: "Optional icon glyph number, from 0 to 65535. Leave it out for the default icon",
+                        minimum: 0,
+                        maximum: 65_535
+                    ),
+                    "actions": .array(
+                        description: "The shortcut's steps, in order",
+                        items: .object(
+                            properties: [
+                                "identifier": .string(
+                                    description: "The action identifier, such as is.workflow.actions.gettext"
+                                ),
+                                "parameters": .object(
+                                    description:
+                                        "Optional action parameters, such as {\"WFTextActionText\": \"Hello\"}",
+                                    additionalProperties: true
+                                ),
+                            ],
+                            required: ["identifier"],
+                            additionalProperties: false
+                        ),
+                        minItems: 1,
+                        maxItems: ShortcutsCreate.maximumActions
+                    ),
+                ],
+                required: ["name", "actions"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Create Shortcut",
+                destructiveHint: false,
+                idempotentHint: false,
+                openWorldHint: false
+            )
+        ) { arguments in
+            guard let name = arguments["name"]?.stringValue else {
+                throw ShortcutsCreateError.invalid("name is required")
+            }
+            return try await self.createShortcut(
+                name: try ShortcutsCreate.validatedName(name),
+                actions: try ShortcutsCreate.validatedActions(from: arguments["actions"]),
+                color: try ShortcutsCreate.validatedColor(arguments["color"]?.stringValue),
+                glyph: try ShortcutsCreate.validatedGlyph(arguments["glyph"]?.intValue)
+            )
         }
 
         Tool(
@@ -73,10 +176,13 @@ final class ShortcutsService: Service {
         }
     }
 
-    private func listShortcuts() async throws -> Value {
+    private static let createDescription =
+        "Start creating a shortcut. iMCP builds it, signs it, and opens it in Shortcuts, which shows its Add Shortcut sheet. The shortcut is not added until the person clicks Add Shortcut there, so tell them to confirm it. Each action is an identifier plus parameters in Shortcuts' file format, which Apple doesn't document, so keep a first shortcut simple and open it with shortcuts_view to check it. Common identifiers and parameters: is.workflow.actions.gettext (WFTextActionText), is.workflow.actions.showresult (Text), is.workflow.actions.alert (WFAlertActionTitle, WFAlertActionMessage), is.workflow.actions.notification (WFNotificationActionTitle, WFNotificationActionBody), is.workflow.actions.url (WFURLActionURL), is.workflow.actions.openurl, is.workflow.actions.openapp (WFAppIdentifier), is.workflow.actions.speaktext (WFText), is.workflow.actions.wait (WFDelayTime), is.workflow.actions.ask (WFAskActionPrompt), is.workflow.actions.getclipboard, is.workflow.actions.setclipboard, is.workflow.actions.comment (WFCommentActionText). Each action receives the previous action's output."
+
+    private func runCLI(_ arguments: [String]) async throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shortcutsPath)
-        process.arguments = ["list"]
+        process.arguments = arguments
 
         let outputPipe = Pipe()
         let errorPipe = Pipe()
@@ -109,18 +215,22 @@ final class ShortcutsService: Service {
         guard process.terminationStatus == 0 else {
             let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
             log.error(
-                "shortcuts list failed with status \(process.terminationStatus): \(errorMessage, privacy: .private)"
+                "shortcuts \(arguments[0]) failed with status \(process.terminationStatus): \(errorMessage, privacy: .private)"
             )
             throw NSError(
                 domain: "ShortcutsError",
                 code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "shortcuts list failed: \(errorMessage)"]
+                userInfo: [NSLocalizedDescriptionKey: "shortcuts \(arguments[0]) failed: \(errorMessage)"]
             )
         }
 
-        guard let output = String(data: outputData, encoding: .utf8) else {
-            return .array([])
-        }
+        return String(data: outputData, encoding: .utf8) ?? ""
+    }
+
+    private func listShortcuts(folder: String?) async throws -> Value {
+        var arguments = ["list"]
+        if let folder, !folder.isEmpty { arguments += ["--folder-name", folder] }
+        let output = try await runCLI(arguments)
 
         let shortcuts =
             output
@@ -131,6 +241,37 @@ final class ShortcutsService: Service {
         log.info("Found \(shortcuts.count) shortcuts")
 
         return .array(shortcuts.map { .string($0) })
+    }
+
+    private func listFolders() async throws -> Value {
+        let output = try await runCLI(["list", "--folders", "--show-identifiers"])
+        return .array(
+            ShortcutsListParsing.entries(from: output).map { entry in
+                var object: [String: Value] = ["name": .string(entry.name)]
+                if let identifier = entry.identifier { object["identifier"] = .string(identifier) }
+                return .object(object)
+            }
+        )
+    }
+
+    private func viewShortcut(name: String) async throws -> Value {
+        _ = try await runCLI(["view", name])
+        return .object(["opened": .bool(true), "shortcut": .string(name)])
+    }
+
+    private func createShortcut(
+        name: String,
+        actions: [ShortcutAction],
+        color: Int64?,
+        glyph: Int?
+    ) async throws -> Value {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "iMCP-shortcuts",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let importer = ShortcutsImporter(steps: SystemShortcutsImportSteps(), directory: directory)
+        return try await importer.importShortcut(name: name, actions: actions, color: color, glyph: glyph)
     }
 
     private func runShortcut(name: String, input: String?) async throws -> Value {

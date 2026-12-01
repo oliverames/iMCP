@@ -132,7 +132,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/shortcuts.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Shortcuts</strong></td>
-    <td>List and run shortcuts on your Mac, with optional text input.</td>
+    <td>List, run, and view shortcuts on your Mac, and start creating one that you confirm in Shortcuts.</td>
   </tr>
   <tr>
     <th width="48"></th>
