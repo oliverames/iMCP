@@ -50,6 +50,20 @@ enum NotesEdit {
         var expectedHash: String
         var dryRun: Bool
         var edits: [NoteEdit]
+        /// A `set_style` call, which carries no text edits and is done by the bridge itself.
+        var restyle: Restyle?
+    }
+
+    /// The styles that `set_style` and new paragraphs take, with the names Notes' own styles are read back by.
+    static let paragraphStyleNames: [String] = [
+        "title", "heading", "subheading", "body", "monospaced", "bulleted", "dashed", "numbered", "checklist",
+    ]
+
+    /// A call that changes one paragraph's style, and optionally clears its bold, keeping its text.
+    struct Restyle: Equatable {
+        var paragraph: NoteEdit.ParagraphAnchor
+        var style: String
+        var clearBold: Bool
     }
 
     private static func fail(_ code: String, _ message: String) -> NotesPrivate.Failure {
@@ -67,6 +81,7 @@ enum NotesEdit {
         "delete_paragraph": ["paragraph", "through"],
         "insert_paragraphs": ["paragraphs", "position"],
         "set_checked": ["paragraph", "checked"],
+        "set_style": ["paragraph", "style", "clear_bold"],
     ]
 
     static func parse(_ args: [String: Any]) throws -> Parsed {
@@ -84,6 +99,24 @@ enum NotesEdit {
         }
         guard raw.count <= maxEdits else { throw fail("invalid_edits", "At most \(maxEdits) edits per call.") }
         var budget = Budget(remaining: NotesPrivate.maxContentLength)
+        let isStyle: (Any) -> Bool = { ($0 as? [String: Any])?["op"] as? String == "set_style" }
+        if raw.contains(where: isStyle) {
+            guard raw.count == 1, let object = raw[0] as? [String: Any] else {
+                throw fail(
+                    "set_style_alone",
+                    "set_style can't be combined with other edits. Make it a call of its own, and make the text edits in another call."
+                )
+            }
+            do {
+                return Parsed(
+                    id: id,
+                    expectedHash: hash,
+                    dryRun: dryRun,
+                    edits: [],
+                    restyle: try restyle(object, budget: &budget)
+                )
+            } catch let error as NotesPrivate.Failure { throw fail(error.code, "Edit 0: \(error.message)") }
+        }
         let edits = try raw.enumerated().map { index, item -> NoteEdit in
             guard let object = item as? [String: Any] else {
                 throw fail("invalid_edits", "Edit \(index) must be an object with an op.")
@@ -107,6 +140,16 @@ enum NotesEdit {
                 )
             }
         }
+    }
+
+    private static func restyle(_ object: [String: Any], budget: inout Budget) throws -> Restyle {
+        try NotesPrivate.reject(object, allowed: (opProperties["set_style"] ?? []).union(["op"]))
+        let paragraph = try anchor(object, "paragraph", &budget)
+        guard let name = object["style"] as? String, paragraphStyleNames.contains(name) else {
+            throw fail("invalid_style", "style must be one of: \(paragraphStyleNames.joined(separator: ", ")).")
+        }
+        let clear = try NotesPrivate.bool(object, "clear_bold") ?? false
+        return Restyle(paragraph: paragraph, style: name, clearBold: clear)
     }
 
     private static func edit(_ object: [String: Any], budget: inout Budget) throws -> NoteEdit {
@@ -754,6 +797,20 @@ enum NotesEdit {
             throw fail("bridge_failed", "The NotesShared bridge gave no stored note to plan against.")
         }
         let before = try paragraphs(from: snapshot["paragraphs"])
+        if let restyle = parsed.restyle {
+            return try await runRestyle(
+                restyle,
+                parsed: parsed,
+                scriptID: scriptID,
+                before: before,
+                snapshot: snapshot,
+                dataDigest: dataDigest,
+                held: held,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner
+            )
+        }
 
         let edited: Data
         do { edited = try await editor.edit(data, noteIdentifier: identifier, applying: parsed.edits) } catch {
@@ -802,6 +859,103 @@ enum NotesEdit {
         out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
         out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         // The hash to give the next edit, read the way notes_get reads it.
+        if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
+            out["contentHash"] = current.contentHash
+        }
+        return NotesPrivate.shape(out, isWrite: true)
+    }
+}
+
+extension NotesEdit {
+    /// The paragraph a `set_style` names, as an index into `before`, which must hold no attachment.
+    static func restyleTarget(_ restyle: Restyle, in before: [Paragraph]) throws -> Int {
+        let counted = counted(before)
+        let index: Int
+        switch restyle.paragraph {
+        case .index(let given):
+            guard counted.indices.contains(given) else {
+                throw fail(
+                    "paragraph_not_found",
+                    "The note has \(counted.count) paragraphs; paragraph indexes start at 0."
+                )
+            }
+            index = given
+        case .containing(let text):
+            let hits = counted.indices.filter { counted[$0].text.contains(text) }
+            guard let first = hits.first else {
+                throw fail("paragraph_not_found", "No paragraph contains that text.")
+            }
+            guard hits.count == 1 else {
+                throw fail("ambiguous_paragraph", "More than one paragraph contains that text. Use its index.")
+            }
+            index = first
+        }
+        // Notes takes a note's name from its first paragraph, so only that one is given the Title style.
+        // Whether Notes keeps a Title paragraph further down is not something this checked, so it is refused.
+        if restyle.style == "title", index != 0 {
+            throw fail(
+                "title_not_first",
+                "Only the first paragraph of a note can be given the title style, because Notes takes the note's name from it. Use heading or subheading for another paragraph."
+            )
+        }
+        if counted[index].text.contains("\u{FFFC}") {
+            throw fail(
+                "edit_would_touch_attachment",
+                "That paragraph holds an attachment, a tag, or a link card, so its style isn't changed. Nothing was written."
+            )
+        }
+        return index
+    }
+
+    /// A `set_style` call: checks the paragraph, and has the bridge change it, all or nothing.
+    fileprivate static func runRestyle(
+        _ restyle: Restyle,
+        parsed: Parsed,
+        scriptID: String,
+        before: [Paragraph],
+        snapshot: [String: Any],
+        dataDigest: String,
+        held: NotesPrivate.Request,
+        defaults: UserDefaults,
+        bridge: NotesPrivate.Bridge,
+        runner: any NotesScriptRunning
+    ) async throws -> [String: Any] {
+        let index = try restyleTarget(restyle, in: before)
+        let paragraph = before[index]
+        var shown: [String: Any] = [
+            "id": scriptID,
+            "dryRun": parsed.dryRun,
+            "baseContentHash": parsed.expectedHash,
+            "paragraph": index,
+            "text": clip(paragraph.text, previewParagraphTextLimit),
+            "styleBefore": paragraph.style,
+            "styleAfter": restyle.style,
+            "clearBold": restyle.clearBold,
+            "changed": paragraph.style != restyle.style || restyle.clearBold,
+            "replicasBefore": NotesPrivate.countOrUnknown(snapshot["replicas"]),
+        ]
+        if parsed.dryRun { return shown }
+        guard shown["changed"] as? Bool == true else {
+            shown["verified"] = true
+            return NotesPrivate.shape(shown, isWrite: true)
+        }
+        let args: [String: Any] = [
+            "id": parsed.id,
+            "paragraph": index,
+            "expectedText": paragraph.text,
+            "style": restyle.style,
+            "clearBold": restyle.clearBold,
+            "baseDataSHA256": dataDigest,
+            "beforeTextSHA256": textHash(before),
+            "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString,
+            "expectedRevisions": held.args["expectedRevisions"] as Any,
+        ]
+        let written = try await bridge(NotesPrivate.Request(action: "edit_restyle", args: args))
+        var out = shown
+        for (key, value) in written { out[key] = value }
+        out["dryRun"] = false
+        out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
+        out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
             out["contentHash"] = current.contentHash
         }

@@ -275,7 +275,7 @@ enum NotesPrivateTools {
             properties: [
                 "op": .string(
                     description:
-                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked)",
+                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked), set_style (paragraph, style, clear_bold; a call of its own that changes only the paragraph's style, never one that holds an attachment)",
                     enum: NotesEdit.opProperties.keys.sorted().map { .string($0) }
                 ),
                 "find": .string(description: "replace_text and delete_text: the text to find"),
@@ -299,6 +299,15 @@ enum NotesPrivateTools {
                 "paragraph": anchorHelp,
                 "through": anchorHelp,
                 "checked": .boolean(description: "set_checked: whether the checklist item is done"),
+                "style": .string(
+                    description:
+                        "set_style: the paragraph's new style: \(NotesEdit.paragraphStyleNames.joined(separator: ", "))",
+                    enum: NotesEdit.paragraphStyleNames.map { .string($0) }
+                ),
+                "clear_bold": .boolean(
+                    description:
+                        "set_style: also remove bold from the paragraph's text, as a heading that is also bold looks doubled"
+                ),
                 "paragraphs": .array(
                     description: "insert_paragraphs: 1 to \(NotesEdit.maxParagraphs) paragraphs to insert",
                     items: .object(
@@ -335,7 +344,7 @@ enum NotesPrivateTools {
             name: NotesEdit.toolName,
             title: "Edit Note In Place",
             description:
-                "Change part of a note's text in place and keep everything else: links, checklists, tables, native tags, link cards, and attachments (notes_update refuses notes that have them). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked. They apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; formatting, links, tables, and attachments can't be created or changed, and an edit that would delete or split one is refused. Always pass expectedContentHash from notes_get. Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, and the result text when short); a dry run writes nothing and works while changes are off. A real edit is checked by reading the note back in a fresh context (verified), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
+                "Change part of a note's text in place and keep everything else: links, checklists, tables, native tags, link cards, and attachments (notes_update refuses notes that have them). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked, and set_style. set_style (paragraph, style: title, heading, subheading, body, monospaced, bulleted, dashed, numbered or checklist; optional clear_bold) changes only a paragraph's style, keeps its text, links and other formatting, and is refused for a paragraph that holds an attachment; it must be the only edit of its call. The others apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; formatting, links, tables, and attachments can't be created or changed, and an edit that would delete or split one is refused. Always pass expectedContentHash from notes_get. Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, and the result text when short); a dry run writes nothing and works while changes are off. A real edit is checked by reading the note back in a fresh context (verified), and returns the new contentHash. When the read-back fails, verifyDetail lists up to 5 differing paragraphs with the parts each side's comparison key is built from (style, indent, block quote, done, link ranges with URLs, attachment offsets with identifiers and types). Results also carry replicasBefore (and replicasAfter after a write): how many sync identities (replica UUIDs) the note's merge state holds, or \"unknown\"; a count that keeps growing across edits is worth reporting. cloudSync is the note's upload state right after the save (notePending, attachmentsPending, everPushed, inICloudAccount, uploadPending), read only; poll notes_structure for it to see when the edit has uploaded. Nothing forces a sync, and \"unknown\" means it could not be read. If someone is typing in the note at that moment, iMCP can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
             properties: [
                 "id": .string(description: idHelp),
                 "expectedContentHash": .string(

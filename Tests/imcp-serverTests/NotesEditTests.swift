@@ -843,4 +843,151 @@ final class NotesEditTests: XCTestCase {
             XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "bridge_failed")
         }
     }
+
+    // MARK: set_style
+
+    private func restyleCall(
+        edits: [[String: Any]],
+        dryRun: Bool = false,
+        writes: Bool = true,
+        before: [String] = ["Trip", "Pack", "\u{FFFC}", "Tail"]
+    ) async -> (calls: Calls, result: [String: Any]?, error: Error?) {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(writes, in: defaults)
+        let calls = Calls()
+        do {
+            let result = try await NotesPrivate.run(
+                tool: "notes_edit",
+                arguments: [
+                    "id": id, "expectedContentHash": NotesContentHash.hash(of: "Plan"), "dryRun": dryRun,
+                    "edits": edits,
+                ],
+                defaults: defaults,
+                bridge: { request in
+                    calls.requests.append(request)
+                    switch request.action {
+                    case "revision": return ["id": "x-coredata://S/ICNote/p9", "revision": "r1"]
+                    case "edit_snapshot":
+                        return [
+                            "id": "x-coredata://S/ICNote/p9", "identifier": self.identifier, "revision": "r1",
+                            "dataBase64": Data("stored".utf8).base64EncodedString(), "dataSHA256": "sha",
+                            "paragraphs": before.map { self.entry($0) },
+                        ]
+                    default: return ["verified": true, "changed": true]
+                    }
+                },
+                runner: NoteRunner(),
+                editor: StubEditor(result: .failure(NotesPrivate.Failure(code: "unused", message: "unused")))
+            )
+            return (calls, result, nil)
+        } catch { return (calls, nil, error) }
+    }
+
+    func testSetStyleParsesAnAnchorAStyleAndClearBold() throws {
+        let parsed = try parse([
+            ["op": "set_style", "paragraph": ["containing": "Trip"], "style": "heading", "clear_bold": true]
+        ])
+        XCTAssertEqual(
+            parsed.restyle,
+            NotesEdit.Restyle(paragraph: .containing("Trip"), style: "heading", clearBold: true)
+        )
+        XCTAssertTrue(parsed.edits.isEmpty)
+        XCTAssertEqual(
+            try parse([["op": "set_style", "paragraph": ["index": 2], "style": "dashed"]]).restyle,
+            NotesEdit.Restyle(paragraph: .index(2), style: "dashed", clearBold: false)
+        )
+        for name in NotesEdit.paragraphStyleNames {
+            XCTAssertNotNil(try parse([["op": "set_style", "paragraph": ["index": 0], "style": name]]).restyle, name)
+        }
+        XCTAssertEqual(code([["op": "set_style", "paragraph": ["index": 0], "style": "huge"]]), "invalid_style")
+        XCTAssertEqual(code([["op": "set_style", "paragraph": ["index": 0]]]), "invalid_style")
+        XCTAssertEqual(code([["op": "set_style", "style": "body"]]), "missing_paragraph")
+        XCTAssertEqual(
+            code([["op": "set_style", "paragraph": ["index": 0], "style": "body", "with": "x"]]),
+            "unknown_property"
+        )
+    }
+
+    func testSetStyleCannotBeMixedWithOtherEdits() {
+        let style: [String: Any] = ["op": "set_style", "paragraph": ["index": 0], "style": "heading"]
+        let text: [String: Any] = ["op": "replace_paragraph", "paragraph": ["index": 1], "with": "x"]
+        XCTAssertEqual(code([style, text]), "set_style_alone")
+        XCTAssertEqual(code([text, style]), "set_style_alone")
+        XCTAssertEqual(code([style, style]), "set_style_alone")
+    }
+
+    func testARestyleOfAnAttachmentParagraphIsRefusedBeforeAnyWrite() async {
+        let ran = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 2], "style": "heading"]])
+        XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, "edit_would_touch_attachment")
+        XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_restyle"))
+    }
+
+    func testARestyleNextToAnAttachmentParagraphIsSentToTheBridgeAlone() async throws {
+        let ran = await restyleCall(edits: [
+            ["op": "set_style", "paragraph": ["containing": "Pack"], "style": "heading", "clear_bold": true]
+        ])
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_restyle"])
+        let request = ran.calls.requests[2]
+        XCTAssertEqual(request.args["paragraph"] as? Int, 1)
+        XCTAssertEqual(request.args["expectedText"] as? String, "Pack")
+        XCTAssertEqual(request.args["style"] as? String, "heading")
+        XCTAssertEqual(request.args["clearBold"] as? Bool, true)
+        XCTAssertEqual(request.args["baseDataSHA256"] as? String, "sha")
+        XCTAssertEqual(request.args["expectedRevisions"] as? [String: String], [id: "r1"])
+        XCTAssertEqual(
+            request.args["beforeTextSHA256"] as? String,
+            NotesEdit.textHash(["Trip", "Pack", "\u{FFFC}", "Tail"].map { paragraph($0) })
+        )
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(request.args["replicaID"] as? String)))
+        XCTAssertEqual(ran.result?["styleBefore"] as? String, "body")
+        XCTAssertEqual(ran.result?["styleAfter"] as? String, "heading")
+    }
+
+    func testTitleIsForTheFirstParagraphOnlyAndClearsBold() async throws {
+        let first = await restyleCall(edits: [
+            ["op": "set_style", "paragraph": ["index": 0], "style": "title", "clear_bold": true]
+        ])
+        XCTAssertNil(first.error)
+        XCTAssertEqual(first.calls.requests.last?.action, "edit_restyle")
+        XCTAssertEqual(first.calls.requests.last?.args["style"] as? String, "title")
+        XCTAssertEqual(first.calls.requests.last?.args["clearBold"] as? Bool, true)
+        let later = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 1], "style": "title"]])
+        XCTAssertEqual((later.error as? NotesPrivate.Failure)?.code, "title_not_first")
+        XCTAssertFalse(later.calls.requests.map(\.action).contains("edit_restyle"))
+    }
+
+    func testARestyleDryRunWritesNothingAndNeedsNoWritePermission() async {
+        let ran = await restyleCall(
+            edits: [["op": "set_style", "paragraph": ["index": 0], "style": "title"]],
+            dryRun: true,
+            writes: false
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot"])
+        XCTAssertEqual(ran.result?["changed"] as? Bool, true)
+        XCTAssertEqual(ran.result?["styleAfter"] as? String, "title")
+    }
+
+    func testARestyleToTheSameStyleWritesNothingUnlessBoldIsCleared() async {
+        let same = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 0], "style": "body"]])
+        XCTAssertEqual(same.calls.requests.map(\.action), ["revision", "edit_snapshot"])
+        XCTAssertEqual(same.result?["changed"] as? Bool, false)
+        let bold = await restyleCall(edits: [
+            ["op": "set_style", "paragraph": ["index": 0], "style": "body", "clear_bold": true]
+        ])
+        XCTAssertEqual(bold.calls.requests.last?.action, "edit_restyle")
+    }
+
+    func testARestyleNamesAMissingOrAmbiguousParagraphWithoutWriting() async {
+        for (anchor, expected) in [
+            (["index": 9] as [String: Any], "paragraph_not_found"), (["containing": "zzz"], "paragraph_not_found"),
+            (["containing": "a"], "ambiguous_paragraph"),
+        ] {
+            let ran = await restyleCall(edits: [["op": "set_style", "paragraph": anchor, "style": "heading"]])
+            XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, expected)
+            XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_restyle"))
+        }
+    }
 }

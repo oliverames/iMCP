@@ -1,3 +1,11 @@
+## 2026-12-01 - notes_edit set_style (branch `fix/notes-live-bugs`)
+
+**What changed**: `notes_edit` takes `set_style` (paragraph index or `containing`, `style`, optional `clear_bold`): title, heading, subheading, body, monospaced, bulleted, dashed, numbered, checklist. It is a call of its own (mixing it with other edits is refused, `set_style_alone`), is refused for a paragraph that holds U+FFFC, and `title` only for the first paragraph (`title_not_first`; Notes names the note from it, and whether it keeps a Title further down was not checked). TopoText's NoteEditor can't restyle (0.4.1 has body, bulleted, numbered, checklist only), so the bridge does it: new action `edit_restyle` copies the paragraph's attributed substring, sets `ICTTParagraphStyle` style (setStyle:, todo cleared or a new unchecked todo for checklist), optionally rebuilds each bold `ICTTFont` run with hints & ~1, and applies it with `replaceCharactersInRange:withAttributedString:options:error:`. Guards as `edit_apply`: revision, saved-bytes SHA, text SHA, paragraph text, stable replica; fresh-context readback checks text, the paragraph's style, every other paragraph's key, attachments, and bold; `verifyDetail` on failure. Dry run is computed from the snapshot and writes nothing. Style numbers read from the framework on this Mac: title 0, heading 1, subheading 2, body 3 (default), monospaced 4, lists 100 to 103; font hints 1 bold, 2 italic.
+
+**Verified**: scheme imcp-serverTests, NotesEditTests, NotesPrivateTests, AppLauncherTests: 105 of 105. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded.
+
+**Not verified live**: `edit_restyle` has never run against Notes. Check on a scratch note with an image: heading with and without clear_bold, title on line 1, a list item to heading, then reopen in Notes.
+
 ## 2026-12-01 - Notes coverage gaps (#9) (branch `fix/notes-coverage-gaps`, cut from `f7ba25e`)
 
 **What changed**:
