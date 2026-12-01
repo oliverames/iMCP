@@ -43,6 +43,15 @@
 - A smart list's raw `filter` and tag counts are not filtered; `reminders_templates` apply makes a new list that follows the new-list setting.
 
 **Live checks needed** (with a throwaway Reminders account or a test list, not real data): hide one list in Settings, then confirm `reminders_lists`, `reminders_fetch`, `reminders_search` and the three views omit it; `reminders_create` into it, `reminders_update` moving a reminder into or out of it, and `reminders_delete`/`_complete` on its reminders all return the "isn't shared with iMCP" error; turn "Show new lists automatically" off, add a list in Reminders, and confirm it stays hidden until turned on; with Private Reminders features on, confirm `reminders_tags`, `reminders_groups list` and `reminders_groups delete` honour the choice; confirm default users (no choice made) see no change.
+## 2026-12-01 - Engine calls open their app only when the tool needs it (#11, branch `fix/engine-needs-app`, cut from `f7ba25e`)
+
+**What changed**: An engine description may now carry `needsApp`, a map from a tool's offered name to a boolean. `EngineSpec.holdsApp(for:readOnly:)` decides whether `EngineCatalog` holds the engine's app open through `AppLauncher` for a call: a tool that only reads never does, a tool marked `false` doesn't, and any other tool does, as before. A description without the field behaves exactly as it did. The Reminders description lists its tools: reads and exports are marked `false`, and every change `true`.
+
+**Decisions made**: The field can only turn the hold off for a tool that changes things; it never opens the app for a read. A tool without an entry needs the app, so a stale or partial map is safe. The key is the name that iMCP offers, like `relays` and `covered`.
+
+**Verification**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests: EngineTests, EngineGuardTests, AppLauncherTests and the new EngineNeedsAppTests, 43 tests, 0 failures. The new tests cover decoding (absent, true, false), the decision, and a catalog call that opens the app only for the tool that needs it, against a stand-in workspace.
+
+**Not verified live**: a real engine call with its app closed. Nothing was installed or launched.
 
 ## 2026-12-01 - OAuth items from #3 (branch `fix/oauth-items`, cut from `b435209`)
 

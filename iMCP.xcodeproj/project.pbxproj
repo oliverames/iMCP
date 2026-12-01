@@ -216,6 +216,7 @@
 		B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */; };
 		B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */; };
 		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
+		A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */; };
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
 		B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */; };
 		B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */; };
@@ -476,6 +477,7 @@
 		B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariLibrary.swift; sourceTree = "<group>"; };
 		B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/SafariTabs.swift; sourceTree = "<group>"; };
 		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
+		A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineNeedsAppTests.swift; sourceTree = "<group>"; };
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
 		B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlaylistWritesTests.swift; sourceTree = "<group>"; };
 		B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MusicPlaylistWrites.swift; sourceTree = "<group>"; };
@@ -807,6 +809,7 @@
 				B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */,
 				B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */,
 				A1A700000000000000000010 /* AppLauncherTests.swift */,
+				A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */,
 				A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */,
 				B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */,
 				B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */,
@@ -1378,6 +1381,7 @@
 				B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */,
 				B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */,
 				A1A700000000000000000011 /* AppLauncherTests.swift in Sources */,
+				A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */,
 				A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */,
 				B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */,
 				B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */,
