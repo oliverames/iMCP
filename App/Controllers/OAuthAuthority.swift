@@ -170,7 +170,7 @@ final class OAuthAuthority: @unchecked Sendable {
     enum PendingOutcome: Equatable {
         case unknown
         case waiting
-        case denied(redirectURI: String, state: String?)
+        case denied(redirectURI: String, state: String?, clientID: String)
         case approved(redirectURI: String, state: String?, code: String)
     }
 
@@ -594,14 +594,14 @@ final class OAuthAuthority: @unchecked Sendable {
             let time = now()
             guard entry.expires > time else {
                 pending.removeValue(forKey: id)
-                return .denied(redirectURI: entry.redirectURI, state: entry.state)
+                return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
             }
             switch entry.decision {
             case nil:
                 return .waiting
             case .denied:
                 pending.removeValue(forKey: id)
-                return .denied(redirectURI: entry.redirectURI, state: entry.state)
+                return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
             case .approved(let readOnly):
                 pending.removeValue(forKey: id)
                 let code = Self.makeSecret(prefix: "imcpx_")

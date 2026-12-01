@@ -669,7 +669,26 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(refreshed.statusCode, 200)
     }
 
-    func testDenialRedirectsWithAnError() async throws {
+    func testDenialRedirectsWithAnErrorOnlyForAnApprovedApp() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(500))
+        endpoints.setApprovalHandler { _ in .denied }
+        let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let query =
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+            + "&code_challenge=\(challenge)&code_challenge_method=S256&state=z"
+        let waiting = await endpoints.handle(get("/authorize", query: query), host: host)
+        let page = String(decoding: try rawBody(waiting), as: UTF8.self)
+        let pendingID = try XCTUnwrap(page.components(separatedBy: "pending=").dropFirst().first?.prefix { $0 != "\"" })
+        let cookie = String(try XCTUnwrap(header(waiting, "Set-Cookie")?.split(separator: ";").first))
+        let done = await endpoints.handle(get("/authorize", query: "pending=\(pendingID)", cookie: cookie), host: host)
+        let location = try XCTUnwrap(header(done, "Location"))
+        XCTAssertTrue(location.contains("error=access_denied"), location)
+        XCTAssertTrue(location.contains("state=z"), location)
+    }
+
+    func testDenialShowsAPageForAnAppTheOwnerNeverApproved() async throws {
         let authority = makeAuthority()
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(500))
         endpoints.setApprovalHandler { _ in .denied }
@@ -682,9 +701,8 @@ final class OAuthTests: XCTestCase {
         let pendingID = try XCTUnwrap(page.components(separatedBy: "pending=").dropFirst().first?.prefix { $0 != "\"" })
         let cookie = String(try XCTUnwrap(header(waiting, "Set-Cookie")?.split(separator: ";").first))
         let done = await endpoints.handle(get("/authorize", query: "pending=\(pendingID)", cookie: cookie), host: host)
-        let location = try XCTUnwrap(header(done, "Location"))
-        XCTAssertTrue(location.contains("error=access_denied"), location)
-        XCTAssertTrue(location.contains("state=z"), location)
+        XCTAssertEqual(done.statusCode, 400)
+        XCTAssertNil(header(done, "Location"))
     }
 
     func testPendingRequestExpires() async throws {

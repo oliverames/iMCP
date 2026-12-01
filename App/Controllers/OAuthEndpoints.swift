@@ -367,7 +367,11 @@ final class OAuthEndpoints: @unchecked Sendable {
             switch authority.outcome(ofPending: id, pollSecret: secret) {
             case .unknown:
                 return Self.errorPage("This request expired. Start again from the app.")
-            case .denied(let uri, let state):
+            case .denied(let uri, let state, let clientID):
+                // Like the other errors: an app the owner never approved gets a page, not a redirect.
+                guard authority.hasApprovedGrant(clientID: clientID) else {
+                    return Self.errorPage("The owner didn't approve access, or the request expired.")
+                }
                 return Self.redirect(
                     to: uri,
                     parameters: [
