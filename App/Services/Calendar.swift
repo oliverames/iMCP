@@ -1563,15 +1563,7 @@ final class CalendarService: Service {
     /// and the calendars in each account are in Finder order of title,
     /// then in order of identifier.
     func calendarsBySource() -> [(source: String, calendars: [EKCalendar])] {
-        Dictionary(grouping: eventStore.calendars(for: .event), by: { $0.source.title })
-            .map { source, calendars in
-                (
-                    source: source,
-                    calendars: calendars.sorted(byLocalizedName: \.title, tieBreaker: \.calendarIdentifier)
-                )
-            }
-            // The accounts are grouped by name, so no two have the same name.
-            .sorted(byLocalizedName: { $0.source }, tieBreaker: { $0.source })
+        EKCalendar.groupedBySource(eventStore.calendars(for: .event))
     }
 
     /// Resolves the exact occurrence of a recurring event at a start date. Detached
@@ -1603,9 +1595,4 @@ final class CalendarService: Service {
         guard let event = eventStore.event(withIdentifier: prefix) else { return nil }
         return (event, prefix)
     }
-}
-
-extension EKCalendar: CalendarSelectable {
-    var selectionIdentifier: String { calendarIdentifier }
-    var selectionTitle: String { title }
 }

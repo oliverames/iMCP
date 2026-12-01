@@ -804,4 +804,90 @@ final class EngineGuardTests: XCTestCase {
             XCTAssertThrowsError(try relay.change(in: ["tool": .string(change), "arguments": [:]]), change)
         }
     }
+
+    // MARK: - Hidden reminder lists
+
+    private func catalogWithEngineTools(_ names: [String]) throws -> EngineCatalog {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let tools = names.map {
+            EngineTool(
+                name: $0,
+                description: "",
+                inputSchema: Self.plainSchema,
+                readOnly: false,
+                destructive: false,
+                idempotent: false,
+                openWorld: false
+            )
+        }
+        defaults.set(try JSONEncoder().encode(tools), forKey: "engineTools.reminders")
+        return EngineCatalog(bundled: ["reminders"], defaults: defaults)
+    }
+
+    func testEngineToolsAreOfferedWhileEveryReminderListIsShared() throws {
+        let catalog = try catalogWithEngineTools(["remctl_today", "remctl_read"])
+        XCTAssertEqual(catalog.heldTools(listsHidden: false), [])
+        XCTAssertNil(catalog.listHoldRefusal(for: "remctl_today", listsHidden: false))
+    }
+
+    func testEngineToolsAreWithheldAndRefusedWhileAReminderListIsHidden() throws {
+        let catalog = try catalogWithEngineTools(["remctl_today", "remctl_read"])
+        XCTAssertEqual(catalog.heldTools(listsHidden: true), ["remctl_today", "remctl_read"])
+        let refusal = try XCTUnwrap(catalog.listHoldRefusal(for: "remctl_read", listsHidden: true))
+        XCTAssertTrue(refusal.contains("reminder lists are hidden from iMCP in Settings"), refusal)
+        XCTAssertTrue(refusal.contains("until every list is shared again"), refusal)
+        // iMCP's own tools, and tools of other engines, are never held.
+        XCTAssertNil(catalog.listHoldRefusal(for: "reminders_lists", listsHidden: true))
+        XCTAssertNil(catalog.listHoldRefusal(for: "notes_search", listsHidden: true))
+    }
+
+    func testReminderListsAreHiddenOnlyWhenTheSelectionHidesOne() throws {
+        let suite = "EngineTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var store = CalendarSelectionStore.reminderLists
+        store.defaults = defaults
+        XCTAssertFalse(store.selection.hidesAnything)
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: "L1")
+        store.selection = selection
+        XCTAssertTrue(store.selection.hidesAnything)
+    }
+
+    func testShowReminderRefusesWhileAListIsHiddenAndOpensOtherwise() async throws {
+        let suite = "EngineTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let link: Value = ["link": "x-apple-reminderkit://REMCDReminder/11111111-1111-4111-8111-111111111111"]
+
+        let opened = OpenedLinks()
+        let tool = EngineCompanions.showReminder(defaults: defaults) { url in
+            await opened.add(url)
+            return true
+        }
+        _ = try await tool.callAsFunction(link.objectValue ?? [:])
+        let afterShared = await opened.count
+        XCTAssertEqual(afterShared, 1)
+
+        var store = CalendarSelectionStore.reminderLists
+        store.defaults = defaults
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: "L1")
+        store.selection = selection
+        // Lists can't be checked without Reminders access, so the link stays closed.
+        do {
+            _ = try await tool.callAsFunction(link.objectValue ?? [:])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "lists_unchecked")
+        }
+        let afterHidden = await opened.count
+        XCTAssertEqual(afterHidden, 1)
+    }
+}
+
+private actor OpenedLinks {
+    private var urls: [URL] = []
+    var count: Int { urls.count }
+    func add(_ url: URL) { urls.append(url) }
 }

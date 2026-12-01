@@ -1,3 +1,4 @@
+import EventKit
 import Foundation
 import MCP
 
@@ -697,7 +698,8 @@ enum RemindersPrivate {
         arguments: [String: Any],
         defaults: UserDefaults = .standard,
         performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
-        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) }
+        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
+        listGate: ReminderListGate? = nil
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         let request = try request(tool: tool, arguments: arguments)
@@ -709,8 +711,126 @@ enum RemindersPrivate {
         if tool == "reminders_add_link", let link = request.args["url"] as? String {
             try await verifyResolution(of: link, resolver: resolver)
         }
-        let result = try await performer(request)
+        // The reminder lists that the person chose not to share stay out of reach here too.
+        let gate = listGate ?? .live(defaults: defaults)
+        try await gate.check(request, performer: performer)
+        let result = gate.filter(try await performer(request))
         return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+    }
+}
+
+/// Keeps the private Reminders tools to the reminder lists that the person chose to share
+/// (Settings, Reminders, "Reminder Lists"), as the public Reminders tools are kept.
+///
+/// A call that names a reminder or a list outside them is refused before ReminderKit is called.
+/// A reply that lists the lists in a group leaves out the others.
+/// While every list is shared, which is the default, nothing here runs.
+/// While any is hidden and EventKit can't say which lists exist, every call is refused rather than guessed at.
+struct ReminderListGate {
+    struct List: CalendarSelectable {
+        var identifier: String
+        var title: String
+        var selectionIdentifier: String { identifier }
+        var selectionTitle: String { title }
+        var selectionKind: SelectionKind { .reminderList }
+    }
+
+    var selection: CalendarSelection
+    /// Whether EventKit can say which lists there are.
+    var canCheck: Bool
+    var lists: () -> [List]
+    var listOfReminder: (String) -> List?
+
+    /// The gate for this Mac, with the selection from `defaults`.
+    static func live(defaults: UserDefaults) -> ReminderListGate {
+        var store = CalendarSelectionStore.reminderLists
+        store.defaults = defaults
+        let selection = store.selection
+        // EventKit is left alone while there is nothing to hide.
+        guard selection.hidesAnything else {
+            return ReminderListGate(selection: selection, canCheck: true, lists: { [] }, listOfReminder: { _ in nil })
+        }
+        let eventStore = EKEventStore()
+        func list(_ calendar: EKCalendar) -> List {
+            List(identifier: calendar.calendarIdentifier, title: calendar.title)
+        }
+        return ReminderListGate(
+            selection: selection,
+            canCheck: EKEventStore.authorizationStatus(for: .reminder) == .fullAccess,
+            lists: { eventStore.calendars(for: .reminder).map(list) },
+            listOfReminder: { (eventStore.calendarItem(withIdentifier: $0) as? EKReminder)?.calendar.map(list) }
+        )
+    }
+
+    /// Throws unless every reminder and list that the request names is shared.
+    func check(
+        _ request: RemindersPrivate.Request,
+        performer: (RemindersPrivate.Request) async throws -> [String: Any]
+    ) async throws {
+        guard selection.hidesAnything else { return }
+        guard canCheck else {
+            throw RemindersInputError(
+                code: "lists_unchecked",
+                message:
+                    "Some reminder lists aren't shared with iMCP, and iMCP can't check which they are "
+                    + "until it has full access to Reminders. Allow it in System Settings, under Privacy & Security."
+            )
+        }
+        let args = request.args
+        let all = lists()
+        // A reminder that EventKit can't find is left to ReminderKit, which reports it.
+        for key in ["id", "parent_id"] {
+            if let id = args[key] as? String, let list = listOfReminder(id) { try selection.require(list) }
+        }
+        if let id = args["list_id"] as? String, let list = all.first(where: { $0.identifier == id }) {
+            try selection.require(list)
+        }
+        // Lists can share a name, and ReminderKit may pick any of them, so one hidden list refuses the name.
+        let names = [args["list"] as? String].compactMap { $0 } + ((args["add_lists"] as? [String]) ?? [])
+        for name in names {
+            for list in all where list.title.lowercased() == name.lowercased() { try selection.require(list) }
+        }
+        if request.action == "groups", args["mode"] as? String == "delete" {
+            try await requireSharedMembers(of: request, performer: performer)
+        }
+    }
+
+    /// Deleting a group moves its lists out of it, which changes them, so every one must be shared.
+    private func requireSharedMembers(
+        of request: RemindersPrivate.Request,
+        performer: (RemindersPrivate.Request) async throws -> [String: Any]
+    ) async throws {
+        let reply = try await performer(RemindersPrivate.Request(action: "groups", args: ["mode": "list"]))
+        let name = (request.args["group"] as? String)?.lowercased()
+        let id = request.args["group_id"] as? String
+        for group in (reply["groups"] as? [[String: Any]]) ?? [] {
+            guard (group["id"] as? String) == id || (group["name"] as? String)?.lowercased() == name else { continue }
+            let members = (group["lists"] as? [[String: Any]]) ?? []
+            if members.contains(where: { !selection.isSelected(($0["id"] as? String) ?? "") }) {
+                throw RemindersInputError(
+                    code: "group_holds_unshared_lists",
+                    message:
+                        "The group holds reminder lists that aren't shared with iMCP, and deleting a group moves its lists out. "
+                        + "The person using iMCP can choose reminder lists in Settings, under Reminders."
+                )
+            }
+        }
+    }
+
+    /// The reply without the lists that aren't shared, where it names the lists in a group.
+    func filter(_ result: [String: Any]) -> [String: Any] {
+        guard selection.hidesAnything else { return result }
+        func shared(_ group: [String: Any]) -> [String: Any] {
+            var group = group
+            if let members = group["lists"] as? [[String: Any]] {
+                group["lists"] = members.filter { selection.isSelected(($0["id"] as? String) ?? "") }
+            }
+            return group
+        }
+        var out = result
+        if let groups = out["groups"] as? [[String: Any]] { out["groups"] = groups.map(shared) }
+        if let group = out["group"] as? [String: Any] { out["group"] = shared(group) }
+        return out
     }
 }
 

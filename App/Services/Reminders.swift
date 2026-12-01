@@ -315,6 +315,9 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
 final class RemindersService: Service {
     private let eventStore = EKEventStore()
 
+    /// Which reminder lists clients may see and change, chosen in Settings under Reminders.
+    let listSelectionStore = CalendarSelectionStore.reminderLists
+
     static let shared = RemindersService()
 
     var isActivated: Bool {
@@ -355,7 +358,7 @@ final class RemindersService: Service {
                 )
             }
 
-            let reminderLists = self.eventStore.calendars(for: .reminder)
+            let reminderLists = self.sharedLists()
 
             return reminderLists.map { reminderList in
                 Value.object([
@@ -416,17 +419,19 @@ final class RemindersService: Service {
             }
 
             // Filter reminder lists based on provided names
-            var reminderLists = self.eventStore.calendars(for: .reminder)
+            // A name that matches only lists that aren't shared is an error.
+            var reminderLists = self.sharedLists()
             if case .array(let listNames) = arguments["lists"],
                 !listNames.isEmpty
             {
-                let requestedNames = Set(
-                    listNames.compactMap { $0.stringValue?.lowercased() }
-                )
-                reminderLists = reminderLists.filter {
-                    requestedNames.contains($0.title.lowercased())
-                }
+                var seen = Set<String>()
+                reminderLists = try self.listSelectionStore.selection.resolve(
+                    names: listNames.compactMap { $0.stringValue },
+                    in: self.eventStore.calendars(for: .reminder)
+                ).filter { seen.insert($0.calendarIdentifier).inserted }
             }
+            // With no list to look in, EventKit would not be asked for a match.
+            guard !reminderLists.isEmpty else { return JSONLDGraph([Value]()) }
 
             // Parse dates if provided
             var startDate: Date? = nil
@@ -574,6 +579,8 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "List must be a string."]
                 )
             }
+            // The default list can be one that isn't shared.
+            if let calendar { try self.listSelectionStore.selection.require(calendar) }
             reminder.calendar = calendar
 
             try await self.apply(arguments, to: reminder)
@@ -705,6 +712,12 @@ final class RemindersService: Service {
                 )
             }
 
+            // A reminder in a list that isn't shared can't be changed,
+            // and can't be moved out of it.
+            if let current = reminder.calendar {
+                try self.listSelectionStore.selection.require(current)
+            }
+
             // Move to another list when requested; unlike reminders_create,
             // an unmatched list name is an error rather than a silent default.
             // The move happens after apply: EventKit retains unsaved
@@ -816,6 +829,9 @@ final class RemindersService: Service {
                 )
             }
 
+            if let list = reminder.calendar {
+                try self.listSelectionStore.selection.require(list)
+            }
             guard reminder.calendar?.allowsContentModifications != false else {
                 throw NSError(
                     domain: "RemindersError",
@@ -896,6 +912,14 @@ final class RemindersService: Service {
             if let color { list.cgColor = color }
 
             try self.eventStore.saveCalendar(list, commit: true)
+
+            // A list that a client just created is shared, so the client can use it,
+            // even while new lists are otherwise hidden.
+            var selection = self.listSelectionStore.selection
+            if !selection.isSelected(list.calendarIdentifier) {
+                selection.setSelected(true, for: list.calendarIdentifier)
+                self.listSelectionStore.selection = selection
+            }
 
             return Value.object([
                 "identifier": .string(list.calendarIdentifier),
@@ -1164,7 +1188,14 @@ final class RemindersService: Service {
                     try Self.integerValue($0, description: "offset")
                 }
             )
-            let calendars = try self.listFilter(arguments)
+            let calendars = try self.listFilter(arguments) ?? self.sharedLists()
+            guard !calendars.isEmpty else {
+                return Value.object([
+                    "items": .array([]), "count": .int(0), "total": .int(0),
+                    "offset": .int(paging.offset), "limit": .int(paging.limit),
+                    "hasMore": .bool(false), "nextOffset": .null,
+                ])
+            }
 
             let reminders = try await self.fetch(
                 self.eventStore.predicateForReminders(in: calendars)
@@ -1221,6 +1252,9 @@ final class RemindersService: Service {
                     code: "reminder_not_found",
                     message: "No reminder found with that identifier."
                 )
+            }
+            if let list = reminder.calendar {
+                try self.listSelectionStore.selection.require(list)
             }
             return self.detail(for: reminder)
         }
@@ -1343,6 +1377,9 @@ final class RemindersService: Service {
             ) { store, identifier in
                 guard let reminder = store.calendarItem(withIdentifier: identifier) as? EKReminder
                 else { return .failed("reminder_not_found", "No reminder found with that identifier.") }
+                if let refusal = self.listRefusal(for: reminder) {
+                    return .failed("list_not_shared", refusal)
+                }
                 guard reminder.calendar?.allowsContentModifications != false else {
                     return .failed(
                         "list_not_modifiable",
@@ -1428,6 +1465,9 @@ final class RemindersService: Service {
                 identifier in
                 guard let reminder = store.calendarItem(withIdentifier: identifier) as? EKReminder
                 else { return .failed("reminder_not_found", "No reminder found with that identifier.") }
+                if let refusal = self.listRefusal(for: reminder) {
+                    return .failed("list_not_shared", refusal)
+                }
                 guard reminder.calendar?.allowsContentModifications != false else {
                     return .failed(
                         "list_not_modifiable",
@@ -1618,6 +1658,27 @@ final class RemindersService: Service {
 
     // MARK: - Shared helpers for the views, search, and batch tools
 
+    /// Every reminder list on this Mac, grouped by account, for choosing which to share.
+    func listsBySource() -> [(source: String, calendars: [EKCalendar])] {
+        EKCalendar.groupedBySource(eventStore.calendars(for: .reminder))
+    }
+
+    /// The reminder lists that clients may see.
+    private func sharedLists() -> [EKCalendar] {
+        listSelectionStore.selection.filter(eventStore.calendars(for: .reminder))
+    }
+
+    /// Why a client can't use this reminder, or nil when its list is shared.
+    private func listRefusal(for reminder: EKReminder) -> String? {
+        guard let list = reminder.calendar else { return nil }
+        do {
+            try listSelectionStore.selection.require(list)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     private func requireAccess() async throws {
         guard try await eventStore.requestFullAccessToReminders() else {
             log.error("Reminders access not authorized")
@@ -1704,13 +1765,17 @@ final class RemindersService: Service {
         guard let end = calendar.date(byAdding: .day, value: upperBound, to: startOfToday) else {
             return .array([])
         }
+        let lists = sharedLists()
+        guard !lists.isEmpty else {
+            return Value.object(["items": .array([]), "count": .int(0)])
+        }
         // Over-fetch to the end of the window and decide each reminder's
         // view locally, so all-day and timed reminders follow the same rules.
         let reminders = try await fetch(
             eventStore.predicateForIncompleteReminders(
                 withDueDateStarting: nil,
                 ending: end,
-                calendars: nil
+                calendars: lists
             )
         )
         let selected = reminders.filter { reminder in
@@ -1850,7 +1915,9 @@ final class RemindersService: Service {
                 fields["code"] = .string("skipped_after_uncertain")
                 fields["message"] = .string("Not attempted: an earlier write in this batch was uncertain.")
             } else {
-                let existing = store.calendarItem(withIdentifier: identifier) as? EKReminder
+                // The title and list of a reminder in a list that isn't shared stay out of the result.
+                let existing = (store.calendarItem(withIdentifier: identifier) as? EKReminder)
+                    .flatMap { listRefusal(for: $0) == nil ? $0 : nil }
                 if let existing {
                     fields["title"] = .string(existing.title ?? "")
                     if let list = existing.calendar?.title { fields["list"] = .string(list) }
@@ -3460,6 +3527,7 @@ final class RemindersService: Service {
                     ]
                 )
             }
+            try listSelectionStore.selection.require(matchingList)
             return matchingList
         case .string:
             throw NSError(
@@ -3534,14 +3602,16 @@ final class RemindersService: Service {
     private func listIfPresent(named name: String) throws -> EKCalendar? {
         // An identifier is unambiguous even where several lists share a
         // name across sources.
-        if let byIdentifier = eventStore.calendars(for: .reminder)
-            .first(where: { $0.calendarIdentifier == name })
-        {
+        let allLists = eventStore.calendars(for: .reminder)
+        let selection = listSelectionStore.selection
+        if let byIdentifier = allLists.first(where: { $0.calendarIdentifier == name }) {
+            try selection.require(byIdentifier)
             return byIdentifier
         }
-        let matchingLists = eventStore.calendars(for: .reminder).filter {
-            $0.title.lowercased() == name.lowercased()
-        }
+        // A name that matches only lists that aren't shared is an error,
+        // not a reason to fall back to another list.
+        // Lists that aren't shared don't count when deciding whether a name is ambiguous.
+        let matchingLists = try selection.resolve(names: [name], in: allLists)
         switch matchingLists.count {
         case 0:
             return nil

@@ -169,4 +169,87 @@ final class CalendarSelectionTests: XCTestCase {
         XCTAssertTrue(store.selection.showsNewCalendars)
         XCTAssertEqual(store.selection.filter(all).count, all.count)
     }
+
+    // MARK: - Reminder lists
+
+    private struct FakeList: CalendarSelectable, Equatable {
+        var selectionIdentifier: String
+        var selectionTitle: String
+        var selectionKind: SelectionKind { .reminderList }
+    }
+
+    func testReminderListErrorNamesTheListAndTheRemindersSetting() {
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: "id-groceries")
+        let groceries = FakeList(selectionIdentifier: "id-groceries", selectionTitle: "Groceries")
+        XCTAssertThrowsError(try selection.require(groceries)) {
+            XCTAssertEqual($0 as? CalendarSelectionError, .notShared("Groceries", kind: .reminderList))
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.contains("reminder list \"Groceries\""), message)
+            XCTAssertTrue(message.contains("under Reminders"), message)
+        }
+        XCTAssertThrowsError(try selection.resolve(names: ["groceries"], in: [groceries])) {
+            XCTAssertEqual($0 as? CalendarSelectionError, .notShared("groceries", kind: .reminderList))
+        }
+    }
+
+    func testCalendarErrorStillPointsToCalendarSettings() {
+        XCTAssertTrue(
+            CalendarSelectionError.notShared("Home").localizedDescription.contains("under Calendar.")
+        )
+    }
+
+    func testReminderListsAreStoredApartFromCalendars() throws {
+        let suite = "CalendarSelectionTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var lists = CalendarSelectionStore.reminderLists
+        lists.defaults = defaults
+        let calendars = CalendarSelectionStore(defaults: defaults)
+        XCTAssertEqual(lists.selection, CalendarSelection(), "a first run shares every list")
+
+        var selection = CalendarSelection()
+        selection.setShowsNewCalendars(false, existing: ["a", "b"])
+        selection.setSelected(false, for: "b")
+        lists.selection = selection
+
+        XCTAssertEqual(lists.selection, selection)
+        XCTAssertEqual(calendars.selection, CalendarSelection(), "calendars are unchanged")
+        XCTAssertNotNil(defaults.object(forKey: CalendarSelectionStore.reminderListsKey))
+        XCTAssertNil(defaults.object(forKey: CalendarSelectionStore.key))
+    }
+
+    func testCorruptReminderListSelectionSharesNoLists() throws {
+        let suite = "CalendarSelectionTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(Data("{not valid json".utf8), forKey: CalendarSelectionStore.reminderListsKey)
+        var lists = CalendarSelectionStore.reminderLists
+        lists.defaults = defaults
+        XCTAssertFalse(lists.selection.isSelected("anything"))
+        XCTAssertTrue(lists.selection.hidesAnything)
+    }
+
+    func testHidesAnythingOnlyWhenSomethingCanBeHidden() {
+        var selection = CalendarSelection()
+        XCTAssertFalse(selection.hidesAnything)
+        selection.setSelected(true, for: "a")
+        XCTAssertFalse(selection.hidesAnything)
+        selection.setSelected(false, for: "a")
+        XCTAssertTrue(selection.hidesAnything)
+        selection.setSelected(true, for: "a")
+        XCTAssertFalse(selection.hidesAnything)
+        selection.setShowsNewCalendars(false, existing: ["a"])
+        XCTAssertTrue(selection.hidesAnything)
+    }
+
+    /// New lists follow the same rule as new calendars.
+    func testNewListFollowsShowNewSetting() {
+        var selection = CalendarSelection()
+        selection.setShowsNewCalendars(false, existing: ["old"])
+        XCTAssertTrue(selection.isSelected("old"))
+        XCTAssertFalse(selection.isSelected("new"))
+    }
 }

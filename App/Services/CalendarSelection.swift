@@ -1,12 +1,26 @@
+import EventKit
 import Foundation
 import OSLog
 
 private let log = Logger.service("calendar")
 
+/// What a selectable item is, which decides the name in an error
+/// and the Settings pane the error points to.
+enum SelectionKind: Equatable {
+    case calendar
+    case reminderList
+}
+
 /// A calendar as the selection sees it: an identifier and a title.
+/// A reminder list is an `EKCalendar` too, so the same selection also covers reminder lists.
 protocol CalendarSelectable {
     var selectionIdentifier: String { get }
     var selectionTitle: String { get }
+    var selectionKind: SelectionKind { get }
+}
+
+extension CalendarSelectable {
+    var selectionKind: SelectionKind { .calendar }
 }
 
 /// Which calendars iMCP exposes to clients.
@@ -17,6 +31,9 @@ protocol CalendarSelectable {
 /// Calendars are tracked by identifier,
 /// so renaming a calendar or an account losing a calendar for a while
 /// doesn't change the choices for the others.
+///
+/// Reminder lists use the same type with their own store (`CalendarSelectionStore.reminderLists`),
+/// so "calendar" in the names here also means a reminder list.
 struct CalendarSelection: Codable, Equatable {
     /// Whether a calendar that isn't in `selected` or `deselected` is shown.
     var showsNewCalendars = true
@@ -64,6 +81,10 @@ struct CalendarSelection: Codable, Equatable {
             )
         }
     }
+
+    /// Whether any calendar can be hidden: one was turned off, or new ones are hidden.
+    /// Where it is false, every calendar is shown, so a check can be skipped.
+    var hidesAnything: Bool { !showsNewCalendars || !deselected.isEmpty }
 
     func isSelected(_ identifier: String) -> Bool {
         if selected.contains(identifier) { return true }
@@ -116,7 +137,7 @@ struct CalendarSelection: Codable, Equatable {
             }
             let selectedMatches = matches.filter { isSelected($0.selectionIdentifier) }
             if selectedMatches.isEmpty, !matches.isEmpty {
-                throw CalendarSelectionError.notShared(name)
+                throw CalendarSelectionError.notShared(name, kind: matches[0].selectionKind)
             }
             resolved.append(contentsOf: selectedMatches)
         }
@@ -126,20 +147,24 @@ struct CalendarSelection: Codable, Equatable {
     /// Throws unless the calendar is selected.
     func require<Calendar: CalendarSelectable>(_ calendar: Calendar) throws {
         guard isSelected(calendar.selectionIdentifier) else {
-            throw CalendarSelectionError.notShared(calendar.selectionTitle)
+            throw CalendarSelectionError.notShared(calendar.selectionTitle, kind: calendar.selectionKind)
         }
     }
 }
 
 enum CalendarSelectionError: LocalizedError, Equatable {
-    case notShared(String)
+    case notShared(String, kind: SelectionKind = .calendar)
 
     var errorDescription: String? {
         switch self {
-        case .notShared(let title):
+        case .notShared(let title, .calendar):
             return
                 "The calendar \"\(title)\" isn't shared with iMCP. "
                 + "The person using iMCP can choose calendars in Settings, under Calendar."
+        case .notShared(let title, .reminderList):
+            return
+                "The reminder list \"\(title)\" isn't shared with iMCP. "
+                + "The person using iMCP can choose reminder lists in Settings, under Reminders."
         }
     }
 }
@@ -147,20 +172,29 @@ enum CalendarSelectionError: LocalizedError, Equatable {
 /// Keeps the selection in `UserDefaults`.
 struct CalendarSelectionStore {
     static let key = "calendarSelection"
+    static let reminderListsKey = "reminderListSelection"
 
+    /// The store for the reminder lists that iMCP exposes.
+    static var reminderLists: CalendarSelectionStore {
+        CalendarSelectionStore(key: reminderListsKey, noun: "reminder list")
+    }
+
+    var key = CalendarSelectionStore.key
+    /// What the store holds, for log messages.
+    var noun = "calendar"
     var defaults: UserDefaults = .standard
 
     var selection: CalendarSelection {
         get {
             // A missing key is a first run: share everything. A present value
             // that is not data, or that decodes to nothing, is corrupt: share
-            // no calendars until it is set again.
-            guard let object = defaults.object(forKey: Self.key) else {
+            // nothing until it is set again.
+            guard let object = defaults.object(forKey: key) else {
                 return CalendarSelection()
             }
             guard let data = object as? Data else {
                 log.error(
-                    "Calendar selection is not data; sharing no calendars until updated: \(String(describing: type(of: object)), privacy: .public)"
+                    "Selection of \(noun, privacy: .public)s is not data; sharing none until updated: \(String(describing: type(of: object)), privacy: .public)"
                 )
                 return CalendarSelection(showsNewCalendars: false)
             }
@@ -168,19 +202,42 @@ struct CalendarSelectionStore {
                 return try JSONDecoder().decode(CalendarSelection.self, from: data)
             } catch {
                 log.error(
-                    "Failed to decode calendar selection; sharing no calendars until updated: \(error.localizedDescription, privacy: .public)"
+                    "Failed to decode selection of \(noun, privacy: .public)s; sharing none until updated: \(error.localizedDescription, privacy: .public)"
                 )
                 return CalendarSelection(showsNewCalendars: false)
             }
         }
         nonmutating set {
             do {
-                defaults.set(try JSONEncoder().encode(newValue), forKey: Self.key)
+                defaults.set(try JSONEncoder().encode(newValue), forKey: key)
             } catch {
                 log.error(
-                    "Failed to encode calendar selection: \(error.localizedDescription, privacy: .public)"
+                    "Failed to encode selection of \(noun, privacy: .public)s: \(error.localizedDescription, privacy: .public)"
                 )
             }
         }
+    }
+}
+
+extension EKCalendar: CalendarSelectable {
+    var selectionIdentifier: String { calendarIdentifier }
+    var selectionTitle: String { title }
+    var selectionKind: SelectionKind { allowedEntityTypes == .reminder ? .reminderList : .calendar }
+
+    /// Calendars or reminder lists grouped by account, for choosing which to share.
+    ///
+    /// The accounts are in Finder order of name,
+    /// and the calendars in each account are in Finder order of title,
+    /// then in order of identifier.
+    static func groupedBySource(_ calendars: [EKCalendar]) -> [(source: String, calendars: [EKCalendar])] {
+        Dictionary(grouping: calendars, by: { $0.source.title })
+            .map { source, calendars in
+                (
+                    source: source,
+                    calendars: calendars.sorted(byLocalizedName: \.title, tieBreaker: \.calendarIdentifier)
+                )
+            }
+            // The accounts are grouped by name, so no two have the same name.
+            .sorted(byLocalizedName: { $0.source }, tieBreaker: { $0.source })
     }
 }
