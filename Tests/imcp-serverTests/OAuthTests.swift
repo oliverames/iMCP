@@ -208,9 +208,11 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(header(refused, "Location"))
 
         // The code stays tied to the URI that was presented, so the token request must repeat it exactly.
+        // The request above was denied, which cools that app down, so another registration makes the code.
+        let second = try authority.register(name: "CLI", redirectURIs: ["http://127.0.0.1/cb"])
         let pending = try XCTUnwrap(
             authority.beginPending(
-                client: client,
+                client: second,
                 redirectURI: "http://127.0.0.1:51234/cb",
                 state: nil,
                 challenge: challenge,
@@ -950,23 +952,25 @@ final class OAuthTests: XCTestCase {
         }
     }
 
-    func testUnknownSendersCanNeitherSilenceNorReplaceAnotherRequest() throws {
+    func testUnknownSendersAreKeyedByClientIDSoOneAppHoldsOneRequest() throws {
         let authority = makeAuthority()
         let client = try register(authority)
-        guard case .started(let owner, _) = pendingRequest(authority, client) else {
+        guard case .started(let first, _) = pendingRequest(authority, client) else {
             return XCTFail("Expected a started request")
         }
-        // A stranger on Funnel asks for the same app; the owner's request must survive.
-        guard case .started(let stranger, let superseded) = pendingRequest(authority, client) else {
+        // A flood of requests that reuse one client_id replaces the earlier request each time.
+        guard case .started(let second, let superseded) = pendingRequest(authority, client) else {
             return XCTFail("Expected a started request")
         }
-        XCTAssertTrue(superseded.isEmpty)
-        // Denying the stranger must not lock the app out for everyone else on Funnel.
-        authority.setDecision(.denied, for: stranger.id)
-        guard case .started = pendingRequest(authority, client) else {
-            return XCTFail("An unknown sender's denial must not cool the app down")
+        XCTAssertEqual(superseded, [first.id])
+        // A denial cools that app down, even with no sender address.
+        authority.setDecision(.denied, for: second.id)
+        XCTAssertEqual(pendingRequest(authority, client), .coolingDown)
+        // Another app is not affected.
+        let other = try register(authority)
+        guard case .started = pendingRequest(authority, other) else {
+            return XCTFail("Another app should be asked")
         }
-        XCTAssertNotEqual(owner.id, stranger.id)
     }
 
     func testNewRequestReplacesTheEarlierOneFromTheSameAppAndSender() throws {

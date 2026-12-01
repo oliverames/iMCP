@@ -91,7 +91,7 @@ final class OAuthAuthority: @unchecked Sendable {
     static let usedCodeMemory: TimeInterval = 600
     static let pendingLifetime: TimeInterval = 130
     static let maximumPending = 16
-    /// The most requests that wait at once for one sender, where the sender's address is known.
+    /// The most requests that wait at once for one sender, or for one app where the sender's address is not known.
     static let maximumPendingPerRemote = 3
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
@@ -503,22 +503,24 @@ final class OAuthAuthority: @unchecked Sendable {
             pending = pending.filter { $0.value.expires > time }
             pollSecrets = pollSecrets.filter { pending[$0.key] != nil }
             denials = denials.filter { $0.value > time }
-            // With no sender address (Funnel), every sender would share one key, so a stranger who
-            // knows a client_id could silence that app or replace the owner's own request.
-            // Cooldowns and replacement apply only where the sender is known.
-            if !remote.isEmpty, denials[throttleKey] != nil { return .coolingDown }
-            let superseded =
-                remote.isEmpty
-                ? []
-                : Array(pending.filter { $0.value.decision == nil && $0.value.throttleKey == throttleKey }.keys)
+            // With no sender address (Funnel, or a header that can't be trusted), every sender shares
+            // one key, so the key is the app: it holds one waiting request and one denial cooldown,
+            // and a flood that reuses one client_id can't stack up prompts. Where the sender is known,
+            // the key is the app and sender together.
+            if denials[throttleKey] != nil { return .coolingDown }
+            let superseded = Array(
+                pending.filter { $0.value.decision == nil && $0.value.throttleKey == throttleKey }.keys
+            )
             for id in superseded {
                 pending.removeValue(forKey: id)
                 pollSecrets.removeValue(forKey: id)
             }
             guard pending.count < Self.maximumPending else { return .full }
-            if !remote.isEmpty, pending.values.count(where: { $0.remote == remote }) >= Self.maximumPendingPerRemote {
-                return .full
-            }
+            let held =
+                remote.isEmpty
+                ? pending.values.count(where: { $0.throttleKey == throttleKey })
+                : pending.values.count(where: { $0.remote == remote })
+            if held >= Self.maximumPendingPerRemote { return .full }
             let request = OAuthApprovalRequest(
                 id: Self.makeSecret(prefix: "imcpa_"),
                 clientName: client.name,
@@ -555,7 +557,7 @@ final class OAuthAuthority: @unchecked Sendable {
         lock.withLock {
             guard pending[id] != nil else { return }
             pending[id]?.decision = decision
-            if decision == .denied, let entry = pending[id], !entry.remote.isEmpty {
+            if decision == .denied, let entry = pending[id] {
                 // Don't ask again about this app for a while, so that it can't keep prompting the owner.
                 denials[Self.throttleKey(clientID: entry.client.id, remote: entry.remote)] =
                     now().addingTimeInterval(Self.denialCooldown)
