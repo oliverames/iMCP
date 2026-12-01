@@ -41,6 +41,7 @@
         }
       ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
+      "specular" : false,
       "translucency" : { "enabled" : true, "value" : 0.4 }
     }
   ],
