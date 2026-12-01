@@ -11,6 +11,7 @@ struct RemoteAccessSettingsView: View {
 
     @State private var isConfirmingTailscaleLogOut = false
     @State private var isConfirmingCloudflareLogOut = false
+    @State private var isChangingCloudflareAddress = false
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -147,7 +148,11 @@ struct RemoteAccessSettingsView: View {
 
     private var cloudflareSection: some View {
         Section {
-            CloudflareChecklistView(cloudflare: cloudflare, compact: true)
+            CloudflareChecklistView(
+                cloudflare: cloudflare,
+                compact: true,
+                showsAddressFields: isChangingCloudflareAddress
+            )
 
             ForEach(cloudflare.legacyHostnames, id: \.self) { host in
                 LabeledContent {
@@ -161,8 +166,23 @@ struct RemoteAccessSettingsView: View {
 
             if cloudflare.account != nil {
                 HStack {
-                    if case .connected = cloudflare.state, isHostnameDirty {
-                        Button("Update and Reconnect") { Task { await cloudflare.provisionAndConnect() } }
+                    if case .connected = cloudflare.state {
+                        if isChangingCloudflareAddress {
+                            if isHostnameDirty {
+                                Button("Update and Reconnect") {
+                                    isChangingCloudflareAddress = false
+                                    Task { await cloudflare.provisionAndConnect() }
+                                }
+                            }
+                            Button("Cancel") {
+                                if !cloudflare.configuredHostname.isEmpty {
+                                    cloudflare.hostnameDraft = cloudflare.configuredHostname
+                                }
+                                isChangingCloudflareAddress = false
+                            }
+                        } else {
+                            Button("Change Address…") { isChangingCloudflareAddress = true }
+                        }
                     }
                     Button("Refresh Domains") { Task { await cloudflare.refreshZones() } }
                     Button("Log Out of Cloudflare…", role: .destructive) { isConfirmingCloudflareLogOut = true }

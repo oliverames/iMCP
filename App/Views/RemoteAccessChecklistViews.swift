@@ -84,6 +84,9 @@ struct TailscaleChecklistView: View {
 struct CloudflareChecklistView: View {
     @ObservedObject var cloudflare: CloudflareTunnelController
     var compact = false
+    /// Whether the domain and address can be changed. Settings hides them while the tunnel is on, because the
+    /// tunnel line already shows the address, until the person chooses Change Address.
+    var showsAddressFields = true
     @Environment(\.openURL) private var openURL
 
     /// The ways to sign in, under the sign-in line.
@@ -132,7 +135,7 @@ struct CloudflareChecklistView: View {
                         }
                     }
                 )
-                if cloudflare.account != nil {
+                if cloudflare.account != nil, cloudflare.state.activeURL == nil || showsAddressFields {
                     if cloudflare.zones.count > 1 {
                         LabeledContent {
                             Picker("Domain", selection: $cloudflare.selectedZoneID) {
