@@ -19,10 +19,6 @@
 		<string>com.apple.reminders</string>
 		<string>com.apple.Safari</string>
 	</array>
-	<key>com.apple.security.temporary-exception.files.absolute-path.read-write</key>
-	<array>
-		<string>/Users/*/Library/Messages/</string>
-	</array>
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
 	<array>
 		<string>/Library/Safari/</string>
@@ -31,6 +27,7 @@
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
 	<array>
 		<string>/Library/Group Containers/group.com.apple.notes/</string>
+		<string>/Library/Messages/Attachments/iMCP/</string>
 	</array>
 	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
 	<array>
