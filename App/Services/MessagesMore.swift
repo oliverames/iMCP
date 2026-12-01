@@ -441,13 +441,22 @@ extension MessageService {
             "@context": "https://schema.org",
             "@graph": .array(services),
             "sending": [
-                "canSend": ["text", "files"],
+                "canSend": [
+                    "text", "files", "tapbacks", "threaded replies", "edits", "unsends",
+                ],
+                "conditions": [
+                    "tapbacks": "messages_tapback: the six classic tapbacks, iMessage, one-to-one conversations. Taking one away needs remove.",
+                    "threaded replies": "messages_reply: iMessage, one-to-one conversations.",
+                    "edits": "messages_edit: your own iMessage messages, within 15 minutes of sending, at most 5 edits each.",
+                    "unsends": "messages_unsend: your own iMessage messages, within 2 minutes of sending.",
+                ],
                 "cannotSend": [
-                    "tapbacks", "threaded replies", "edits", "unsends", "read receipts (mark as read)",
+                    "emoji tapbacks", "sticker tapbacks", "tapbacks and replies on SMS or RCS",
+                    "actions in group chats", "read receipts (mark as read)",
                     "group renames", "adding or removing people", "leaving a group", "Send Later",
                 ],
                 "description":
-                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation, and no other app-facing route covers the rest. BlueBubbles does them by injecting a helper into Messages, which needs System Integrity Protection turned off, or, for renames and members, by scripting the Messages window through Accessibility. iMCP does neither.",
+                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation. Tapbacks, replies, edits, and unsends have no scripting or App Intents route, and the private route (BlueBubbles injects a helper into Messages) needs System Integrity Protection turned off. iMCP Helper does them as a person would in the Messages window, through Accessibility, and needs that permission in System Settings > Privacy & Security > Accessibility. Each action is confirmed in iMCP, and iMCP checks the Messages database before and after.",
             ],
         ]
         return result

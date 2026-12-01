@@ -839,3 +839,15 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 **Open questions**: Which PR to work first (proposed: #390 → #377/#385 → #384 → #373/#378/#391); when to run the two manual passes (#373 real calendars, #385 signed sandboxed files pass) — both need Oliver's Mac and real data; timing of the fork↔upstream sync.
 
 ---
+
+
+## 2026-12-01 - Messages: tapback, reply, edit, unsend
+
+**What changed** (branch `feat/messages-actions`, cut from `sync/upstream-2026-11-30` at `c0e866f`):
+- Route: Accessibility automation of Messages.app from iMCP Helper (unsandboxed; the sandboxed app can't hold the permission). Checked and ruled out: Messages' sdef has only `send`, `login`, `logout`; Xcode's documentation shows App Intents and SiriKit messaging only for apps that adopt them, with nothing that drives Messages; the IMCore route needs SIP off or injection into Messages/imagent, which the brief forbids.
+- XPC protocol 8 -> 9: new `messagesAction` method. The Catalyst SDK has no Accessibility headers, so `Helper/Services/MessagesAccessibility.swift` looks the AX functions up with `dlsym`, finds Messages in the process table (no `NSWorkspace`), and opens the conversation with `/usr/bin/open imessage://<handle>`.
+- `Shared/Messages/MessagesActions.swift`: request/response types, eligibility rules (edit 15 min and 5 edits, unsend 2 min, iMessage only, one-to-one only, own messages for edit/unsend, 5 s margin), matching helpers, and `MessagesActionRunner`, which drives any tree behind `MessagesUINode` so it is tested with a made-up window.
+- `App/Services/MessagesActionTools.swift`: tools `messages_tapback`, `messages_reply`, `messages_edit`, `messages_unsend` (inputs `messageId`, plus `tapback`/`remove` or `text`, and `dryRun`). Each checks chat.db, asks for confirmation, re-checks the window after the answer, runs the helper, then polls chat.db up to 8 s and reports `verified`.
+- `messages_fetch` gains `messageId` and `repliesTo`; `messages_tapback_types` reports the new `canSend`.
+
+**Not verified**: nothing touched Messages. The element roles, action names, menu titles, and tapback button labels the runner looks for are inferred, not read from a live window; `dryRun` reports what it saw (diagnostics) so they can be corrected on the first live run.
