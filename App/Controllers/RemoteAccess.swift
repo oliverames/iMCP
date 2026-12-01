@@ -1152,7 +1152,7 @@ actor RemoteAccessServer {
         return await continueRequest(
             message,
             request,
-            caller: Caller(id: token.id, name: token.name, token: token),
+            caller: Caller(id: token.id, name: token.name, token: token, permissions: token.permissions),
             peer: peer,
             validator: originValidator
         )
@@ -1291,9 +1291,9 @@ actor RemoteAccessServer {
         let caller: Caller
         switch decision {
         case .allowed(let allowed):
-            caller = Caller(id: allowed.id, name: allowed.name, token: allowed)
+            caller = Caller(id: allowed.id, name: allowed.name, token: allowed, permissions: allowed.permissions)
         case .allowedOAuth(let grant):
-            caller = Caller(id: grant.id, name: grant.clientName, token: nil)
+            caller = Caller(id: grant.id, name: grant.clientName, token: nil, permissions: grant.permissions)
         case .unauthorized:
             return (
                 .mcp(
@@ -1354,6 +1354,7 @@ actor RemoteAccessServer {
         var name: String
         /// The access token, which a tailnet device can bind itself to. `nil` for an OAuth grant.
         var token: AccessToken?
+        var permissions: ToolPermissions
     }
 
     /// Handles a request whose token and origin are checked.
@@ -1482,7 +1483,8 @@ actor RemoteAccessServer {
                 publisher: nil,
                 isSigned: false,
                 route: peer.map { .tailnet(device: ClientName.sanitized($0.deviceName)) } ?? .internet,
-                trust: caller.token == nil ? .oauth : .accessToken
+                trust: caller.token == nil ? .oauth : .accessToken,
+                access: .init(caller.permissions)
             )
         )
         log.notice(

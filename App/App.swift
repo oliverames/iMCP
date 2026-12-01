@@ -1,5 +1,6 @@
 import Sparkle
 import SwiftUI
+import UserNotifications
 
 @main
 struct App: SwiftUI.App {
@@ -128,7 +129,7 @@ struct App: SwiftUI.App {
 }
 
 @Observable
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var shouldOpenSettings = false
     var shouldCheckOnboarding = false
     // System removal must not overwrite the user's saved preference.
@@ -138,6 +139,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         shouldCheckOnboarding = true
         DockPresence.shared.start()
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.setNotificationCategories([ConnectionNotificationContent.category])
         #if DEBUG
             // Live check of the private Reminders tools; see App/Debug/RemindersPrivateSelfTest.swift.
             if ProcessInfo.processInfo.arguments.contains("--reminders-private-selftest") {
@@ -176,6 +180,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSApp.activate(ignoringOtherApps: true)
                     alert.runModal()
                 }
+            }
+        }
+    }
+
+    /// Handles the buttons on a connection banner, and a click on the banner itself.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let action = ConnectionNotificationAction(actionIdentifier: response.actionIdentifier)
+        let info = response.notification.request.content.userInfo
+        let key = info[ConnectionNotificationContent.clientKeyInfoKey] as? String
+        let name = info[ConnectionNotificationContent.clientTitleInfoKey] as? String
+        await MainActor.run {
+            switch action {
+            case .mute:
+                guard let key else { return }
+                var muted = MutedConnectionApps.load()
+                muted.mute(key, name: name ?? key)
+                muted.save()
+            case .showSettings:
+                UserDefaults.standard.set(SettingsPane.clients.rawValue, forKey: "settingsPane")
+                SettingsWindowController.shared.show()
+            case .none:
+                break
             }
         }
     }

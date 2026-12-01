@@ -96,6 +96,7 @@ struct GeneralSettingsView: View {
     @AppStorage("isEnabled") private var isEnabled = true
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
+    @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -181,8 +182,25 @@ struct GeneralSettingsView: View {
                         SettingsIcon(symbol: "bell.badge.fill", color: .red)
                     }
                 }
+                ForEach(mutedApps.entries, id: \.client) { entry in
+                    LabeledContent {
+                        Button("Remove") {
+                            mutedApps.unmute(entry.client)
+                            mutedApps.save()
+                        }
+                    } label: {
+                        RowLabel(title: "Muted: \(entry.name)", subtitle: "No banners when this app connects") {
+                            SettingsIcon(symbol: "bell.slash.fill", color: .gray)
+                        }
+                    }
+                }
             } header: {
                 Text("Notifications")
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                // A banner's "Don't Notify for This App" button changes the list while Settings is open.
+                let latest = MutedConnectionApps.load()
+                if latest != mutedApps { mutedApps = latest }
             }
 
             Section {
