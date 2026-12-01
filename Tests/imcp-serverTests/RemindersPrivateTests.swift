@@ -100,7 +100,9 @@ final class RemindersPrivateTests: XCTestCase {
                 _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
                     reachedBridge = true
                     return ["verified": true]
-                } resolver: { _ in Self.publicAddress }
+                } resolver: { _ in
+                    Self.publicAddress
+                }
                 XCTFail("\(call.tool) \(call.args) should be refused while \(call.gate) is disabled")
             } catch {
                 XCTAssertEqual((error as? RemindersInputError)?.code, "tool_disabled", "\(call.tool)")
@@ -120,7 +122,9 @@ final class RemindersPrivateTests: XCTestCase {
             _ = try? await RemindersPrivate.run(tool: call.tool, arguments: args, defaults: defaults) { _ in
                 reachedBridge = true
                 return ["verified": true]
-            } resolver: { _ in Self.publicAddress }
+            } resolver: { _ in
+                Self.publicAddress
+            }
             XCTAssertFalse(reachedBridge, "\(call.tool) \(args) reached ReminderKit with \(call.gate) disabled")
         }
     }
@@ -133,7 +137,9 @@ final class RemindersPrivateTests: XCTestCase {
             _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
                 reachedBridge = true
                 return ["verified": true]
-            } resolver: { _ in Self.publicAddress }
+            } resolver: { _ in
+                Self.publicAddress
+            }
             XCTAssertTrue(reachedBridge, "\(call.tool) \(call.args)")
         }
     }
@@ -260,7 +266,10 @@ final class RemindersPrivateTests: XCTestCase {
                 return (error as? RemindersInputError)?.code
             }
         }
-        let accepted = await verify("https://example.com/", ["93.184.216.34", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"])
+        let accepted = await verify(
+            "https://example.com/",
+            ["93.184.216.34", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]
+        )
         let loopback = await verify("https://example.com/", ["93.184.216.34", "127.0.0.1"])
         let mapped = await verify("https://example.com/", ["::ffff:10.0.0.1"])
         let linkLocal = await verify("https://example.com/", ["fe80::1"])

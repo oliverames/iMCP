@@ -427,7 +427,11 @@ final class RemindersQueryTests: XCTestCase {
     }
 
     func testOtherAlarmsStayWhereTheyAre() {
-        func carry(_ alarms: [Date?], due: Date? = nil, to target: RemindersQuery.DueTarget = .timed(Date(timeIntervalSince1970: 1_800_086_400))) -> RemindersQuery.AlarmCarry {
+        func carry(
+            _ alarms: [Date?],
+            due: Date? = nil,
+            to target: RemindersQuery.DueTarget = .timed(Date(timeIntervalSince1970: 1_800_086_400))
+        ) -> RemindersQuery.AlarmCarry {
             RemindersQuery.absoluteAlarmCarry(alarmDates: alarms, oldDue: due ?? oldDue, target: target)
         }
         // One alarm somewhere else, or one that isn't absolute, means the person set it on purpose.

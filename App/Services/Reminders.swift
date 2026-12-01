@@ -2090,7 +2090,8 @@ final class RemindersService: Service {
                     "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
             )
         }
-        if case .absent = newAlarms, let carried = Self.carriedAlarms(of: reminder, newDue: newDue, calendar: calendar) {
+        if case .absent = newAlarms, let carried = Self.carriedAlarms(of: reminder, newDue: newDue, calendar: calendar)
+        {
             newAlarms = .set(carried)
         }
         if case .absent = newAlarms, finalDue == nil, case .clear = newDue {
