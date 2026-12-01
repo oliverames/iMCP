@@ -42,6 +42,24 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     static func handles(path: String) -> Bool { paths.contains(path) }
 
+    /// The paths that a web page on another site may call, for a browser-based client:
+    /// the discovery documents, `/register` and `/token`. They need no cookie or bearer token:
+    /// a code is worthless without its PKCE verifier, and registration is open to every sender anyway.
+    /// `/authorize` is a page that the owner's browser opens, never a cross-site call, and `/mcp` isn't here.
+    static let crossOriginPaths: Set<String> = protectedResourcePaths.union([
+        authorizationServerPath, "/token", "/register",
+    ])
+
+    static func allowsCrossOrigin(path: String) -> Bool { crossOriginPaths.contains(path) }
+
+    /// The request headers that a cross-site call may send: the body type and the MCP protocol version
+    /// that clients add to discovery requests. Not `Authorization`: these paths don't take one.
+    static let crossOriginAllowedHeaders = "Content-Type, MCP-Protocol-Version"
+
+    private static func crossOriginMethod(path: String) -> String {
+        path == "/token" || path == "/register" ? "POST" : "GET"
+    }
+
     /// The URL of the protected resource metadata, which a `401` response points to.
     static func resourceMetadataURL(host: String) -> String {
         "https://\(host)/.well-known/oauth-protected-resource"
@@ -72,6 +90,47 @@ final class OAuthEndpoints: @unchecked Sendable {
     /// - Parameter remote: The sender's address where it's known, or `""`.
     ///   The rate limits and the denial cooldown count each sender on its own.
     func handle(_ message: HTTPRequestMessage, host: String, remote: String = "") async -> ServedResponse {
+        if message.method == "OPTIONS", let preflight = Self.preflight(message) { return preflight }
+        let response = await route(message, host: host, remote: remote)
+        return Self.allowingCrossOrigin(response, for: message)
+    }
+
+    /// The answer to a CORS preflight for one of the cross-origin paths, or `nil` if the request isn't one.
+    /// It never allows credentials, and allows only the one method and the headers above.
+    private static func preflight(_ message: HTTPRequestMessage) -> ServedResponse? {
+        guard allowsCrossOrigin(path: message.path), message.header("Origin") != nil,
+            let requested = message.header("Access-Control-Request-Method")
+        else { return nil }
+        let method = crossOriginMethod(path: message.path)
+        guard requested == method else {
+            return json(405, ["error": "method_not_allowed"], extra: ["Allow": method])
+        }
+        return .raw(
+            status: 200,
+            headers: [
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "\(method), OPTIONS",
+                "Access-Control-Allow-Headers": crossOriginAllowedHeaders,
+                "Access-Control-Max-Age": "600",
+                "Cache-Control": "no-store",
+            ],
+            body: Data()
+        )
+    }
+
+    /// Adds `Access-Control-Allow-Origin: *` to a response on a cross-origin path when the request names an origin.
+    /// The wildcard can't be used with credentials, and these paths take none.
+    private static func allowingCrossOrigin(_ response: ServedResponse, for message: HTTPRequestMessage)
+        -> ServedResponse
+    {
+        guard message.method != "OPTIONS", allowsCrossOrigin(path: message.path), message.header("Origin") != nil,
+            case .raw(let status, var headers, let body) = response
+        else { return response }
+        headers["Access-Control-Allow-Origin"] = "*"
+        return .raw(status: status, headers: headers, body: body)
+    }
+
+    private func route(_ message: HTTPRequestMessage, host: String, remote: String) async -> ServedResponse {
         switch message.path {
         case let path where Self.protectedResourcePaths.contains(path):
             return get(message) { Self.json(200, Self.protectedResourceMetadata(host: host)) }

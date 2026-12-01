@@ -1080,6 +1080,92 @@ final class OAuthTests: XCTestCase {
         } catch is ClientMetadataFetcher.Refused {}
     }
 
+    // MARK: CORS
+
+    func testCrossOriginPathsAnswerPreflightWithoutCredentials() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
+        func preflight(_ path: String, method: String?, origin: String? = "https://app.example") -> HTTPRequestMessage {
+            var headers = ["Access-Control-Request-Headers": "content-type, authorization"]
+            if let origin { headers["Origin"] = origin }
+            if let method { headers["Access-Control-Request-Method"] = method }
+            return HTTPRequestMessage(method: "OPTIONS", path: path, headers: headers, body: Data(), keepAlive: false)
+        }
+
+        for (path, method) in [
+            ("/register", "POST"), ("/token", "POST"),
+            ("/.well-known/oauth-authorization-server", "GET"), ("/.well-known/oauth-protected-resource", "GET"),
+            ("/.well-known/oauth-protected-resource/mcp", "GET"),
+        ] {
+            let response = await endpoints.handle(preflight(path, method: method), host: host)
+            XCTAssertEqual(response.statusCode, 200, path)
+            XCTAssertEqual(header(response, "Access-Control-Allow-Origin"), "*", path)
+            XCTAssertEqual(header(response, "Access-Control-Allow-Methods"), "\(method), OPTIONS", path)
+            XCTAssertEqual(header(response, "Access-Control-Allow-Headers"), "Content-Type, MCP-Protocol-Version", path)
+            // No credentials, and no Authorization header, even though the page asked for it.
+            XCTAssertNil(header(response, "Access-Control-Allow-Credentials"), path)
+            XCTAssertFalse(try XCTUnwrap(header(response, "Access-Control-Allow-Headers")).contains("Authorization"))
+            XCTAssertTrue(try rawBody(response).isEmpty)
+        }
+        // Another method than the path's one isn't allowed, so the browser blocks the call.
+        for (path, method) in [
+            ("/register", "GET"), ("/token", "DELETE"), ("/.well-known/oauth-authorization-server", "POST"),
+        ] {
+            let response = await endpoints.handle(preflight(path, method: method), host: host)
+            XCTAssertEqual(response.statusCode, 405, path)
+            XCTAssertNil(header(response, "Access-Control-Allow-Origin"), path)
+        }
+        // /authorize is a page the owner's browser opens, never a cross-site call. An OPTIONS that isn't a preflight
+        // gets the plain 405.
+        for message in [
+            preflight("/authorize", method: "GET"), preflight("/token", method: nil),
+            preflight("/token", method: "POST", origin: nil),
+        ] {
+            let response = await endpoints.handle(message, host: host)
+            XCTAssertEqual(response.statusCode, 405, message.path)
+            XCTAssertNil(header(response, "Access-Control-Allow-Origin"), message.path)
+        }
+    }
+
+    func testCrossOriginResponsesNameTheOriginOnlyOnTheAllowedPaths() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
+        let origin = ["Origin": "https://app.example"]
+        func withOrigin(_ message: HTTPRequestMessage) -> HTTPRequestMessage {
+            var copy = message
+            copy.headers.merge(origin) { $1 }
+            return copy
+        }
+
+        let discovery = await endpoints.handle(
+            withOrigin(get("/.well-known/oauth-authorization-server")),
+            host: host
+        )
+        XCTAssertEqual(discovery.statusCode, 200)
+        XCTAssertEqual(header(discovery, "Access-Control-Allow-Origin"), "*")
+        XCTAssertNil(header(discovery, "Access-Control-Allow-Credentials"))
+        // A caller that sends no Origin gets no CORS headers.
+        let plain = await endpoints.handle(get("/.well-known/oauth-authorization-server"), host: host)
+        XCTAssertNil(header(plain, "Access-Control-Allow-Origin"))
+
+        let registration = await endpoints.handle(
+            withOrigin(post("/register", json: ["redirect_uris": [redirect]])),
+            host: host
+        )
+        XCTAssertEqual(registration.statusCode, 201)
+        XCTAssertEqual(header(registration, "Access-Control-Allow-Origin"), "*")
+        // Errors carry it too, so that the page can read them.
+        let failedToken = await endpoints.handle(
+            withOrigin(post("/token", form: ["grant_type": "refresh_token", "client_id": "x", "refresh_token": "y"])),
+            host: host
+        )
+        XCTAssertEqual(failedToken.statusCode, 400)
+        XCTAssertEqual(header(failedToken, "Access-Control-Allow-Origin"), "*")
+
+        let authorize = await endpoints.handle(withOrigin(get("/authorize", query: "client_id=x")), host: host)
+        XCTAssertNil(header(authorize, "Access-Control-Allow-Origin"))
+    }
+
     // MARK: Helpers
 
     private func get(_ path: String, query: String = "", cookie: String? = nil) -> HTTPRequestMessage {

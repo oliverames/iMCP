@@ -1117,16 +1117,24 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             )
             XCTAssertTrue(response.hasPrefix("HTTP/1.1 421 "), "\(wrongHost): \(response)")
         }
+        // The approval page refuses a page on another site. The token path serves browser-based clients, so it
+        // answers them, with CORS headers and no credentials allowed.
         let crossSite = await local.connect(
+            sending: rawRequest("GET", "/authorize", host: host, origin: "https://evil.example")
+        )
+        XCTAssertTrue(crossSite.hasPrefix("HTTP/1.1 403 Forbidden\r\n"), crossSite)
+        let browserToken = await local.connect(
             sending: rawRequest(
                 "POST",
                 "/token",
                 host: host,
-                origin: "https://evil.example",
+                origin: "https://app.example",
                 body: "grant_type=refresh_token&client_id=x&refresh_token=y"
             )
         )
-        XCTAssertTrue(crossSite.hasPrefix("HTTP/1.1 403 Forbidden\r\n"), crossSite)
+        XCTAssertTrue(browserToken.hasPrefix("HTTP/1.1 400 Bad Request\r\n"), browserToken)
+        XCTAssertTrue(browserToken.contains("Access-Control-Allow-Origin: *\r\n"), browserToken)
+        XCTAssertFalse(browserToken.contains("Access-Control-Allow-Credentials"), browserToken)
         await server.stop()
     }
 
@@ -1225,6 +1233,80 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         // Failover is off by default, so the peer path shows nothing even on a served host.
         let peer = await server.respondPublic(to: publicMessage(FailoverPeerService.statusPath, host: "mac-a.imcp.dev"))
         XCTAssertEqual(peer.statusCode, 404)
+        await server.stop()
+    }
+
+    func testBrowserClientsMayCallOnlyTheOAuthDiscoveryRegistrationAndTokenPaths() async throws {
+        let node = FakeTailnetNode(state: .running(me), peers: [:])
+        let (store, _) = try makeStore()
+        let local = FakeLocalListener()
+        let server = makeFunnelServer(store: store, node: node, local: local)
+        await server.configure(
+            .init(
+                isEnabled: false,
+                port: 4627,
+                hostname: "mac-imcp",
+                funnelEnabled: false,
+                cloudflareHostname: "imcp.amesvt.com"
+            )
+        )
+        try await waitUntil { await server.publicHosts.count == 1 }
+        let host = "imcp.amesvt.com"
+        func message(_ method: String, _ path: String, origin: String, extra: [String: String] = [:])
+            -> HTTPRequestMessage
+        {
+            HTTPRequestMessage(
+                method: method,
+                path: path,
+                headers: ["Host": host, "Origin": origin].merging(extra) { $1 },
+                body: Data(),
+                keepAlive: false
+            )
+        }
+        func allowOrigin(_ response: ServedResponse) -> String? {
+            switch response {
+            case .raw(_, let headers, _): headers["Access-Control-Allow-Origin"]
+            case .mcp(let response): response.headers["Access-Control-Allow-Origin"]
+            }
+        }
+        let page = "https://app.example"
+
+        // A page on another site gets a preflight answer and the discovery document.
+        let preflight = await server.respondPublic(
+            to: message(
+                "OPTIONS",
+                "/register",
+                origin: page,
+                extra: ["Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"]
+            )
+        )
+        XCTAssertEqual(preflight.statusCode, 200)
+        XCTAssertEqual(allowOrigin(preflight), "*")
+        let discovery = await server.respondPublic(
+            to: message("GET", "/.well-known/oauth-authorization-server", origin: page)
+        )
+        XCTAssertEqual(discovery.statusCode, 200)
+        XCTAssertEqual(allowOrigin(discovery), "*")
+
+        // The Host is still checked on those paths.
+        var wrongHost = message("OPTIONS", "/token", origin: page, extra: ["Access-Control-Request-Method": "POST"])
+        wrongHost.headers["Host"] = "evil.example.com"
+        let misdirected = await server.respondPublic(to: wrongHost)
+        XCTAssertEqual(misdirected.statusCode, 421)
+        XCTAssertNil(allowOrigin(misdirected))
+
+        // Everything else keeps the origin check: the approval page and the MCP endpoint refuse a foreign page.
+        let authorize = await server.respondPublic(to: message("GET", "/authorize", origin: page))
+        XCTAssertEqual(authorize.statusCode, 403)
+        XCTAssertNil(allowOrigin(authorize))
+        // The MCP endpoint wants a token first, and never answers a preflight or names an origin.
+        for method in ["POST", "OPTIONS", "GET"] {
+            let response = await server.respondPublic(
+                to: message(method, "/mcp", origin: page, extra: ["Access-Control-Request-Method": "POST"])
+            )
+            XCTAssertTrue([401, 403].contains(response.statusCode), "\(method) /mcp: \(response.statusCode)")
+            XCTAssertNil(allowOrigin(response), "\(method) /mcp")
+        }
         await server.stop()
     }
 

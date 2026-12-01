@@ -1209,7 +1209,19 @@ actor RemoteAccessServer {
         if OAuthEndpoints.handles(path: message.path) {
             // A browser's top-level navigation and a server-side client send no `Origin`,
             // and a page on another site does, so the check stops cross-site requests from browsers.
-            if let rejection = validator.validate(request, context: context) {
+            // The discovery, registration and token paths also serve browser-based clients on other sites, which
+            // send their own `Origin`. They take no cookie or bearer token, so for them only the `Host` is checked
+            // here, and the response carries the CORS headers. `/authorize` keeps the full check.
+            var checked = request
+            if OAuthEndpoints.allowsCrossOrigin(path: message.path) {
+                checked = MCP.HTTPRequest(
+                    method: message.method,
+                    headers: message.headers.filter { $0.key.lowercased() != "origin" },
+                    body: request.body,
+                    path: message.path
+                )
+            }
+            if let rejection = validator.validate(checked, context: context) {
                 return (.mcp(rejection), false)
             }
             guard let requestHost = FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) else {
