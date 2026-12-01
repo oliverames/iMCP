@@ -113,6 +113,13 @@ struct EngineRetirement: Codable, Equatable, Sendable {
     var tool: String
     /// iMCP's own tools that replace it, named in the refusal.
     var replacement: [String]
+
+    /// What a client is told when it calls the tool.
+    var refusal: String {
+        replacement.isEmpty
+            ? "\(tool) was retired and has no replacement."
+            : "\(tool) was retired. Use \(replacement.joined(separator: " and ")) instead."
+    }
 }
 
 struct EngineFile: Codable, Equatable, Sendable {

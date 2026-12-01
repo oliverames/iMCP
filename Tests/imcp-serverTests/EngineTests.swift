@@ -171,6 +171,26 @@ final class EngineTests: XCTestCase {
         XCTAssertNotNil(unmapped)
     }
 
+    func testARetiredEngineToolIsNotListedAndACallIsRefused() async throws {
+        let manifest = EngineManifest(engines: [
+            EngineSpec(
+                id: "fake",
+                prefix: "fake_",
+                executable: "/usr/bin/python3",
+                arguments: ["-B", "${ENGINES}/server.py"],
+                environment: [:],
+                retired: [EngineRetirement(tool: "fake_fail", replacement: ["fake_echo"])]
+            )
+        ])
+        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent(EngineHost.manifestName))
+        let host = EngineHost(directory: directory, home: directory.path)
+        let tools = try await host.tools(engine: "fake")
+        XCTAssertEqual(tools.map(\.name), ["fake_echo", "fake_quit"])
+        let response = await host.perform(EngineRequest(operation: .call, engine: "fake", tool: "fake_fail"))
+        XCTAssertEqual(response.error, "fake_fail was retired. Use fake_echo instead.")
+        await host.stop()
+    }
+
     func testAMissingEngineIsReported() async {
         let response = await host.perform(EngineRequest(operation: .list, engine: "absent"))
         XCTAssertEqual(response.error, "This build of iMCP Helper doesn't include the absent engine.")
@@ -376,35 +396,8 @@ final class EngineGuardTests: XCTestCase {
         assertRefused(check, ["export"], input: "x")
     }
 
-    func testTheRemindersRunToolReadsNoFiles() throws {
+    func testTheRemindersCreateAndUpdateToolsReadNoFiles() throws {
         let spec = try Self.reminders()
-        let run = try XCTUnwrap(spec.guards?.first { $0.tool == "run" })
-        func checked(_ arguments: [Value], input: Value? = nil) throws -> [String: Value] {
-            var values: [String: Value] = ["args": .array(arguments)]
-            if let input { values["stdin"] = input }
-            return try run.check(values, readRoots: [], home: directory.path)
-        }
-        XCTAssertNoThrow(try checked(["add", "x", "--private", "--subtask", "Call", "--json"]))
-        XCTAssertNoThrow(try checked(["edit", "1", "--latitude", "-44.4", "--longitude=-72.5", "--private"]))
-        XCTAssertNoThrow(try checked(["import", "-", "--json"], input: "[]"))
-        XCTAssertNoThrow(try checked(["smart-list-create", "a", "--private", "--filter-json", "{}"]))
-        let refused: [[Value]] = [
-            ["add", "x", "--private", "--image", "/etc/hosts"],
-            ["edit", "1", "--image=/etc/hosts"],
-            ["add", "x", "--subtask", #"{"title":"a","image":"/etc/hosts"}"#],
-            ["add", "x", "--subtask", #"{"title":"a","images":["/etc/hosts"]}"#],
-            ["add", "x", .string("--subtask=\u{A0}" + #"{"title":"a","images":"/etc/hosts"}"#)],
-            ["smart-list-create", "a", "--filter-json", "@/etc/hosts"],
-            ["smart-list-edit", "a", "--filter-json=@/etc/hosts"],
-            ["import", "/etc/hosts"],
-            ["export", "--output", "/tmp/a"],
-            ["mcp", "serve"], ["open", "1"], ["setup"], ["completion"], ["permissions", "contacts"],
-        ]
-        for arguments in refused {
-            XCTAssertThrowsError(try checked(arguments), "\(arguments)")
-        }
-        XCTAssertThrowsError(try checked(["today"], input: "text"))
-        XCTAssertThrowsError(try run.check(["args": ["today"], "cwd": "/"], readRoots: [], home: "/"))
         // The engine's own create and update tools take the same subtask objects.
         for tool in ["create_reminder", "update_reminder"] {
             let limits = try XCTUnwrap(spec.guards?.first { $0.tool == tool })
@@ -422,9 +415,10 @@ final class EngineGuardTests: XCTestCase {
     func testEveryRemindersToolThatTheAppNamesExistsInTheDescription() throws {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
-        // Nothing is covered or retired until the replacements have been checked on a Mac with real data.
+        // Nothing is covered until the replacements have been checked on a Mac with real data.
+        // Only the free-form command tool is retired.
         XCTAssertNil(spec.covered)
-        XCTAssertNil(spec.retired)
+        XCTAssertEqual(spec.retired?.map(\.tool), ["remctl_run"])
         let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
         let offered = Set(plugin.tools.map { spec.prefix + $0.name })
         for rule in spec.offers?.resources ?? [] {
@@ -479,7 +473,7 @@ final class EngineGuardTests: XCTestCase {
         names.formUnion(
             [
                 "create_reminder", "update_reminder", "set_completion", "set_flagged", "delete_reminder",
-                "restore_reminder", "create_list", "update_list", "workspace_mutate", "run",
+                "restore_reminder", "create_list", "update_list", "workspace_mutate",
             ].map { spec.prefix + $0 }
         )
         XCTAssertGreaterThan(names.count, 10)
@@ -517,6 +511,18 @@ final class EngineGuardTests: XCTestCase {
         XCTAssertEqual(catalog.retirementRefusal(for: "remctl_gone"), "remctl_gone was retired and has no replacement.")
         XCTAssertNil(catalog.retirementRefusal(for: "remctl_today"))
         XCTAssertEqual(catalog.declaredRetirements().count, 2)
+    }
+
+    func testTheRemindersCommandToolIsRetiredAndNeverListedOrCalled() throws {
+        let spec = try Self.reminders()
+        XCTAssertNil(spec.guards?.first { $0.tool == "run" })
+        // The catalog knows it from the bundled description alone, without a saved surface.
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: ["reminders"], specs: [spec], defaults: defaults)
+        XCTAssertEqual(catalog.retiredTools(), ["remctl_run"])
+        let refusal = try XCTUnwrap(catalog.retirementRefusal(for: "remctl_run"))
+        XCTAssertTrue(refusal.hasPrefix("remctl_run was retired. Use remctl_read"), refusal)
+        XCTAssertNil(catalog.retirementRefusal(for: "remctl_read"))
     }
 
     func testARelayedChangeToARetiredToolIsRefused() throws {
@@ -694,9 +700,6 @@ final class EngineGuardTests: XCTestCase {
             return spec.remoteRefusal(of: values, tool: tool, schema: Self.commandSchema)
         }
         XCTAssertNil(refusal("remctl_read", ["today", "--json"]))
-        XCTAssertNil(refusal("remctl_run", ["import", "-", "--json"], input: "[]"))
-        XCTAssertNotNil(refusal("remctl_run", ["import", "/etc/hosts"]))
-        XCTAssertNotNil(refusal("remctl_run", ["add", "x", "--private", "--image", "/etc/hosts"]))
         XCTAssertNil(
             spec.remoteRefusal(of: ["title": "x"], tool: "remctl_create_reminder", schema: Self.plainSchema)
         )

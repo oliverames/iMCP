@@ -158,8 +158,10 @@ final class EngineCatalog: @unchecked Sendable {
     /// The retired engine tools, each with the tools that replace it.
     private func retirements() -> [String: [String]] {
         lock.withLock {
+            // The bundled descriptions count too, so a surface saved by an earlier build changes nothing.
             Dictionary(
-                surfaces.values.flatMap(\.retired).map { ($0.tool, $0.replacement) },
+                (surfaces.values.flatMap(\.retired) + specs.flatMap { $0.retired ?? [] })
+                    .map { ($0.tool, $0.replacement) },
                 uniquingKeysWith: { first, _ in first }
             )
         }
@@ -191,11 +193,7 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     func retirementRefusal(for tool: String) -> String? {
-        guard let replacement = retirements()[tool] else { return nil }
-        let names = replacement.joined(separator: " and ")
-        return replacement.isEmpty
-            ? "\(tool) was retired and has no replacement."
-            : "\(tool) was retired. Use \(names) instead."
+        retirements()[tool].map { EngineRetirement(tool: tool, replacement: $0).refusal }
     }
 
     /// Why a client on another device can't make this call, or `nil` if it can.
