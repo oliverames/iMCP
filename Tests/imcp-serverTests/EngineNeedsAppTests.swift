@@ -32,7 +32,7 @@ final class EngineNeedsAppTests: XCTestCase {
     }
 
     func testTheFieldSurvivesAnEncodeAndDecode() throws {
-        let spec = try spec(#", "needsApp": {"fake_direct": false}"#)
+        let spec = try spec(#", "needsApp": {"fake_direct": false, "fake_look": false}"#)
         let again = try JSONDecoder().decode(EngineSpec.self, from: JSONEncoder().encode(spec))
         XCTAssertEqual(again, spec)
     }
@@ -51,8 +51,10 @@ final class EngineNeedsAppTests: XCTestCase {
         let app = "com.apple.Notes"
         let workspace = RecordingWorkspace()
         let launcher = AppLauncher(workspace: workspace, sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
-        let spec = try spec(#", "needsApp": {"fake_direct": false}"#)
-        let tools = ["fake_look": true, "fake_direct": false, "fake_scripted": false].map { name, readOnly in
+        let spec = try spec(#", "needsApp": {"fake_direct": false, "fake_look": false}"#)
+        let tools = ["fake_look": true, "fake_peek": true, "fake_direct": false, "fake_scripted": false].map {
+            name,
+            readOnly in
             EngineTool(
                 name: name,
                 title: nil,
@@ -65,7 +67,8 @@ final class EngineNeedsAppTests: XCTestCase {
                 meta: nil
             )
         }
-        // fake_look reads; fake_direct is marked as working without the app; fake_scripted has no entry.
+        // fake_look reads and is marked app-free; fake_peek reads with no entry, which Notes holds (its reads can
+        // script Notes); fake_direct changes and is marked app-free; fake_scripted changes with no entry.
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineNeedsAppTests-\(UUID().uuidString)"))
         let catalog = EngineCatalog(
             bundled: ["notes"],
@@ -91,6 +94,15 @@ final class EngineNeedsAppTests: XCTestCase {
         _ = try await scripted.callAsFunction([:])
         let launches = await workspace.launches
         XCTAssertEqual(launches, [app])
+    }
+
+    func testANotesReadWithoutAMarkOpensNotesHidden() async throws {
+        let spec = try spec(#", "needsApp": {"fake_look": false}"#)
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineNeedsAppTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: ["notes"], specs: [spec], defaults: defaults)
+        XCTAssertTrue(catalog.holdsApp(for: "fake_peek", engine: "notes", readOnly: true))
+        XCTAssertFalse(catalog.holdsApp(for: "fake_look", engine: "notes", readOnly: true))
+        XCTAssertFalse(catalog.holdsApp(for: "fake_look", engine: "mail", readOnly: true))
     }
 }
 
