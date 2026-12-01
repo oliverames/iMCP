@@ -141,8 +141,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mattt/TopoText",
       "state" : {
-        "revision" : "7b0486392636583c714242ad3652f216a3a0c37e",
-        "version" : "0.3.0"
+        "revision" : "2d0172dd480c43da0f0ce4eab5d37e7dd8a2d13c",
+        "version" : "0.4.1"
       }
     },
     {

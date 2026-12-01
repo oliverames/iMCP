@@ -4,6 +4,18 @@ import TopoText
 
 private let log = Logger.service("notes")
 private let notesContainerURL = TopoText.Store.defaultRoot
+
+/// How long one read of the Notes database may run, set deliberately rather than inherited.
+///
+/// TopoText 0.4.1 applies the limit to each operation, a whole snapshot included, and an operation
+/// holds a read transaction that can delay Notes' own WAL checkpoints, so the limit should be short.
+/// TopoText's default, 10 seconds, is the right value, so it is written out here to keep a later
+/// TopoText default from changing it unnoticed. A search is bounded by iMCP's own scan budget
+/// (`metadataScanLimit`, 2,000 notes, and `contentReadLimit`, 500 note bodies decoded), which should fit
+/// inside 10 seconds on a large store (reasoned, not measured). A longer limit would only keep the transaction
+/// open longer. A read that hits the limit throws `timedOut`, which `StoreError` words as a retryable error.
+private let notesStoreConfiguration =
+    (try? TopoText.Store.Configuration(timeLimit: .seconds(10))) ?? .default
 private let notesDatabaseName = "NoteStore.sqlite"
 private let notesDatabasePath = notesContainerURL.appendingPathComponent(notesDatabaseName).path
 private let notesContainerBookmarkKey: String = "me.mattt.iMCP.notesContainerBookmark"
@@ -70,7 +82,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), and imageText (text Notes recognized in images or scans). It is empty when none of them contains the query alone, for instance when only the preview, handwriting, or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -340,7 +352,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_read",
             description:
-                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Notes locked with a password can't be read.",
+                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -391,7 +403,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated). Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -595,7 +607,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
 
         // The picker grants access to the folder for as long as the app runs.
-        try await TopoText.Store(root: selectedURL).checkAccess()
+        try await TopoText.Store(root: selectedURL, configuration: notesStoreConfiguration).checkAccess()
 
         try storeBookmark(for: selectedURL)
         log.debug("Granted access to Notes database")
@@ -909,7 +921,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     private func withStore<T>(_ operation: (TopoText.Store) async throws -> T) async throws -> T {
         do {
             return try await withNotesFolder { directory in
-                try await operation(TopoText.Store(root: directory))
+                try await operation(TopoText.Store(root: directory, configuration: notesStoreConfiguration))
             }
         } catch let error as TopoText.NotesError {
             throw StoreError(underlying: error)
@@ -1008,6 +1020,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             case TopoText.NotesError.storeNotReadable:
                 return
                     "The Notes database or its write-ahead log files cannot be read; switch Notes off and on in the iMCP menu to grant the Notes folder again"
+            case TopoText.NotesError.timedOut:
+                return
+                    "Reading the Notes database stopped at its time limit, so it isn't held open while Notes is busy. Try again, or narrow the search with a folder, dates, or other filters"
             case is TopoText.Note.FetchRequest.ValidationError:
                 return "Invalid argument: \(underlying.localizedDescription)"
             default:

@@ -171,6 +171,42 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(imageText[0]["recognizedText"], "Heist payout")
     }
 
+    func testHandwritingTextIsLabeledSeparatelyFromRecognizedText() {
+        let drawing = Attachment(
+            id: Attachment.ID("D1")!,
+            typeIdentifier: "com.apple.paper",
+            recognizedText: "Sketch label",
+            handwritingText: "  buy milk\n\tbuy m1lk\neggs "
+        )
+        XCTAssertEqual(handwritingTextProperties(of: drawing), ["handwritingText": "buy milk\neggs"])
+        XCTAssertEqual(recognizedTextProperties(of: drawing), ["recognizedText": "Sketch label"])
+        let blank = Attachment(id: Attachment.ID("D2")!, handwritingText: " \n")
+        XCTAssertTrue(handwritingTextProperties(of: blank).isEmpty)
+        let long = Attachment(id: Attachment.ID("D3")!, handwritingText: String(repeating: "a", count: 25))
+        let cut = handwritingTextProperties(of: long, limit: 10)
+        XCTAssertEqual(cut["handwritingText"], .string(String(repeating: "a", count: 10)))
+        XCTAssertEqual(cut["handwritingTextTruncated"], true)
+    }
+
+    func testAttachmentValuesAndImageTextCarryHandwritingText() {
+        let drawing = Run(
+            text: "\u{FFFC}",
+            attachment: Attachment(
+                id: Attachment.ID("D1")!,
+                typeIdentifier: "com.apple.paper",
+                handwritingText: "buy milk"
+            )
+        )
+        let content = Content(paragraphs: [Paragraph(runs: [drawing])])
+        let listed = attachmentValues(in: content) { _ in nil }.compactMap(\.objectValue)
+        XCTAssertEqual(listed[0]["handwritingText"], "buy milk")
+        XCTAssertNil(listed[0]["recognizedText"])
+        let imageText = imageTextValues(in: content).compactMap(\.objectValue)
+        XCTAssertEqual(imageText.count, 1)
+        XCTAssertEqual(imageText[0]["@id"], .string("D1"))
+        XCTAssertEqual(imageText[0]["handwritingText"], "buy milk")
+    }
+
     // MARK: - Where a query matched
 
     private var matchFixture: Content {
@@ -201,6 +237,22 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(noteMatchFields(query: "payoul", title: "Trip", content: matchFixture), [.imageText])
         // Nothing explains it: text that spans the body and the image is no field's alone.
         XCTAssertEqual(noteMatchFields(query: "café heist", title: "Trip", content: matchFixture), [])
+    }
+
+    func testMatchedInReportsHandwritingOverEveryReading() {
+        let drawing = Run(
+            text: "\u{FFFC}",
+            attachment: Attachment(
+                id: Attachment.ID("D1")!,
+                typeIdentifier: "com.apple.paper",
+                handwritingText: "buy milk\n\tbuy m1lk"
+            )
+        )
+        let content = Content(paragraphs: [Paragraph(runs: [Run(text: "Groceries")]), Paragraph(runs: [drawing])])
+        XCTAssertEqual(noteMatchFields(query: "milk", title: "List", content: content), [.handwriting])
+        XCTAssertEqual(noteMatchFields(query: "m1lk", title: "List", content: content), [.handwriting])
+        XCTAssertEqual(noteMatchFields(query: "grocer", title: "List", content: content), [.text])
+        XCTAssertEqual(noteMatchFields(query: "milk", title: "Milk", content: content), [.title, .handwriting])
     }
 
     func testMatchedInFoldsCaseAndDiacriticsAndTrimsTheQuery() {

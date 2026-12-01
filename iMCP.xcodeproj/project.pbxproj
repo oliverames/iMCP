@@ -2232,7 +2232,7 @@
 			repositoryURL = "https://github.com/mattt/TopoText";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.3.0;
+				minimumVersion = 0.4.1;
 			};
 		};
 		F809556C2D7888920055B911 /* XCRemoteSwiftPackageReference "Madrid" */ = {

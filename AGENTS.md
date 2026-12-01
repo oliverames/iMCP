@@ -45,7 +45,7 @@ binaries, documentation, or tool descriptions here, in issues, or in pull reques
   from `oliverames` branches to `mattt/iMCP`.
 - Coordination: `mattt/iMCP#364` (upstream review order and findings) and
   `oliverames/iMCP#12` (fork tracking). Read both before starting.
-- `TopoText` is pinned to Mattt's 0.3.0 upstream release.
+- `TopoText` is pinned to Mattt's 0.4.1 upstream release.
 - Approvals are Mattt's per-service **Allow tools that make changes** plus the single
   **Approve automatically** switch (`Unattended`). There are no global approval modes.
 - `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).

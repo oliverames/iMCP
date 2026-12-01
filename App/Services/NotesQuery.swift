@@ -260,6 +260,7 @@ func attachmentValues(
                 object["contentSize"] = .int(size)
             }
             object.merge(recognizedTextProperties(of: attachment)) { current, _ in current }
+            object.merge(handwritingTextProperties(of: attachment)) { current, _ in current }
             values.append(.object(object))
         }
     }
@@ -279,13 +280,31 @@ func recognizedTextProperties(
     of attachment: TopoText.Note.Attachment,
     limit: Int = recognizedTextLimit
 ) -> [String: Value] {
-    guard let recognized = attachment.recognizedText else { return [:] }
-    let text = firstReadings(of: recognized)
+    labeledReadings(attachment.recognizedText, key: "recognizedText", limit: limit)
+}
+
+/// The text that Notes recognized in handwriting in a drawing (`ZHANDWRITINGSUMMARY`), labeled as such,
+/// or nothing if there is none.
+///
+/// Like `recognizedTextProperties(of:limit:)`, this is not note text and can be wrong or incomplete;
+/// it is trimmed, cut at `limit` characters, and flagged with `handwritingTextTruncated`.
+/// TopoText's documentation doesn't say whether these summaries carry tab-indented alternate readings;
+/// `firstReadings(of:)` leaves text without such lines unchanged, so it is applied either way.
+func handwritingTextProperties(
+    of attachment: TopoText.Note.Attachment,
+    limit: Int = recognizedTextLimit
+) -> [String: Value] {
+    labeledReadings(attachment.handwritingText, key: "handwritingText", limit: limit)
+}
+
+private func labeledReadings(_ stored: String?, key: String, limit: Int) -> [String: Value] {
+    guard let stored else { return [:] }
+    let text = firstReadings(of: stored)
     guard !text.isEmpty else { return [:] }
-    guard text.count > limit else { return ["recognizedText": .string(text)] }
+    guard text.count > limit else { return [key: .string(text)] }
     return [
-        "recognizedText": .string(String(text.prefix(limit))),
-        "recognizedTextTruncated": true,
+        key: .string(String(text.prefix(limit))),
+        "\(key)Truncated": true,
     ]
 }
 
@@ -298,10 +317,10 @@ func firstReadings(of recognized: String) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-/// The attachments of a note that have recognized text, for `notes_read`, in the order they appear.
+/// The attachments of a note that have recognized or handwriting text, for `notes_read`, in the order they appear.
 ///
 /// Each has the attachment's `@id` (the same one `notes_attachments` lists), its `kind`,
-/// and the properties of `recognizedTextProperties(of:limit:)`.
+/// and the properties of `recognizedTextProperties(of:limit:)` and `handwritingTextProperties(of:limit:)`.
 func imageTextValues(in content: TopoText.Note.Content) -> [Value] {
     var seen: Set<TopoText.Note.Attachment.ID> = []
     var values: [Value] = []
@@ -309,6 +328,7 @@ func imageTextValues(in content: TopoText.Note.Content) -> [Value] {
         for attachment in paragraph.runs.compactMap(\.attachment) {
             guard !attachment.kind.isInline, seen.insert(attachment.id).inserted else { continue }
             let text = recognizedTextProperties(of: attachment)
+                .merging(handwritingTextProperties(of: attachment)) { current, _ in current }
             guard !text.isEmpty else { continue }
             var object: [String: Value] = [
                 "@id": .string(attachment.id.description),
@@ -493,49 +513,63 @@ enum NoteMatchField: String, Sendable {
     case text
     /// The text Notes recognized in images and scans.
     case imageText
+    /// The text Notes recognized in handwriting in drawings.
+    case handwriting
 }
 
 /// The text of a note that a query is matched against, split as `matchedIn` reports it.
 ///
-/// This mirrors TopoText 0.3.0's `Note.Content.searchableText`, which is internal to TopoText
+/// This mirrors TopoText 0.4.1's `Note.Content.searchableText`, which is internal to TopoText
 /// (`Sources/TopoText/Store/SearchText.swift`): one line per paragraph, an attachment's text in place of its
 /// object replacement character, and a non-inline attachment on lines of its own. TopoText appends an
-/// attachment's recognized and handwriting text to the same string; here the recognized text is kept apart
-/// as `imageText`, one entry per attachment, so a match can be placed. Handwriting text is left out:
-/// it is neither of the three fields.
+/// attachment's recognized and handwriting text to the same string; here they are kept apart
+/// as `imageText` and `handwriting`, one entry per attachment, so a match can be placed.
 struct NoteSearchTexts: Sendable, Equatable {
     var text: String
     var imageText: [String]
+    var handwriting: [String]
 
     init(content: TopoText.Note.Content) {
         var images: [String] = []
-        text = Self.text(of: content, images: &images)
+        var handwriting: [String] = []
+        text = Self.text(of: content, images: &images, handwriting: &handwriting)
         imageText = images
+        self.handwriting = handwriting
     }
 
-    private static func text(of content: TopoText.Note.Content, images: inout [String]) -> String {
+    private static func text(
+        of content: TopoText.Note.Content,
+        images: inout [String],
+        handwriting: inout [String]
+    ) -> String {
         content.paragraphs.map { paragraph in
             paragraph.runs.map { run in
                 guard let attachment = run.attachment else {
                     return run.text.replacingOccurrences(of: "\u{FFFC}", with: "")
                         .replacingOccurrences(of: "\u{2028}", with: "\n")
                 }
-                let text = text(of: attachment, images: &images)
+                let text = text(of: attachment, images: &images, handwriting: &handwriting)
                 return attachment.kind.isInline || text.isEmpty ? text : "\n\(text)\n"
             }.joined()
         }.joined(separator: "\n")
     }
 
-    /// The attachment's text without its recognized text, which goes to `images`.
-    private static func text(of attachment: TopoText.Note.Attachment, images: inout [String]) -> String {
+    /// The attachment's text without its recognized text, which goes to `images`,
+    /// and its handwriting text, which goes to `handwriting`.
+    private static func text(
+        of attachment: TopoText.Note.Attachment,
+        images: inout [String],
+        handwriting: inout [String]
+    ) -> String {
         if let recognized = attachment.recognizedText, !recognized.isEmpty { images.append(recognized) }
+        if let written = attachment.handwritingText, !written.isEmpty { handwriting.append(written) }
         let parts: [String?]
         switch attachment.kind {
         case .hashtag, .mention, .noteLink, .calculation, .inlineText:
             parts = [attachment.displayText]
         case .table:
             let cells = attachment.table?.rows.map { row in
-                row.map { text(of: $0, images: &images) }.joined(separator: "\t")
+                row.map { text(of: $0, images: &images, handwriting: &handwriting) }.joined(separator: "\t")
             }.joined(separator: "\n")
             parts = [cells ?? attachment.summary]
         case .webLink:
@@ -551,12 +585,12 @@ struct NoteSearchTexts: Sendable, Equatable {
 /// (`Database.match(_:in:)` in `Sources/TopoText/Store/Database+Notes.swift`):
 /// the query trimmed of surrounding white space, found as a substring ignoring case and diacritics.
 ///
-/// A note's preview isn't a field here, and neither is a match that spans fields or handwriting text,
+/// A note's preview isn't a field here, and neither is a match that spans fields,
 /// so the result can be empty for a note that TopoText matched.
 /// - Parameters:
 ///   - content: The note's contents, or `nil` if they can't be read (a locked note, for one),
 ///     in which case only the title is checked.
-/// - Returns: The matching fields in the order title, text, imageText; empty if the query is blank.
+/// - Returns: The matching fields in the order title, text, imageText, handwriting; empty if the query is blank.
 func noteMatchFields(query: String, title: String, content: TopoText.Note.Content?) -> [NoteMatchField] {
     let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return [] }
@@ -569,6 +603,7 @@ func noteMatchFields(query: String, title: String, content: TopoText.Note.Conten
         let texts = NoteSearchTexts(content: content)
         if matches(texts.text) { fields.append(.text) }
         if texts.imageText.contains(where: matches) { fields.append(.imageText) }
+        if texts.handwriting.contains(where: matches) { fields.append(.handwriting) }
     }
     return fields
 }

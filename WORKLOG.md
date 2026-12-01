@@ -1,3 +1,15 @@
+## 2026-12-01 - TopoText 0.4.1, handwriting text, and the store's time limit
+
+**What changed** (branch `feat/topotext-041`): TopoText moves from 0.3.0 to 0.4.1 (`minimumVersion` in the project, `Package.resolved` at revision 2d0172d). The Notes tools now return handwriting text: `notes_attachments` entries and `notes_read`'s `imageText` entries gain `handwritingText` (the store's ZHANDWRITINGSUMMARY, text Notes recognized in drawings), trimmed, cut at 4,000 characters with `handwritingTextTruncated`, and first readings only (`firstReadings`, harmless if the text has no tab-indented lines; TopoText's docs don't say). `notes_fetch`'s `matchedIn` gains `handwriting`, matched over all readings, as TopoText's own search includes handwriting text (`SearchText.swift`). Tool descriptions updated.
+
+**Decisions made**: The store's time limit is set explicitly to TopoText's default, 10 seconds per operation (a whole snapshot counts as one), in `notesStoreConfiguration`. It is short enough that a read transaction doesn't hold up Notes' WAL checkpoints, and iMCP's own scan budget (2,000 notes scanned, 500 bodies read) should fit inside it; that is reasoned, not measured. `timedOut` already reached the client through `StoreError`; it now has its own retryable message. No TopoText edit engine use.
+
+**Noticed, not changed**: `project.pbxproj` has two `minimumVersion` lines in the Sparkle package reference (0.3.0 and 2.6.0), present on main before this work.
+
+**Verified**: see the report for the build and test runs. **Not verified**: against real Notes data (not allowed in this task); the 10-second limit against a large real store.
+
+---
+
 ## 2026-12-01 - Notes: matchedIn on notes_fetch results
 
 **What changed** (branch `feat/notes-matched-in`): With a `query`, each note in the returned page has `matchedIn`, an array drawn from `title`, `text` (the body, including tags, table cells, link cards, and attachment titles and file names) and `imageText` (any attachment's recognized text, every reading). It mirrors TopoText 0.3.0's matching (`Database.match(_:in:)` in `Store/Database+Notes.swift`, and `Note.Content.searchableText` in `Store/SearchText.swift`, both internal to TopoText, so replicated): the query trimmed, found as a substring ignoring case and diacritics (`range(of:options:)` with `.caseInsensitive` and `.diacriticInsensitive`). The code is `noteMatchFields` and `NoteSearchTexts` in `NotesQuery.swift`; TopoText is untouched.
