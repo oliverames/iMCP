@@ -76,8 +76,10 @@ actor EngineHost {
 
     func tools(engine id: String) async throws -> [EngineTool] {
         let spec = try spec(id)
+        let retired = Set((spec.retired ?? []).map(\.tool))
         let main = try await listedEntries(spec, server: try await server(spec))
             .compactMap { Self.tool(from: $0, prefix: spec.prefix) }
+            .filter { !retired.contains($0.name) }
         var added: [EngineTool] = []
         if let line = spec.readOnlyCommandLine, line.commands?.isEmpty == false {
             added.append(Self.tool(for: line, readOnly: true))
@@ -133,6 +135,7 @@ actor EngineHost {
 
     func call(engine id: String, tool name: String, arguments: [String: Value]) async throws -> EngineResult {
         let spec = try spec(id)
+        if let gone = spec.retired?.first(where: { $0.tool == name }) { throw EngineError(gone.refusal) }
         let arguments = try relayed(arguments, through: name, of: spec)
         if let line = spec.readOnlyCommandLine, line.name == name {
             guard line.commands?.isEmpty == false else { throw EngineError("Unknown tool: \(name)") }
