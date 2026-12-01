@@ -94,6 +94,8 @@ struct GeneralSettingsView: View {
     @ObservedObject var serverController: ServerController
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
     @AppStorage("isEnabled") private var isEnabled = true
+    @AppStorage(ConnectionNotificationMode.defaultsKey)
+    private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -159,6 +161,28 @@ struct GeneralSettingsView: View {
                 }
             } header: {
                 Text("Approvals")
+            }
+
+            Section {
+                Picker(
+                    selection: Binding(
+                        get: { ConnectionNotificationMode(rawValue: notificationModeRaw) ?? .default },
+                        set: { notificationModeRaw = $0.rawValue }
+                    )
+                ) {
+                    ForEach(ConnectionNotificationMode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                } label: {
+                    RowLabel(
+                        title: "Connection notifications",
+                        subtitle: "When an AI app connects"
+                    ) {
+                        SettingsIcon(symbol: "bell.badge.fill", color: .red)
+                    }
+                }
+            } header: {
+                Text("Notifications")
             }
 
             Section {
