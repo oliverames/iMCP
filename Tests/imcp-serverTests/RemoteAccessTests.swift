@@ -572,6 +572,30 @@ final class RemoteAccessBindingTests: XCTestCase {
         await server.closeSessions(forToken: token.id)
     }
 
+    func testStartingASessionClosesSessionsThatWentIdle() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _ in
+            MCP.Server(name: "test", version: "1")
+        }
+        let started = await server.respond(to: request(secret: secret), from: first)
+        let idleID = try XCTUnwrap(started.headers[HTTPHeaderName.sessionID])
+        // The initialize reply is a stream, and a session with an open stream is never idle.
+        await server.streamEnded(sessionID: idleID)
+        try await Task.sleep(for: .milliseconds(200))
+
+        // Starting another session sweeps the idle one, with no node loop running.
+        let second = await server.respond(to: request(secret: secret), from: first)
+        let secondID = try XCTUnwrap(second.headers[HTTPHeaderName.sessionID])
+
+        let gone = await server.respond(to: request(secret: secret, sessionID: idleID), from: first)
+        XCTAssertEqual(gone.statusCode, 404)
+        let kept = await server.respond(to: request(secret: secret, sessionID: secondID), from: first)
+        XCTAssertEqual(kept.statusCode, 200)
+        await server.closeSessions(forToken: token.id)
+    }
+
     func testRejectedInitializationDoesNotBind() async throws {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
@@ -2758,13 +2782,15 @@ extension RemoteAccessServer {
     /// A server whose node can't start, for tests that call `respond(to:from:)` directly.
     static func forTesting(
         tokenStore: AccessTokenStore,
+        idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?
     ) -> RemoteAccessServer {
         RemoteAccessServer(
             tokenStore: tokenStore,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in throw CancellationError() },
-            makeSessionServer: makeSessionServer
+            makeSessionServer: makeSessionServer,
+            idleSessionTimeout: idleSessionTimeout
         )
     }
 }

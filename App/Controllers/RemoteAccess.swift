@@ -291,6 +291,7 @@ actor RemoteAccessServer {
     private let makeSessionServer: @Sendable (UUID) async -> MCP.Server?
     /// How long iMCP trusts a whois answer before it asks again.
     private let peerLifetime: TimeInterval
+    private let idleSessionTimeout: TimeInterval
     private let makeLocalListener: @Sendable () async throws -> any LocalForwardListener
     /// The OAuth authorization server for public access.
     private let oauthEndpoints: OAuthEndpoints
@@ -358,6 +359,7 @@ actor RemoteAccessServer {
         makeNode: @escaping @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode,
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?,
         peerLifetime: TimeInterval = 60,
+        idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
             try await LoopbackListener.start()
         },
@@ -371,6 +373,7 @@ actor RemoteAccessServer {
         self.makeNode = makeNode
         self.makeSessionServer = makeSessionServer
         self.peerLifetime = peerLifetime
+        self.idleSessionTimeout = idleSessionTimeout
         self.makeLocalListener = makeLocalListener
     }
 
@@ -1485,14 +1488,15 @@ actor RemoteAccessServer {
         return .error(statusCode: 403, .invalidRequest("Forbidden: This access token is bound to another device."))
     }
 
-    private func streamEnded(sessionID: String?) {
+    /// Called when a response stream to a client finishes. Internal so tests can end the stream `respond(to:from:)` returns.
+    func streamEnded(sessionID: String?) {
         guard let sessionID, let session = sessions[sessionID] else { return }
         sessions[sessionID]?.openStreams = max(0, session.openStreams - 1)
         sessions[sessionID]?.lastActivity = Date()
     }
 
     private func closeIdleSessions() async {
-        let cutoff = Date().addingTimeInterval(-Self.sessionIdleTimeout)
+        let cutoff = Date().addingTimeInterval(-idleSessionTimeout)
         await closeSessions { $0.openStreams == 0 && $0.lastActivity < cutoff }
     }
 

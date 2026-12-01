@@ -1,3 +1,11 @@
+## 2026-12-01 - Idle remote-session sweep test (#12, branch `fix/idle-sweep-test`, cut from `f7ba25e`)
+
+**What changed**: `RemoteAccessBindingTests.testStartingASessionClosesSessionsThatWentIdle` starts a session, ends its initialize stream, waits past a 50 ms idle timeout, starts a second session, and checks the first now gets 404 and the second 200. Two small seams in `RemoteAccess.swift`: `RemoteAccessServer(idleSessionTimeout:)` (default is `sessionIdleTimeout`, so no behavior change; used by `closeIdleSessions`) and `streamEnded(sessionID:)` is no longer `private`, because `respond(to:from:)` returns the initialize SSE stream without the connection layer that normally reports its end, and a session with an open stream is never idle.
+
+**Verified**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests, class RemoteAccessBindingTests: 6 of 6 passed. With the `closeIdleSessions()` call removed from `startSession`, the new test failed (200 is not equal to 404). `swift format lint --strict` clean on both files.
+
+**Not verified**: the node loop's own call to `closeIdleSessions()` (not covered by this test); the real 60-minute timeout.
+
 ## 2026-12-01 - OAuth items from #3 (branch `fix/oauth-items`, cut from `b435209`)
 
 **What changed** (one commit per item, each with its own test):
