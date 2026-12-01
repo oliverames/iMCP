@@ -140,7 +140,7 @@ extension MessageService {
                 it opens the conversation, picks out the message by its text, and taps the reaction. \
                 That needs Accessibility turned on for iMCP Helper in System Settings > Privacy & Security, \
                 and it brings Messages to the front. \
-                Unless the user has turned on Unattended, they must confirm the conversation, message, and tapback in iMCP. \
+                Unless the user has turned on Approve automatically, they must confirm the conversation, message, and tapback in iMCP. \
                 A tapback you already gave the same way is refused unless remove is true, which takes it away. \
                 Set dryRun to true to check that the message can be found, without asking the user and without changing anything. \
                 The result says verified when iMCP saw the reaction in the Messages database.
@@ -187,7 +187,7 @@ extension MessageService {
                 picks out the message by its text, chooses Reply, types the text, and presses Return. \
                 That needs Accessibility turned on for iMCP Helper in System Settings > Privacy & Security, \
                 and it brings Messages to the front. \
-                Unless the user has turned on Unattended, they must confirm the conversation, the message, and the full text in iMCP. \
+                Unless the user has turned on Approve automatically, they must confirm the conversation, the message, and the full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
                 If the message box already holds an unsent draft, iMCP stops and leaves it alone. \
                 Set dryRun to true to check that the message can be found, without asking the user and without sending anything. \
@@ -228,7 +228,7 @@ extension MessageService {
                 picks out the message by its text, chooses Edit, replaces the text, and presses Return. \
                 That needs Accessibility turned on for iMCP Helper in System Settings > Privacy & Security, \
                 and it brings Messages to the front. \
-                Unless the user has turned on Unattended, they must confirm the old and new text in iMCP. \
+                Unless the user has turned on Approve automatically, they must confirm the old and new text in iMCP. \
                 Set dryRun to true to check that the message can be found, without asking the user and without changing anything. \
                 The result says verified when iMCP saw the edit in the Messages database.
                 """,
@@ -268,7 +268,7 @@ extension MessageService {
                 picks out the message by its text, and chooses Undo Send. \
                 That needs Accessibility turned on for iMCP Helper in System Settings > Privacy & Security, \
                 and it brings Messages to the front. \
-                Unless the user has turned on Unattended, they must confirm the message in iMCP, \
+                Unless the user has turned on Approve automatically, they must confirm the message in iMCP, \
                 and the 2 minutes keep running while they decide. \
                 Set dryRun to true to check that the message can be found, without asking the user and without changing anything. \
                 The result says verified when iMCP saw the message marked unsent in the Messages database.
