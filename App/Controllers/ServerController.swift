@@ -1552,7 +1552,10 @@ actor MCPConnectionManager {
             // Register handlers only after the user approves the connection.
             // The handlers get the client from the approval, not from anything said before it.
             try await server.start(
-                transport: transport,
+                transport: IdentityTransport(
+                    transport,
+                    origin: ServerIdentity.origin(forHost: DevBootstrap.cloudflareHostname)
+                ),
                 gate: approvalGate,
                 admit: { [weak self] clientInfo -> ToolCallClient? in
                     guard let self = self else { return nil }
