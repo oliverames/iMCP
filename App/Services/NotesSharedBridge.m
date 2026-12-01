@@ -675,7 +675,8 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICTTTodo", @"initWithIdentifier:done:", @0 ], @[ @"ICTTAttachment", @"setAttachmentIdentifier:", @0 ],
             @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
             @[ @"ICTTMergeableStringVersionedDocument", @"initWithData:replicaID:", @0 ], @[ @"ICTTMergeableStringVersionedDocument", @"mergeableString", @0 ],
-            @[ @"ICTTMergeableString", @"attributedString", @0 ],
+            @[ @"ICTTMergeableString", @"attributedString", @0 ], @[ @"ICNote", @"setCurrentReplicaID:", @0 ],
+            @[ @"ICTTMergeableString", @"setReplicaUUID:", @0 ],
         ];
         for (NSArray *c in checks) {
             Class k = NSClassFromString(c[0]);
@@ -1613,6 +1614,26 @@ static NSDictionary *actionEditDecode(NSDictionary *args) {
     return @{ @"paragraphs" : editParagraphs(decodedBody(data), NO) };
 }
 
+/// Attributes the edit to iMCP's own stable replica instead of the random one Notes would pick.
+/// `-[ICNote document]` builds the note's mergeable string with `-[ICCloudSyncingObject currentReplicaID]`.
+/// That reads the account's stored replica for the running app's bundle identifier, which has no entry for
+/// iMCP, so it returns a new `[NSUUID UUID]` for each note object, and every one adds a replica to the
+/// note's vector timestamp. Setting `currentReplicaID` before the document loads, and the string's
+/// `replicaUUID` when a read has already loaded it, keeps one replica across notes and launches.
+static void useEditReplica(id note, NSDictionary *args) {
+    NSString *text = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
+    NSUUID *replica = text ? [[NSUUID alloc] initWithUUIDString:text] : nil;
+    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+    send1(note, SEL_(setCurrentReplicaID:), replica);
+    if (![note respondsToSelector:SEL_(hasLoadedDocument)] || !sendB0(note, SEL_(hasLoadedDocument))) return;
+    id string = send0(note, SEL_(mergeableString));
+    if (!string || ![string respondsToSelector:SEL_(replicaUUID)] || ![string respondsToSelector:SEL_(setReplicaUUID:)]) return;
+    if ([send0(string, SEL_(replicaUUID)) isEqual:replica]) return;
+    send1(string, SEL_(setReplicaUUID:), replica);
+    // Our clocks for this replica come from the timestamp, as they do when a document loads.
+    if ([string respondsToSelector:SEL_(resetLocalReplicaClocksToTimestampValues)]) ((void (*)(id, SEL))objc_msgSend)(string, SEL_(resetLocalReplicaClocksToTimestampValues));
+}
+
 /// Applies planned hunks to a note, only while it is still the note that was planned against, then saves and reads back.
 static NSDictionary *actionEditApply(NSDictionary *args) {
     NSManagedObjectContext *m = store();
@@ -1621,6 +1642,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
         requireUnchanged(note, args, m);
         requireEditable(note);
+        useEditReplica(note, args);
         // TopoText planned against these bytes. The note must still hold them.
         NSData *saved = savedNoteData(note);
         if (!saved || ![sha256OfData(saved) isEqualToString:args[@"baseDataSHA256"] ?: @""]) fail(@"stale", kStaleMessage);

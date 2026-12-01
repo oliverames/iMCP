@@ -1,3 +1,10 @@
+## 2026-12-01 - notes_edit: one stable sync identity (#22)
+
+**What changed** (branch `fix/stable-replica`, cut from `b14b963`): `edit_apply` now attributes every edit to one replica UUID that iMCP keeps per install (`NotesReplicaIdentity`, key `notesEditReplicaID` in the app's defaults) and passes as `replicaID`. The bridge's `useEditReplica` sets it with `-[ICNote setCurrentReplicaID:]` before the note's document loads, and with `-[ICTTMergeableString setReplicaUUID:]` plus `resetLocalReplicaClocksToTimestampValues` when an earlier read already loaded the document. `NotesEditTests.swift` was also reformatted so `swift-format lint --strict` passes (it failed on the base).
+
+**Why**: disassembly of NotesShared shows `-[ICNote document]` builds the mergeable string with `initWithData:replicaID:[self currentReplicaID]`. `currentReplicaID` returns its ivar if set; otherwise it asks the account (`-[ICAccount replicaIDForBundleIdentifier:]`, which answers only for a main-queue context) for the replica stored for `[[NSBundle mainBundle] bundleIdentifier]`. That table holds only com.apple.Notes and its two extensions (`+[ICCloudSyncingObject bundleIdentifiersWithReplicaID]`, run in a probe), so iMCP gets nil and Notes uses `[NSUUID UUID]`, cached per note object. Each helper launch, and each note object, adds a replica to the note's vector timestamp.
+
+**Not verified**: nothing ran against Notes; the store was not opened. That the shared context is main-queue, and that the replica holds across a helper restart, are for the live check: `replicasBefore` and `replicasAfter` should stop growing once a note carries the stable replica.
 ## 2026-12-01 - Four small follow-ups (#11, #13)
 
 **What changed** (branch `fix/small-items`, cut from `b435209`, one commit each):
