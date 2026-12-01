@@ -31,7 +31,7 @@ protocol FilesRootProviding: Sendable {
 enum FilesTools {
     static let readToolNames: Set<String> = ["files_roots", "files_list", "files_stat", "files_read", "files_search"]
     static let writeToolNames: Set<String> = [
-        "files_write", "files_append", "files_mkdir", "files_move", "files_trash",
+        "files_write", "files_append", "files_mkdir", "files_move", "files_copy", "files_trash",
     ]
 
     /// Throws unless `isEnabled`, so that a tool changes nothing while "Allow tools that make changes" is off.
@@ -79,6 +79,14 @@ enum FilesTools {
             throw FilesError.invalidArgument("timeBudgetSeconds must be a number")
         }
         return min(max(number, 1), FilesLimits.maximumSearchSeconds)
+    }
+
+    static func writeFormat(in arguments: [String: Value]) throws -> FilesOperations.WriteFormat {
+        guard let name = try string("format", in: arguments) else { return .text }
+        guard let format = FilesOperations.WriteFormat(rawValue: name) else {
+            throw FilesError.invalidArgument("format must be text or base64")
+        }
+        return format
     }
 
     /// The precondition that a write passes, from its two optional arguments.
@@ -191,13 +199,13 @@ enum FilesTools {
             Tool(
                 name: "files_stat",
                 description:
-                    "Describe a file or folder: its type, size, and dates. The modified date is what files_write takes as expectedModified; includeHash adds the SHA-256 that it takes as expectedSha256.",
+                    "Describe a file or folder: its type, size, and dates. The modified date is what files_write takes as expectedModified; includeHash adds the SHA-256 that it takes as expectedSha256. A hash is read in pieces, so it works for any size, but a file of several GB takes a while.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
                         "includeHash": .boolean(
                             description:
-                                "Include the SHA-256 of a file's content, for files up to \(FilesLimits.maximumHashBytes) bytes",
+                                "Include the SHA-256 of a file's content",
                             default: false
                         ),
                     ],
@@ -220,7 +228,7 @@ enum FilesTools {
             Tool(
                 name: "files_read",
                 description:
-                    "Read a file. Text comes back as text, decoded from UTF-8, UTF-16, or Windows text, up to maxBytes at a time: when truncated is true, pass nextOffset as offset for the next part. A binary file comes back as base64 if it is no larger than \(FilesLimits.maximumBinaryBytes) bytes, and is refused otherwise unless format is \"base64\", which returns it in pieces of up to \(FilesLimits.maximumBinaryBytes) bytes.",
+                    "Read a file, up to \(FilesLimits.maximumReadBytes / 1_048_576) MB per call. Text comes back as text, decoded from UTF-8, UTF-16, or Windows text, up to maxBytes at a time: when truncated is true, pass nextOffset as offset for the next part. A binary file comes back as base64 if it is no larger than \(FilesLimits.maximumBinaryBytes / 1024) KB, and is refused otherwise unless format is \"base64\", which returns it in pieces. To read a big file, pass format \"base64\", a large maxBytes, and each nextOffset until truncated is false.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
@@ -272,7 +280,7 @@ enum FilesTools {
             Tool(
                 name: "files_search",
                 description:
-                    "Search the shared folders for files by name, and optionally for text inside them. A name with * ? or [ is a glob; any other name matches a part of the file name. Content is searched in text files up to \(FilesLimits.maximumSearchFileBytes) bytes, ignoring case, and each match is a line. The search stops at limit matches or when its time budget ends, and the result says if either happened. Hidden files are left out unless includeHidden is true.",
+                    "Search the shared folders for files by name, and optionally for text inside them. A name with * ? or [ is a glob; any other name matches a part of the file name. Content is searched in text files of any size, which are read line by line, ignoring case, and each match is a line. Lines over \(FilesLimits.maximumSearchLineBytes / 1024) KB are searched only in their first \(FilesLimits.maximumSearchLineBytes / 1024) KB. The search stops at limit matches or when its time budget ends, and the result says if either happened. Hidden files are left out unless includeHidden is true.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(
@@ -346,11 +354,16 @@ enum FilesTools {
             Tool(
                 name: "files_write",
                 description:
-                    "Write a text file, up to \(FilesLimits.maximumWriteBytes) bytes, in UTF-8. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true; a replaced file doesn't go to the Trash. Allowed only while \(settingName) is on.",
+                    "Write a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call. The content is UTF-8 text, or base64 bytes when format is \"base64\". For a bigger file, write the first piece, then add the rest with files_append and expectedSize. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true; a replaced file doesn't go to the Trash. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
-                        "content": .string(description: "The text to write"),
+                        "content": .string(description: "The text to write, or base64 when format is \"base64\""),
+                        "format": .string(
+                            description: "text is UTF-8 text; base64 is raw bytes encoded as base64",
+                            default: .string(FilesOperations.WriteFormat.text.rawValue),
+                            enum: FilesOperations.WriteFormat.allCases.map { .string($0.rawValue) }
+                        ),
                         "overwrite": .boolean(
                             description: "Replace the file if it exists, whatever it contains now",
                             default: false
@@ -380,12 +393,14 @@ enum FilesTools {
                 guard let content = try string("content", in: arguments) else {
                     throw FilesError.invalidArgument("content is required")
                 }
+                let format = try writeFormat(in: arguments)
                 let overwrite = try bool("overwrite", in: arguments) ?? false
                 let precondition = try precondition(in: arguments)
                 return try await run(provider) { access in
                     try FilesOperations.write(
                         try access.resolve(path),
                         content: content,
+                        format: format,
                         overwrite: overwrite,
                         precondition: precondition
                     )
@@ -395,11 +410,21 @@ enum FilesTools {
             Tool(
                 name: "files_append",
                 description:
-                    "Add text to the end of a file, up to \(FilesLimits.maximumWriteBytes) bytes per call. It never changes what is already in the file. Allowed only while \(settingName) is on.",
+                    "Add to the end of a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call, as UTF-8 text or as base64 bytes when format is \"base64\". It never changes what is already in the file. To send a big file in pieces safely, pass expectedSize, the file's size before this piece: a piece that was already added is refused and nothing is written twice, and the error says the file's real size. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
-                        "content": .string(description: "The text to add"),
+                        "content": .string(description: "The text to add, or base64 when format is \"base64\""),
+                        "format": .string(
+                            description: "text is UTF-8 text; base64 is raw bytes encoded as base64",
+                            default: .string(FilesOperations.WriteFormat.text.rawValue),
+                            enum: FilesOperations.WriteFormat.allCases.map { .string($0.rawValue) }
+                        ),
+                        "expectedSize": .integer(
+                            description:
+                                "The file's size in bytes before this piece (0 for a new file). Nothing is added if the file is a different size",
+                            minimum: 0
+                        ),
                         "createIfMissing": .boolean(description: "Create the file if it doesn't exist", default: false),
                     ],
                     required: ["path", "content"],
@@ -419,8 +444,21 @@ enum FilesTools {
                     throw FilesError.invalidArgument("content is required")
                 }
                 let create = try bool("createIfMissing", in: arguments) ?? false
+                let format = try writeFormat(in: arguments)
+                let expectedSize: Int?
+                if let value = arguments["expectedSize"], !value.isNull {
+                    expectedSize = try int("expectedSize", in: arguments, default: 0, range: 0 ... Int.max)
+                } else {
+                    expectedSize = nil
+                }
                 return try await run(provider) { access in
-                    try FilesOperations.append(try access.resolve(path), content: content, createIfMissing: create)
+                    try FilesOperations.append(
+                        try access.resolve(path),
+                        content: content,
+                        format: format,
+                        createIfMissing: create,
+                        expectedSize: expectedSize
+                    )
                 }
             },
 
@@ -474,6 +512,37 @@ enum FilesTools {
                 return try await run(provider) { access in
                     try FilesOperations.move(
                         try access.resolve(from, followingFinalSymlink: false),
+                        to: try access.resolve(to, followingFinalSymlink: false)
+                    )
+                }
+            },
+
+            Tool(
+                name: "files_copy",
+                description:
+                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
+                inputSchema: .object(
+                    properties: [
+                        "from": .string(description: pathDescription),
+                        "to": .string(description: "The path of the copy, written the same way"),
+                    ],
+                    required: ["from", "to"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Copy File",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: false,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try requireEnabled(isEnabled(), tool: "files_copy")
+                let from = try requiredString("from", in: arguments)
+                let to = try requiredString("to", in: arguments)
+                return try await run(provider) { access in
+                    try FilesOperations.copy(
+                        try access.resolve(from),
                         to: try access.resolve(to, followingFinalSymlink: false)
                     )
                 }
