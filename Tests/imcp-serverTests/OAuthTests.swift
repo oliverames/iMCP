@@ -228,7 +228,7 @@ final class OAuthTests: XCTestCase {
         XCTAssertThrowsError(
             try authority.exchange(
                 code: code,
-                clientID: client.id,
+                clientID: second.id,
                 redirectURI: "http://127.0.0.1/cb",
                 verifier: verifier,
                 resource: nil,
@@ -256,9 +256,28 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(second.statusCode, 400)
     }
 
+    func testAuthorizeErrorsShowAPageUntilTheOwnerHasApprovedTheApp() async throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
+        let base =
+            "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))&state=x"
+        // An app that registered itself and was never approved can't use the error path to redirect a visitor.
+        let before = await endpoints.handle(get("/authorize", query: base), host: host)
+        XCTAssertEqual(before.statusCode, 400)
+        XCTAssertNil(header(before, "Location"))
+        XCTAssertTrue(String(decoding: try rawBody(before), as: UTF8.self).contains("PKCE"))
+        // After the owner approves a grant, errors go back to the app as RFC 6749 describes.
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let after = await endpoints.handle(get("/authorize", query: base), host: host)
+        XCTAssertEqual(after.statusCode, 302)
+        XCTAssertTrue(header(after, "Location")?.contains("error=invalid_request") == true)
+    }
+
     func testAuthorizeRequiresS256AndTheResource() async throws {
         let authority = makeAuthority()
         let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
         let endpoints = OAuthEndpoints(authority: authority, pollWindow: .milliseconds(10))
         let base =
             "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))&state=x"
@@ -1017,6 +1036,7 @@ final class OAuthTests: XCTestCase {
         }
         endpoints.setCancelHandler { canceled.value.append($0) }
         let client = try register(authority)
+        _ = try exchange(authority, code: try issueCode(authority, client: client), client: client)
         let query =
             "response_type=code&client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
             + "&code_challenge=\(challenge)&code_challenge_method=S256&state=z&resource=\(OAuthEndpoints.formEncode(resource))"

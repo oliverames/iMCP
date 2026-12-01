@@ -287,8 +287,13 @@ final class OAuthEndpoints: @unchecked Sendable {
             return Self.errorPage("The app's redirect address doesn't match its registration.")
         }
         let state = query["state"]
+        // Registration is open to anyone, so a redirect URI says nothing about its owner. Until the owner has
+        // approved a grant for this app, an error shows a page here instead of sending the browser on to the
+        // app's address, so that iMCP's host can't be used to bounce a visitor to an address the sender chose.
+        let redirectsErrors = authority.hasApprovedGrant(clientID: client.id)
         func fail(_ code: String, _ description: String) -> ServedResponse {
-            Self.redirect(
+            guard redirectsErrors else { return Self.errorPage(description) }
+            return Self.redirect(
                 to: redirectURI,
                 parameters: ["error": code, "error_description": description, "state": state, "iss": "https://\(host)"]
             )

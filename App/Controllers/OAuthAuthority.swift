@@ -418,6 +418,11 @@ final class OAuthAuthority: @unchecked Sendable {
         return client
     }
 
+    /// Whether the owner has approved a grant for this client that is still in force.
+    func hasApprovedGrant(clientID: String) -> Bool {
+        lock.withLock { grants.contains { $0.clientID == clientID } }
+    }
+
     /// The client with this ID, fetching its metadata document if the ID is an HTTPS URL.
     func resolveClient(id: String) async -> OAuthClient? {
         if let known = lock.withLock({ registered[id]?.client }) { return known }
