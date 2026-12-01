@@ -1,3 +1,13 @@
+## 2026-12-01 - Public icon for claude.ai's connector list (branch `feat/public-icon`, cut from `63b28f0`; not pushed)
+
+**How claude.ai picks a custom connector's icon** (not documented by Anthropic; from the open report anthropics/claude-ai-mcp#152 and our own probe): it asks Google's favicon service for the connector's registrable domain (`google.com/s2/favicons?domain=imcp.dev`), once, when the connector is added. `serverInfo.icons` (MCP 2025-11-25, SEP-973) is not read for custom connectors. Google already returns a 64 px iMCP icon for imcp.dev, so the placeholder in the connector list is most likely the icon cached from when the connector was added. Removing and re-adding the connector is the way to refresh it.
+
+**What changed**: the four public assets in `App/PublicIcons/` are regenerated from `App/AppIcon.icon` (actool render, cropped to the tile, knot at 0.92). The initialize result now carries `title` "iMCP", `websiteUrl` and `icons` (`/icon-512.png`, `/icon-192.png`) on the public host the client reached (`IdentityTransport` in PublicSite.swift, since swift-sdk 0.12.0's `Server.init` can't set them; the fix is on swift-sdk main but unreleased). Local socket sessions use the Cloudflare hostname from the bootstrap, if any.
+
+**Verified**: scheme imcp-serverTests, PublicSiteTests, ServerIdentityTests (new, 5), MCPInitializeCompatibilityTests, SocketTransportTests: 33 of 33. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded. `swift format lint --strict` clean on the changed files.
+
+**Not verified live**: a fresh add or re-add of the connector in claude.ai (the app has to be rebuilt and running, so the new assets are served at imcp.dev; Google's cache for imcp.dev may lag).
+
 ## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; not pushed)
 
 **What changed** (one commit per item):

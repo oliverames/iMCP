@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MCP
 import XCTest
 
 private let testNow = Date(timeIntervalSince1970: 1_800_000_000)
@@ -884,6 +885,44 @@ final class PublicSiteTests: XCTestCase {
         }
     }
 
+    /// A bundle that holds the app's real public icon files, as the app bundle does.
+    private func bundleWithIcons() throws -> Bundle {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "App/PublicIcons", directoryHint: .isDirectory)
+        let root = FileManager.default.temporaryDirectory.appending(path: "PublicSiteTests-\(UUID().uuidString).bundle")
+        let resources = root.appending(path: "Contents/Resources", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for name in try FileManager.default.contentsOfDirectory(atPath: source.path) {
+            try FileManager.default.copyItem(at: source.appending(path: name), to: resources.appending(path: name))
+        }
+        return try XCTUnwrap(Bundle(url: root))
+    }
+
+    func testIconFilesAreServedWithTheirContentType() throws {
+        let bundle = try bundleWithIcons()
+        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47])
+        let icoSignature = Data([0x00, 0x00, 0x01, 0x00])
+        for (path, file) in PublicSite.iconFiles {
+            let served = try XCTUnwrap(body(PublicSite.response(for: message(path: path), bundle: bundle)), path)
+            XCTAssertEqual(served.status, 200, path)
+            XCTAssertEqual(served.headers["Content-Type"], file.contentType, path)
+            XCTAssertEqual(served.body.prefix(4), file.ext == "ico" ? icoSignature : pngSignature, path)
+        }
+    }
+
+    func testTheIconsAreTheSizesThatTheServerInfoNames() throws {
+        let bundle = try bundleWithIcons()
+        for icon in ServerIdentity.iconPaths {
+            let served = try XCTUnwrap(body(PublicSite.response(for: message(path: icon.path), bundle: bundle)))
+            // A PNG's width and height are the two big-endian integers after the "IHDR" tag.
+            let width = served.body[16 ..< 20].reduce(0) { $0 << 8 | Int($1) }
+            let height = served.body[20 ..< 24].reduce(0) { $0 << 8 | Int($1) }
+            XCTAssertEqual([width, height], [icon.size, icon.size], icon.path)
+        }
+    }
+
     func testOtherPathsAreNotHandled() {
         XCTAssertFalse(PublicSite.handles(path: "/mcp"))
         XCTAssertNil(PublicSite.response(for: message(path: "/mcp"), bundle: bundleWithoutIcons))
@@ -1106,5 +1145,73 @@ final class FailoverControllerSetupTests: XCTestCase {
         )
         XCTAssertTrue(failover.isServingShared)
         XCTAssertEqual(tunnel.sharedPolicy, .claim)
+    }
+}
+
+final class ServerIdentityTests: XCTestCase {
+    private func serverInfo(_ data: Data) throws -> [String: Any] {
+        let message = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let result = try XCTUnwrap(message["result"] as? [String: Any])
+        return try XCTUnwrap(result["serverInfo"] as? [String: Any])
+    }
+
+    func testOriginAcceptsOnlyPlainHostNames() {
+        XCTAssertEqual(ServerIdentity.origin(forHost: "Mac-A.imcp.dev"), "https://mac-a.imcp.dev")
+        for host in [nil, "", "evil.com/x", "a b", "host:443", "user@host", "?x"] as [String?] {
+            XCTAssertNil(ServerIdentity.origin(forHost: host), host ?? "nil")
+        }
+    }
+
+    func testInitializeResultGetsTitleWebsiteAndIconsOnTheRequestedHost() throws {
+        let result = Data(
+            #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"iMCP","version":"1.0"}}}"#
+                .utf8
+        )
+        let info = try serverInfo(ServerIdentity.decorate(result, origin: "https://mac-a.imcp.dev"))
+        XCTAssertEqual(info["name"] as? String, "iMCP")
+        XCTAssertEqual(info["title"] as? String, "iMCP")
+        XCTAssertEqual(info["websiteUrl"] as? String, "https://mac-a.imcp.dev")
+        let icons = try XCTUnwrap(info["icons"] as? [[String: Any]])
+        XCTAssertEqual(
+            icons.compactMap { $0["src"] as? String },
+            ["https://mac-a.imcp.dev/icon-512.png", "https://mac-a.imcp.dev/icon-192.png"]
+        )
+        XCTAssertEqual(icons.compactMap { $0["mimeType"] as? String }, ["image/png", "image/png"])
+        XCTAssertEqual(icons.compactMap { ($0["sizes"] as? [String])?.first }, ["512x512", "192x192"])
+    }
+
+    func testWithoutAHostOnlyTheTitleIsAdded() throws {
+        let result = Data(#"{"id":1,"result":{"serverInfo":{"name":"iMCP","version":"1"}}}"#.utf8)
+        let info = try serverInfo(ServerIdentity.decorate(result, origin: nil))
+        XCTAssertEqual(info["title"] as? String, "iMCP")
+        XCTAssertNil(info["icons"])
+        XCTAssertNil(info["websiteUrl"])
+    }
+
+    func testOtherMessagesPassThroughUnchanged() {
+        let messages = [
+            #"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#,
+            #"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"serverInfo"}]}}"#,
+        ].map { Data($0.utf8) }
+        for message in messages {
+            XCTAssertEqual(ServerIdentity.decorate(message, origin: "https://imcp.dev"), message)
+        }
+    }
+
+    func testAClientSeesTheIdentityInTheInitializeResult() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = MCP.Server(name: "iMCP", version: "1")
+        try await server.start(transport: IdentityTransport(serverTransport, origin: "https://imcp.dev"))
+        let client = MCP.Client(name: "test", version: "1")
+        let result = try await client.connect(transport: clientTransport)
+
+        XCTAssertEqual(result.serverInfo.title, "iMCP")
+        XCTAssertEqual(result.serverInfo.websiteUrl, "https://imcp.dev")
+        XCTAssertEqual(result.serverInfo.icons?.first?.src, "https://imcp.dev/icon-512.png")
+        XCTAssertEqual(result.serverInfo.icons?.first?.mimeType, "image/png")
+        XCTAssertEqual(result.serverInfo.icons?.first?.sizes, ["512x512"])
+        await client.disconnect()
+        await server.stop()
     }
 }

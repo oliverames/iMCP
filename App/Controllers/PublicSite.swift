@@ -1,4 +1,6 @@
 import Foundation
+import Logging
+import MCP
 
 /// The few files that the public endpoint serves to anyone, without a token:
 /// the app icon, so that a connector list such as claude.ai's shows iMCP's icon for the domain,
@@ -73,4 +75,94 @@ enum PublicSite {
         <body><p>iMCP</p></body>
         </html>
         """
+}
+
+/// How iMCP names and draws itself in the `serverInfo` of an `initialize` result.
+///
+/// MCP 2025-11-25 lets a server send `title`, `websiteUrl` and `icons` there,
+/// and the Swift SDK's `Server` can't set them,
+/// so ``IdentityTransport`` adds them to the result as it leaves.
+/// The icon URLs name the public host that the client reached,
+/// so that they resolve for whoever fetches them.
+enum ServerIdentity {
+    static let title = "iMCP"
+
+    /// The icons that the public site serves, largest first.
+    static let iconPaths: [(path: String, size: Int)] = [("/icon-512.png", 512), ("/icon-192.png", 192)]
+
+    /// The `https://host` that serves iMCP's public site, or `nil` for a host that isn't a plain name.
+    static func origin(forHost host: String?) -> String? {
+        guard let host = host?.trimmingCharacters(in: .whitespaces).lowercased(), !host.isEmpty,
+            host.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }),
+            let components = URLComponents(string: "https://\(host)"), components.host == host
+        else { return nil }
+        return "https://\(host)"
+    }
+
+    /// The identity fields for `serverInfo`.
+    static func fields(origin: String?) -> [String: Any] {
+        var fields: [String: Any] = ["title": title]
+        guard let origin else { return fields }
+        fields["websiteUrl"] = origin
+        fields["icons"] = iconPaths.map { icon -> [String: Any] in
+            [
+                "src": origin + icon.path,
+                "mimeType": "image/png",
+                "sizes": ["\(icon.size)x\(icon.size)"],
+            ]
+        }
+        return fields
+    }
+
+    /// `data` with the identity added to `result.serverInfo` if it is a response to `initialize`,
+    /// and otherwise `data` unchanged. Fields that the server already set stay.
+    static func decorate(_ data: Data, origin: String?) -> Data {
+        // Every message passes through, so skip the parse for all but the initialize result.
+        guard data.range(of: Data("\"serverInfo\"".utf8)) != nil,
+            var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            var result = message["result"] as? [String: Any],
+            var info = result["serverInfo"] as? [String: Any]
+        else { return data }
+        for (key, value) in fields(origin: origin) where info[key] == nil { info[key] = value }
+        result["serverInfo"] = info
+        message["result"] = result
+        return (try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes])) ?? data
+    }
+}
+
+/// Passes everything to `base`, except that it adds iMCP's identity to the `initialize` result.
+actor IdentityTransport: Transport {
+    nonisolated let logger: Logger
+    private let base: any Transport
+    private let origin: String?
+
+    init(_ base: any Transport, origin: String?) {
+        self.base = base
+        self.origin = origin
+        self.logger = Logger(label: "me.mattt.iMCP.identity-transport")
+    }
+
+    func connect() async throws { try await base.connect() }
+
+    func disconnect() async { await base.disconnect() }
+
+    func send(_ data: Data) async throws {
+        try await base.send(ServerIdentity.decorate(data, origin: origin))
+    }
+
+    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
+        // `receive()` on an actor transport is isolated to it, so ask it through a stream of our own.
+        let base = base
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await message in await base.receive() { continuation.yield(message) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

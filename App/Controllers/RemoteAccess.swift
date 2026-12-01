@@ -1427,7 +1427,12 @@ actor RemoteAccessServer {
         )
         let tokenID = caller.id
         do {
-            try await server.start(transport: transport)
+            // The request reached an active public host, so that host serves the icons.
+            let host = request.headers.first { $0.key.lowercased() == "host" }?.value
+                .split(separator: ":").first.map(String.init)
+            try await server.start(
+                transport: IdentityTransport(transport, origin: ServerIdentity.origin(forHost: host))
+            )
         } catch {
             log.error("Couldn't start a remote session: \(error)")
             return .error(statusCode: 500, .internalError("Internal error: The session couldn't start."))
