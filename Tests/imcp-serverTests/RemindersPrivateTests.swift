@@ -805,4 +805,210 @@ final class RemindersPrivateTests: XCTestCase {
             ["notDetermined", "restricted", "denied", "fullAccess", "writeOnly", "unknown"]
         )
     }
+
+    // MARK: - Shared lists
+
+    private let shared = ReminderListGate.List(identifier: lShared, title: "Shared")
+    private let hidden = ReminderListGate.List(identifier: lHidden, title: "Secret")
+
+    /// A gate with "Secret" hidden. Reminder `rShared` is in "Shared" and `rHidden` is in "Secret".
+    private func gate(hides: Bool = true, canCheck: Bool = true) -> ReminderListGate {
+        var selection = CalendarSelection()
+        if hides { selection.setSelected(false, for: hidden.identifier) }
+        return ReminderListGate(
+            selection: selection,
+            canCheck: canCheck,
+            lists: { [self.shared, self.hidden] },
+            listOfReminder: { [rShared: self.shared, rHidden: self.hidden][$0] }
+        )
+    }
+
+    private func runGated(
+        _ tool: String,
+        _ args: [String: Any],
+        gate: ReminderListGate,
+        reply: [String: Any] = [:]
+    ) async throws -> (result: [String: Any], bridgeCalls: [String]) {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        defaults.set(true, forKey: RemindersPrivate.settingKey)
+        var calls: [String] = []
+        let result = try await RemindersPrivate.run(
+            tool: tool,
+            arguments: args,
+            defaults: defaults,
+            performer: { request in
+                calls.append(request.action)
+                return reply
+            },
+            listGate: gate
+        )
+        return (result, calls)
+    }
+
+    private func assertRefused(
+        _ tool: String,
+        _ args: [String: Any],
+        gate: ReminderListGate,
+        reply: [String: Any] = [:],
+        code: String? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            let outcome = try await runGated(tool, args, gate: gate, reply: reply)
+            XCTFail("expected a refusal, bridge calls: \(outcome.bridgeCalls)", file: file, line: line)
+        } catch {
+            if let code {
+                XCTAssertEqual((error as? RemindersInputError)?.code, code, "\(error)", file: file, line: line)
+            } else {
+                XCTAssertEqual(
+                    error as? CalendarSelectionError,
+                    .notShared("Secret", kind: .reminderList),
+                    "\(error)",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+    }
+
+    func testPrivateToolsRefuseAReminderInAListThatIsNotShared() async {
+        await assertRefused("reminders_flag", ["id": rHidden, "flagged": true], gate: gate())
+        await assertRefused("reminders_get_private", ["id": rHidden], gate: gate())
+        await assertRefused("reminders_tags", ["action": "add", "id": rHidden, "tags": ["a"]], gate: gate())
+        await assertRefused("reminders_add_link", ["id": rHidden, "url": "https://example.com"], gate: gate())
+        await assertRefused("reminders_sections", ["action": "unassign", "id": rHidden], gate: gate())
+        await assertRefused(
+            "reminders_subtasks",
+            ["action": "create", "parent_id": rHidden, "title": "t"],
+            gate: gate()
+        )
+        // Nesting a shared reminder under a hidden one is a change to the hidden list's contents.
+        await assertRefused(
+            "reminders_subtasks",
+            ["action": "move", "id": rShared, "parent_id": rHidden],
+            gate: gate()
+        )
+    }
+
+    func testPrivateToolsRefuseAListThatIsNotShared() async {
+        await assertRefused("reminders_tags", ["action": "list", "list_id": lHidden], gate: gate())
+        await assertRefused("reminders_sections", ["action": "list", "list": "secret"], gate: gate())
+        await assertRefused("reminders_list_appearance", ["list": "Secret", "emoji": "🎯"], gate: gate())
+        await assertRefused(
+            "reminders_templates",
+            ["action": "create", "name": "T", "list_id": lHidden],
+            gate: gate()
+        )
+        await assertRefused("reminders_restore", ["id": id1, "list": "Secret"], gate: gate())
+        await assertRefused(
+            "reminders_groups",
+            ["action": "create", "name": "G", "add_lists": ["Secret"]],
+            gate: gate()
+        )
+        await assertRefused(
+            "reminders_groups",
+            ["action": "add_list", "group": "G", "list_id": lHidden],
+            gate: gate()
+        )
+    }
+
+    func testPrivateToolsRefuseANameThatAHiddenListShares() async {
+        let twin = ReminderListGate.List(identifier: lTwin, title: "secret")
+        var twinGate = gate()
+        twinGate.lists = { [self.shared, self.hidden, twin] }
+        await assertRefused("reminders_sections", ["action": "list", "list": "Secret"], gate: twinGate)
+    }
+
+    func testPrivateToolsStillWorkOnSharedListsAndAnUnknownReminder() async throws {
+        let ok = try await runGated("reminders_flag", ["id": rShared, "flagged": true], gate: gate())
+        XCTAssertEqual(ok.bridgeCalls, ["flags"])
+        let listed = try await runGated("reminders_tags", ["action": "list", "list": "Shared"], gate: gate())
+        XCTAssertEqual(listed.bridgeCalls, ["tags.list"])
+        // EventKit doesn't know this reminder, so ReminderKit is left to report it.
+        let unknown = try await runGated("reminders_get_private", ["id": id1], gate: gate())
+        XCTAssertEqual(unknown.bridgeCalls, ["reminder.info"])
+    }
+
+    func testNothingIsCheckedWhileEveryListIsShared() async throws {
+        var calls = 0
+        var everything = gate(hides: false)
+        everything.canCheck = false
+        everything.listOfReminder = { _ in
+            calls += 1
+            return nil
+        }
+        let outcome = try await runGated("reminders_flag", ["id": rHidden, "flagged": true], gate: everything)
+        XCTAssertEqual(outcome.bridgeCalls, ["flags"])
+        XCTAssertEqual(calls, 0)
+    }
+
+    func testEveryCallIsRefusedWhenListsCannotBeChecked() async {
+        await assertRefused(
+            "reminders_flag",
+            ["id": rShared, "flagged": true],
+            gate: gate(canCheck: false),
+            code: "lists_unchecked"
+        )
+    }
+
+    private let groupsReply: [String: Any] = [
+        "groups": [
+            [
+                "id": g1, "name": "Mixed",
+                "lists": [["id": lShared, "name": "Shared"], ["id": lHidden, "name": "Secret"]],
+            ],
+            ["id": g2, "name": "Open", "lists": [["id": lShared, "name": "Shared"]]],
+        ]
+    ]
+
+    func testGroupListsLeaveOutListsThatAreNotShared() async throws {
+        let outcome = try await runGated("reminders_groups", ["action": "list"], gate: gate(), reply: groupsReply)
+        let groups = try XCTUnwrap(outcome.result["groups"] as? [[String: Any]])
+        let mixed = try XCTUnwrap(groups.first { $0["id"] as? String == g1 })
+        let names = (mixed["lists"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(names, ["Shared"])
+        XCTAssertFalse(String(describing: outcome.result).contains("Secret"))
+    }
+
+    func testGroupResultsLeaveOutListsThatAreNotShared() {
+        let filtered = gate().filter([
+            "group": ["id": g1, "name": "Mixed", "lists": [["id": lHidden, "name": "Secret"]]],
+            "verified": true,
+        ])
+        XCTAssertFalse(String(describing: filtered).contains("Secret"))
+        XCTAssertEqual(filtered["verified"] as? Bool, true)
+    }
+
+    func testDeletingAGroupThatHoldsAListThatIsNotSharedIsRefused() async throws {
+        await assertRefused(
+            "reminders_groups",
+            ["action": "delete", "group": "mixed"],
+            gate: gate(),
+            reply: groupsReply,
+            code: "group_holds_unshared_lists"
+        )
+        await assertRefused(
+            "reminders_groups",
+            ["action": "delete", "group_id": g1],
+            gate: gate(),
+            reply: groupsReply,
+            code: "group_holds_unshared_lists"
+        )
+        let open = try await runGated(
+            "reminders_groups",
+            ["action": "delete", "group": "Open"],
+            gate: gate(),
+            reply: groupsReply
+        )
+        XCTAssertEqual(open.bridgeCalls, ["groups", "groups"])
+    }
 }
+
+private let rShared = "11111111-1111-4111-8111-111111111111"
+private let rHidden = "22222222-2222-4222-8222-222222222222"
+private let lShared = "33333333-3333-4333-8333-333333333333"
+private let lHidden = "44444444-4444-4444-8444-444444444444"
+private let lTwin = "55555555-5555-4555-8555-555555555555"
+private let g1 = "66666666-6666-4666-8666-666666666666"
+private let g2 = "77777777-7777-4777-8777-777777777777"

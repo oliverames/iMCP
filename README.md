@@ -449,6 +449,27 @@ A request that names such a calendar returns an error that says so.
 controls what happens to calendars you add later:
 when it's off, iMCP keeps new calendars private until you turn them on.
 
+### Choose which reminder lists clients can see
+
+By default, iMCP shares all of your reminder lists.
+To share only some,
+click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg" />
+\> "Settings", click Reminders in the sidebar,
+and then turn off the lists to keep private.
+It works like the calendar choice above.
+
+Clients can't list, fetch, or search the reminders in a list that you turn off,
+and they can't create, change, move, complete, or delete reminders in it
+or rename, change, or delete the list.
+A request that names such a list or one of its reminders returns an error that says so.
+"Show new lists automatically", below the lists,
+controls what happens to lists you add later:
+when it's off, iMCP keeps new lists private until you turn them on,
+except a list that a client creates itself.
+The private Reminders tools follow the same choice
+(they refuse a reminder or list that you turned off, and leave it out of a group's lists).
+The bundled Reminders engine's own tools don't follow this choice yet.
+
 ### Mail access and search
 
 Mail store access uses [Envelope](https://github.com/mattt/Envelope),

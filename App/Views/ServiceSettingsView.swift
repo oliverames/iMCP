@@ -53,7 +53,12 @@ struct ServiceSettingsView: View {
             }
 
             if config.service is CalendarService {
-                CalendarSelectionSection(isCalendarOn: isOn)
+                CalendarSelectionSection(
+                    isOn: isOn,
+                    store: CalendarService.shared.calendarSelectionStore,
+                    load: { CalendarService.shared.calendarsBySource() },
+                    kind: .calendars
+                )
             }
 
             if config.service is NotesService {
@@ -62,6 +67,12 @@ struct ServiceSettingsView: View {
             }
 
             if config.service is RemindersService {
+                CalendarSelectionSection(
+                    isOn: isOn,
+                    store: RemindersService.shared.listSelectionStore,
+                    load: { RemindersService.shared.listsBySource() },
+                    kind: .reminderLists
+                )
                 PrivateRemindersSection()
             }
 
@@ -515,15 +526,38 @@ private struct FilesFoldersSection: View {
     }
 }
 
-/// Which calendars clients can see, grouped by account,
-/// and whether calendars added later are shown.
+/// Which calendars or reminder lists clients can see, grouped by account,
+/// and whether ones added later are shown.
 ///
 /// Each account is a row that discloses its calendars, as in "Files & Folders" in System Settings.
 /// The accounts start collapsed, and each says how many of its calendars are on.
 private struct CalendarSelectionSection: View {
-    var isCalendarOn: Bool
+    /// The words the section uses for what it chooses between.
+    struct Kind {
+        var header: String
+        var empty: String
+        var footer: String
+        var newToggle: String
 
-    private let store = CalendarService.shared.calendarSelectionStore
+        static let calendars = Kind(
+            header: "Calendars",
+            empty: "No calendars",
+            footer: "Clients can only see and change events in the calendars that you choose.",
+            newToggle: "Show new calendars automatically"
+        )
+        static let reminderLists = Kind(
+            header: "Reminder Lists",
+            empty: "No reminder lists",
+            footer: "Clients can only see and change reminders in the lists that you choose.",
+            newToggle: "Show new lists automatically"
+        )
+    }
+
+    /// Whether the service these calendars belong to is on.
+    var isOn: Bool
+    let store: CalendarSelectionStore
+    let load: () -> [(source: String, calendars: [EKCalendar])]
+    let kind: Kind
 
     @State private var selection = CalendarSelection()
     @State private var accounts: [(source: String, calendars: [EKCalendar])] = []
@@ -537,9 +571,9 @@ private struct CalendarSelectionSection: View {
         Group {
             Section {
                 if accounts.isEmpty {
-                    // There are no accounts to show before iMCP has access to Calendar,
-                    // or when the Mac has no event calendars.
-                    Text("No calendars")
+                    // There are no accounts to show before iMCP has access,
+                    // or when the Mac has none.
+                    Text(kind.empty)
                         .foregroundStyle(.secondary)
                 }
 
@@ -561,18 +595,18 @@ private struct CalendarSelectionSection: View {
                     }
                 }
             } header: {
-                Text("Calendars")
+                Text(kind.header)
             } footer: {
-                Text("Clients can only see and change events in the calendars that you choose.")
+                Text(kind.footer)
             }
 
             Section {
-                Toggle("Show new calendars automatically", isOn: showsNewCalendars)
+                Toggle(kind.newToggle, isOn: showsNewCalendars)
             }
         }
-        .disabled(!isCalendarOn)
-        .opacity(isCalendarOn ? 1 : 0.5)
-        .task(id: isCalendarOn) { reload() }
+        .disabled(!isOn)
+        .opacity(isOn ? 1 : 0.5)
+        .task(id: isOn) { reload() }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
             reload()
         }
@@ -627,7 +661,7 @@ private struct CalendarSelectionSection: View {
 
     private func reload() {
         selection = store.selection
-        accounts = CalendarService.shared.calendarsBySource()
+        accounts = load()
     }
 }
 
