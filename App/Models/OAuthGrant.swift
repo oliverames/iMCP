@@ -75,8 +75,14 @@ final class InMemoryOAuthGrantStorage: OAuthGrantStorage {
 
     func load() throws -> [OAuthGrant] { grants }
 
+    private let counter = NSLock()
+    private var _saveCount = 0
+    /// How many times the list was saved, for tests.
+    var saveCount: Int { counter.withLock { _saveCount } }
+
     func save(_ grants: [OAuthGrant]) throws {
         if failsToSave { throw KeychainClientRecordStorage.Error.status(errSecIO) }
+        counter.withLock { _saveCount += 1 }
         self.grants = grants
     }
 

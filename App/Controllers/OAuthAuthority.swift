@@ -102,6 +102,9 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long after a refresh token rotates that iMCP accepts the token it replaced, once, in case the
     /// response with the new token got lost. After that, or a second time, the old token ends the grant.
     static let refreshGraceWindow: TimeInterval = 60
+    /// How long after a request uses a grant that iMCP saves the new `lastUsedAt`. Requests that arrive in the
+    /// meantime share that one save, so heavy use doesn't write to the Keychain on every request.
+    static let lastUsedSaveDelay: TimeInterval = 60
     static let accessPrefix = "imcpat_"
     static let refreshPrefix = "imcprt_"
     static let clientPrefix = "imcpc_"
@@ -168,7 +171,10 @@ final class OAuthAuthority: @unchecked Sendable {
     /// Each refresh issues a new token, so a client that keeps using its grant never reaches it.
     private let refreshLifetime: TimeInterval?
     private let refreshGrace: TimeInterval
+    private let lastUsedSaveDelay: TimeInterval
     private let lock = NSLock()
+    /// Whether a grant's `lastUsedAt` changed in memory since the last save, and a save is scheduled for it.
+    private var lastUsedSavePending = false
 
     private var grants: [OAuthGrant] = []
     /// Grants that ended, so that a peer Mac's copy doesn't bring them back.
@@ -201,13 +207,15 @@ final class OAuthAuthority: @unchecked Sendable {
         fetchMetadata: @escaping MetadataFetch = { try await ClientMetadataFetcher.fetch($0) },
         now: @escaping @Sendable () -> Date = { Date() },
         refreshLifetime: TimeInterval? = nil,
-        refreshGrace: TimeInterval = OAuthAuthority.refreshGraceWindow
+        refreshGrace: TimeInterval = OAuthAuthority.refreshGraceWindow,
+        lastUsedSaveDelay: TimeInterval = OAuthAuthority.lastUsedSaveDelay
     ) {
         self.storage = storage
         self.fetchMetadata = fetchMetadata
         self.now = now
         self.refreshLifetime = refreshLifetime
         self.refreshGrace = refreshGrace
+        self.lastUsedSaveDelay = lastUsedSaveDelay
         lock.withLock { _ = try? loadIfNeeded(force: true) }
     }
 
@@ -753,8 +761,40 @@ final class OAuthAuthority: @unchecked Sendable {
                 let index = grants.firstIndex(where: { $0.id == entry.grantID }), grants[index].resource == resource
             else { return nil }
             grants[index].lastUsedAt = time
+            scheduleLastUsedSave()
             return grants[index]
         }
+    }
+
+    /// Saves `lastUsedAt` soon, once for all the uses until then. The caller holds the lock.
+    /// Without this the time reaches storage only with the next save of something else, and a restart loses it.
+    private func scheduleLastUsedSave() {
+        guard !lastUsedSavePending else { return }
+        lastUsedSavePending = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + lastUsedSaveDelay) { [weak self] in
+            self?.flushLastUsed()
+        }
+    }
+
+    /// Writes the grants if a use changed one since the last save. A failure is only logged: the next use
+    /// or save tries again, and a lost `lastUsedAt` costs nothing but an old date in Settings.
+    func flushLastUsed() {
+        let saved: Bool = lock.withLock {
+            guard lastUsedSavePending else { return false }
+            lastUsedSavePending = false
+            // Never write over grants that couldn't be read.
+            guard loadError == nil else { return false }
+            do {
+                try storage.save(grants)
+                return true
+            } catch {
+                log.error(
+                    "Failed to save when OAuth grants were last used: \(String(describing: error), privacy: .public)"
+                )
+                return false
+            }
+        }
+        if saved { notifyChange() }
     }
 
     func grant(id: UUID) -> OAuthGrant? {

@@ -1082,6 +1082,86 @@ final class OAuthTests: XCTestCase {
         } catch is ClientMetadataFetcher.Refused {}
     }
 
+    // MARK: Last used
+
+    func testLastUsedIsSavedOnceSoonAfterUse() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        // A long delay, so the test flushes by hand.
+        let authority = OAuthAuthority(
+            storage: storage,
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            lastUsedSaveDelay: 3600
+        )
+        let client = try register(authority)
+        let tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        XCTAssertNil(storage.grants.first?.lastUsedAt)
+        let saves = storage.saveCount
+
+        // Using the grant changes it in memory only, however often it is used.
+        for _ in 0 ..< 5 {
+            clock.advance(1)
+            XCTAssertNotNil(authority.authenticate(accessToken: tokens.accessToken, resource: resource))
+        }
+        XCTAssertNil(storage.grants.first?.lastUsedAt)
+        XCTAssertEqual(storage.saveCount, saves)
+
+        // One save carries the latest use, and nothing is left to save after it.
+        authority.flushLastUsed()
+        XCTAssertEqual(storage.saveCount, saves + 1)
+        XCTAssertEqual(storage.grants.first?.lastUsedAt, clock.now)
+        authority.flushLastUsed()
+        XCTAssertEqual(storage.saveCount, saves + 1)
+
+        // A restart finds the time.
+        let restarted = makeAuthority(storage: storage, clock: clock)
+        XCTAssertEqual(restarted.allGrants.first?.lastUsedAt, clock.now)
+    }
+
+    func testLastUsedSaveRunsByItselfAfterTheDelay() async throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = OAuthAuthority(
+            storage: storage,
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            lastUsedSaveDelay: 0.05
+        )
+        let client = try register(authority)
+        let tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        let saves = storage.saveCount
+        let changes = LockedBox(0)
+        authority.setChangeHandler { changes.value += 1 }
+        clock.advance(30)
+        XCTAssertNotNil(authority.authenticate(accessToken: tokens.accessToken, resource: resource))
+        for _ in 0 ..< 200 where storage.saveCount == saves {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(storage.saveCount, saves + 1)
+        XCTAssertEqual(storage.grants.first?.lastUsedAt, clock.now)
+        XCTAssertGreaterThanOrEqual(changes.value, 1)
+    }
+
+    func testFailedLastUsedSaveIsNotAnError() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let clock = Clock()
+        let authority = OAuthAuthority(
+            storage: storage,
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            lastUsedSaveDelay: 3600
+        )
+        let client = try register(authority)
+        let tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        storage.failsToSave = true
+        XCTAssertNotNil(authority.authenticate(accessToken: tokens.accessToken, resource: resource))
+        authority.flushLastUsed()
+        // The grant keeps working and iMCP didn't lose its grants.
+        XCTAssertNotNil(authority.authenticate(accessToken: tokens.accessToken, resource: resource))
+        XCTAssertEqual(storage.grants.count, 1)
+    }
+
     // MARK: Saved clients
 
     func testRegisteredClientsSurviveARestart() async throws {
