@@ -2207,7 +2207,6 @@
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.3.0;
 				minimumVersion = 2.6.0;
 			};
 		};
