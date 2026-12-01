@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 
 /// The pure half of the private Reminders tools: the setting that gates them, argument
 /// validation, request building, and response parsing. It has no ReminderKit calls.
@@ -16,6 +17,23 @@ enum RemindersPrivate {
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: settingKey) as? Bool ?? false
+    }
+
+    /// The names of the private tools, which every build lists whether or not the setting is on.
+    static let toolNames: Set<String> = [
+        "reminders_tags", "reminders_add_link", "reminders_flag", "reminders_get_private",
+        "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
+        "reminders_smart_lists", "reminders_templates", "reminders_restore",
+    ]
+
+    /// Which of the tools offered to a client count as covering an engine tool.
+    ///
+    /// The private tools are always listed but refuse every call while the setting is off,
+    /// so they cover an engine tool only while it is on.
+    /// A tool that the person switches off one by one isn't offered at all, so it covers nothing either:
+    /// the engine tool it replaced comes back (see `EngineCatalog.coveredTools`).
+    static func coveringTools(among offered: Set<String>, defaults: UserDefaults = .standard) -> Set<String> {
+        isEnabled(defaults: defaults) ? offered : offered.subtracting(toolNames)
     }
 
     static let disabledMessage =
@@ -179,15 +197,19 @@ enum RemindersPrivate {
         return Request(action: "tags", args: out)
     }
 
-    /// Schemes Reminders cannot open as a rich link, plus file-server schemes.
+    /// Schemes Reminders cannot open as a rich link: local files, script, remote shells,
+    /// file servers, and sockets. Any other scheme is an app link, which Reminders opens in that app.
     static let blockedLinkSchemes: Set<String> = [
-        "file", "javascript", "data", "about", "blob", "smb", "afp", "nfs", "ftp", "ssh", "sftp", "vnc",
+        "about", "afp", "blob", "data", "file", "ftp", "ftps", "javascript", "nfs", "sftp", "smb", "ssh",
+        "telnet", "vbscript", "vnc", "ws", "wss",
     ]
 
     /// Whether a host name or literal is one that must not become a rich link:
     /// loopback, `.local`, or a private or reserved address literal.
     static func isPrivateHost(_ host: String) -> Bool {
-        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // "localhost." is the same host.
+        while h.hasSuffix(".") { h.removeLast() }
         if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local")
             || h.hasSuffix(".internal") || h.hasSuffix(".lan")
         {
@@ -215,9 +237,13 @@ enum RemindersPrivate {
     }
 
     /// Validates a rich link: a public http or https address, or an app link with a safe scheme.
-    /// Name resolution is not checked here, so a public-looking name that resolves to a private
-    /// address is only caught by Reminders itself.
+    /// This checks the text only. A public-looking name that resolves to a private address
+    /// is caught by `verifyResolution`, which `run` calls before the bridge.
     static func validatedLink(_ text: String) throws -> String {
+        guard text.unicodeScalars.allSatisfy({ !CharacterSet.whitespacesAndNewlines.contains($0) && $0.value >= 32 })
+        else {
+            throw fail("invalid_url", "url must not contain spaces or control characters.")
+        }
         guard let components = URLComponents(string: text), let scheme = components.scheme?.lowercased(),
             !scheme.isEmpty
         else {
@@ -228,6 +254,9 @@ enum RemindersPrivate {
         }
         if scheme == "http" || scheme == "https" {
             guard let host = components.host, !host.isEmpty else { throw fail("invalid_url", "The URL has no host.") }
+            if components.user != nil || components.password != nil {
+                throw fail("invalid_url", "Web links must not carry a user name or password.")
+            }
             if isPrivateHost(host) {
                 throw fail(
                     "invalid_url",
@@ -237,6 +266,62 @@ enum RemindersPrivate {
         }
         guard URL(string: text) != nil else { throw fail("invalid_url", "url is not a valid URL.") }
         return text
+    }
+
+    /// The address literals that a host name resolves to, or `nil` when it doesn't resolve.
+    static func resolveAddresses(_ host: String) async -> [String]? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var hints = addrinfo()
+                hints.ai_socktype = SOCK_STREAM
+                var results: UnsafeMutablePointer<addrinfo>?
+                guard getaddrinfo(host, nil, &hints, &results) == 0, let first = results else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { freeaddrinfo(first) }
+                var addresses: [String] = []
+                var entry: UnsafeMutablePointer<addrinfo>? = first
+                while let current = entry {
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(
+                        current.pointee.ai_addr,
+                        current.pointee.ai_addrlen,
+                        &buffer,
+                        socklen_t(buffer.count),
+                        nil,
+                        0,
+                        NI_NUMERICHOST
+                    ) == 0 {
+                        addresses.append(String(cString: buffer))
+                    }
+                    entry = current.pointee.ai_next
+                }
+                continuation.resume(returning: addresses)
+            }
+        }
+    }
+
+    /// Refuses a web link whose host name resolves to nothing, or to a local, private, or reserved address.
+    /// A link to an address literal, and an app link, need no lookup: `validatedLink` judged them.
+    static func verifyResolution(
+        of link: String,
+        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) }
+    ) async throws {
+        guard let components = URLComponents(string: link), let scheme = components.scheme?.lowercased(),
+            scheme == "http" || scheme == "https", let host = components.host
+        else { return }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if bare.contains(":") || bare.allSatisfy({ $0.isNumber || $0 == "." }) { return }
+        guard let addresses = await resolver(bare), !addresses.isEmpty else {
+            throw fail("invalid_url", "Web links must point at a public host. \(host) does not resolve.")
+        }
+        if let blocked = addresses.first(where: { isPrivateHost($0) }) {
+            throw fail(
+                "invalid_url",
+                "Web links must point at a public host. \(host) resolves to \(blocked), which is local, private, or reserved."
+            )
+        }
     }
 
     private static func addLink(_ args: [String: Any]) throws -> Request {
@@ -258,7 +343,7 @@ enum RemindersPrivate {
 
     private static func sections(_ args: [String: Any]) throws -> Request {
         try reject(args, allowed: ["action", "list", "list_id", "section", "section_id", "name", "id"])
-        let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "assign"])
+        let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "assign", "unassign"])
         var out: [String: Any] = ["mode": action]
         func sectionSelector() throws {
             let name = try string(args, "section")
@@ -283,6 +368,12 @@ enum RemindersPrivate {
         case "delete":
             out.merge(try listSelector(args)) { $1 }
             try sectionSelector()
+        case "unassign":
+            // The reminder's own section is the one it leaves, so no section is named.
+            if args["section"] != nil || args["section_id"] != nil || args["list"] != nil || args["list_id"] != nil {
+                throw fail("invalid_arguments", "unassign takes only id: the reminder leaves the section it is in.")
+            }
+            out["id"] = try identifier(args, "id")!
         default:  // assign
             out["id"] = try identifier(args, "id")!
             try sectionSelector()
@@ -575,7 +666,7 @@ enum RemindersPrivate {
             // Assigning moves a reminder; the other actions reshape a list.
             switch action {
             case "list": return nil
-            case "assign": return "reminders_update"
+            case "assign", "unassign": return "reminders_update"
             default: return "reminders_lists_update"
             }
         case "reminders_restore": return "reminders_create"
@@ -605,7 +696,8 @@ enum RemindersPrivate {
         tool: String,
         arguments: [String: Any],
         defaults: UserDefaults = .standard,
-        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
+        resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) }
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         let request = try request(tool: tool, arguments: arguments)
@@ -614,7 +706,114 @@ enum RemindersPrivate {
         {
             throw fail("tool_disabled", "\(tool) is unavailable while \(gate) is disabled.")
         }
+        if tool == "reminders_add_link", let link = request.args["url"] as? String {
+            try await verifyResolution(of: link, resolver: resolver)
+        }
         let result = try await performer(request)
         return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+    }
+}
+
+/// What `reminders_status` reports: the state of the Reminders tools, built without reading any reminder.
+enum RemindersStatus {
+    /// How the check of ReminderKit's classes and selectors turned out.
+    enum Probe {
+        /// It didn't run, for this reason.
+        case skipped(String)
+        /// The bridge answered with this result.
+        case answered([String: Any])
+        /// The bridge failed with this error.
+        case failed(code: String, message: String)
+    }
+
+    struct Inputs {
+        var access: String
+        var os: String
+        var changesAllowed: Bool
+        var privateEnabled: Bool
+        var probe: Probe
+        /// Reminders tools that the person switched off.
+        var switchedOff: [String]
+        var engineBundled: Bool
+        var engineTools: Int
+        var covered: [EngineCoverage]
+        var retired: [EngineRetirement]
+    }
+
+    /// The name that `reminders_status` shows for each EventKit authorization state.
+    static func accessName(_ raw: Int) -> String {
+        switch raw {
+        case 0: "notDetermined"
+        case 1: "restricted"
+        case 2: "denied"
+        case 3: "fullAccess"
+        case 4: "writeOnly"
+        default: "unknown"
+        }
+    }
+
+    static func report(_ inputs: Inputs) -> Value {
+        let check: Value
+        switch inputs.probe {
+        case .skipped(let reason):
+            check = ["ran": false, "reason": .string(reason)]
+        case .failed(let code, let message):
+            check = ["ran": false, "error": .string(code), "message": .string(message)]
+        case .answered(let result):
+            let missingClasses = (result["missingClasses"] as? [String]) ?? []
+            let missingSelectors = (result["missingSelectors"] as? [String]) ?? []
+            let loaded = result["loaded"] as? Bool ?? false
+            check = [
+                "ran": true,
+                "ok": .bool(loaded && missingClasses.isEmpty && missingSelectors.isEmpty),
+                "loaded": .bool(loaded),
+                "checked": .int(result["checked"] as? Int ?? 0),
+                "missingClasses": .array(missingClasses.map { .string($0) }),
+                "missingSelectors": .array(missingSelectors.map { .string($0) }),
+            ]
+        }
+        return [
+            "service": "reminders",
+            "macOS": .string(inputs.os),
+            "access": .string(inputs.access),
+            "changesAllowed": .bool(inputs.changesAllowed),
+            "privateFeatures": [
+                "enabled": .bool(inputs.privateEnabled),
+                "reminderKit": check,
+            ],
+            "switchedOffTools": .array(inputs.switchedOff.sorted().map { .string($0) }),
+            "engine": [
+                "bundled": .bool(inputs.engineBundled),
+                "tools": .int(inputs.engineTools),
+                "covered": .array(
+                    inputs.covered.sorted { $0.tool < $1.tool }.map {
+                        ["tool": .string($0.tool), "by": .array($0.by.map { .string($0) })]
+                    }
+                ),
+                "retired": .array(
+                    inputs.retired.sorted { $0.tool < $1.tool }.map {
+                        ["tool": .string($0.tool), "replacement": .array($0.replacement.map { .string($0) })]
+                    }
+                ),
+            ],
+        ]
+    }
+
+    /// The check of ReminderKit's classes and selectors, which looks nothing up in the Reminders store.
+    /// It runs only while "Private Reminders features" is on, because loading ReminderKit is part of using it.
+    static func probe(
+        defaults: UserDefaults = .standard,
+        performer: (RemindersPrivate.Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
+    ) async -> Probe {
+        guard RemindersPrivate.isEnabled(defaults: defaults) else {
+            return .skipped("Turn on Private Reminders features in iMCP Settings to check ReminderKit.")
+        }
+        do {
+            return .answered(try await performer(RemindersPrivate.Request(action: "probe", args: [:])))
+        } catch let error as RemindersInputError {
+            return .failed(code: error.code, message: error.message)
+        } catch {
+            return .failed(code: "probe_failed", message: "\(error)")
+        }
     }
 }

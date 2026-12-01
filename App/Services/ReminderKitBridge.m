@@ -6,6 +6,7 @@
 //   - checks every selector with respondsToSelector: before calling it, and fails with a
 //     "reminderkit_changed" error that names the missing selector;
 //   - catches every Objective-C exception, so none ever reaches Swift;
+//   - answers "probe" without creating a store: it only looks up classes and selectors;
 //   - never opens or writes the Reminders database. Writes go through REMSaveRequest, which asks
 //     remindd to save, the same path Reminders.app uses.
 //
@@ -153,8 +154,8 @@ static Class cls(NSString *name) {
 
 static id gStore;
 
-static id theStore(void) {
-    if (gStore) return gStore;
+/// Loads the two frameworks once. Nothing is created and nothing is read.
+static BOOL loadFrameworks(void) {
     static dispatch_once_t once;
     static BOOL loaded;
     dispatch_once(&once, ^{
@@ -163,7 +164,12 @@ static id theStore(void) {
         loaded = (h1 != NULL);
         (void)h2;
     });
-    if (!loaded) fail(@"reminderkit_unavailable", @"ReminderKit could not be loaded on this Mac.");
+    return loaded;
+}
+
+static id theStore(void) {
+    if (gStore) return gStore;
+    if (!loadFrameworks()) fail(@"reminderkit_unavailable", @"ReminderKit could not be loaded on this Mac.");
     gStore = [cls(@"REMStore") new];
     if (!gStore) fail(@"reminderkit_unavailable", @"REMStore could not be created.");
     return gStore;
@@ -641,6 +647,33 @@ static NSDictionary *actionSections(NSDictionary *args) {
         return @{ @"id" : args[@"id"], @"section" : after ?: [NSNull null], @"verified" : @(verified) };
     }
 
+    if ([mode isEqualToString:@"unassign"]) {
+        id reminder = fetchReminder(args[@"id"]);
+        NSDictionary *current = sectionOf(reminder);
+        // Not in a section: nothing to take it out of, and nothing is saved.
+        if (!current) return @{ @"id" : args[@"id"], @"section" : [NSNull null], @"changed" : @NO, @"verified" : @YES };
+        NSString *listID = listIDOfReminder(reminder);
+        if (!listID) fail(@"read_failed", @"The reminder's list could not be determined.");
+        id list = [store fetchListWithObjectID:objectIDFor(@"REMList", listID) error:nil];
+        if (!list) fail(@"not_found", @"The reminder's list could not be fetched.");
+        NSUUID *group = [[NSUUID alloc] initWithUUIDString:current[@"id"]];
+        if (!group) fail(@"read_failed", @"The reminder's section identifier could not be read.");
+        id save = newSave();
+        id lc = [save updateList:list];
+        id sctx = [lc sectionsContextChangeItem];
+        NEED(sctx, setUnsavedMembershipsOfRemindersInSections:);
+        NEED(sctx, setShouldUpdateSectionsOrdering:);
+        NSUUID *member = [[reminder remObjectID] uuid];
+        // An obsolete membership is how ReminderKit records that a reminder left a section.
+        id m = [[cls(@"REMMembership") alloc] initWithMemberIdentifier:member groupIdentifier:group isObsolete:YES modifiedOn:[NSDate date]];
+        id ms = [[cls(@"REMMemberships") alloc] initWithMemberships:@[ m ]];
+        [sctx setUnsavedMembershipsOfRemindersInSections:ms];
+        [sctx setShouldUpdateSectionsOrdering:NO];
+        commit(save);
+        BOOL verified = sectionOf(fetchReminder(args[@"id"])) == nil;
+        return @{ @"id" : args[@"id"], @"section" : [NSNull null], @"changed" : @YES, @"previousSection" : current, @"verified" : @(verified) };
+    }
+
     id list = findList(args);
     if ([mode isEqualToString:@"list"]) {
         return @{ @"list" : @{ @"id" : idOf(list), @"name" : nameOf(list) }, @"sections" : sectionsOfList(list) };
@@ -1075,6 +1108,67 @@ static NSDictionary *actionStatus(NSDictionary *args) {
     return @{ @"loaded" : @YES, @"os" : [NSProcessInfo processInfo].operatingSystemVersionString, @"classes" : present };
 }
 
+#pragma mark - Probe
+
+/// Whether everything the code above calls exists on this Mac, without a store and without reading any data.
+/// Each row is a class, whether its selectors are instance ("i") or class ("c") methods, and the selectors.
+/// The rows name the class that implements each selector today, as found by listing the runtime.
+static NSArray *probeTable(void) {
+    return @[
+        @[ @"REMStore", @"i", @[ @"fetchAccountsWithError:", @"fetchPrimaryActiveCloudKitAccountWithError:", @"fetchReminderWithObjectID:error:", @"fetchListWithObjectID:error:", @"fetchListSectionsWithListObjectID:error:", @"fetchReminderIncludingMarkedForDeleteWithObjectID:error:", @"fetchCustomSmartListsWithError:" ] ],
+        @[ @"REMSaveRequest", @"i", @[ @"initWithStore:", @"updateList:", @"updateReminder:", @"updateListSection:", @"addListSectionWithDisplayName:toListSectionContextChangeItem:", @"addReminderWithTitle:toListChangeItem:", @"saveSynchronouslyWithError:" ] ],
+        @[ @"REMListChangeItem", @"i", @[ @"sectionsContextChangeItem", @"appearanceContext", @"undeleteReminderWithID:usingUndo:" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"hashtagContext", @"flaggedContext", @"urgentAlarmContext", @"attachmentContext", @"subtaskContext", @"removeFromList" ] ],
+        @[ @"REMListSectionChangeItem", @"i", @[ @"removeFromList" ] ],
+        @[ @"REMListSectionContextChangeItem", @"i", @[ @"setUnsavedMembershipsOfRemindersInSections:", @"setShouldUpdateSectionsOrdering:", @"setUnsavedSectionIDsOrdering:" ] ],
+        @[ @"REMReminderHashtagContextChangeItem", @"i", @[ @"addHashtagWithType:name:", @"removeHashtag:", @"removeAllHashtags" ] ],
+        @[ @"REMReminderFlaggedContextChangeItem", @"i", @[ @"setFlagged:" ] ],
+        @[ @"REMReminderUrgentAlarmContextChangeItem", @"i", @[ @"setIsUrgentStateEnabledForCurrentUser:" ] ],
+        @[ @"REMReminderAttachmentContextChangeItem", @"i", @[ @"addURLAttachmentWithURL:" ] ],
+        @[ @"REMReminderSubtaskContextChangeItem", @"i", @[ @"addReminderChangeItem:" ] ],
+        @[ @"REMListAppearanceContextChangeItem", @"i", @[ @"setBadgeEmblem:", @"setBadge:" ] ],
+        @[ @"REMMembership", @"i", @[ @"initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn:" ] ],
+        @[ @"REMMemberships", @"i", @[ @"initWithMemberships:" ] ],
+        @[ @"REMAccountChangeItem", @"i", @[ @"groupContext" ] ],
+        @[ @"REMAccount", @"i", @[ @"fetchListsAndSublistsWithError:", @"templatesContext", @"remObjectID" ] ],
+        @[ @"REMList", @"i", @[ @"fetchRemindersWithError:", @"remObjectID" ] ],
+        @[ @"REMReminder", @"i", @[ @"remObjectID" ] ],
+        @[ @"REMList", @"c", @[ @"objectIDWithUUID:" ] ],
+        @[ @"REMReminder", @"c", @[ @"objectIDWithUUID:" ] ],
+        @[ @"REMListBadge", @"i", @[] ],
+        @[ @"REMTemplateConfiguration", @"i", @[] ],
+        @[ @"REMSmartListChangeItem", @"i", @[] ],
+    ];
+}
+
+static NSDictionary *actionProbe(NSDictionary *args) {
+    NSString *os = [NSProcessInfo processInfo].operatingSystemVersionString;
+    if (!loadFrameworks()) {
+        return @{ @"loaded" : @NO, @"os" : os, @"checked" : @0, @"missingClasses" : @[], @"missingSelectors" : @[], @"ok" : @NO };
+    }
+    NSMutableArray *missingClasses = [NSMutableArray array];
+    NSMutableArray *missingSelectors = [NSMutableArray array];
+    NSInteger checked = 0;
+    for (NSArray *row in probeTable()) {
+        NSString *name = row[0];
+        BOOL classMethods = [row[1] isEqualToString:@"c"];
+        Class c = NSClassFromString(name);
+        if (!c) {
+            if (![missingClasses containsObject:name]) [missingClasses addObject:name];
+            continue;
+        }
+        if (((NSArray *)row[2]).count == 0) checked++;
+        for (NSString *selName in row[2]) {
+            checked++;
+            SEL sel = NSSelectorFromString(selName);
+            Method m = classMethods ? class_getClassMethod(c, sel) : class_getInstanceMethod(c, sel);
+            if (!m) [missingSelectors addObject:[NSString stringWithFormat:@"%@[%@ %@]", classMethods ? @"+" : @"-", name, selName]];
+        }
+    }
+    BOOL ok = missingClasses.count == 0 && missingSelectors.count == 0;
+    return @{ @"loaded" : @YES, @"os" : os, @"checked" : @(checked), @"missingClasses" : missingClasses, @"missingSelectors" : missingSelectors, @"ok" : @(ok) };
+}
+
 #pragma mark - DEBUG helpers for the self-test only
 
 #if DEBUG
@@ -1160,6 +1254,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
 @implementation IMCPReminderKitBridge
 
 + (NSDictionary *)dispatch:(NSString *)action args:(NSDictionary *)args {
+    if ([action isEqualToString:@"probe"]) return actionProbe(args);
     if ([action isEqualToString:@"status"]) return actionStatus(args);
     if ([action isEqualToString:@"reminder.info"]) return reminderSummary(fetchReminder(args[@"id"]));
     if ([action isEqualToString:@"tags"]) return actionTags(args);

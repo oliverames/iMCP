@@ -395,9 +395,57 @@ final class RemindersQueryTests: XCTestCase {
     }
 
     func testPersonalLabelsAreRefused() {
-        for label in ["Home", "work", "My House", "office"] {
+        for label in ["Home", "work", "My House", "office", "my place", "Gym", "my gym", " GYM "] {
             XCTAssertEqual(rejection(label, [candidate()])?.code, "location_label_not_address", label)
         }
+    }
+
+    // MARK: - Alarms that follow a rescheduled due date
+
+    private let oldDue = Date(timeIntervalSince1970: 1_800_000_000)
+    private var newDue: Date { oldDue.addingTimeInterval(86_400) }
+
+    func testAbsoluteAlarmsOnTheOldDueTimeMoveWithIt() {
+        // Reminders can hold the same alarm several times, one for each device that handled it.
+        XCTAssertEqual(
+            RemindersQuery.absoluteAlarmCarry(
+                alarmDates: [oldDue, oldDue],
+                oldDue: oldDue,
+                target: .timed(newDue)
+            ),
+            .move(to: newDue)
+        )
+    }
+
+    func testAbsoluteAlarmsGoWhenThereIsNoTimeToFollow() {
+        for target in [RemindersQuery.DueTarget.dateOnly, .cleared] {
+            XCTAssertEqual(
+                RemindersQuery.absoluteAlarmCarry(alarmDates: [oldDue], oldDue: oldDue, target: target),
+                .remove
+            )
+        }
+    }
+
+    func testOtherAlarmsStayWhereTheyAre() {
+        func carry(_ alarms: [Date?], due: Date? = nil, to target: RemindersQuery.DueTarget = .timed(Date(timeIntervalSince1970: 1_800_086_400))) -> RemindersQuery.AlarmCarry {
+            RemindersQuery.absoluteAlarmCarry(alarmDates: alarms, oldDue: due ?? oldDue, target: target)
+        }
+        // One alarm somewhere else, or one that isn't absolute, means the person set it on purpose.
+        XCTAssertEqual(carry([oldDue, oldDue.addingTimeInterval(-3600)]), .keep)
+        XCTAssertEqual(carry([oldDue, nil]), .keep)
+        XCTAssertEqual(carry([nil]), .keep)
+        XCTAssertEqual(carry([]), .keep)
+        XCTAssertEqual(carry([oldDue], to: .dateOnly), .remove)
+        // No timed due date to compare with.
+        XCTAssertEqual(
+            RemindersQuery.absoluteAlarmCarry(alarmDates: [oldDue], oldDue: nil, target: .timed(newDue)),
+            .keep
+        )
+        // The same time again moves nothing.
+        XCTAssertEqual(
+            RemindersQuery.absoluteAlarmCarry(alarmDates: [oldDue], oldDue: oldDue, target: .timed(oldDue)),
+            .keep
+        )
     }
 
     func testGeofenceRadius() throws {

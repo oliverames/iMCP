@@ -144,15 +144,15 @@ enum RemindersPrivateTools {
             name: "reminders_sections",
             title: "Reminder Sections",
             description:
-                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), and assign (put a reminder, by id, in a section; taking one out of a section is not supported). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from.",
+                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), assign (put a reminder, by id, in a section), and unassign (take a reminder, by id, out of the section it is in, which leaves it in its list). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from.",
             properties: [
-                "action": actions(["list", "create", "rename", "delete", "assign"]),
+                "action": actions(["list", "create", "rename", "delete", "assign", "unassign"]),
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
                 "section": .string(description: "Section name"),
                 "section_id": .string(description: "Section identifier from action list"),
                 "name": .string(description: "New section name, for create and rename"),
-                "id": .string(description: "Reminder identifier, for assign"),
+                "id": .string(description: "Reminder identifier, for assign and unassign"),
             ],
             required: ["action"],
             destructive: true,

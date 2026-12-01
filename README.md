@@ -1493,6 +1493,13 @@ An engine description limits what iMCP runs:
 - `offers` names the tools that a client needs for each prompt, resource, and completion.
 - `covered` leaves an engine tool out of the list
   while the client is offered iMCP's own tools that replace it completely.
+  The private Reminders tools count only while "Private Reminders features" is on,
+  because with it off they are listed but refuse every call.
+  Switching off a native tool brings the engine tool back, which is intended:
+  the native tool isn't offered then, so it covers nothing.
+- `retired` removes an engine tool for good: it is never listed, a call is refused
+  with the names of the tools that replace it, and so is a relayed change that names it.
+  Cover a tool first, and retire it once nothing calls it.
 - `remoteTools` and a command's `localOnly` limit what a client on another device can send.
   Such a client can't make an engine read a file on this Mac by naming it:
   a command with an input file option takes only standard input,
@@ -1525,9 +1532,20 @@ iMCP adds two tools that need no engine code:
 `notes_attach_clipboard` attaches what is on this Mac's clipboard to a note,
 for clients on this Mac only,
 and `reminders_show` opens a reminder in the Reminders app.
+`reminders_show` is registered whether or not the Reminders engine is bundled.
 
 The engine tools follow the same switches as every other tool:
 the service, "Allow tools that make changes", and the per-tool switches.
+They don't follow the native Reminders tools' switches:
+an engine write works while "Private Reminders features" is off
+and while the native tool that does the same job is switched off,
+because each engine tool has its own switch.
+A test pins this (`EngineTests.testEngineWritesFollowTheirOwnSwitchesAndNotTheNativeOnes`).
+
+`reminders_status` reports how the Reminders tools stand without reading a reminder:
+access, whether changes are allowed, which Reminders tools are switched off,
+what the engine covers and has retired and, while "Private Reminders features" is on,
+whether this Mac's ReminderKit still has every class and selector iMCP uses.
 The helper still accepts only iMCP, signed by the helper's own team.
 
 The engines need macOS permissions that you grant once:

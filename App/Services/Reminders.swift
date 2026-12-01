@@ -632,6 +632,26 @@ final class RemindersService: Service {
                             description:
                                 "When it was completed: YYYY-MM-DD or YYYY-MM-DD HH:MM. Only with completed true, and not for a repeating reminder."
                         ),
+                        "location_alarm": .anyOf([
+                            .object(
+                                description:
+                                    "A proximity alarm, with the same properties as a proximity entry of alarms. Replaces only the reminder's location alarms; its time alarms stay. Not together with alarms. Pass null to remove only the location alarms.",
+                                properties: [
+                                    "type": .string(enum: [.string("proximity")]),
+                                    "proximity": .string(enum: [.string("enter"), .string("leave")]),
+                                    "location": .string(),
+                                    "address": .string(),
+                                    "locationTitle": .string(),
+                                    "latitude": .number(),
+                                    "longitude": .number(),
+                                    "radius": .number(),
+                                    "sound": .string(),
+                                    "emailAddress": .string(),
+                                ],
+                                additionalProperties: true
+                            ),
+                            .null,
+                        ]),
                     ] as OrderedDictionary,
                     uniquingKeysWith: { _, new in new }
                 ),
@@ -668,7 +688,7 @@ final class RemindersService: Service {
             try Self.rejectUnknownKeys(
                 arguments,
                 allowed: Set(reminderProperties.keys).union([
-                    "identifier", "completed", "completion_date",
+                    "identifier", "completed", "completion_date", "location_alarm",
                 ])
             )
 
@@ -1548,6 +1568,39 @@ final class RemindersService: Service {
             ])
         }
 
+        Tool(
+            name: "reminders_status",
+            description:
+                "Report how the Reminders tools stand, without reading any reminder: whether iMCP may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP uses, which Reminders tools are switched off, and what the Reminders engine covers and has retired.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Reminders Status",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ in
+            let catalog = EngineCatalog.shared
+            let engine = EngineCatalog.remindersEngine
+            let engineTools = catalog.toolNames(for: engine)
+            let inputs = RemindersStatus.Inputs(
+                access: RemindersStatus.accessName(EKEventStore.authorizationStatus(for: .reminder).rawValue),
+                os: ProcessInfo.processInfo.operatingSystemVersionString,
+                changesAllowed: RemindersPrivate.writesEnabled(in: .standard),
+                privateEnabled: RemindersPrivate.isEnabled(),
+                probe: await RemindersStatus.probe(),
+                switchedOff: Self.shared.tools.map(\.name)
+                    .filter { $0.hasPrefix("reminders_") && RemindersQuery.isToolDisabled($0) },
+                engineBundled: catalog.isBundled(engine),
+                engineTools: engineTools.count,
+                covered: catalog.declaredCoverage().filter { engineTools.contains($0.tool) },
+                retired: catalog.declaredRetirements().filter { engineTools.contains($0.tool) }
+            )
+            return RemindersStatus.report(inputs)
+        }
+
         // MARK: Private metadata (ReminderKit, off until "Private Reminders features" is on)
 
         RemindersPrivateTools.tags
@@ -1955,6 +2008,47 @@ final class RemindersService: Service {
             )
         }
 
+        // A location alarm edit replaces only the location alarms, so the time alarms stay.
+        // The location is resolved here, with the rest of the parsing, before the reminder is touched.
+        let locationEdit: PropertyChange<EKAlarm>
+        switch arguments["location_alarm"] {
+        case nil: locationEdit = .absent
+        case .null: locationEdit = .clear
+        case .object(let config):
+            guard case .absent = newAlarms else {
+                throw RemindersInputError(
+                    code: "alarms_conflict",
+                    message: "Pass alarms or location_alarm, not both. alarms replaces every alarm."
+                )
+            }
+            let parsed = try Self.parsedAlarm(from: .object(config))
+            guard case .proximity = parsed.trigger else {
+                throw RemindersInputError(
+                    code: "invalid_alarm",
+                    message: "location_alarm must be a proximity alarm. Use alarms for other kinds."
+                )
+            }
+            locationEdit = .set(try await Self.makeAlarm(from: parsed))
+        default:
+            throw RemindersInputError(
+                code: "invalid_alarm",
+                message: "location_alarm must be a proximity alarm object or null."
+            )
+        }
+        if case .null = arguments["location_alarm"], case .set = newAlarms {
+            throw RemindersInputError(
+                code: "alarms_conflict",
+                message: "Pass alarms or location_alarm, not both. alarms replaces every alarm."
+            )
+        }
+        switch locationEdit {
+        case .absent: break
+        case .clear:
+            newAlarms = .set((reminder.alarms ?? []).filter { $0.structuredLocation == nil })
+        case .set(let alarm):
+            newAlarms = .set((reminder.alarms ?? []).filter { $0.structuredLocation == nil } + [alarm])
+        }
+
         let completionDate: Date?
         switch arguments["completion_date"] {
         case nil, .null: completionDate = nil
@@ -1995,6 +2089,9 @@ final class RemindersService: Service {
                 message:
                     "A relative alarm counts back from the due date, so the reminder needs one. Use an absolute alarm or set a due date."
             )
+        }
+        if case .absent = newAlarms, let carried = Self.carriedAlarms(of: reminder, newDue: newDue, calendar: calendar) {
+            newAlarms = .set(carried)
         }
         if case .absent = newAlarms, finalDue == nil, case .clear = newDue {
             // Clearing the due date leaves no anchor for relative alarms.
@@ -2067,6 +2164,47 @@ final class RemindersService: Service {
         }
         if let completionDate {
             reminder.completionDate = completionDate
+        }
+    }
+
+    /// The alarms a reminder should have after its due date changes, when its absolute alarms follow the due date,
+    /// or `nil` when they stay as they are. The rule is `RemindersQuery.absoluteAlarmCarry`.
+    private static func carriedAlarms(
+        of reminder: EKReminder,
+        newDue: PropertyChange<DateComponents>,
+        calendar: Calendar
+    ) -> [EKAlarm]? {
+        let target: RemindersQuery.DueTarget
+        switch newDue {
+        case .absent: return nil
+        case .clear: target = .cleared
+        case .set(let components):
+            guard components.hour != nil, let date = calendar.date(from: components) else {
+                target = .dateOnly
+                break
+            }
+            target = .timed(date)
+        }
+        var oldDue: Date?
+        if var components = reminder.dueDateComponents, components.hour != nil {
+            if components.calendar == nil { components.calendar = calendar }
+            oldDue = components.date
+        }
+        let alarms = reminder.alarms ?? []
+        switch RemindersQuery.absoluteAlarmCarry(
+            alarmDates: alarms.map(\.absoluteDate),
+            oldDue: oldDue,
+            target: target
+        ) {
+        case .keep: return nil
+        case .remove: return []
+        case .move(let date):
+            return alarms.map { old in
+                let moved = EKAlarm(absoluteDate: date)
+                moved.soundName = old.soundName
+                moved.emailAddress = old.emailAddress
+                return moved
+            }
         }
     }
 

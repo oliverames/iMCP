@@ -416,13 +416,150 @@ final class EngineGuardTests: XCTestCase {
     func testEveryRemindersToolThatTheAppNamesExistsInTheDescription() throws {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
+        // Nothing is covered or retired until the replacements have been checked on a Mac with real data.
         XCTAssertNil(spec.covered)
+        XCTAssertNil(spec.retired)
         let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
         let offered = Set(plugin.tools.map { spec.prefix + $0.name })
         for rule in spec.offers?.resources ?? [] {
             XCTAssertEqual(rule.variant, "plugin")
             XCTAssertTrue(offered.contains(rule.tool), rule.tool)
         }
+    }
+
+    // MARK: - What the native tools cover and what is retired
+
+    /// A catalog for the `reminders` engine that knows this surface, as if the helper had reported it.
+    private func catalog(covered: [EngineCoverage] = [], retired: [EngineRetirement] = []) throws -> EngineCatalog {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        var surface = EngineSurface()
+        surface.covered = covered
+        surface.retired = retired
+        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
+        return EngineCatalog(bundled: ["reminders"], defaults: defaults)
+    }
+
+    func testAPrivateToolCoversAnEngineToolOnlyWhileThePrivateSettingIsOn() throws {
+        let catalog = try catalog(covered: [EngineCoverage(tool: "remctl_set_flagged", by: ["reminders_flag"])])
+        let offered: Set<String> = ["reminders_flag", "reminders_create"]
+        let settings = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        // The private tools are always listed, so a client is offered this one with the setting off.
+        let off = RemindersPrivate.coveringTools(among: offered, defaults: settings)
+        XCTAssertEqual(catalog.coveredTools(by: off), [])
+        settings.set(true, forKey: RemindersPrivate.settingKey)
+        let on = RemindersPrivate.coveringTools(among: offered, defaults: settings)
+        XCTAssertEqual(catalog.coveredTools(by: on), ["remctl_set_flagged"])
+    }
+
+    func testSwitchingOffANativeToolBringsTheEngineToolBack() throws {
+        // Intended: a native tool that is switched off isn't offered, so it covers nothing.
+        // The engine tool that it replaced comes back, under its own switch.
+        let catalog = try catalog(covered: [
+            EngineCoverage(tool: "remctl_a", by: ["reminders_x"]),
+            EngineCoverage(tool: "remctl_b", by: ["reminders_x", "reminders_y"]),
+        ])
+        XCTAssertEqual(catalog.coveredTools(by: ["reminders_x", "reminders_y"]), ["remctl_a", "remctl_b"])
+        XCTAssertEqual(catalog.coveredTools(by: ["reminders_y"]), [])
+        XCTAssertEqual(catalog.coveredTools(by: ["reminders_x"]), ["remctl_a"])
+        XCTAssertEqual(catalog.coveredTools(by: []), [])
+    }
+
+    func testEngineWritesFollowTheirOwnSwitchesAndNotTheNativeOnes() throws {
+        // The native gates, "Private Reminders features" and the switch that governs a private write,
+        // are named for the native tools. An engine tool has none of them, whatever it changes.
+        let spec = try Self.reminders()
+        var names = Set(spec.guards?.compactMap { $0.tool.map { spec.prefix + $0 } } ?? [])
+        for variant in spec.variants ?? [] { names.formUnion(variant.tools.map { spec.prefix + $0.name }) }
+        names.formUnion(
+            [
+                "create_reminder", "update_reminder", "set_completion", "set_flagged", "delete_reminder",
+                "restore_reminder", "create_list", "update_list", "workspace_mutate", "run",
+            ].map { spec.prefix + $0 }
+        )
+        XCTAssertGreaterThan(names.count, 10)
+        XCTAssertTrue(names.isDisjoint(with: RemindersPrivate.toolNames))
+        for name in names {
+            for action in ["create", "delete", "assign", nil] {
+                XCTAssertNil(
+                    RemindersPrivate.governingSwitch(tool: name, arguments: action.map { ["action": $0] } ?? [:]),
+                    name
+                )
+            }
+        }
+    }
+
+    func testRemindersShowIsRegisteredWithoutTheEngine() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        XCTAssertFalse(catalog.isBundled(EngineCatalog.remindersEngine))
+        XCTAssertTrue(catalog.tools(for: EngineCatalog.remindersEngine).isEmpty)
+        EngineCompanions.registerReminderTools(in: catalog) { _ in true }
+        XCTAssertEqual(catalog.tools(for: EngineCatalog.remindersEngine).map(\.name), ["reminders_show"])
+        XCTAssertTrue(catalog.toolNames(for: EngineCatalog.remindersEngine).isEmpty)
+    }
+
+    func testARetiredToolIsHiddenAndRefusedWithItsReplacement() throws {
+        let catalog = try catalog(retired: [
+            EngineRetirement(tool: "remctl_doctor", replacement: ["reminders_status"]),
+            EngineRetirement(tool: "remctl_gone", replacement: []),
+        ])
+        XCTAssertEqual(catalog.retiredTools(), ["remctl_doctor", "remctl_gone"])
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "remctl_doctor"),
+            "remctl_doctor was retired. Use reminders_status instead."
+        )
+        XCTAssertEqual(catalog.retirementRefusal(for: "remctl_gone"), "remctl_gone was retired and has no replacement.")
+        XCTAssertNil(catalog.retirementRefusal(for: "remctl_today"))
+        XCTAssertEqual(catalog.declaredRetirements().count, 2)
+    }
+
+    func testARelayedChangeToARetiredToolIsRefused() throws {
+        let manifest = EngineSpec(
+            id: "reminders",
+            prefix: "fake_",
+            executable: "/usr/bin/python3",
+            arguments: [],
+            environment: [:],
+            relays: [
+                EngineRelay(
+                    tool: "fake_relay",
+                    selector: "tool",
+                    payload: "arguments",
+                    changes: ["create": ["fake_create"], "update": ["fake_update"]]
+                )
+            ]
+        )
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        var surface = EngineSurface()
+        surface.retired = [EngineRetirement(tool: "fake_create", replacement: ["reminders_create"])]
+        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
+        let catalog = EngineCatalog(bundled: ["reminders"], specs: [manifest], defaults: defaults)
+        let everything: Set<String> = ["fake_relay", "fake_create", "fake_update"]
+        func refusal(_ change: String) -> String? {
+            catalog.relayRefusal(
+                of: ["tool": .string(change), "arguments": [:]],
+                tool: "fake_relay",
+                offered: everything,
+                isRemote: false
+            )
+        }
+        XCTAssertEqual(
+            refusal("create"),
+            "fake_create was retired. Use reminders_create instead. Nothing was changed."
+        )
+        XCTAssertNil(refusal("update"))
+    }
+
+    func testASurfaceSavedBeforeRetirementsStillLoads() throws {
+        let old = Data(
+            #"{"prompts":[],"resources":[],"templates":[],"readRules":[],"completions":{},"covered":[{"tool":"remctl_a","by":["reminders_x"]}]}"#
+                .utf8
+        )
+        let surface = try JSONDecoder().decode(EngineSurface.self, from: old)
+        XCTAssertEqual(surface.covered, [EngineCoverage(tool: "remctl_a", by: ["reminders_x"])])
+        XCTAssertEqual(surface.retired, [])
+        let again = try JSONDecoder().decode(EngineSurface.self, from: try JSONEncoder().encode(surface))
+        XCTAssertEqual(again, surface)
     }
 
     // MARK: - Clients on other devices

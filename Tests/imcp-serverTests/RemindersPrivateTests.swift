@@ -5,6 +5,8 @@ import XCTest
 final class RemindersPrivateTests: XCTestCase {
     private let id1 = "9BBB98FB-F474-42DA-AAF4-B218529853CB"
     private let id2 = "26B00663-4A16-4CCC-BE92-7FA940B5F67C"
+    /// An address for a host name in tests, so that none of them looks anything up.
+    private static let publicAddress: [String]? = ["93.184.216.34"]
 
     private func request(_ tool: String, _ args: [String: Any]) throws -> RemindersPrivate.Request {
         try RemindersPrivate.request(tool: tool, arguments: args)
@@ -98,7 +100,7 @@ final class RemindersPrivateTests: XCTestCase {
                 _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
                     reachedBridge = true
                     return ["verified": true]
-                }
+                } resolver: { _ in Self.publicAddress }
                 XCTFail("\(call.tool) \(call.args) should be refused while \(call.gate) is disabled")
             } catch {
                 XCTAssertEqual((error as? RemindersInputError)?.code, "tool_disabled", "\(call.tool)")
@@ -118,7 +120,7 @@ final class RemindersPrivateTests: XCTestCase {
             _ = try? await RemindersPrivate.run(tool: call.tool, arguments: args, defaults: defaults) { _ in
                 reachedBridge = true
                 return ["verified": true]
-            }
+            } resolver: { _ in Self.publicAddress }
             XCTAssertFalse(reachedBridge, "\(call.tool) \(args) reached ReminderKit with \(call.gate) disabled")
         }
     }
@@ -131,7 +133,7 @@ final class RemindersPrivateTests: XCTestCase {
             _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
                 reachedBridge = true
                 return ["verified": true]
-            }
+            } resolver: { _ in Self.publicAddress }
             XCTAssertTrue(reachedBridge, "\(call.tool) \(call.args)")
         }
     }
@@ -237,6 +239,68 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertNoThrow(try RemindersPrivate.validatedLink("http://172.32.0.1/"))
     }
 
+    func testMoreLinkSchemesAndSpellingsAreRefused() throws {
+        for bad in [
+            "ftps://example.com/x", "telnet://example.com", "vbscript:msgbox(1)", "ws://example.com/socket",
+            "wss://example.com/socket", "JAVASCRIPT:alert(1)", "https://user:secret@example.com/",
+            "https://localhost./", "https://example.com/a b", "https://example.com/\u{7}",
+        ] {
+            XCTAssertThrowsError(try RemindersPrivate.validatedLink(bad), bad)
+        }
+        XCTAssertNoThrow(try RemindersPrivate.validatedLink("things:///add?title=x"))
+        XCTAssertNoThrow(try RemindersPrivate.validatedLink("x-apple-reminderkit://REMCDReminder/\(id1)"))
+    }
+
+    func testAHostNameThatResolvesToAPrivateAddressIsRefused() async throws {
+        func verify(_ link: String, _ addresses: [String]?) async -> String? {
+            do {
+                try await RemindersPrivate.verifyResolution(of: link) { _ in addresses }
+                return nil
+            } catch {
+                return (error as? RemindersInputError)?.code
+            }
+        }
+        let accepted = await verify("https://example.com/", ["93.184.216.34", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"])
+        let loopback = await verify("https://example.com/", ["93.184.216.34", "127.0.0.1"])
+        let mapped = await verify("https://example.com/", ["::ffff:10.0.0.1"])
+        let linkLocal = await verify("https://example.com/", ["fe80::1"])
+        let unresolved = await verify("https://example.com/", nil)
+        let empty = await verify("https://example.com/", [])
+        XCTAssertNil(accepted)
+        XCTAssertEqual(loopback, "invalid_url")
+        XCTAssertEqual(mapped, "invalid_url")
+        XCTAssertEqual(linkLocal, "invalid_url")
+        XCTAssertEqual(unresolved, "invalid_url")
+        XCTAssertEqual(empty, "invalid_url")
+        // Address literals and app links are judged by the text alone, so nothing is looked up for them.
+        for link in ["http://8.8.8.8/", "http://[2606:4700::1111]/", "obsidian://open?vault=Notes"] {
+            let looked = await verify(link, nil)
+            XCTAssertNil(looked, link)
+        }
+    }
+
+    func testAddLinkLooksTheHostUpBeforeTheBridge() async throws {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        defaults.set(true, forKey: RemindersPrivate.settingKey)
+        var reachedBridge = false
+        do {
+            _ = try await RemindersPrivate.run(
+                tool: "reminders_add_link",
+                arguments: ["id": id1, "url": "https://sneaky.example/"],
+                defaults: defaults,
+                performer: { _ in
+                    reachedBridge = true
+                    return ["verified": true]
+                },
+                resolver: { _ in ["192.168.1.20"] }
+            )
+            XCTFail("a private address must be refused")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_url")
+        }
+        XCTAssertFalse(reachedBridge)
+    }
+
     func testAddLinkRequest() throws {
         let r = try request("reminders_add_link", ["id": id1, "url": "https://example.com"])
         XCTAssertEqual(r.action, "link.add")
@@ -280,6 +344,27 @@ final class RemindersPrivateTests: XCTestCase {
             code: "conflicting_section"
         )
         assertFails("reminders_sections", ["action": "assign", "id": id1], code: "missing_section")
+    }
+
+    func testTakingAReminderOutOfItsSection() throws {
+        let unassign = try request("reminders_sections", ["action": "unassign", "id": id1])
+        XCTAssertEqual(unassign.args["mode"] as? String, "unassign")
+        XCTAssertEqual(unassign.args["id"] as? String, id1)
+        XCTAssertNil(unassign.args["section"])
+        assertFails("reminders_sections", ["action": "unassign"], code: "missing_id")
+        assertFails("reminders_sections", ["action": "unassign", "id": "nope"], code: "invalid_id")
+        // The reminder leaves the section it is in, so naming one would be a different request.
+        assertFails("reminders_sections", ["action": "unassign", "id": id1, "section": "A"], code: "invalid_arguments")
+        assertFails("reminders_sections", ["action": "unassign", "id": id1, "list": "Work"], code: "invalid_arguments")
+        // It changes a reminder, so it follows the switch for updating one, and it counts as a write.
+        XCTAssertEqual(
+            RemindersPrivate.governingSwitch(
+                tool: "reminders_sections",
+                arguments: ["action": "unassign", "id": id1]
+            ),
+            "reminders_update"
+        )
+        XCTAssertTrue(RemindersPrivate.isWrite(tool: "reminders_sections", arguments: ["action": "unassign"]))
     }
 
     // MARK: - Subtasks
@@ -537,7 +622,7 @@ final class RemindersPrivateTests: XCTestCase {
         }
         let writes = [
             "reminders_tags": ["add", "set", "remove", "clear"],
-            "reminders_sections": ["create", "rename", "delete", "assign"],
+            "reminders_sections": ["create", "rename", "delete", "assign", "unassign"],
             "reminders_subtasks": ["create", "move"],
             "reminders_groups": ["create", "rename", "delete", "add_list", "remove_list"],
             "reminders_smart_lists": ["create", "delete"],
@@ -590,5 +675,125 @@ final class RemindersPrivateTests: XCTestCase {
     func testRequestJSONIsSortedAndValid() throws {
         let r = RemindersPrivate.Request(action: "flags", args: ["id": id1, "flagged": true])
         XCTAssertEqual(r.json, #"{"action":"flags","args":{"flagged":true,"id":"\#(id1)"}}"#)
+    }
+
+    // MARK: - Coverage and status
+
+    func testPrivateToolsCoverEngineToolsOnlyWhileTheSettingIsOn() {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        let offered: Set<String> = ["reminders_flag", "reminders_create", "reminders_tags"]
+        XCTAssertEqual(RemindersPrivate.coveringTools(among: offered, defaults: defaults), ["reminders_create"])
+        defaults.set(true, forKey: RemindersPrivate.settingKey)
+        XCTAssertEqual(RemindersPrivate.coveringTools(among: offered, defaults: defaults), offered)
+    }
+
+    func testTheListOfPrivateToolNamesMatchesTheTools() {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        let tools = [
+            RemindersPrivateTools.tagsTool(defaults: defaults),
+            RemindersPrivateTools.addLink,
+            RemindersPrivateTools.flag,
+            RemindersPrivateTools.getPrivate,
+            RemindersPrivateTools.sectionsTool(defaults: defaults),
+            RemindersPrivateTools.subtasksTool(defaults: defaults),
+            RemindersPrivateTools.listAppearance,
+            RemindersPrivateTools.groupsTool(defaults: defaults),
+            RemindersPrivateTools.smartListsTool(defaults: defaults),
+            RemindersPrivateTools.templatesTool(defaults: defaults),
+            RemindersPrivateTools.restore,
+        ]
+        XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
+    }
+
+    private func inputs(probe: RemindersStatus.Probe, privateEnabled: Bool = true) -> RemindersStatus.Inputs {
+        RemindersStatus.Inputs(
+            access: "fullAccess",
+            os: "Version 27.3",
+            changesAllowed: true,
+            privateEnabled: privateEnabled,
+            probe: probe,
+            switchedOff: ["reminders_update", "reminders_delete"],
+            engineBundled: true,
+            engineTools: 29,
+            covered: [EngineCoverage(tool: "remctl_doctor", by: ["reminders_status"])],
+            retired: []
+        )
+    }
+
+    func testStatusReportsAPassingCheck() throws {
+        let report = RemindersStatus.report(
+            inputs(
+                probe: .answered([
+                    "loaded": true, "checked": 60, "missingClasses": [] as [String], "missingSelectors": [] as [String],
+                ])
+            )
+        )
+        let object = try XCTUnwrap(report.objectValue)
+        XCTAssertEqual(object["access"], "fullAccess")
+        XCTAssertEqual(object["switchedOffTools"], ["reminders_delete", "reminders_update"])
+        let check = try XCTUnwrap(object["privateFeatures"]?.objectValue?["reminderKit"]?.objectValue)
+        XCTAssertEqual(check["ran"], true)
+        XCTAssertEqual(check["ok"], true)
+        XCTAssertEqual(check["checked"], 60)
+        let engine = try XCTUnwrap(object["engine"]?.objectValue)
+        XCTAssertEqual(engine["tools"], 29)
+        XCTAssertEqual(engine["covered"], [["tool": "remctl_doctor", "by": ["reminders_status"]]])
+    }
+
+    func testStatusNamesWhatAppleTookAway() throws {
+        let report = RemindersStatus.report(
+            inputs(
+                probe: .answered([
+                    "loaded": true, "checked": 60, "missingClasses": ["REMGone"],
+                    "missingSelectors": ["-[REMStore fetchGone]"],
+                ])
+            )
+        )
+        let check = try XCTUnwrap(report.objectValue?["privateFeatures"]?.objectValue?["reminderKit"]?.objectValue)
+        XCTAssertEqual(check["ok"], false)
+        XCTAssertEqual(check["missingClasses"], ["REMGone"])
+        XCTAssertEqual(check["missingSelectors"], ["-[REMStore fetchGone]"])
+        // A framework that didn't load is never a pass, even with nothing listed as missing.
+        let unloaded = RemindersStatus.report(
+            inputs(
+                probe: .answered(["loaded": false, "checked": 0, "missingClasses": [] as [String]])
+            )
+        )
+        XCTAssertEqual(unloaded.objectValue?["privateFeatures"]?.objectValue?["reminderKit"]?.objectValue?["ok"], false)
+    }
+
+    func testStatusRunsTheCheckOnlyWhileTheSettingIsOn() async throws {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        var requests: [String] = []
+        let performer: (RemindersPrivate.Request) async throws -> [String: Any] = { request in
+            requests.append(request.action)
+            return ["loaded": true]
+        }
+        let off = await RemindersStatus.probe(defaults: defaults, performer: performer)
+        guard case .skipped = off else { return XCTFail("the check must not run while the setting is off") }
+        XCTAssertTrue(requests.isEmpty)
+
+        defaults.set(true, forKey: RemindersPrivate.settingKey)
+        let on = await RemindersStatus.probe(defaults: defaults, performer: performer)
+        guard case .answered = on else { return XCTFail("the check should have run") }
+        XCTAssertEqual(requests, ["probe"])
+
+        let failed = await RemindersStatus.probe(defaults: defaults) { _ in
+            throw RemindersInputError(code: "bridge_missing", message: "No bridge.")
+        }
+        guard case .failed(let code, _) = failed else { return XCTFail("the failure should be reported") }
+        XCTAssertEqual(code, "bridge_missing")
+        let report = RemindersStatus.report(inputs(probe: failed))
+        XCTAssertEqual(
+            report.objectValue?["privateFeatures"]?.objectValue?["reminderKit"]?.objectValue?["error"],
+            "bridge_missing"
+        )
+    }
+
+    func testStatusNamesEachAccessState() {
+        XCTAssertEqual(
+            (0 ... 5).map(RemindersStatus.accessName),
+            ["notDetermined", "restricted", "denied", "fullAccess", "writeOnly", "unknown"]
+        )
     }
 }

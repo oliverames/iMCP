@@ -405,6 +405,45 @@ enum RemindersQuery {
             : "\(minutes.magnitude) minutes after due date"
     }
 
+    // MARK: - Alarms that follow a rescheduled due date
+
+    /// What a new due date means for the due date's own absolute alarms.
+    enum AlarmCarry: Equatable {
+        /// Leave the alarms as they are.
+        case keep
+        /// Move every alarm to this time.
+        case move(to: Date)
+        /// Remove every alarm.
+        case remove
+    }
+
+    /// Where a reminder's due date goes.
+    enum DueTarget: Equatable {
+        case timed(Date)
+        case dateOnly
+        case cleared
+    }
+
+    /// Reminders shows a timed reminder at its absolute alarm, so an alarm left at the old due time
+    /// keeps the reminder at that time after a reschedule.
+    /// When every alarm is absolute and sits on the old timed due date, they follow the new time.
+    /// A date-only or cleared due date has no time to follow, so those alarms go.
+    /// Any other mix of alarms is left alone, and so is a reminder with no timed due date.
+    /// - Parameters:
+    ///   - alarmDates: Each alarm's absolute time, or `nil` for a relative or location alarm.
+    ///   - oldDue: The timed due date now, or `nil` when it is date-only or missing.
+    static func absoluteAlarmCarry(alarmDates: [Date?], oldDue: Date?, target: DueTarget) -> AlarmCarry {
+        guard let oldDue, !alarmDates.isEmpty else { return .keep }
+        let dates = alarmDates.compactMap { $0 }
+        guard dates.count == alarmDates.count, dates.allSatisfy({ abs($0.timeIntervalSince(oldDue)) < 1 }) else {
+            return .keep
+        }
+        switch target {
+        case .timed(let date): return abs(date.timeIntervalSince(oldDue)) < 1 ? .keep : .move(to: date)
+        case .dateOnly, .cleared: return .remove
+        }
+    }
+
     // MARK: - Search
 
     /// Case, accent, and width insensitive form used to compare text.
@@ -688,8 +727,8 @@ enum RemindersQuery {
 
     /// Labels that name a person's own place; the geocoder cannot know them.
     private static let personalLabels: Set<String> = [
-        "home", "my home", "house", "my house", "work", "my work", "office", "my office",
-        "school", "my school", "here", "current location", "my location", "nearby",
+        "home", "my home", "house", "my house", "my place", "work", "my work", "office", "my office",
+        "school", "my school", "gym", "my gym", "here", "current location", "my location", "nearby",
     ]
 
     /// Largest area, in meters, a match may cover and still count as precise.

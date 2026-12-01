@@ -629,16 +629,10 @@ final class ServerController: ObservableObject {
             ],
             for: EngineCatalog.notesEngine
         )
-        // Only an engine's reminder results carry the links that this opens.
-        guard EngineCatalog.shared.isBundled(EngineCatalog.remindersEngine) else { return }
-        EngineCatalog.shared.setCompanions(
-            [
-                EngineCompanions.showReminder { url in
-                    await MainActor.run { NSWorkspace.shared.open(url) }
-                }
-            ],
-            for: EngineCatalog.remindersEngine
-        )
+        // Registered with or without the engine, so that removing the engine doesn't remove it.
+        EngineCompanions.registerReminderTools(in: EngineCatalog.shared) { url in
+            await MainActor.run { NSWorkspace.shared.open(url) }
+        }
     }
 
     // MARK: - Remote Access Management
@@ -2123,11 +2117,13 @@ actor ServerNetworkManager {
             log.debug("Handling ListTools request for \(connectionID)")
 
             let offered = await self.offeredTools(isToolAllowed)
-            // Leave out an engine's tool while this client is offered iMCP's own tools that replace it.
-            let covered = EngineCatalog.shared.coveredTools(
-                by: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
+            // Leave out an engine's tool while this client is offered iMCP's own tools that replace it,
+            // and one that was retired. The private Reminders tools replace nothing while their setting is off.
+            let covering = RemindersPrivate.coveringTools(
+                among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
             )
-            let tools = try offered.map(\.tool).filter { !covered.contains($0.name) }.map { try $0.listing() }
+            let hidden = EngineCatalog.shared.coveredTools(by: covering).union(EngineCatalog.shared.retiredTools())
+            let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map { try $0.listing() }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             return ListTools.Result(tools: tools)
@@ -2187,6 +2183,15 @@ actor ServerNetworkManager {
                             _meta: nil
                         )
                     ],
+                    isError: true
+                )
+            }
+
+            if let refusal = EngineCatalog.shared.retirementRefusal(for: params.name) {
+                log.notice("Tool call rejected: \(params.name) is retired")
+                await record(.denied, detail: "Retired tool")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
                 )
             }

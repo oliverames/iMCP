@@ -121,9 +121,47 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// The engine tools to leave out of a list for a client that is offered `ownTools`,
     /// because those cover them completely.
+    ///
+    /// Coverage follows what the client is offered now. A tool that the person switches off
+    /// isn't offered, so it covers nothing, and the engine tool that it replaced is listed again.
+    /// That is intended: a switch is the person's choice about iMCP's own tool, and the engine tool
+    /// has its own switch. Pass only tools that can really answer a call,
+    /// which for the private Reminders tools means `RemindersPrivate.coveringTools`.
     func coveredTools(by ownTools: Set<String>) -> Set<String> {
         let coverage = lock.withLock { surfaces.values.flatMap(\.covered) }
         return Set(coverage.filter { !$0.by.isEmpty && ownTools.isSuperset(of: $0.by) }.map(\.tool))
+    }
+
+    /// The coverage that the engines declare, whether or not the client is offered what covers it.
+    func declaredCoverage() -> [EngineCoverage] {
+        lock.withLock { surfaces.values.flatMap(\.covered) }
+    }
+
+    /// The retired engine tools, each with the tools that replace it.
+    private func retirements() -> [String: [String]] {
+        lock.withLock {
+            Dictionary(
+                surfaces.values.flatMap(\.retired).map { ($0.tool, $0.replacement) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+    }
+
+    /// The retired engine tools. They are never listed.
+    func retiredTools() -> Set<String> { Set(retirements().keys) }
+
+    /// What the engines declare as retired.
+    func declaredRetirements() -> [EngineRetirement] {
+        lock.withLock { surfaces.values.flatMap(\.retired) }
+    }
+
+    /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
+    func retirementRefusal(for tool: String) -> String? {
+        guard let replacement = retirements()[tool] else { return nil }
+        let names = replacement.joined(separator: " and ")
+        return replacement.isEmpty
+            ? "\(tool) was retired and has no replacement."
+            : "\(tool) was retired. Use \(names) instead."
     }
 
     /// Why a client on another device can't make this call, or `nil` if it can.
@@ -167,6 +205,9 @@ final class EngineCatalog: @unchecked Sendable {
         guard let relay = relay(tool) else { return nil }
         do {
             let (targets, payload) = try relay.change(in: arguments)
+            if let retired = targets.lazy.compactMap({ self.retirementRefusal(for: $0) }).first {
+                throw EngineError(retired)
+            }
             let unavailable = targets.filter { !offered.contains($0) }
             guard unavailable.isEmpty else {
                 throw EngineError(

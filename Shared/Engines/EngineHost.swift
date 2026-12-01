@@ -276,6 +276,7 @@ actor EngineHost {
         }
         if offered["completions"] != nil { surface.completions = rules?.completions ?? [:] }
         surface.covered = spec.covered ?? []
+        surface.retired = spec.retired ?? []
         surfaces[spec.id] = surface
         return surface
     }

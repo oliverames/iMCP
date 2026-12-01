@@ -38,6 +38,8 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var readRoots: [String]?
     /// Tools that iMCP's own tools replace completely.
     var covered: [EngineCoverage]?
+    /// Tools that are gone for good: not listed, and a call is refused with the name of what replaces them.
+    var retired: [EngineRetirement]?
     /// What a client on another device may send to tools whose arguments can name a file on this Mac.
     /// An empty list says that no tool needs a rule. Without the list, such a client can't call any tool.
     var remoteTools: [EngineRemoteRule]?
@@ -91,6 +93,16 @@ struct EngineCoverage: Codable, Equatable, Sendable {
     var tool: String
     /// iMCP's own tools that together replace it.
     var by: [String]
+}
+
+/// An engine tool that iMCP no longer offers or runs. This is the step after `EngineCoverage`:
+/// a covered tool is only left out of the list and still answers a call, a retired one doesn't.
+/// Keep a tool covered for a while first, and retire it once nothing calls it.
+struct EngineRetirement: Codable, Equatable, Sendable {
+    /// The engine tool's name as iMCP offered it.
+    var tool: String
+    /// iMCP's own tools that replace it, named in the refusal.
+    var replacement: [String]
 }
 
 struct EngineFile: Codable, Equatable, Sendable {
@@ -243,6 +255,21 @@ struct EngineSurface: Codable, Equatable, Sendable {
     /// For each completion argument that the engine completes, the tool that a client needs.
     var completions: [String: String] = [:]
     var covered: [EngineCoverage] = []
+    var retired: [EngineRetirement] = []
+
+    init() {}
+
+    /// A surface that an earlier build saved has no `retired` list.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        prompts = try values.decode([EngineOffer].self, forKey: .prompts)
+        resources = try values.decode([EngineOffer].self, forKey: .resources)
+        templates = try values.decode([EngineOffer].self, forKey: .templates)
+        readRules = try values.decode([EngineResourceRule].self, forKey: .readRules)
+        completions = try values.decode([String: String].self, forKey: .completions)
+        covered = try values.decode([EngineCoverage].self, forKey: .covered)
+        retired = try values.decodeIfPresent([EngineRetirement].self, forKey: .retired) ?? []
+    }
 
     /// The tools that a client needs to read `uri`, or `nil` if the engine doesn't offer it.
     func requirement(forResource uri: String) -> [String]? {

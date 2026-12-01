@@ -61,6 +61,11 @@ enum EngineCompanions {
         }
     }
 
+    /// Adds the Reminders companions to the catalog, with or without the Reminders engine.
+    static func registerReminderTools(in catalog: EngineCatalog, open: @escaping @Sendable (URL) async -> Bool) {
+        catalog.setCompanions([showReminder(open: open)], for: EngineCatalog.remindersEngine)
+    }
+
     /// Shows a reminder in the Reminders app.
     static func showReminder(open: @escaping @Sendable (URL) async -> Bool) -> Tool {
         Tool(
