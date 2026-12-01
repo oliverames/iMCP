@@ -1213,7 +1213,7 @@ so nothing in a title or a note can change what the script does.
 
 **Private Notes features** is a second switch in iMCP's Notes settings,
 off by default, for what scripting can't do.
-It adds eight tools that go through Apple's unsupported NotesShared framework
+It adds nine tools that go through Apple's unsupported NotesShared framework
 (the code Notes itself uses),
 so they can store what scripting drops:
 `notes_native_tags` (native tags: list, add, remove, replace),
@@ -1222,12 +1222,15 @@ so they can store what scripting drops:
 `notes_link` (the `notes://` link of a note, links between notes),
 `notes_pin`, `notes_append_rich` (append without rewriting the note,
 so tags, tables, links, and checklists stay),
+`notes_edit` (change part of a note in place, so its links, checklists, tables, tags, and attachments stay:
+TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
+works while changes are off),
 `notes_create_markdown` (Notes' own Markdown importer),
 and `notes_structure` (pinned state, paragraph styles, checklist state, tables, links).
 Changing a note also needs **Allow tools that make changes**.
 The changes to an existing note take the `contentHash` that `notes_get` returned
 as `expectedContentHash` and refuse a note that changed since it was read.
-`notes_append_rich` requires it; checklist add and set, table create, tag add, remove, and replace,
+`notes_append_rich` and `notes_edit` require it; checklist add and set, table create, tag add, remove, and replace,
 and link insert accept it (`expectedContentHashes` for a tag replace on several notes),
 and `notes_pin` has `expected_pinned`.
 Checking the hash reads the note through the Notes app, so it needs the same Automation permission,

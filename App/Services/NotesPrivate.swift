@@ -54,13 +54,13 @@ enum NotesPrivate {
         Failure(code: code, message: message)
     }
 
-    private static func reject(_ args: [String: Any], allowed: Set<String>) throws {
+    static func reject(_ args: [String: Any], allowed: Set<String>) throws {
         if let unknown = args.keys.filter({ !allowed.contains($0) }).sorted().first {
             throw fail("unknown_property", "Unknown property \"\(unknown)\".")
         }
     }
 
-    private static func string(
+    static func string(
         _ args: [String: Any],
         _ key: String,
         required: Bool = false,
@@ -81,7 +81,7 @@ enum NotesPrivate {
         return text
     }
 
-    private static func bool(_ args: [String: Any], _ key: String) throws -> Bool? {
+    static func bool(_ args: [String: Any], _ key: String) throws -> Bool? {
         guard let raw = args[key], !(raw is NSNull) else { return nil }
         guard let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
             throw fail("invalid_\(key)", "\(key) must be true or false.")
@@ -528,6 +528,11 @@ enum NotesPrivate {
     /// Anything else does, so a missing or unknown action counts as a change.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
         if tool == "notes_structure" { return false }
+        // A dry run of notes_edit plans and previews the edit and writes nothing.
+        if tool == NotesEdit.toolName {
+            guard let flag = args["dryRun"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
+            return !flag.boolValue
+        }
         // The action as validation reads it, so this check and the bridge act on the same value.
         guard let reads = readActions[tool],
             let action = (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -592,9 +597,19 @@ enum NotesPrivate {
         arguments: [String: Any],
         defaults: UserDefaults = .standard,
         bridge: Bridge = NotesPrivate.perform,
-        runner: any NotesScriptRunning = AppleNotesScriptRunner()
+        runner: any NotesScriptRunning = AppleNotesScriptRunner(),
+        editor: any NotesEditing = NotesEditingUnavailable()
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
+        if tool == NotesEdit.toolName {
+            return try await NotesEdit.run(
+                arguments: arguments,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner,
+                editor: editor
+            )
+        }
         let request = try request(tool: tool, arguments: arguments)
         let write = isWrite(tool: tool, arguments: arguments)
         if write, !NotesWriteTools.writesEnabled(in: defaults) {

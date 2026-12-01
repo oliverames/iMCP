@@ -36,7 +36,7 @@ enum NotesOrganizeTools {
     private static let changesNotice =
         "Allowed only while iMCP's Notes settings allow changes."
     private static let lossNotice =
-        "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, and link previews. So a note with a checklist, table, native tag, or link preview, a shared note, and a note with attachments or a password are refused; use notes_append_rich to add to those."
+        "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, and link previews. So a note with a checklist, table, native tag, or link preview, a shared note, and a note with attachments or a password are refused; use notes_edit to change part of those, or notes_append_rich to add to them."
 
     static func tools(
         isEnabled: @escaping @Sendable () -> Bool,

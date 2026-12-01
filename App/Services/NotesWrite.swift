@@ -1,4 +1,5 @@
 import Foundation
+import TopoText
 
 /// The Notes service's tools that change the Notes app.
 ///
@@ -30,10 +31,21 @@ extension NotesService {
                 mapper: idMapper,
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) }
             )
-            + NotesPrivateTools.tools
+            + NotesPrivateTools.tools(editor: NotesTopoEditing())
             + NotesParagraphLinkTools.tools
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 
     var writesEnabledByDefault: Bool { false }
+}
+
+/// Plans `notes_edit` with TopoText's `NoteEditor`, which reads and returns bytes and writes nothing.
+struct NotesTopoEditing: NotesEditing {
+    func edit(_ data: Data, noteIdentifier: String, applying edits: [NoteEdit]) async throws -> Data {
+        guard let id = TopoText.Note.ID(noteIdentifier.uppercased()) else {
+            throw NotesPrivate.Failure(code: "bridge_failed", message: "The note's identifier was not a UUID.")
+        }
+        let note = try await NotesService.shared.noteForEditing(id)
+        return try NoteEditor().edit(data, of: note, applying: edits)
+    }
 }

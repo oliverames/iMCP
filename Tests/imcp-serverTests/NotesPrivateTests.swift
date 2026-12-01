@@ -183,6 +183,13 @@ final class NotesPrivateTests: XCTestCase {
             ("notes_pin", ["id": note, "pinned": true]),
             ("notes_append_rich", ["id": note, "content": "a", "expectedContentHash": "0"]),
             ("notes_create_markdown", ["markdown": "a"]),
+            (
+                "notes_edit",
+                [
+                    "id": note, "expectedContentHash": "0",
+                    "edits": [["op": "delete_paragraph", "paragraph": ["index": 0]]],
+                ]
+            ),
         ]
     }
 
@@ -191,7 +198,7 @@ final class NotesPrivateTests: XCTestCase {
         let listed = service.listedTools(defaults: service.defaults)
         XCTAssertEqual(
             Set(listed.map(\.name)),
-            Set(NotesPrivate.readActions.keys).union(["notes_structure"])
+            Set(NotesPrivate.readActions.keys).union(["notes_structure", "notes_edit"])
         )
         for tool in listed {
             XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
@@ -224,7 +231,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 8)
+        XCTAssertEqual(listed.count, 9)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])

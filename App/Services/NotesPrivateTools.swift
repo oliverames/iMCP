@@ -32,17 +32,22 @@ enum NotesPrivateTools {
         required: [String] = [],
         readOnly: Bool = false,
         destructive: Bool = false,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        editor: any NotesEditing = NotesEditingUnavailable()
     ) -> Tool {
         var description = description
         var properties = properties
         let reads = NotesPrivate.readActions[name]
         // Whether this definition offers only the reading actions of a tool that can also change things.
-        let readsOnly = reads != nil && !NotesWriteTools.writesEnabled(in: defaults)
+        // notes_edit has one: a dry run.
+        let readsOnly = (reads != nil || name == NotesEdit.toolName) && !NotesWriteTools.writesEnabled(in: defaults)
         if readsOnly, let reads {
             properties["action"] = actions(reads)
             description +=
                 " \"Allow tools that make changes\" is off, so only \(reads.joined(separator: " and ")) can be used now."
+        } else if readsOnly {
+            description +=
+                " \"Allow tools that make changes\" is off, so only a dry run (dryRun: true) can be used now."
         }
         let settings = Settings(defaults: defaults)
         return Tool(
@@ -67,7 +72,12 @@ enum NotesPrivateTools {
             if readsOnly, NotesPrivate.isWrite(tool: name, arguments: plain) {
                 throw WritesDisabledError(tool: name)
             }
-            let result = try await NotesPrivate.run(tool: name, arguments: plain, defaults: settings.defaults)
+            let result = try await NotesPrivate.run(
+                tool: name,
+                arguments: plain,
+                defaults: settings.defaults,
+                editor: editor
+            )
             return try NotesPrivateArguments.value(result)
         }
     }
@@ -76,17 +86,18 @@ enum NotesPrivateTools {
         .string(description: "What to do", enum: names.map { .string($0) })
     }
 
-    /// The tools, for the Notes service to append to its own.
-    static var tools: [Tool] {
-        all(defaults: .standard)
+    /// The tools, for the Notes service to append to its own. `editor` plans `notes_edit` with TopoText.
+    static func tools(editor: any NotesEditing) -> [Tool] {
+        all(defaults: .standard, editor: editor)
     }
 
     /// The tools as `defaults` has them. "Allow tools that make changes" decides what the mixed tools offer.
-    static func all(defaults: UserDefaults) -> [Tool] {
+    static func all(defaults: UserDefaults, editor: any NotesEditing = NotesEditingUnavailable()) -> [Tool] {
         [
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults), link(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
+            edit(defaults: defaults, editor: editor),
         ]
     }
 
@@ -231,6 +242,117 @@ enum NotesPrivateTools {
             ],
             required: ["id", "content", "expectedContentHash"],
             defaults: defaults
+        )
+    }
+
+    private static let anchorHelp: JSONSchema =
+        .object(
+            description:
+                "A paragraph: {\"index\": n} (from 0, counted in the note as it is when this edit applies) or {\"containing\": \"text\"} (the one paragraph whose text contains it; refused if none or several do). Prefer containing, and take indexes from a dry run's paragraphs",
+            properties: [
+                "index": .integer(description: "Paragraph number from 0", minimum: 0),
+                "containing": .string(description: "Text that exactly one paragraph contains"),
+            ],
+            additionalProperties: false
+        )
+
+    private static let matchHelp: JSONSchema =
+        .object(
+            description:
+                "Text to find: find (must match once unless occurrence is given), in_paragraph, occurrence (from 1)",
+            properties: [
+                "find": .string(description: "The text to find"),
+                "in_paragraph": anchorHelp,
+                "occurrence": .integer(description: "Which match to take, from 1", minimum: 1),
+            ],
+            required: ["find"],
+            additionalProperties: false
+        )
+
+    static func edit(defaults: UserDefaults, editor: any NotesEditing = NotesEditingUnavailable()) -> Tool {
+        let edit: JSONSchema = .object(
+            description: "One edit. Which other properties it takes depends on op, and any other is refused",
+            properties: [
+                "op": .string(
+                    description:
+                        "replace_text (find or range, with), delete_text (find or range), insert_text (text and one of before, after, start_of_paragraph, end_of_paragraph, offset), replace_paragraph (paragraph, with), delete_paragraph (paragraph, through), insert_paragraphs (paragraphs, position), set_checked (paragraph, checked)",
+                    enum: NotesEdit.opProperties.keys.sorted().map { .string($0) }
+                ),
+                "find": .string(description: "replace_text and delete_text: the text to find"),
+                "in_paragraph": anchorHelp,
+                "occurrence": .integer(
+                    description: "replace_text and delete_text: which match to take, from 1",
+                    minimum: 1
+                ),
+                "range": .array(
+                    description:
+                        "replace_text and delete_text, instead of find: [start, end] in the note's stored text in UTF-16 units; an attachment is one unit",
+                    items: .integer(minimum: 0)
+                ),
+                "with": .string(description: "replace_text and replace_paragraph: the new text, on one line"),
+                "text": .string(description: "insert_text: the text to insert, on one line"),
+                "before": matchHelp,
+                "after": matchHelp,
+                "start_of_paragraph": anchorHelp,
+                "end_of_paragraph": anchorHelp,
+                "offset": .integer(description: "insert_text: position in the stored text in UTF-16 units", minimum: 0),
+                "paragraph": anchorHelp,
+                "through": anchorHelp,
+                "checked": .boolean(description: "set_checked: whether the checklist item is done"),
+                "paragraphs": .array(
+                    description: "insert_paragraphs: 1 to \(NotesEdit.maxParagraphs) paragraphs to insert",
+                    items: .object(
+                        properties: [
+                            "text": .string(
+                                description:
+                                    "The paragraph's text; a line feed starts another paragraph of the same style"
+                            ),
+                            "style": .string(
+                                description: "body (default), bulleted, numbered, or checklist",
+                                enum: ["body", "bulleted", "numbered", "checklist"].map { .string($0) }
+                            ),
+                            "checked": .boolean(description: "For a checklist item, whether it is done"),
+                        ],
+                        required: ["text"],
+                        additionalProperties: false
+                    )
+                ),
+                "position": .object(
+                    description:
+                        "insert_paragraphs: where the paragraphs go: {\"end\": true}, {\"before\": paragraph}, or {\"after\": paragraph}",
+                    properties: [
+                        "end": .boolean(description: "true to insert at the end of the note"),
+                        "before": anchorHelp,
+                        "after": anchorHelp,
+                    ],
+                    additionalProperties: false
+                ),
+            ],
+            required: ["op"],
+            additionalProperties: false
+        )
+        return make(
+            name: NotesEdit.toolName,
+            title: "Edit Note In Place",
+            description:
+                "Change part of a note's text in place and keep everything else: links, checklists, tables, native tags, link cards, and attachments (notes_update refuses notes that have them). Give 1 to \(NotesEdit.maxEdits) edits: replace_text, delete_text, insert_text, replace_paragraph, delete_paragraph, insert_paragraphs, set_checked. They apply in order and all or nothing; index and occurrence count in the note as each edit leaves it, so prefer text anchors (find, containing). Text anchors must match exactly once, or the edit is refused. New text is one line (use insert_paragraphs for more) and takes the formatting of its neighbor; formatting, links, tables, and attachments can't be created or changed, and an edit that would delete or split one is refused. Always pass expectedContentHash from notes_get. Pass dryRun: true first to see the paragraphs as the edits would leave them (the diff, the paragraphs with their indexes, and the result text when short); a dry run writes nothing and works while changes are off. A real edit is checked by reading the note back in a fresh context (verified), and returns the new contentHash. If someone is typing in the note at that moment, iMCP can't see their unsaved keystrokes. Private Notes features must be on. Writing needs Allow tools that make changes.",
+            properties: [
+                "id": .string(description: idHelp),
+                "expectedContentHash": .string(
+                    description:
+                        "Required: the contentHash that notes_get returned for the note. The call is refused if the note changed since"
+                ),
+                "dryRun": .boolean(description: "Plan and preview the edits without writing anything", default: false),
+                "edits": .array(
+                    description: "The edits, in order",
+                    items: edit,
+                    minItems: 1,
+                    maxItems: NotesEdit.maxEdits
+                ),
+            ],
+            required: ["id", "expectedContentHash", "edits"],
+            defaults: defaults,
+            editor: editor
         )
     }
 

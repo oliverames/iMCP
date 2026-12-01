@@ -9,7 +9,7 @@ Apple's private frameworks and private API use belong to this fork only:
 
 - **NotesShared** ("NotesKit"): `notes_structure`, `notes_native_tags`, `notes_pin`,
   `notes_checklist`, `notes_table`, `notes_link`, `notes_append_rich`,
-  `notes_create_markdown`, and the home-relative-path entitlement that goes with them.
+  `notes_edit`, `notes_create_markdown`, and the home-relative-path entitlement that goes with them.
 - **ReminderKit**: `reminders_tags`, `reminders_add_link`, `reminders_flag`,
   `reminders_get_private`, `reminders_sections`, `reminders_subtasks`,
   `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,

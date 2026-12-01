@@ -483,6 +483,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The note's record, for TopoText's editor, which needs it for the note's id and whether it is locked.
+    /// Its contents are not read here: `notes_edit` plans against the bytes that the bridge reads.
+    func noteForEditing(_ id: TopoText.Note.ID) async throws -> TopoText.Note {
+        try checkDatabaseAccess()
+        return try await withStore { store in
+            try await store.withSnapshot { try $0.note(for: id) }
+        }
+    }
+
     private func readContext(for id: TopoText.Note.ID) async throws -> NoteContext {
         try checkDatabaseAccess()
         return try await withStore { store in

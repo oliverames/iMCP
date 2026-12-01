@@ -687,8 +687,8 @@ typealias NotesTraitLookup = @Sendable (String) async throws -> NoteTraits
 /// exports hides what the note really holds: a checklist is a plain list, a link has no `href`, and
 /// a tag is an inline attachment. So the structure is read from the database (`NoteTraits`), and the
 /// guard fails closed: a note whose structure can't be read is refused. A shared note is refused too,
-/// because a rewrite replaces the collaborators' edits. `notes_append_rich` goes through Notes' own
-/// editor and keeps all of these.
+/// because a rewrite replaces the collaborators' edits. `notes_edit` and `notes_append_rich` go through Notes' own
+/// editor and keep all of these.
 enum NotesRewriteGuard {
     /// What a rewrite of this note would damage, in the words used in the refusal.
     static func hazards(shared: Bool, plainText: String, traits: NoteTraits?) -> [String] {
@@ -710,7 +710,8 @@ enum NotesRewriteGuard {
         tool: String,
         lookup: NotesTraitLookup
     ) async throws {
-        let advice = "Nothing was written. Use notes_append_rich to add text to this note."
+        let advice =
+            "Nothing was written. Use notes_edit to change part of this note, or notes_append_rich to add text to it."
         // A locked note has no readable text, and the script refuses it.
         if note.isPasswordProtected { return }
         // These need no database read.
@@ -725,7 +726,7 @@ enum NotesRewriteGuard {
             traits = try await lookup(note.id)
         } catch {
             throw NotesWriteError.invalid(
-                "\(tool) could not check the note's structure (\(error.localizedDescription)), so nothing was written. Use notes_append_rich, which keeps the note's structure."
+                "\(tool) could not check the note's structure (\(error.localizedDescription)), so nothing was written. Use notes_edit to change part of the note, or notes_append_rich to add to it; both keep its structure."
             )
         }
         let found = hazards(shared: false, plainText: "", traits: traits)

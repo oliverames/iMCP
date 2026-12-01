@@ -21,6 +21,7 @@
 // ICNoteContext has no stop call, so once the store is open the scope stays started until iMCP quits.
 #import <AppKit/AppKit.h>
 #import <CoreData/CoreData.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <objc/message.h>
@@ -673,6 +674,8 @@ static NSDictionary *actionStatus(NSDictionary *args) {
             @[ @"ICMarkdownRepresentation", @"attributedMarkdownStringFromPlainMarkdown:error:", @1 ], @[ @"ICTTParagraphStyle", @"defaultParagraphStyle", @1 ],
             @[ @"ICTTTodo", @"initWithIdentifier:done:", @0 ], @[ @"ICTTAttachment", @"setAttachmentIdentifier:", @0 ],
             @[ @"ICTTParagraphStyle", @"uuid", @0 ], @[ @"ICTTParagraphStyle", @"setUuid:", @0 ],
+            @[ @"ICTTMergeableStringVersionedDocument", @"initWithData:replicaID:", @0 ], @[ @"ICTTMergeableStringVersionedDocument", @"mergeableString", @0 ],
+            @[ @"ICTTMergeableString", @"attributedString", @0 ],
         ];
         for (NSArray *c in checks) {
             Class k = NSClassFromString(c[0]);
@@ -1339,6 +1342,238 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
     });
 }
 
+#pragma mark - In-place editing (notes_edit)
+// TopoText plans an edit against the note's stored bytes and returns an edited document. That document is never
+// stored. It is decoded here with Notes' own mergeable string, the difference from the note's current text is
+// applied as range edits through -[ICNote replaceCharactersInRange:withAttributedString:options:error:], and Notes
+// writes its own merge state, title, snippet and sync marks. Three actions:
+//   edit_snapshot  reads the saved bytes, the revision, and the paragraphs
+//   edit_decode    decodes TopoText's edited bytes into paragraphs
+//   edit_apply     applies the planned hunks, saves, and reads back through a fresh context
+
+static NSString *hexOf(const unsigned char *digest) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:2 * CC_SHA256_DIGEST_LENGTH];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+
+static NSString *sha256OfData(NSData *data) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    return hexOf(digest);
+}
+
+/// A digest of the text's UTF-16 code units, which is what NotesEdit.hash digests on the Swift side.
+static NSString *sha256OfText(NSString *text) {
+    NSUInteger n = text.length;
+    unichar *units = malloc(MAX(n, (NSUInteger)1) * sizeof(unichar));
+    [text getCharacters:units range:NSMakeRange(0, n)];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(units, (CC_LONG)(n * sizeof(unichar)), digest);
+    free(units);
+    return hexOf(digest);
+}
+
+/// The note's stored bytes as saved, read through a context that takes nothing from what this process read before.
+static NSData *savedNoteData(id note) {
+    NSManagedObjectID *oid = [note objectID];
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        NSError *e = nil;
+        id n = [f existingObjectWithID:oid error:&e];
+        if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
+        id data = safeValue(safeValue(n, @"noteData"), @"data");
+        return [data isKindOfClass:[NSData class]] ? data : nil;
+    });
+}
+
+/// One entry for each line-feed-separated paragraph of a body, as the edit planner compares them: the text
+/// (an attachment is U+FFFC), a digest of what else must match (paragraph style, indent, checklist state, links,
+/// attachments), and the style for display. A body ending in a line feed ends in an empty paragraph.
+static NSArray *editParagraphs(NSAttributedString *body) {
+    NSString *s = body.string;
+    NSString *styleKey = paragraphStyleKey();
+    NSMutableArray *out = [NSMutableArray array];
+    NSUInteger start = 0;
+    while (YES) {
+        NSRange lf = [s rangeOfString:@"\n" options:NSLiteralSearch range:NSMakeRange(start, s.length - start)];
+        NSUInteger end = lf.location == NSNotFound ? s.length : lf.location;
+        NSRange range = NSMakeRange(start, end - start);
+        id style = start < body.length ? [body attribute:styleKey atIndex:start effectiveRange:nil] : nil;
+        NSUInteger st = kStyleBody;
+        if (style && [style respondsToSelector:SEL_(style)]) st = ((U0)objc_msgSend)(style, SEL_(style));
+        NSMutableString *key = [NSMutableString stringWithFormat:@"s%lu", (unsigned long)st];
+        if (style && [style respondsToSelector:SEL_(indent)]) [key appendFormat:@"i%lu", (unsigned long)((UL0)objc_msgSend)(style, SEL_(indent))];
+        if (style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote))) [key appendString:@"q"];
+        BOOL done = NO;
+        if (st == kStyleChecklist) {
+            id todo = safeValue(style, @"todo");
+            done = todo && [todo respondsToSelector:SEL_(done)] && sendB0(todo, SEL_(done));
+            [key appendFormat:@"d%d", done];
+        }
+        __block NSUInteger links = 0;
+        if (range.length) {
+            [body enumerateAttribute:NSLinkAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+                if (!v) return;
+                links++;
+                [key appendFormat:@"|L%lu+%lu=%@", (unsigned long)(r.location - start), (unsigned long)r.length, [v description]];
+            }];
+            [body enumerateAttribute:NSAttachmentAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+                if (!v) return;
+                id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
+                [key appendFormat:@"|A%lu=%@:%@", (unsigned long)(r.location - start), [ident isKindOfClass:[NSString class]] ? ident : @"", attachmentUTI(v) ?: @""];
+            }];
+        }
+        [out addObject:@{
+            @"text" : [s substringWithRange:range],
+            @"key" : [sha256OfData([key dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:16],
+            @"style" : styleName(st),
+            @"checked" : st == kStyleChecklist ? YN(done) : [NSNull null],
+            @"links" : @(links),
+        }];
+        if (lf.location == NSNotFound) break;
+        start = end + 1;
+    }
+    return out;
+}
+
+/// The identifiers of a body's attachments, in order.
+static NSArray *attachmentIdentifiers(NSAttributedString *body) {
+    NSMutableArray *out = [NSMutableArray array];
+    [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        if (!v) return;
+        id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
+        [out addObject:[ident isKindOfClass:[NSString class]] ? ident : @""];
+    }];
+    return out;
+}
+
+/// The text and attributes of a stored document, decoded by Notes' own standalone mergeable string.
+/// Notes' decoder takes the gzip bytes that ZICNOTEDATA.ZDATA holds; it reads nothing from a gunzipped copy.
+static NSAttributedString *decodedBody(NSData *data) {
+    if (![data isKindOfClass:[NSData class]] || data.length == 0) fail(@"edit_decode_failed", @"There is no edited document to decode.");
+    Class docClass = cls(@"ICTTMergeableStringVersionedDocument");
+    id doc = send0(docClass, SEL_(alloc));
+    need(doc, SEL_(initWithData:replicaID:));
+    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, [NSUUID UUID]);
+    if (!doc) fail(@"edit_decode_failed", @"Notes could not read the edited document.");
+    id ms = send0(doc, SEL_(mergeableString));
+    id as = ms ? send0(ms, SEL_(attributedString)) : nil;
+    if (![as isKindOfClass:[NSAttributedString class]]) fail(@"edit_decode_failed", @"Notes could not read the edited document.");
+    return as;
+}
+
+/// The note's saved bytes, revision and paragraphs, for TopoText to plan against.
+static NSDictionary *actionEditSnapshot(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireEditable(note);
+        NSManagedObjectID *oid = [note objectID];
+        NSManagedObjectContext *f = freshContext();
+        return onContext(f, ^id {
+            f.stalenessInterval = 0;
+            NSError *e = nil;
+            id n = [f existingObjectWithID:oid error:&e];
+            if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
+            NSString *revision = revisionOf(n);
+            id expected = args[@"expectedRevisions"];
+            if (expected) {
+                id want = [expected isKindOfClass:[NSDictionary class]] ? expected[args[@"id"]] : nil;
+                if (![want isKindOfClass:[NSString class]] || ![revision isEqualToString:want]) fail(@"stale", kStaleMessage);
+            }
+            id data = safeValue(safeValue(n, @"noteData"), @"data");
+            if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"note_not_downloaded", @"This Mac does not have the note's text yet. Open the note in Notes, let it finish syncing, and try again. Nothing was changed.");
+            NSString *identifier = strVal(n, @"identifier");
+            if (!looksLikeUUID(identifier)) fail(@"notes_private_changed", @"The note has no identifier that TopoText can use.");
+            NSAttributedString *body = bodyOf(n);
+            return @{
+                @"id" : nn(noteURI(n)),
+                @"identifier" : identifier,
+                @"revision" : revision,
+                @"dataBase64" : [(NSData *)data base64EncodedStringWithOptions:0],
+                @"dataSHA256" : sha256OfData(data),
+                @"paragraphs" : editParagraphs(body),
+            };
+        });
+    });
+}
+
+/// TopoText's edited document as paragraphs, for the plan and the preview. Writes nothing.
+static NSDictionary *actionEditDecode(NSDictionary *args) {
+    store();
+    NSString *encoded = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : nil;
+    NSData *data = encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil;
+    return @{ @"paragraphs" : editParagraphs(decodedBody(data)) };
+}
+
+/// Applies planned hunks to a note, only while it is still the note that was planned against, then saves and reads back.
+static NSDictionary *actionEditApply(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
+        requireUnchanged(note, args, m);
+        requireEditable(note);
+        // TopoText planned against these bytes. The note must still hold them.
+        NSData *saved = savedNoteData(note);
+        if (!saved || ![sha256OfData(saved) isEqualToString:args[@"baseDataSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+
+        NSString *encoded = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : nil;
+        NSAttributedString *after = decodedBody(encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil);
+        if (![sha256OfText(after.string) isEqualToString:args[@"afterTextSHA256"] ?: @""]) fail(@"edit_decode_failed", @"Notes read the edited document differently than the plan did, so nothing was written.");
+        NSAttributedString *before = bodyOf(note);
+        if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+        NSArray *attachmentsBefore = attachmentIdentifiers(before);
+
+        NSArray *hunks = [args[@"hunks"] isKindOfClass:[NSArray class]] ? args[@"hunks"] : @[];
+        if (hunks.count == 0) fail(@"invalid_request", @"There is nothing to apply.");
+        NSUInteger edge = NSUIntegerMax;
+        NSMutableArray *ranges = [NSMutableArray array];
+        for (id h in hunks) {
+            if (![h isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
+            NSRange r = NSMakeRange([h[@"location"] unsignedIntegerValue], [h[@"length"] unsignedIntegerValue]);
+            NSRange a = NSMakeRange([h[@"afterLocation"] unsignedIntegerValue], [h[@"afterLength"] unsignedIntegerValue]);
+            if (NSMaxRange(r) > before.length || NSMaxRange(a) > after.length || NSMaxRange(r) > edge) fail(@"edit_mismatch", @"A planned change is outside the note or overlaps another, so nothing was written.");
+            edge = r.location;
+            NSString *gone = [before.string substringWithRange:r], *added = [after.string substringWithRange:a];
+            if ([gone rangeOfString:@"￼"].location != NSNotFound || [added rangeOfString:@"￼"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"The edit would replace text that holds an attachment, a tag, or a link card. Nothing was written.");
+            [ranges addObject:@[ [NSValue valueWithRange:r], [NSValue valueWithRange:a] ]];
+        }
+        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+        need(note, sel);
+        // From the end of the note to its start, so each range is still where it was planned.
+        for (NSArray *pair in ranges) {
+            NSMutableAttributedString *replacement = [[after attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
+            // The merge timestamps are Notes' to set, not TopoText's replica's.
+            [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
+            NSError *e = nil;
+            if (!((BReplace)objc_msgSend)(note, sel, [pair[0] rangeValue], replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        }
+        saveContext(m);
+
+        NSArray *expected = [args[@"after"] isKindOfClass:[NSArray class]] ? args[@"after"] : @[];
+        NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            NSAttributedString *now = bodyOf(fn);
+            NSMutableArray *differing = [NSMutableArray array];
+            NSArray *got = editParagraphs(now);
+            BOOL sameCount = got.count == expected.count;
+            for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
+                if (i >= got.count || i >= expected.count || ![got[i][@"text"] isEqualToString:expected[i][@"text"]] || ![got[i][@"key"] isEqualToString:expected[i][@"key"]]) [differing addObject:@(i)];
+            }
+            return @{ @"attachmentsKept" : YN([attachmentIdentifiers(now) isEqualToArray:attachmentsBefore]), @"textMatches" : YN([now.string isEqualToString:after.string]), @"differing" : differing, @"sameCount" : YN(sameCount) };
+        });
+        BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0;
+        NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
+            : ![check[@"textMatches"] boolValue] ? @"The note's text did not read back as planned."
+            : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
+        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count) } mutableCopy];
+        if (!ok) result[@"differingParagraphs"] = check[@"differing"];
+        return writeResult(result, ok, detail);
+    });
+}
+
 #pragma mark - Debug actions (self-test only)
 
 #if DEBUG
@@ -1431,6 +1666,9 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"link.insert"]) return actionLinkInsert(args);
     if ([action isEqualToString:@"paragraph.list"]) return actionParagraphList(args);
     if ([action isEqualToString:@"paragraph.assign"]) return actionParagraphAssign(args);
+    if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);
+    if ([action isEqualToString:@"edit_decode"]) return actionEditDecode(args);
+    if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
 #if DEBUG
