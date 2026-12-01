@@ -1391,10 +1391,11 @@ What is known:
   and refuses those requests from it.
   Apple doesn't document this.
 - The helper now keeps the concealed window described above.
-  Whether HomeKit accepts requests from it isn't confirmed.
+  On 2026-11-30, on macOS 27.3 with the display awake and unlocked,
+  HomeKit accepted a thermostat value read and a bridge identification from it.
   Refusals were also reported earlier with a helper window open,
-  which hasn't been checked, so a window may not be enough.
-- With this window, no read, write, identification, or scene change has been tried,
+  which hasn't been checked.
+- With this window, no characteristic write or scene change has been tried,
   and neither has a sleeping display or a locked screen.
 
 #### Building the helper
