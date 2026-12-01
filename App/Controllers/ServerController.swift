@@ -382,6 +382,9 @@ final class ServerController: ObservableObject {
     /// The open connections that each credential or trusted signature let in or was issued to,
     /// so that removing a trusted client closes them.
     private var credentialSessions = CredentialSessions()
+    /// Which clients already got a connection notification, and which connection belongs to which client.
+    private var connectionNotifications = ConnectionNotificationCoalescer()
+    private var notifiedClients: [UUID: String] = [:]
 
     // MARK: - AppStorage for Disabled Tools
     @AppStorage("disabledTools") private var disabledToolsData = Data()
@@ -1081,6 +1084,9 @@ final class ServerController: ObservableObject {
 
     /// Releases what the app holds for a connection that closed.
     private func connectionClosed(_ connectionID: UUID) {
+        if let client = notifiedClients.removeValue(forKey: connectionID) {
+            connectionNotifications.disconnected(client: client, now: Date())
+        }
         credentialSessions.remove(connectionID)
         cancelApproval(for: connectionID)
         PhotosService.removeReferenceFiles(for: connectionID)
@@ -1214,6 +1220,9 @@ final class ServerController: ObservableObject {
                     }
                 }
             )
+            await self.networkManager.remoteAccess.setSessionStartedHandler { [weak self] info in
+                Task { @MainActor in self?.announceConnection(info) }
+            }
             await self.networkManager.remoteAccess.setPublicLoopbackHandler { [weak self] loopbackState in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -1277,14 +1286,30 @@ final class ServerController: ObservableObject {
         self.serverStatus = status
     }
 
-    private func sendClientConnectionNotification(clientName: String) {
+    /// Posts the notification for a connection, unless the setting or the coalescer says to stay quiet.
+    private func announceConnection(_ info: ConnectionNotificationInfo, connectionID: UUID? = nil) {
+        // A remote session has no close event here, so its quiet time starts when it connects.
+        let key = info.clientName
+        let shouldNotify = connectionNotifications.connected(
+            client: key,
+            mode: ConnectionNotificationMode.current(),
+            now: Date()
+        )
+        if let connectionID {
+            notifiedClients[connectionID] = key
+        } else {
+            connectionNotifications.disconnected(client: key, now: Date())
+        }
+        guard shouldNotify else { return }
+
+        let message = ConnectionNotificationContent(info)
         let content = UNMutableNotificationContent()
-        content.title = "Client Connected"
-        content.body = "“\(clientName)” connected to iMCP."
-        content.threadIdentifier = "client-connection-\(clientName)"
+        content.title = message.title
+        content.body = message.body
+        content.threadIdentifier = message.threadIdentifier
 
         let request = UNNotificationRequest(
-            identifier: "client-connection-\(clientName)-\(Date().timeIntervalSince1970)",
+            identifier: "\(message.threadIdentifier)-\(Date().timeIntervalSince1970)",
             content: content,
             trigger: nil
         )
@@ -1293,7 +1318,7 @@ final class ServerController: ObservableObject {
             if let error = error {
                 log.error("Failed to send notification: \(error.localizedDescription)")
             } else {
-                log.info("Sent notification for client connection: \(clientName)")
+                log.info("Sent notification for client connection: \(info.clientName)")
             }
         }
     }
@@ -1326,7 +1351,17 @@ final class ServerController: ObservableObject {
             approve(record.admission)
 
             // Notify the user on auto-approved connections.
-            sendClientConnectionNotification(clientName: record.displayName)
+            let signature = verification.verifiedClient?.signature ?? record.signature
+            announceConnection(
+                ConnectionNotificationInfo(
+                    clientName: record.displayName,
+                    publisher: signature?.publisher,
+                    isSigned: signature != nil,
+                    route: .thisMac,
+                    trust: record.signature == nil ? .credential : .signature
+                ),
+                connectionID: connectionID
+            )
 
             return
         case .ask(var pendingRequest):

@@ -301,6 +301,7 @@ actor RemoteAccessServer {
     private var configuration = Configuration(isEnabled: false, port: defaultPort, hostname: "")
     private var stateHandler: (@Sendable (State) -> Void)?
     private var tokenUsageHandler: (@Sendable () -> Void)?
+    private var sessionStartedHandler: (@Sendable (ConnectionNotificationInfo) -> Void)?
     private var publicLoopbackHandler: (@Sendable (PublicLoopbackState) -> Void)?
     private var mobileTCPHandler: (@Sendable (any TailnetConnection) async -> Void)?
     private var mobileWebSocketHandler: (@Sendable (any MobileFrameWire, MobileTransportMode) async -> Void)?
@@ -384,6 +385,11 @@ actor RemoteAccessServer {
         stateHandler = state
         tokenUsageHandler = tokenUsage
         state(self.state)
+    }
+
+    /// Sets how iMCP learns that a remote client started a session, so it can tell the owner.
+    func setSessionStartedHandler(_ handler: (@Sendable (ConnectionNotificationInfo) -> Void)?) {
+        sessionStartedHandler = handler
     }
 
     /// Sets how iMCP notifies the Cloudflare tunnel controller when the shared public loopback listener starts or stops.
@@ -1470,6 +1476,15 @@ actor RemoteAccessServer {
             openStreams: openStreams
         )
         tokenUsageHandler?()
+        sessionStartedHandler?(
+            ConnectionNotificationInfo(
+                clientName: ClientName.sanitized(caller.name),
+                publisher: nil,
+                isSigned: false,
+                route: peer.map { .tailnet(device: ClientName.sanitized($0.deviceName)) } ?? .internet,
+                trust: caller.token == nil ? .oauth : .accessToken
+            )
+        )
         log.notice(
             "Remote session started with token \(caller.name, privacy: .public) from \(peer?.deviceName ?? "the internet", privacy: .public)"
         )

@@ -1,3 +1,13 @@
+## 2026-12-01 - Connection notifications (branch `feat/connection-notifications`, cut from `d053cdc`; not pushed)
+
+**What changed**: the "Client Connected" banner now says who connected and how, and Settings > General > Notifications has a "Connection notifications" picker (key `connectionNotificationMode` in UserDefaults): "Every connection" (the old behavior), "First connection from an app" (default), "Off". First connection: a client is announced the first time it connects after launch, then stays quiet while one of its connections is open and for 10 minutes after its last one closed (`ConnectionNotificationCoalescer`, a pure type). Content comes from `ConnectionNotificationContent`: title "Claude Code connected" (a signing identifier shows its last part), line 1 the route (this Mac with signer or unsigned, tailnet device name, internet), line 2 the trust (already trusted, iMCP credential, access token, OAuth). Remote sessions (tailnet, Funnel, Cloudflare) now notify too, through `RemoteAccess.setSessionStartedHandler`; before, only local auto-approved connections did. Thread identifier stays per client.
+
+**Not done**: no banner after the approval dialog (the person just clicked it), none for the paired iPhone (it is not an MCP client), and no tool count (the offered list needs a per-client gate and is built later, on `tools/list`).
+
+**Verified**: scheme imcp-serverTests, ConnectionNotificationTests (8) plus RemoteAccess test classes: 45 of 45. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded. `swift format lint --strict` clean on the changed files.
+
+**Not verified live**: real banners, the picker in the running app, remote session banners, notification permission (requested only after an "always allow" approval, as before).
+
 ## 2026-12-01 - messages_send_attachment staging through the helper (branch `fix/messages-attachment-staging`, cut from `6043ec0`; not pushed)
 
 **Cause**: the sandboxed app wrote the file into `~/Library/Messages/Attachments/iMCP/` itself. The entitlement exception for `/Users/*/Library/Messages/` did not make that write work on the signed build (live error: "You don't have permission to save the file ... in the folder iMCP"), and Full Disk Access does not lift the App Sandbox. The folder is Messages' own Attachments folder, which is where Messages reads a file it is handed to send.
