@@ -1,3 +1,13 @@
+## 2026-12-01 - Live Notes checks on the installed build
+
+**What changed**: Nothing in code. Main `1273168` (the #19 work above) was built in Release with the private engines, installed to /Applications, and checked against real Notes through `imcp-server`, using throwaway notes in a folder made for the test. The test notes are in Recently Deleted and the folder is removed.
+
+**Verified**: `notes_append_rich` refused a missing, wrong and stale `contentHash`, then appended with the correct one, and the note's hash changed. `notes_delete` refused a missing, wrong and stale hash. Through the Notes engine, a paragraph edited in place on a note with a table, drawing, file, link card and four links kept every attachment and link on read-back (the #15 ask, met by the engine; iMCP's own `notes_update` still refuses rich notes). Turning off one Notes tool in Settings made iMCP refuse it while other Notes writes kept working.
+
+**Not verified**: the `shared` filter, `notes_show_account` and `notes_show_attachment`; a guarded write refused after an edit made in the Notes window; sync to a second device. Engine defects found in this run are tracked in the private engines repo.
+
+---
+
 ## 2026-11-30 - Notes: stale-note checks for the remaining writes, shared filter, show account and attachment (#19)
 
 **What changed** (branch `feat/notes-reviewed-writes`):
