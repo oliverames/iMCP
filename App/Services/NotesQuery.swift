@@ -109,6 +109,10 @@ struct NoteFilter: Sendable, Equatable {
     /// The uppercased UUIDs of the shared notes, which `isShared` is compared with. TopoText doesn't
     /// read sharing, so `NotesIDTable.sharedNoteUUIDs` supplies them when `isShared` is set.
     var sharedNoteIDs: Set<String> = []
+    var isQuickNote: Bool?
+    /// The uppercased UUIDs of the Quick Notes (`ZISSYSTEMPAPER = 1`), which `isQuickNote` is compared with.
+    /// TopoText doesn't expose the flag, so `NotesIDTable.quickNoteUUIDs` supplies them when `isQuickNote` is set.
+    var quickNoteIDs: Set<String> = []
 
     /// Whether a note's contents have to be read to apply the filter.
     /// Tags come from the database's tag records, so a tag filter does not
@@ -122,13 +126,19 @@ struct NoteFilter: Sendable, Equatable {
 
     var isEmpty: Bool {
         !needsContents && !needsTags && isPinned == nil && isLocked == nil
-            && createdStart == nil && createdEnd == nil && isShared == nil
+            && createdStart == nil && createdEnd == nil && isShared == nil && isQuickNote == nil
     }
 
     /// Whether the note passes the shared filter.
     func matches(sharingOf id: TopoText.Note.ID) -> Bool {
         guard let isShared else { return true }
         return sharedNoteIDs.contains(id.description.uppercased()) == isShared
+    }
+
+    /// Whether the note passes the Quick Note filter.
+    func matches(quickNoteOf id: TopoText.Note.ID) -> Bool {
+        guard let isQuickNote else { return true }
+        return quickNoteIDs.contains(id.description.uppercased()) == isQuickNote
     }
 
     /// Returns a tag as Notes compares it: without `#` or surrounding white space.
@@ -658,6 +668,7 @@ func searchNotes<Source: NoteSearchSource>(
                 filter.matches(isPinned: note.isPinned, isLocked: note.isLocked, creationDate: note.creationDate)
             else { continue }
             guard filter.matches(sharingOf: note.id) else { continue }
+            guard filter.matches(quickNoteOf: note.id) else { continue }
             guard filter.matches(tags: tags[note.id] ?? []) else { continue }
             guard filter.needsContents else {
                 page.notes.append(note)

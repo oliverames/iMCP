@@ -82,7 +82,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -123,6 +123,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "shared": .boolean(
                         description:
                             "Only shared notes when true (a note shared itself or in a shared folder), only notes that are not shared when false"
+                    ),
+                    "quickNote": .boolean(
+                        description:
+                            "Only Quick Notes when true (notes Notes flags as made with Quick Note), only notes that are not Quick Notes when false. Drafts that have no folder are not notes any tool lists, so they never match"
                     ),
                     "minWords": .integer(
                         description: "Fewest words in a note's contents. Reads the contents of each candidate note",
@@ -199,6 +203,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             try self.checkDatabaseAccess()
             if filter.isShared != nil {
                 filter.sharedNoteIDs = try await self.sharedNoteUUIDs()
+            }
+            if filter.isQuickNote != nil {
+                filter.quickNoteIDs = try await self.quickNoteUUIDs()
             }
             let noteFilter = filter
             let baseRequest = request
@@ -443,9 +450,14 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
             inputSchema: .object(
-                properties: [:],
+                properties: [
+                    "sync": .boolean(
+                        description: "Also report, per account, how many notes wait to upload",
+                        default: false
+                    )
+                ],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -453,8 +465,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { _ in
-            try await self.statisticsResult()
+        ) { arguments in
+            let sync = try self.argument("sync", in: arguments, as: \.boolValue) ?? false
+            return try await self.statisticsResult(includingSync: sync)
         }
     }
 
@@ -579,6 +592,15 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     private func sharedNoteUUIDs() async throws -> Set<String> {
         try await withNotesFolder { folder in
             try NotesIDTable.sharedNoteUUIDs(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// The Quick Notes, read from the database's own rows, because TopoText doesn't expose the flag.
+    private func quickNoteUUIDs() async throws -> Set<String> {
+        try await withNotesFolder { folder in
+            try NotesIDTable.quickNoteUUIDs(
                 databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
             )
         }
@@ -748,7 +770,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         ]
     }
 
-    private func statisticsResult() async throws -> Value {
+    private func statisticsResult(includingSync: Bool = false) async throws -> Value {
         try self.checkDatabaseAccess()
         let statistics = try await self.withStore { store in
             try await store.withSnapshot { snapshot in
@@ -777,7 +799,21 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 return statistics
             }
         }
-        return statistics.value
+        guard includingSync, case .object(var object) = statistics.value else { return statistics.value }
+        object["syncStatus"] = await syncStatusValue()
+        return .object(object)
+    }
+
+    /// The upload summary of `notes_stats`, or the reason it is unavailable. It never fails the statistics.
+    private func syncStatusValue() async -> Value {
+        do {
+            return try NotesPrivateArguments.value(try await NotesPrivate.syncStatus())
+        } catch {
+            return .object([
+                "available": false,
+                "reason": .string(error.localizedDescription),
+            ])
+        }
     }
 
     // MARK: - Arguments and Search
@@ -833,6 +869,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         filter.isPinned = try argument("pinned", in: arguments, as: \.boolValue)
         filter.isLocked = try argument("locked", in: arguments, as: \.boolValue)
         filter.isShared = try argument("shared", in: arguments, as: \.boolValue)
+        filter.isQuickNote = try argument("quickNote", in: arguments, as: \.boolValue)
         filter.minimumWords = try argument("minWords", in: arguments, as: \.intValue)
         filter.maximumWords = try argument("maxWords", in: arguments, as: \.intValue)
         if let minimum = filter.minimumWords, let maximum = filter.maximumWords, minimum > maximum {

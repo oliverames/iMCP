@@ -199,6 +199,25 @@ enum NotesIDTable {
         }
     }
 
+    /// The uppercased UUIDs of the Quick Notes: the notes whose `ZISSYSTEMPAPER` flag is set.
+    /// Throws when the database has no such column (a Notes version without Quick Notes).
+    static func quickNoteUUIDs(databaseAt url: URL) throws -> Set<String> {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: Set<String> = []
+            try run(
+                connection,
+                "SELECT ZIDENTIFIER FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ? AND ZIDENTIFIER IS NOT NULL AND ZISSYSTEMPAPER = 1",
+                [.integer(note)]
+            ) { statement in
+                if let uuid = text(statement, 0) { found.insert(uuid.uppercased()) }
+            }
+            return found
+        }
+    }
+
     // MARK: SQLite
 
     private enum Binding {

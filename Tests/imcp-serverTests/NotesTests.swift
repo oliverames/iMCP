@@ -98,6 +98,21 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual([shared, own].map { filter.matches(sharingOf: $0) }, [false, true])
     }
 
+    func testFilterByQuickNote() {
+        let quick = TopoText.Note.ID("ABC-1")!
+        let ordinary = TopoText.Note.ID("ABC-2")!
+        var filter = NoteFilter()
+        XCTAssertTrue(filter.isEmpty)
+        XCTAssertTrue(filter.matches(quickNoteOf: ordinary))
+        filter.isQuickNote = true
+        filter.quickNoteIDs = [quick.description.uppercased()]
+        XCTAssertFalse(filter.isEmpty)
+        XCTAssertFalse(filter.needsContents)
+        XCTAssertEqual([quick, ordinary].map { filter.matches(quickNoteOf: $0) }, [true, false])
+        filter.isQuickNote = false
+        XCTAssertEqual([quick, ordinary].map { filter.matches(quickNoteOf: $0) }, [false, true])
+    }
+
     func testNormalizedTag() {
         XCTAssertEqual(NoteFilter.normalizedTag(" ##Groceries "), "Groceries")
         XCTAssertNil(NoteFilter.normalizedTag("#"))

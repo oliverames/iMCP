@@ -555,6 +555,38 @@ enum NotesPrivate {
         ]
     }
 
+    /// How many notes wait to upload, per account, as Notes holds it on this Mac. Read only; nothing here asks
+    /// Notes to sync. Needs Private Notes features, and throws when they are off.
+    ///
+    /// Each account has `notes` (counted), `uploadPending` (notes whose own change or an attachment waits to
+    /// upload), `notePending`, `attachmentsPending` (a count of attachments), and `unknown` (notes whose state
+    /// couldn't be read and that no pending state already counted). `truncated` is true when the library was
+    /// larger than one call reads, so the counts are of the first notes only.
+    static func syncStatus(
+        defaults: UserDefaults = .standard,
+        bridge: Bridge = NotesPrivate.perform
+    ) async throws -> [String: Any] {
+        guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
+        let result = try await bridge(Request(action: "sync.status", args: [:]))
+        let raw = result["accounts"] as? [[String: Any]] ?? []
+        var totals = ["notes": 0, "uploadPending": 0, "notePending": 0, "attachmentsPending": 0, "unknown": 0]
+        let accounts: [[String: Any]] = raw.compactMap { row in
+            guard let name = row["account"] as? String else { return nil }
+            var shaped: [String: Any] = ["account": name]
+            for key in totals.keys.sorted() {
+                let count = (countOrUnknown(row[key]) as? Int) ?? 0
+                shaped[key] = count
+                totals[key, default: 0] += count
+            }
+            return shaped
+        }
+        return [
+            "accounts": accounts,
+            "total": totals,
+            "truncated": (result["truncated"] as? Bool) ?? false,
+        ]
+    }
+
     /// The actions that only read, for each private tool that also changes things.
     /// They stay available while "Allow tools that make changes" is off.
     static let readActions: [String: [String]] = [
