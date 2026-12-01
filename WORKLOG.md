@@ -1,3 +1,14 @@
+## 2026-12-01 - Four small follow-ups (#11, #13)
+
+**What changed** (branch `fix/small-items`, cut from `b435209`, one commit each):
+- `Scripts/embed-engines.sh`: when a `check.sh` sits beside the engines folder, the script runs it first, so a stale folder fails the build step. No check script, no change in behavior.
+- `AppLauncher.quitAppsIMCPOpened()`, called from the app's willTerminate path in `ServerController`: asks the apps iMCP opened to quit, as the grace-period quit does. An app in use or busy stays open; calls still holding an app don't keep it open. The main thread waits by running the run loop for up to 3 s, because the workspace calls need it.
+- Messages: the attachment listing's `contentSize` is the file's size on disk when the file is readable (through the Attachments grant, inside `~/Library/Messages`), and chat.db's `total_bytes` otherwise. It now matches what `messages_attachment_read` returns for an unconverted file.
+- The Notes coverage doc (`../iMCP-COVERAGE.md`, outside the repo) is now a tool-by-tool parity table against apple-notes-mcp, with each gap marked open or accepted (propose).
+
+**Verified**: `/usr/bin/xcodebuild test`, scheme imcp-serverTests, AppLauncherTests, MessagesStoreTests, MessagesTests and EngineTests: 99 of 99 passed (new: quit-on-exit test, on-disk size test). Release build of the iMCP scheme with `CODE_SIGNING_ALLOWED=NO`. `swift format lint --strict` clean. The embed check ran against a scratch copy of the assembled engines: current passed (exit 0), one altered file failed (exit 1), no check script behaved as before.
+
+**Not verified**: quitting real apps on a real quit of iMCP, and the on-disk size against real Messages attachments (the sandboxed Attachments grant path). Both need a live run.
 ## 2026-12-01 - iPhone first-run guide (#7, iPhone part)
 
 **What changed** (branch `feat/ios-onboarding`): New `iOS/Onboarding.swift`: a five-step SwiftUI guide (what iMCP for iPhone does, pairing with the Mac using the existing `PairingView`, Health and Alarms, approvals on iPhone, done). Health and Alarms each show the service's own disclosure first and call `PhoneBackend.setEnabled` only when the person taps, the same path as the toggle in the status screen. The approvals step has an "Allow Notifications" button. `iOS/App.swift`: `StatusView` opens the guide once (flag `hasSeenOnboarding` in `UserDefaults.standard`), never for a phone that is already paired or has a service on, and a "Setup Guide" row at the bottom of the status screen opens it again. The notification prompt that `StatusView` made at every launch now waits until the guide has been seen, so it no longer covers the guide. No new permissions or Info.plist keys. Strings are plain `Text` literals, as in the rest of the iOS app (it has no String Catalog).
