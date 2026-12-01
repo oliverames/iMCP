@@ -10,6 +10,12 @@ engines="${2:?Pass the engines directory.}"
 identity="${3:-}"
 destination="$helper/Contents/Resources/Engines"
 
+# An engines folder with a check command beside it must be current. A stale one fails the build.
+check="$(dirname "$engines")/check.sh"
+if [[ -x "$check" ]]; then
+    IMCP_REPO="$(cd "$(dirname "$0")/.." && pwd)" "$check" "$engines"
+fi
+
 rm -rf "$destination"
 shopt -s nullglob
 descriptions=("$engines"/*/engine.json)
