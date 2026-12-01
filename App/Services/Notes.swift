@@ -70,7 +70,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, or shared state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), and imageText (text Notes recognized in images or scans). It is empty when none of them contains the query alone, for instance when only the preview, handwriting, or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -190,7 +190,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             let noteFilter = filter
             let baseRequest = request
-            let (page, folders, tags, links) = try await self.withStore { store in
+            let (page, folders, tags, links, matches) = try await self.withStore { store in
                 // The folders and the notes come from one snapshot, so they agree.
                 try await store.withSnapshot { snapshot in
                     let folders = try snapshot.folders()
@@ -216,7 +216,23 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     let ids = page.notes.map(\.id)
                     let tags = try readIfSupported { try snapshot.tags(for: ids) } ?? [:]
                     let links = try readIfSupported { try snapshot.links(from: ids) } ?? [:]
-                    return (page, folders, tags, links)
+                    // Where the query matched is worked out for the returned notes only. The contents
+                    // the filters already read are reused; the rest are read here, one note at a time.
+                    var matches: [TopoText.Note.ID: [NoteMatchField]] = [:]
+                    var unchecked = 0
+                    if let query = request.trimmedQuery {
+                        for note in page.notes {
+                            var content = page.contents[note.id]
+                            if content == nil, !note.isLocked {
+                                content = try? snapshot.content(for: note.id)
+                            }
+                            if content == nil { unchecked += 1 }
+                            let fields = noteMatchFields(query: query, title: note.title, content: content)
+                            // Without contents, only a title match is known; otherwise say nothing.
+                            if content != nil || !fields.isEmpty { matches[note.id] = fields }
+                        }
+                    }
+                    return (page, folders, tags, links, NoteMatches(fields: matches, uncheckedCount: unchecked))
                 }
             }
             let result = page
@@ -236,6 +252,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     page.notes.map { note in
                         var object = note.properties(in: folders, tags: tags, links: links)
                         object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
+                        if let fields = matches.fields[note.id] {
+                            object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
+                        }
                         return .object(object)
                     }
                 ),
@@ -251,6 +270,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     filter.needsContents
                         ? "The contents of the notes in unreadableNoteIDs could not be read, so they were left out of the results because the filters need a note's contents."
                         : "The contents of the notes in unreadableNoteIDs could not be read, so the search matched them by title and preview alone. These notes can contain the query without appearing in the results."
+                )
+            }
+            if matches.uncheckedCount > 0 {
+                caveats.append(
+                    "The contents of \(matches.uncheckedCount) returned notes could not be read to place the match, so matchedIn is omitted for them unless their title matched."
                 )
             }
             if let stoppedEarly = page.stoppedEarly {
@@ -733,6 +757,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     // MARK: - Arguments and Search
+
+    /// Where the query matched in the notes of one `notes_fetch` page.
+    struct NoteMatches: Sendable {
+        var fields: [TopoText.Note.ID: [NoteMatchField]] = [:]
+        /// How many returned notes had no readable contents to check.
+        var uncheckedCount = 0
+    }
 
     /// The most notes whose contents one `notes_fetch` call reads to apply a filter,
     /// which bounds the time of a call whose filters match few notes.

@@ -1,3 +1,13 @@
+## 2026-12-01 - Notes: matchedIn on notes_fetch results
+
+**What changed** (branch `feat/notes-matched-in`): With a `query`, each note in the returned page has `matchedIn`, an array drawn from `title`, `text` (the body, including tags, table cells, link cards, and attachment titles and file names) and `imageText` (any attachment's recognized text, every reading). It mirrors TopoText 0.3.0's matching (`Database.match(_:in:)` in `Store/Database+Notes.swift`, and `Note.Content.searchableText` in `Store/SearchText.swift`, both internal to TopoText, so replicated): the query trimmed, found as a substring ignoring case and diacritics (`range(of:options:)` with `.caseInsensitive` and `.diacriticInsensitive`). The code is `noteMatchFields` and `NoteSearchTexts` in `NotesQuery.swift`; TopoText is untouched.
+
+**Decisions made**: `matchedIn: []` when no one field contains the query (a preview-only match, handwriting text, or text spanning two fields); the field is omitted for a note whose contents can't be read (a locked note, a damaged one) unless its title matched, and the result's description says how many were left unchecked. Cost: only the notes on the returned page are examined, never the scanned ones. Contents a filter already read are kept on the page and reused; otherwise each returned note's contents are read once (at most `limit`, default and maximum as for the page).
+
+**Verified**: `NotesTests`, see the command in the report. **Not verified**: against real Notes data (not allowed in this task).
+
+---
+
 ## 2026-12-01 - Notes: return the text recognized in images (#20)
 
 **What changed** (branch `feat/notes-image-text`): `notes_attachments` adds `recognizedText` to each image or scan entry that has text Notes recognized in it, and `notes_read` adds `imageText` (per attachment: `@id`, `kind`, `recognizedText`). The text comes from TopoText 0.3.0's `Attachment.recognizedText` (the store's ZOCRSUMMARY), so no new store reads and no TopoText fork. It is trimmed, omitted when empty, cut at 4,000 characters per attachment with `recognizedTextTruncated: true`. Descriptions say it is recognized text, not note text.
