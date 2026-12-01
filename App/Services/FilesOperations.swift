@@ -926,29 +926,77 @@ struct FilesLineScanner {
     }
 
     mutating func feed(_ data: Data) {
-        var lineStart = data.startIndex
-        var index = data.startIndex
-        while index < data.endIndex {
-            let byte = data[index]
-            if afterCarriageReturn {
-                afterCarriageReturn = false
-                if byte == 0x0A {
-                    index = data.index(after: index)
+        // Most pieces of a large file hold no match. Checking the whole piece once, with the unfinished line carried
+        // from the last piece, lets those pieces skip the per-line work and only count their line endings.
+        if !mayMatch(data) {
+            countLines(data)
+            return
+        }
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var lineStart = 0
+            var index = 0
+            while index < bytes.count {
+                let byte = bytes[index]
+                if afterCarriageReturn {
+                    afterCarriageReturn = false
+                    if byte == 0x0A {
+                        index += 1
+                        lineStart = index
+                        continue
+                    }
+                }
+                if byte == 0x0A || byte == 0x0D {
+                    keep(UnsafeBufferPointer(rebasing: bytes[lineStart ..< index]))
+                    emitLine()
+                    afterCarriageReturn = byte == 0x0D
+                    index += 1
                     lineStart = index
-                    continue
+                } else {
+                    index += 1
                 }
             }
-            if byte == 0x0A || byte == 0x0D {
-                keep(data[lineStart ..< index])
-                emitLine()
-                afterCarriageReturn = byte == 0x0D
-                index = data.index(after: index)
-                lineStart = index
-            } else {
-                index = data.index(after: index)
-            }
+            keep(UnsafeBufferPointer(rebasing: bytes[lineStart ..< bytes.count]))
         }
-        keep(data[lineStart ..< data.endIndex])
+    }
+
+    /// Whether the unfinished line and this piece together could hold the needle. Only UTF-8 is checked this way;
+    /// other encodings always take the per-line path.
+    private func mayMatch(_ data: Data) -> Bool {
+        guard encoding == .utf8 else { return true }
+        var joined = carry
+        joined.append(data)
+        return String(decoding: joined, as: UTF8.self).range(of: needle, options: .caseInsensitive) != nil
+    }
+
+    /// Counts the line endings in a piece that holds no match, keeping its unfinished last line.
+    private mutating func countLines(_ data: Data) {
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var lineStart = 0
+            var index = 0
+            while index < bytes.count {
+                let byte = bytes[index]
+                if afterCarriageReturn {
+                    afterCarriageReturn = false
+                    if byte == 0x0A {
+                        index += 1
+                        lineStart = index
+                        continue
+                    }
+                }
+                if byte == 0x0A || byte == 0x0D {
+                    lineNumber += 1
+                    carry.removeAll(keepingCapacity: true)
+                    afterCarriageReturn = byte == 0x0D
+                    index += 1
+                    lineStart = index
+                } else {
+                    index += 1
+                }
+            }
+            keep(UnsafeBufferPointer(rebasing: bytes[lineStart ..< bytes.count]))
+        }
     }
 
     /// Ends the file: the last line may have no line ending.
@@ -956,9 +1004,9 @@ struct FilesLineScanner {
         if !carry.isEmpty { emitLine() }
     }
 
-    private mutating func keep(_ bytes: Data) {
+    private mutating func keep(_ bytes: UnsafeBufferPointer<UInt8>) {
         let room = FilesLimits.maximumSearchLineBytes - carry.count
-        if room > 0 { carry.append(bytes.prefix(room)) }
+        if room > 0, !bytes.isEmpty { carry.append(contentsOf: bytes.prefix(room)) }
     }
 
     private mutating func emitLine() {

@@ -792,6 +792,38 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(limited["truncated"], true)
     }
 
+    func testLineScannerSkipsPiecesWithoutAMatchAndKeepsLineNumbers() {
+        // Pieces without the needle only count lines; a match cut across two pieces, after a CR LF cut across
+        // two pieces, still lands on the right line.
+        var scanner = FilesLineScanner(needle: "needle", encoding: .utf8)
+        scanner.feed(Data("one\r\ntwo\r".utf8))
+        scanner.feed(Data("\nthree NEE".utf8))
+        scanner.feed(Data("DLE here\nfour\n".utf8))
+        scanner.feed(Data(String(repeating: "filler\n", count: 1000).utf8))
+        scanner.feed(Data("last needle".utf8))
+        scanner.finish()
+        XCTAssertEqual(scanner.hits.map(\.line), [3, 1005])
+        XCTAssertEqual(scanner.hits.first?.text, "three NEEDLE here")
+    }
+
+    func testSearchOfALargeFileWithOneMatchIsQuick() throws {
+        var text = String(repeating: "lorem ipsum dolor sit amet, filler line\n", count: 600_000)
+        text += "the needle is here\n"
+        try Data(text.utf8).write(to: shared.appendingPathComponent("huge.txt"))
+        let start = Date()
+        let result = try FilesOperations.search(
+            in: [try access.resolve("Shared")],
+            name: nil,
+            content: "needle",
+            includeHidden: false,
+            limit: 10,
+            seconds: 30
+        ).objectValue ?? [:]
+        XCTAssertEqual(result["matches"]?.arrayValue?.first?.objectValue?["line"], .int(600_001))
+        XCTAssertEqual(result["timedOut"], false)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+    }
+
     func testSearchStopsWhenItsTimeBudgetEnds() throws {
         for index in 0 ..< 5 { _ = try write("x", to: "f\(index).txt") }
         var ticks = 0
