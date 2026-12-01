@@ -1,4 +1,5 @@
 import Foundation
+import JSONSchema
 import MCP
 
 /// Runs the script that changes the Notes app.
@@ -46,6 +47,13 @@ enum NotesWriteTools {
 
     static let toolNames: Set<String> = ["notes_create", "notes_create_folder"]
 
+    /// The `linkify` argument that the tools which write text through scripting share.
+    static let linkifyValue: JSONSchema = .boolean(
+        description:
+            "Make web and mail addresses in the text into links that open when tapped (default true). Notes links an address by itself only while someone types it. A bare domain such as example.com is not linked. Pass false to keep the addresses as plain text",
+        default: true
+    )
+
     static var isEnabledInSettings: Bool {
         writesEnabled(in: .standard)
     }
@@ -74,7 +82,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create",
                 description:
-                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
+                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "title": .string(
@@ -104,6 +112,7 @@ enum NotesWriteTools {
                                 "Create the folders of the path that don't exist. Without this, a folder that doesn't exist is an error",
                             default: false
                         ),
+                        "linkify": NotesWriteTools.linkifyValue,
                     ],
                     required: ["title"],
                     additionalProperties: false
@@ -121,7 +130,8 @@ enum NotesWriteTools {
                     format: try format(in: arguments),
                     folder: try string("folder", in: arguments),
                     account: try string("account", in: arguments),
-                    createMissingFolders: try bool("createMissingFolders", in: arguments) ?? false
+                    createMissingFolders: try bool("createMissingFolders", in: arguments) ?? false,
+                    linkify: try bool("linkify", in: arguments) ?? true
                 )
                 let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createNote(request))
                 guard result.count >= 4 else {

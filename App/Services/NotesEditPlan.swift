@@ -52,6 +52,8 @@ enum NotesEdit {
         var edits: [NoteEdit]
         /// A `set_style` call, which carries no text edits and is done by the bridge itself.
         var restyle: Restyle?
+        /// Whether web and mail addresses in the text that the edit adds become links. On unless the call turns it off.
+        var linkify = true
     }
 
     /// The styles that `set_style` and new paragraphs take, with the names Notes' own styles are read back by.
@@ -70,7 +72,7 @@ enum NotesEdit {
         NotesPrivate.Failure(code: code, message: message)
     }
 
-    static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits"]
+    static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits", "linkify"]
 
     /// The properties that each `op` takes, besides `op`.
     static let opProperties: [String: Set<String>] = [
@@ -94,6 +96,7 @@ enum NotesEdit {
             )
         }
         let dryRun = try NotesPrivate.bool(args, "dryRun") ?? false
+        let linkify = try NotesPrivate.bool(args, "linkify") ?? true
         guard let raw = args["edits"] as? [Any], !raw.isEmpty else {
             throw fail("invalid_edits", "edits must be a non-empty array of edit objects.")
         }
@@ -113,7 +116,8 @@ enum NotesEdit {
                     expectedHash: hash,
                     dryRun: dryRun,
                     edits: [],
-                    restyle: try restyle(object, budget: &budget)
+                    restyle: try restyle(object, budget: &budget),
+                    linkify: linkify
                 )
             } catch let error as NotesPrivate.Failure { throw fail(error.code, "Edit 0: \(error.message)") }
         }
@@ -125,7 +129,7 @@ enum NotesEdit {
                 throw fail(error.code, "Edit \(index): \(error.message)")
             }
         }
-        return Parsed(id: id, expectedHash: hash, dryRun: dryRun, edits: edits)
+        return Parsed(id: id, expectedHash: hash, dryRun: dryRun, edits: edits, linkify: linkify)
     }
 
     /// The characters that a call may carry in all, so a call stays within what a note can hold.
@@ -850,6 +854,7 @@ enum NotesEdit {
             },
             "after": after.map { ["text": $0.text, "key": $0.key] },
             "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString,
+            "linkify": parsed.linkify,
         ]
         args["expectedRevisions"] = held.args["expectedRevisions"]
         let written = try await bridge(NotesPrivate.Request(action: "edit_apply", args: args))

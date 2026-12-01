@@ -425,6 +425,7 @@ enum NotesOrganizeTools {
                         ),
                         "title": .string(description: "The note's new title. Leave it out to keep the current title"),
                         "format": formatValue,
+                        "linkify": NotesWriteTools.linkifyValue,
                     ],
                     required: ["id", "expectedContentHash", "body"],
                     additionalProperties: false
@@ -451,7 +452,8 @@ enum NotesOrganizeTools {
                     format: try format(in: arguments),
                     folder: nil,
                     account: nil,
-                    createMissingFolders: false
+                    createMissingFolders: false,
+                    linkify: try bool("linkify", in: arguments) ?? true
                 )
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
@@ -477,6 +479,7 @@ enum NotesOrganizeTools {
                         ),
                         "format": formatValue,
                         "expectedContentHash": hashValue,
+                        "linkify": NotesWriteTools.linkifyValue,
                     ],
                     required: ["id", "text"],
                     additionalProperties: false
@@ -492,10 +495,11 @@ enum NotesOrganizeTools {
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let text = try NotesWriteInput.validatedBody(try requiredString("text", in: arguments))
+                let linkify = try bool("linkify", in: arguments) ?? true
                 let html =
                     switch try format(in: arguments) {
-                    case .plaintext: NotesHTML.html(fromPlainText: text)
-                    case .markdown: NotesMarkdown.html(from: text)
+                    case .plaintext: NotesHTML.html(fromPlainText: text, linkify: linkify)
+                    case .markdown: NotesMarkdown.html(from: text, linkify: linkify)
                     }
                 // The note is always read, so a rewrite that would lose structure is refused
                 // whether or not the caller passed a hash.
