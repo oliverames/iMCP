@@ -211,8 +211,18 @@ struct LiveAppWorkspace: AppLaunching {
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         // Apple events wait for an app that is still starting, but only so long.
         for _ in 0 ..< 40 {
-            if await MainActor.run(body: { app.isFinishedLaunching }) { return }
+            if await MainActor.run(body: { app.isFinishedLaunching }) { break }
             try await Task.sleep(for: .milliseconds(250))
+        }
+        // Some apps, Music among them, show their window once they have launched
+        // whatever the configuration asked. Hide them again for a few seconds,
+        // unless the person has switched to the app in the meantime.
+        Task { @MainActor in
+            for _ in 0 ..< 12 {
+                if app.isTerminated || app.isActive { return }
+                if !app.isHidden { app.hide() }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
 
