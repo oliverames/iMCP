@@ -1,3 +1,18 @@
+## 2026-12-02 - Files review gaps (#25; branch `fix/files-review-gaps`, cut from `9f592af`; not pushed)
+
+**What changed**
+- `files_write` no longer renames the new file over the name. It swaps it in with `renameatx_np(RENAME_SWAP)` (`FilesOperations.replace`) and checks that what came out is the file it checked: same device and inode, and with `expectedModified` or `expectedSha256` also the same size and modification time. If not, it swaps back, removes the new file and refuses with `changedSinceRead`. A file removed after the check is refused too. Metadata copying and the on-disk spelling of the name are unchanged. A volume that can't swap (`ENOTSUP`, `EINVAL`) gets the same check just before a plain rename, which still leaves a small window there.
+- `files_trash` no longer trusts a `.Trash` or `.Trashes` path component. The item at the URL that `trashItem` returns must be the pinned one (device and inode, else it is put back as before), and the pinned descriptor's path must be inside a real Trash: `~/.Trash` from the account's home (not the sandbox container), FileManager's trash directory for the volume, or the volume's `.Trashes/<uid>`. A missing URL or a path elsewhere gives `trashUnverified`.
+- `files_copy`: a full copy (clone refused, or another volume) needs the source size plus a margin free on the destination volume, or it fails with the new `notEnoughSpace` error and nothing is created. The margin is 1 GB, or 5 percent of the volume's capacity if that is smaller. A clone is not checked. Free space is the volume's "important usage" capacity, with `fstatfs` on the folder descriptor as the fallback; if neither can be read, the copy goes ahead. Tool description and README say so.
+- Shared folders (Oliver's decision, 2026-12-02): the home folder, `~/Library` or a folder in it, a folder that contains the home folder, and a volume top (anything at `/Volumes/<name>`, or a volume's root) can still be shared, but Settings first shows an alert saying what that exposes (LaunchAgents, `~/.ssh`, other people's files) with Cancel (the default) and Share Anyway. The classification is `FilesRootStore.risk(ofPath:home:volumeRoots:)` (pure) and `risk(of:)` (reads the real home and the folder's volume). `/` is still refused as before.
+- Left as is: the hard-link count on reads; remote clients writing without a confirmation on the Mac; the bootstrap defaults (Oliver, 2026-12-02).
+
+**Tests added** (`FilesTests`): a file swapped in after the check is not replaced; one changed in place is not replaced; one removed is refused; a swap inside a folder named `.Trash` is caught and put back; only the real Trash counts; a full copy keeps the margin (refused one under, done at exactly enough, clone not checked); volume space reads the volume; risky folders are classified; the chosen folder is classified from the file system.
+
+**Verified**: `swift format lint --strict` clean on every changed Swift file. `FilesAccess.swift` and `FilesOperations.swift` type-check with `swiftc -typecheck` against a built MCP module.
+
+**Not verified**: no build and no test run in this branch (one combined pass runs elsewhere). The alert was not seen on screen. The swap fallback on a volume without `RENAME_SWAP` was not exercised.
+
 ## 2026-12-02 - Live checks: Reminders M1 and the Notes attachment routes (integrated on `sync/upstream-2026-11-30`)
 
 **Reminders M1, live on throwaway lists "iMCP test M1 A/B/C" and group "iMCP test M1 Group"** (all deleted afterwards):
