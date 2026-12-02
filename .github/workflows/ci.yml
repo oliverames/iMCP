@@ -18,6 +18,9 @@ jobs:
         runs-on: ${{ matrix.runner }}
         env:
             DEVELOPER_DIR: "/Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer"
+            # xcodebuild passes TEST_RUNNER_-prefixed variables to the tests without the prefix,
+            # so tests see CI and skip what a runner can't do (signing a shortcut needs an Apple Account).
+            TEST_RUNNER_CI: "true"
         strategy:
             fail-fast: false
             matrix:
