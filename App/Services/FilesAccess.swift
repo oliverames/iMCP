@@ -401,15 +401,37 @@ extension stat {
 // MARK: - Limits
 
 enum FilesLimits {
+    /// The most bytes of file content that one call carries, read or written. Base64 makes it 4/3 larger on the wire.
+    ///
+    /// Where the number comes from (checked 2026-12-02). Each path a call can take has its own cap:
+    /// - Local clients (Claude Code, Claude Desktop) through `imcp-server`: 10 MiB per line from the client
+    ///   (`MCPStdinFrames.maximumFrameBytes`) and 16 MiB per message into the app
+    ///   (`SocketTransport.maximumMessageLength`). Replies have no cap of iMCP's.
+    /// - Tailnet HTTP: 8 MiB per request body (`HTTPRequestParser.maximumBodyLength`).
+    /// - Cloudflare Tunnel and Funnel (claude.ai): 1 MiB per request body (`HTTPRequestParser.Limits.publicInternet`),
+    ///   so a write there already fails above about 1 MB of text or 750 KB of base64 bytes.
+    /// - Claude Code: a reply over 16 MiB from an HTTP server fails; a text result over 50,000 characters is saved
+    ///   to a file for the model instead of shown inline (code.claude.com/docs/en/mcp, "MCP output limits").
+    /// - Claude Desktop and claude.ai publish no byte limit. Users report "Tool result is too large. Maximum size
+    ///   is 1MB", and Anthropic's MCP Apps notes say results over about 150,000 characters go to the code sandbox.
+    ///
+    /// No size above 4 MB works on every path (the tailnet body cap stops base64 writes at about 6 MB, and the
+    /// public paths are lower than 4 MB already), so it stays at 4 MB. Change it here only; the tools and their
+    /// descriptions read it from here.
+    static let maximumTransferBytes = 4_194_304
     /// The most that one read returns unless the client asks for less.
     static let defaultReadBytes = 262_144
     /// The most that one read returns, as text or as base64. A client gets a big file in pieces of this size.
-    static let maximumReadBytes = 4_194_304
+    static let maximumReadBytes = maximumTransferBytes
     /// The largest binary file that an automatic read returns whole, as base64.
     /// A larger one needs format "base64", which returns pieces.
     static let maximumBinaryBytes = 262_144
     /// The most bytes that one write or append takes, after base64 is decoded.
-    static let maximumWriteBytes = 4_194_304
+    static let maximumWriteBytes = maximumTransferBytes
+    /// The most items (files, folders and links, at any depth) that one folder copy takes.
+    static let maximumCopyEntries = 100_000
+    /// The most skipped items that a folder copy lists by name. The result also gives their count.
+    static let maximumReportedSkips = 50
     /// How much of a file a hash or a content search reads at a time, so that memory stays small.
     static let streamChunkBytes = 1_048_576
     /// The longest line that a content search keeps in memory. The rest of a longer line isn't searched.
