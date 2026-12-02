@@ -78,6 +78,7 @@ enum NotesPrivateTools {
                 defaults: settings.defaults,
                 editor: editor
             )
+            if NotesPrivate.isWrite(tool: name, arguments: plain) { NotesUploadNudge.shared.noteWritten() }
             return try NotesPrivateArguments.value(result)
         }
     }

@@ -1,3 +1,13 @@
+## 2026-12-01 - Uploads of changes written into the Notes database while Notes runs (branch `fix/notes-push`, cut from `f5a620c`; not pushed)
+
+**Cause**: Notes decides what to upload from the upload state it holds in memory. A change written into the database by another process (the private Notes tools and the Notes engine's deep writes) leaves that state stale, so Notes logs "Not pushing because we've already pushed the latest version" for the note and skips it until Notes relaunches. A change that Notes saves itself does upload, with the note as it then is.
+
+**Experiment** (a throwaway note, then Recently Deleted): after a database edit the note stayed pending; `notes_move` to the note's own folder, and the same move through a script, each made Notes upload it within 6 to 30 seconds (Notes spaces uploads out), with the edit in it. The same move on a note already in Recently Deleted uploaded it and left it there. A temporary-note nudge uploaded only its own note.
+
+**What changed**: `NotesUploadNudge` (new): after the last write of a burst, 8 seconds of quiet, it reads the notes that still wait to upload (new bridge action `sync.pending`, read only, at most 200, locked notes left out) and asks Notes to move each into its own folder. Notes is not brought forward and nothing else changes in the note. It rechecks after 45 seconds and asks about a note at most 3 times. It does nothing while Notes is not running (the next launch uploads everything) and never quits or relaunches Notes. On for every build; no setting. Hooks: `NotesPrivateTools` writes and the Notes engine's non-read tools (`EngineCatalog`).
+
+**Verified**: imcp-serverTests NotesUploadNudgeTests (7), NotesPrivateTests, EngineTests: 71 of 71. **Not verified**: the live nudge in an installed build.
+
 ## 2026-12-01 - Notes defects from the cleanup session (branch `fix/notes-defects`, cut from `24552c5`; not pushed)
 
 **Causes and changes**:

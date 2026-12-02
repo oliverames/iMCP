@@ -845,6 +845,36 @@ static NSDictionary *actionSyncStatus(NSDictionary *args) {
     });
 }
 
+/// The notes whose own change waits to upload, as store URIs that Notes' scripting accepts as note ids (read only,
+/// never forces a sync). Notes that are password protected, have no folder, or are marked for deletion are left out.
+/// Stops after `syncPendingLimit` notes and says so.
+static const NSUInteger syncPendingLimit = 200;
+
+static NSDictionary *actionSyncPending(NSDictionary *args) {
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
+        r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
+        r.fetchBatchSize = 200;
+        NSError *e = nil;
+        NSArray *notes = [f executeFetchRequest:r error:&e];
+        if (!notes) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+        NSMutableArray *ids = [NSMutableArray array];
+        BOOL truncated = NO;
+        for (id note in notes) {
+            @autoreleasepool {
+                if (safeValue(note, @"folder") && !isLocked(note) && [cloudSyncOf(note)[@"notePending"] isEqual:@YES]) {
+                    if (ids.count >= syncPendingLimit) { truncated = YES; break; }
+                    [ids addObject:noteURI(note)];
+                }
+                [f refreshObject:note mergeChanges:NO];
+            }
+        }
+        return @{ @"ids" : ids, @"truncated" : YN(truncated) };
+    });
+}
+
 static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -2117,6 +2147,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"revision"]) return actionRevision(args);
     if ([action isEqualToString:@"structure"]) return actionStructure(args);
     if ([action isEqualToString:@"sync.status"]) return actionSyncStatus(args);
+    if ([action isEqualToString:@"sync.pending"]) return actionSyncPending(args);
     if ([action isEqualToString:@"tags.list"]) return actionTagsList(args);
     if ([action isEqualToString:@"tags.change"]) return actionTagsChange(args);
     if ([action isEqualToString:@"pin"]) return actionPin(args);
