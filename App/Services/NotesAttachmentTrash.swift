@@ -17,8 +17,8 @@ import MCP
 /// mark for about 90 seconds (`NotesAttachmentGuard.startTrashWatch`), and `notes_recover` clears marks again when
 /// the note is restored.
 ///
-/// The same changes made through `notesctl_workspace_mutate`, a `move` through `notesctl_run`, and `rmfolder`
-/// through `notesctl_cli` are refused with the tool to use instead, since they would bypass this.
+/// The same changes made through `notesctl_workspace_mutate` and a `move` through `notesctl_run` are refused with
+/// the tool to use instead, since they would bypass this.
 ///
 /// The app does this, not the engine, because the engine runs in the helper and can't send Apple events in the
 /// app's name. Every other call goes to the engine unchanged.
@@ -34,7 +34,7 @@ struct NotesAttachmentTrash: Sendable {
     static let moveLockedToken = moveTokenPrefix + "locked"
     static let tools: Set<String> = [
         "notesctl_preview_trash", "notesctl_trash", "notesctl_preview_batch", "notesctl_apply_batch",
-        "notesctl_move", "notesctl_workspace_mutate", "notesctl_run", "notesctl_cli",
+        "notesctl_move", "notesctl_workspace_mutate", "notesctl_run",
     ]
 
     let mapper: any NotesIDMapping
@@ -135,15 +135,6 @@ struct NotesAttachmentTrash: Sendable {
                 code: "attachments_at_risk",
                 message:
                     "That note has attachments (or iMCP could not check), so it was not moved here. Use notesctl_move or notes_move, which keep its attachments."
-            )
-        case "notesctl_cli":
-            let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            guard args.first == "rmfolder", !args.contains("--help") else { return nil }
-            return Self.failure(
-                tool,
-                code: "attachments_at_risk",
-                message:
-                    "Nothing was deleted. Delete a folder with notes_delete_folder: it backs up the attachments of every note in the folder first and keeps them unmarked in Recently Deleted."
             )
         default:
             return nil
@@ -257,8 +248,34 @@ struct NotesAttachmentTrash: Sendable {
             receipt["scriptIdentifier"] = .string(fields[0])
             receipt["name"] = .string(fields[1])
             receipt["folder"] = .string(fields[2])
-            return NotesOrganizeTools.backupFields(receipt, snapshot)
+            return NotesOrganizeTools.backupFields(
+                await movedFolderFields(receipt, note: fields[0], destination: destination.folderID),
+                snapshot
+            )
         }
+    }
+
+    /// A move's receipt names the folder the note is in now: `folderIdentifier` is the destination's UUID, and the
+    /// folder the caller gave as the note's starting one becomes `previousFolderIdentifier`.
+    ///
+    /// The note is read again for its folder; when that fails, the destination's own id is used. When the
+    /// destination's UUID can't be read, `folderIdentifier` is left out rather than naming the old folder.
+    private func movedFolderFields(
+        _ receipt: [String: Value],
+        note: String,
+        destination: String?
+    ) async -> [String: Value] {
+        var receipt = receipt
+        if let previous = receipt.removeValue(forKey: "folderIdentifier") {
+            receipt["previousFolderIdentifier"] = previous
+        }
+        let reread = try? await NotesOrganizeTools.fetchNote(note, runner: runner).folderID
+        guard let folder = reread.flatMap({ $0.isEmpty ? nil : $0 }) ?? destination else { return receipt }
+        receipt["folderScriptIdentifier"] = .string(folder)
+        if let uuid = await mapper.uuids(forResultIDs: [folder])[folder] {
+            receipt["folderIdentifier"] = .string(uuid)
+        }
+        return receipt
     }
 
     private static let trashPlan =
