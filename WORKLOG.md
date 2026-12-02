@@ -1,3 +1,18 @@
+## 2026-12-02 - Integrated #26-#30 and checked them live; two fixes the live checks found
+
+**What changed**: Merged `fix/notes-delete-folder`, `feat/files-folders-size`, `feat/reminders-sharing-deleted` and `feat/notes-edit-links-tables` onto main, plus Terminal's brew entry. Fixes from the live checks, each with tests:
+- 9ebd31a, 9d90f66: notes_edit object edits keep the bridge from escaping the attachment check; an image added by Notes scripting stands on two U+FFFC characters, and the bridge now moves and deletes that run as one.
+- 55cd4f1: `notes_delete_folder` waits for Notes to save the notes it moved to Recently Deleted. Notes writes a scripted trash move to its database later (about 10 s for a plain note, and for two attachment notes not until Notes quit), and the engine reads the database, so the emptied folder was refused. The dry run is asked again every 3 s for up to 90 s, then stops with a plain message. Quitting Notes to force the save is ruled out: it would delete attachments the trash watch is still unmarking.
+- 214e617: `files_trash` and replaced files on the iCloud Desktop always said the Trash couldn't be confirmed. macOS sends iCloud Drive items to `~/Library/Mobile Documents/.Trash`, which wasn't counted. The check now reads the item's place from its pinned descriptor only (the sandbox can't see the Trash), and FileManager's Trash answer is dropped because in the sandbox it named a `.Trash` inside the shared folder.
+
+**Verification**: full suite 1767/1767 at 214e617; Release built and installed. Live results are in #13's Done list (Notes object edits through a Notes relaunch, folder delete of three nested folders with `tombstoneVerified`, Reminders Recently Deleted and restore, Files folder copy and Trash).
+
+**Decisions made**: ReminderKit keeps no source list for a deleted reminder, so restore needs `list` or `list_id`. Closed #26, #28, #29, #30.
+
+**Left off at**: #27 needs a second Apple Account for its live test, listed in #13 with the claude.ai size measurement and the two file-panel checks. #21 waits for a recurrence.
+
+---
+
 ## 2026-12-02 - notes_delete_folder deletes for real (branch `fix/notes-delete-folder`, cut from `5ebcd1a`; not pushed, not built)
 
 **Found live (macOS 27.3)**: Notes' scripting `delete folder` returns without error for an iCloud folder and leaves it in place, in the database and after Notes relaunches. `notes_delete_folder` used it, so it reported `deleted` while nothing was deleted, and the trash watch it started stopped at once because the notes never left the folder. The #25 interceptor also refused every `notesctl_cli rmfolder`, which only deletes empty folders, so no route deleted a folder.
