@@ -338,9 +338,12 @@ final class RemindersService: Service {
     @ToolBuilder private var builtInTools: [Tool] {
         Tool(
             name: "reminders_lists",
-            description: "List available reminder lists",
+            description:
+                "List available reminder lists with their color and whether they are editable. With Private Reminders features on, each list also carries its icon (symbol) or emoji, group, whether it is a Groceries list, whether it is pinned, and its sharing state; without it, a list says details is basic. counts true adds the number of active, completed, and overdue reminders in each list, subtasks included.",
             inputSchema: .object(
-                properties: [:],
+                properties: [
+                    "counts": .boolean(description: "Include the number of reminders in each list by status")
+                ],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -358,10 +361,19 @@ final class RemindersService: Service {
                 )
             }
 
+            try Self.rejectUnknownKeys(arguments, allowed: ["counts"])
             let reminderLists = self.sharedLists()
+            var counts: [String: Value] = [:]
+            if try Self.boolArgument(arguments["counts"], default: false), !reminderLists.isEmpty {
+                let reminders = try await self.fetch(
+                    self.eventStore.predicateForReminders(in: reminderLists)
+                )
+                counts = Self.listCounts(reminders)
+            }
+            let details = await self.privateListDetails()
 
             return reminderLists.map { reminderList in
-                Value.object([
+                var row: [String: Value] = [
                     "identifier": .string(reminderList.calendarIdentifier),
                     "title": .string(reminderList.title),
                     "source": .string(reminderList.source.title),
@@ -369,8 +381,32 @@ final class RemindersService: Service {
                     "colorHex": Self.hex(of: reminderList).map { .string($0) } ?? .null,
                     "isEditable": .bool(reminderList.allowsContentModifications),
                     "isSubscribed": .bool(reminderList.isSubscribed),
-                ])
+                ]
+                if let found = counts[reminderList.calendarIdentifier] { row["counts"] = found }
+                return RemindersLists.merge(
+                    row,
+                    details: details.rows?[reminderList.calendarIdentifier.lowercased()],
+                    note: details.note
+                )
             }
+        }
+
+        Tool(
+            name: "reminders_list_icons",
+            description:
+                "List the icon names that Reminders' list picker offers, for the symbol option of reminders_lists_create and reminders_lists_update. Reads nothing from Reminders. Using an icon needs Private Reminders features.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Icons",
+                readOnlyHint: true,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        ) { _ in
+            try Value(jsonObject: RemindersLists.catalogue())
         }
 
         Tool(
@@ -853,13 +889,24 @@ final class RemindersService: Service {
 
         Tool(
             name: "reminders_lists_create",
-            description: "Create a new reminder list",
+            description:
+                "Create a new reminder list. symbol, emoji, group or group_id, and groceries with grocery_locale also set the list's icon, emoji badge, group, and Groceries mode; they need Private Reminders features, and are checked before the list is made.",
             inputSchema: .object(
                 properties: [
                     "title": .string(description: "Title of the new reminder list"),
                     "color": .string(
                         description:
                             "red, orange, yellow, green, blue, purple, brown, gray, cyan, teal, or #RRGGBB"
+                    ),
+                    "symbol": .string(
+                        description: "An icon name from reminders_list_icons, such as education3 (private)"
+                    ),
+                    "emoji": .string(description: "A single emoji as the list's badge (private)"),
+                    "group": .string(description: "Name of the list group to create the list in (private)"),
+                    "group_id": .string(description: "Identifier of that group, from reminders_groups (private)"),
+                    "groceries": .boolean(description: "Make it a Groceries list (private)"),
+                    "grocery_locale": .string(
+                        description: "Groceries language such as en_US, the default with groceries (private)"
                     ),
                 ],
                 required: ["title"],
@@ -887,8 +934,15 @@ final class RemindersService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "List title is required"]
                 )
             }
-            try Self.rejectUnknownKeys(arguments, allowed: ["title", "color"])
+            try Self.rejectUnknownKeys(
+                arguments,
+                allowed: Set(["title", "color"]).union(
+                    RemindersPrivate.listOptionKeys.subtracting(["standard", "ungroup"])
+                )
+            )
             let color = try Self.colorChange(arguments["color"])
+            // Everything ReminderKit is asked to do is checked before the list is made, so a refusal leaves nothing behind.
+            let options = try Self.privateListOptions(arguments, tool: "reminders_lists_create")
 
             // Prefer the source of the default list (usually iCloud), falling back
             // to the local source so the list is always creatable.
@@ -921,13 +975,22 @@ final class RemindersService: Service {
                 self.listSelectionStore.selection = selection
             }
 
-            return Value.object([
+            var created: [String: Value] = [
                 "identifier": .string(list.calendarIdentifier),
                 "title": .string(list.title),
                 "source": .string(list.source.title),
                 "color": .string(list.color.accessibilityName),
                 "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
-            ])
+            ]
+            if let options {
+                created["options"] = try await Self.applyPrivateListOptions(
+                    options,
+                    tool: "reminders_lists_create",
+                    list: list,
+                    done: "The list \"\(list.title)\" was created"
+                )
+            }
+            return Value.object(created)
         }
 
         Tool(
@@ -1262,7 +1325,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_get",
             description:
-                "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. Either identifier or name is required.",
+                "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. With Private Reminders features on it also carries the list's icon or emoji, group, Groceries setting, pin, and sharing state. Either identifier or name is required.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
@@ -1283,26 +1346,31 @@ final class RemindersService: Service {
             let now = Date()
             let calendar = Calendar.current
             let active = reminders.filter { !$0.isCompleted }
-            return Value.object([
-                "identifier": .string(list.calendarIdentifier),
-                "title": .string(list.title),
-                "source": .string(list.source.title),
-                "color": .string(list.color.accessibilityName),
-                "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
-                "isEditable": .bool(list.allowsContentModifications),
-                "isSubscribed": .bool(list.isSubscribed),
-                "activeCount": .int(active.count),
-                "completedCount": .int(reminders.count - active.count),
-                "overdueCount": .int(
-                    active.filter {
-                        RemindersQuery.Views.isOverdue(
-                            $0.dueDateComponents,
-                            now: now,
-                            calendar: calendar
-                        )
-                    }.count
-                ),
-            ])
+            let details = await self.privateListDetails(listID: list.calendarIdentifier)
+            return RemindersLists.merge(
+                [
+                    "identifier": .string(list.calendarIdentifier),
+                    "title": .string(list.title),
+                    "source": .string(list.source.title),
+                    "color": .string(list.color.accessibilityName),
+                    "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
+                    "isEditable": .bool(list.allowsContentModifications),
+                    "isSubscribed": .bool(list.isSubscribed),
+                    "activeCount": .int(active.count),
+                    "completedCount": .int(reminders.count - active.count),
+                    "overdueCount": .int(
+                        active.filter {
+                            RemindersQuery.Views.isOverdue(
+                                $0.dueDateComponents,
+                                now: now,
+                                calendar: calendar
+                            )
+                        }.count
+                    ),
+                ],
+                details: details.rows?[list.calendarIdentifier.lowercased()],
+                note: details.note
+            )
         }
 
         // MARK: Batch writes
@@ -1534,7 +1602,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_update",
             description:
-                "Change a reminder list's title or color. Either identifier or name selects the list; pass title, color, or both.",
+                "Change a reminder list's title or color, and with Private Reminders features on its icon (symbol), emoji badge, Groceries mode (groceries, standard, grocery_locale), or group (group, group_id, or ungroup true). Either identifier or name selects the list; pass at least one change. Everything is checked before anything is saved; title and color are saved first, then the private changes in one save that is read back.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
@@ -1546,6 +1614,18 @@ final class RemindersService: Service {
                         description:
                             "red, orange, yellow, green, blue, purple, brown, gray, cyan, teal, or #RRGGBB"
                     ),
+                    "symbol": .string(
+                        description: "An icon name from reminders_list_icons, such as education3 (private)"
+                    ),
+                    "emoji": .string(description: "A single emoji as the list's badge (private)"),
+                    "group": .string(description: "Name of the list group to move the list into (private)"),
+                    "group_id": .string(description: "Identifier of that group, from reminders_groups (private)"),
+                    "ungroup": .boolean(description: "true takes the list out of its group (private)"),
+                    "groceries": .boolean(description: "true makes it a Groceries list (private)"),
+                    "standard": .boolean(
+                        description: "true turns a Groceries list back into a standard list (private)"
+                    ),
+                    "grocery_locale": .string(description: "Groceries language such as en_US (private)"),
                 ],
                 additionalProperties: false
             ),
@@ -1566,7 +1646,10 @@ final class RemindersService: Service {
                 )
             }
             try await self.requireAccess()
-            try Self.rejectUnknownKeys(arguments, allowed: ["identifier", "name", "title", "color"])
+            try Self.rejectUnknownKeys(
+                arguments,
+                allowed: Set(["identifier", "name", "title", "color"]).union(RemindersPrivate.listOptionKeys)
+            )
             let list = try self.list(arguments)
             guard list.allowsContentModifications, !list.isImmutable else {
                 throw RemindersInputError(
@@ -1574,10 +1657,15 @@ final class RemindersService: Service {
                     message: "Reminder list \"\(list.title)\" does not allow modifications"
                 )
             }
-            guard arguments["title"] != nil || arguments["color"] != nil else {
+            let options = try Self.privateListOptions(
+                arguments,
+                tool: "reminders_lists_update",
+                listID: list.calendarIdentifier
+            )
+            guard arguments["title"] != nil || arguments["color"] != nil || options != nil else {
                 throw RemindersInputError(
                     code: "nothing_to_update",
-                    message: "Pass title, color, or both."
+                    message: "Pass title, color, or a list option such as symbol, emoji, group, or groceries."
                 )
             }
             var newTitle: String?
@@ -1591,21 +1679,33 @@ final class RemindersService: Service {
                 )
             }
             let newColor = try Self.colorChange(arguments["color"])
-            if let newTitle { list.title = newTitle }
-            if let newColor { list.cgColor = newColor }
-            do {
-                try self.eventStore.saveCalendar(list, commit: true)
-            } catch {
-                list.rollback()
-                throw error
+            if newTitle != nil || newColor != nil {
+                if let newTitle { list.title = newTitle }
+                if let newColor { list.cgColor = newColor }
+                do {
+                    try self.eventStore.saveCalendar(list, commit: true)
+                } catch {
+                    list.rollback()
+                    throw error
+                }
             }
-            return Value.object([
+            var updated: [String: Value] = [
                 "identifier": .string(list.calendarIdentifier),
                 "title": .string(list.title),
                 "source": .string(list.source.title),
                 "color": .string(list.color.accessibilityName),
                 "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
-            ])
+            ]
+            if let options {
+                updated["options"] = try await Self.applyPrivateListOptions(
+                    options,
+                    tool: "reminders_lists_update",
+                    list: list,
+                    done: newTitle != nil || newColor != nil
+                        ? "The title or color of \"\(list.title)\" was saved" : "Nothing else was changed"
+                )
+            }
+            return Value.object(updated)
         }
 
         Tool(
@@ -1650,6 +1750,8 @@ final class RemindersService: Service {
         RemindersPrivateTools.sections
         RemindersPrivateTools.subtasks
         RemindersPrivateTools.listAppearance
+        RemindersPrivateTools.listPin
+        RemindersPrivateTools.sharees
         RemindersPrivateTools.groups
         RemindersPrivateTools.smartLists
         RemindersPrivateTools.templates
@@ -1676,6 +1778,86 @@ final class RemindersService: Service {
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    /// What ReminderKit adds to the lists, by lowercased identifier, or nil with the reason it isn't there.
+    /// Never throws: the lists are still returned from EventKit alone.
+    private func privateListDetails(listID: String? = nil) async -> (rows: [String: [String: Any]]?, note: String?) {
+        do {
+            let reply = try await RemindersPrivate.run(
+                tool: listID == nil ? "reminders_lists" : "reminders_lists_get",
+                arguments: listID.map { ["list_id": $0] } ?? [:]
+            )
+            return (RemindersLists.detailsByID(reply), nil)
+        } catch let error as RemindersInputError {
+            // Off by choice is the usual reason; anything else is worth saying.
+            return (nil, error.code == "private_disabled" ? nil : "\(error.message) (\(error.code))")
+        } catch {
+            return (nil, "ReminderKit could not be read: \(error)")
+        }
+    }
+
+    /// The count of reminders in each list by status, keyed by list identifier.
+    private static func listCounts(_ reminders: [EKReminder]) -> [String: Value] {
+        let now = Date()
+        let calendar = Calendar.current
+        var tally: [String: (active: Int, completed: Int, overdue: Int)] = [:]
+        for reminder in reminders {
+            guard let id = reminder.calendar?.calendarIdentifier else { continue }
+            var counts = tally[id] ?? (0, 0, 0)
+            if reminder.isCompleted {
+                counts.completed += 1
+            } else {
+                counts.active += 1
+                if RemindersQuery.Views.isOverdue(reminder.dueDateComponents, now: now, calendar: calendar) {
+                    counts.overdue += 1
+                }
+            }
+            tally[id] = counts
+        }
+        return tally.mapValues {
+            .object([
+                "active": .int($0.active), "completed": .int($0.completed), "overdue": .int($0.overdue),
+                "total": .int($0.active + $0.completed),
+            ])
+        }
+    }
+
+    /// The list options in a call as the bridge's arguments, or nil when the call has none.
+    /// A call that has some is refused here, before it changes anything, if ReminderKit may not be used for it.
+    private static func privateListOptions(
+        _ arguments: [String: Value],
+        tool: String,
+        listID: String = UUID().uuidString
+    ) throws -> [String: Any]? {
+        let plain = try RemindersPrivateTools.plainArguments(arguments)
+        guard RemindersPrivate.usesPrivateListOptions(plain) else { return nil }
+        var options = plain.filter { RemindersPrivate.listOptionKeys.contains($0.key) && !($0.value is NSNull) }
+        options["list_id"] = listID
+        _ = try RemindersPrivate.preflight(tool: tool, arguments: options)
+        return options
+    }
+
+    /// Carries out the private list options on a list that exists, and says what happened.
+    /// A failure here comes after the part of the call that already changed something, so the message says which part.
+    private static func applyPrivateListOptions(
+        _ options: [String: Any],
+        tool: String,
+        list: EKCalendar,
+        done: String
+    ) async throws -> Value {
+        var options = options
+        options["list_id"] = list.calendarIdentifier
+        do {
+            return try Value(jsonObject: try await RemindersPrivate.run(tool: tool, arguments: options))
+        } catch {
+            let reason = (error as? RemindersInputError)?.message ?? "\(error)"
+            throw RemindersInputError(
+                code: "list_options_not_applied",
+                message:
+                    "\(done) (identifier \(list.calendarIdentifier)), but the icon, group, or Groceries change was not applied: \(reason) Use reminders_lists_update with that identifier to try again."
+            )
         }
     }
 

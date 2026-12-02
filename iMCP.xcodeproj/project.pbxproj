@@ -89,6 +89,8 @@
 		D2E1A00000000000000000B2 /* RemindersPrivateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000B1 /* RemindersPrivateTests.swift */; };
 		D2E1A00000000000000000B4 /* ../../App/Services/RemindersPrivate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000B3 /* ../../App/Services/RemindersPrivate.swift */; };
 		D2E1A00000000000000000F4 /* ../../App/Services/RemindersPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */; };
+		D2E1A0000000000000000102 /* ../../App/Services/RemindersLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000101 /* ../../App/Services/RemindersLists.swift */; };
+		D2E1A0000000000000000104 /* RemindersListsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000103 /* RemindersListsTests.swift */; };
 		D2E1A00000000000000000C4 /* ../../App/Services/Reminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000C3 /* ../../App/Services/Reminders.swift */; };
 		D2E1A00000000000000000D4 /* ../../App/Extensions/AppKit+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */; };
 		D2E1A00000000000000000E4 /* ../../App/Extensions/EventKit+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */; };
@@ -390,6 +392,8 @@
 		D2E1A00000000000000000B1 /* RemindersPrivateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersPrivateTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000B3 /* ../../App/Services/RemindersPrivate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersPrivate.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersPrivateTools.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000101 /* ../../App/Services/RemindersLists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersLists.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000103 /* RemindersListsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersListsTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000C3 /* ../../App/Services/Reminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Reminders.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/AppKit+Extensions.swift"; sourceTree = "<group>"; };
 		D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/EventKit+Extensions.swift"; sourceTree = "<group>"; };
@@ -885,6 +889,8 @@
 				D2E1A00000000000000000B1 /* RemindersPrivateTests.swift */,
 				D2E1A00000000000000000B3 /* ../../App/Services/RemindersPrivate.swift */,
 				D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */,
+				D2E1A0000000000000000101 /* ../../App/Services/RemindersLists.swift */,
+				D2E1A0000000000000000103 /* RemindersListsTests.swift */,
 				D2E1A00000000000000000C3 /* ../../App/Services/Reminders.swift */,
 				D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */,
 				D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */,
@@ -1476,6 +1482,8 @@
 				D2E1A00000000000000000B2 /* RemindersPrivateTests.swift in Sources */,
 				D2E1A00000000000000000B4 /* ../../App/Services/RemindersPrivate.swift in Sources */,
 				D2E1A00000000000000000F4 /* ../../App/Services/RemindersPrivateTools.swift in Sources */,
+				D2E1A0000000000000000102 /* ../../App/Services/RemindersLists.swift in Sources */,
+				D2E1A0000000000000000104 /* RemindersListsTests.swift in Sources */,
 				D2E1A00000000000000000C4 /* ../../App/Services/Reminders.swift in Sources */,
 				D2E1A00000000000000000D4 /* ../../App/Extensions/AppKit+Extensions.swift in Sources */,
 				D2E1A00000000000000000E4 /* ../../App/Extensions/EventKit+Extensions.swift in Sources */,

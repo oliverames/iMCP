@@ -63,10 +63,9 @@ static NSString *groupIDOfList(id list) {
 #pragma mark - Details
 
 /// Every list, or one list with `list_id`, with what EventKit can't say: its badge, group, pin,
-/// Groceries settings, and sharing. `counts` adds the number of reminders by status.
+/// Groceries settings, and sharing.
 NSDictionary *rkActionListInfo(NSDictionary *args) {
     NSString *only = args[@"list_id"];
-    BOOL counts = [args[@"counts"] boolValue];
     NSArray *all = rkAllListsAndGroups();
     NSMutableDictionary *groupNames = [NSMutableDictionary dictionary];
     for (id g in all) if (rkIsGroup(g)) groupNames[[rkIdOf(g) lowercaseString]] = rkNameOf(g);
@@ -77,7 +76,7 @@ NSDictionary *rkActionListInfo(NSDictionary *args) {
         if ([only isKindOfClass:[NSString class]] && [lid caseInsensitiveCompare:only] != NSOrderedSame) continue;
         NSDictionary *grocery = groceryInfo(l);
         NSString *gid = groupIDOfList(l);
-        NSMutableDictionary *row = [@{
+        NSDictionary *row = @{
             @"id" : lid,
             @"name" : rkNameOf(l),
             @"listType" : [grocery[@"enabled"] boolValue] ? @"groceries" : @"standard",
@@ -87,8 +86,7 @@ NSDictionary *rkActionListInfo(NSDictionary *args) {
             @"pinned" : orNull(flag(l, @"isPinned")),
             @"grocery" : orNull(grocery),
             @"sharing" : sharingInfo(l),
-        } mutableCopy];
-        if (counts) row[@"counts"] = rkListCounts(l);
+        };
         [out addObject:row];
     }
     if ([only isKindOfClass:[NSString class]] && out.count == 0) {

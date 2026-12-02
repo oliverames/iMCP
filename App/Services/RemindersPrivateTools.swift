@@ -202,15 +202,25 @@ enum RemindersPrivateTools {
             name: "reminders_groups",
             title: "Reminder List Groups",
             description:
-                "Manage list groups, which are folders that hold lists, not reminders. Actions: list, create (name, optional add_lists of list names), rename (group or group_id, then name), delete (its lists move to the top level first), add_list and remove_list (group plus list or list_id).",
+                "Manage list groups, which are folders that hold lists, not reminders. Actions: list (every group with its lists in the order ReminderKit returns them, each with a position; counts true adds the number of active and completed reminders in each list and group), get (one group, always with counts), create (name, optional add_lists of list names), rename (group or group_id, then name), delete (its lists move to the top level first), add_list and remove_list (group plus list or list_id), and move_list (group, the list to move, then position first, last, before, or after, with sibling or sibling_id for before and after). Counts cover top-level reminders only. The order has not been compared with the order Reminders shows.",
             properties: [
-                "action": actions(["list", "create", "rename", "delete", "add_list", "remove_list"]),
+                "action": actions(["list", "get", "create", "rename", "delete", "add_list", "remove_list", "move_list"]
+                ),
                 "name": .string(description: "Group name, for create; new name, for rename"),
                 "group": .string(description: "Group name"),
                 "group_id": .string(description: "Group identifier"),
                 "add_lists": .array(description: "List names to put in a new group", items: .string()),
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
+                "counts": .boolean(description: "For action list: include reminder counts"),
+                "position": .string(
+                    description: "For move_list: where the list goes in the group",
+                    enum: [.string("first"), .string("last"), .string("before"), .string("after")]
+                ),
+                "sibling": .string(
+                    description: "For move_list before or after: the name of the list to place it beside"
+                ),
+                "sibling_id": .string(description: "For move_list before or after: that list's identifier"),
             ],
             required: ["action"],
             destructive: true,
@@ -260,6 +270,36 @@ enum RemindersPrivateTools {
             required: ["action"],
             destructive: true,
             defaults: defaults
+        )
+    }
+
+    static var listPin: Tool {
+        make(
+            name: "reminders_list_pin",
+            title: "Pin or Unpin List",
+            description:
+                "Pin a list, or a custom smart list, to the top of the Reminders sidebar, or unpin it. Pass list or list_id, or smart_list or smart_list_id, and pinned (true by default; false unpins). Built-in smart lists can't be pinned here. A list already in the asked-for state is left alone. Verified by reading the pin back.",
+            properties: [
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
+                "smart_list": .string(description: "Custom smart list name"),
+                "smart_list_id": .string(description: "Custom smart list identifier"),
+                "pinned": .boolean(description: "Pin (true, the default) or unpin (false)"),
+            ]
+        )
+    }
+
+    static var sharees: Tool {
+        make(
+            name: "reminders_sharees",
+            title: "List Sharees",
+            description:
+                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. The identifiers are ReminderKit's own; whether they equal the ones the Reminders engine reports is not established.",
+            properties: [
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
+            ],
+            readOnly: true
         )
     }
 

@@ -7,7 +7,9 @@ import MCP
 /// Those live in `ReminderKitBridge.m`, which this file reaches by class name, so
 /// everything here is unit tested without Apple's private framework.
 ///
-/// Behavior follows the documented behavior of viticci/remctl (MIT). No remctl code is used.
+/// Portions ported from viticci/remctl (MIT), Copyright (c) 2026 RemCTL contributors, commit 7361bbec.
+/// See THIRD-PARTY-NOTICES.md. They are the checks on list options (icon names, Groceries locale) and the
+/// shape of the list, group, pin, and sharee requests. Everything else follows RemCTL's documented behavior.
 enum RemindersPrivate {
     /// The setting that turns the private tools on. Off until the person chooses.
     ///
@@ -24,7 +26,8 @@ enum RemindersPrivate {
     static let toolNames: Set<String> = [
         "reminders_tags", "reminders_add_link", "reminders_flag", "reminders_get_private",
         "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
-        "reminders_smart_lists", "reminders_templates", "reminders_restore",
+        "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
+        "reminders_sharees",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -169,6 +172,17 @@ enum RemindersPrivate {
         case "reminders_groups": return try groups(args)
         case "reminders_smart_lists": return try smartLists(args)
         case "reminders_templates": return try templates(args)
+        case "reminders_list_pin": return try listPin(args)
+        case "reminders_sharees":
+            try reject(args, allowed: ["list", "list_id"])
+            return Request(action: "sharees", args: try listSelector(args))
+        case "reminders_lists":
+            try reject(args, allowed: [])
+            return Request(action: "lists.info", args: [:])
+        case "reminders_lists_get":
+            try reject(args, allowed: ["list_id"])
+            return Request(action: "lists.info", args: ["list_id": try identifier(args, "list_id")!])
+        case "reminders_lists_create", "reminders_lists_update": return try configureList(tool: tool, args)
         case "reminders_restore":
             try reject(args, allowed: ["id", "list", "list_id"])
             var out: [String: Any] = ["id": try identifier(args, "id")!]
@@ -453,8 +467,24 @@ enum RemindersPrivate {
     }
 
     private static func groups(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "group", "group_id", "name", "add_lists", "list", "list_id"])
-        let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "add_list", "remove_list"])
+        try reject(
+            args,
+            allowed: [
+                "action", "group", "group_id", "name", "add_lists", "list", "list_id", "counts", "position", "sibling",
+                "sibling_id",
+            ]
+        )
+        let action = try oneOf(
+            args,
+            "action",
+            ["list", "get", "create", "rename", "delete", "add_list", "remove_list", "move_list"]
+        )
+        if action != "list", args["counts"] != nil {
+            throw fail("invalid_arguments", "counts only applies to action list. get always includes counts.")
+        }
+        if action != "move_list", args["position"] != nil || args["sibling"] != nil || args["sibling_id"] != nil {
+            throw fail("invalid_arguments", "position, sibling, and sibling_id only apply to action move_list.")
+        }
         var out: [String: Any] = ["mode": action]
         func groupSelector() throws {
             let name = try string(args, "group")
@@ -465,7 +495,31 @@ enum RemindersPrivate {
             if let id { out["group_id"] = id }
         }
         switch action {
-        case "list": break
+        case "list":
+            if try bool(args, "counts") == true { out["counts"] = true }
+        case "get":
+            try groupSelector()
+        case "move_list":
+            try groupSelector()
+            out.merge(try listSelector(args)) { $1 }
+            let position = try oneOf(args, "position", ["first", "last", "before", "after"])
+            out["position"] = position
+            let sibling = try string(args, "sibling")
+            let siblingID = try identifier(args, "sibling_id", required: false)
+            if position == "first" || position == "last" {
+                if sibling != nil || siblingID != nil {
+                    throw fail("invalid_arguments", "\(position) takes no sibling.")
+                }
+            } else {
+                if sibling != nil && siblingID != nil {
+                    throw fail("conflicting_sibling", "Pass sibling or sibling_id, not both.")
+                }
+                guard sibling != nil || siblingID != nil else {
+                    throw fail("missing_sibling", "\(position) needs sibling (a list name) or sibling_id.")
+                }
+                if let sibling { out["sibling"] = sibling }
+                if let siblingID { out["sibling_id"] = siblingID }
+            }
         case "create":
             out["name"] = try string(args, "name", required: true)!
             if let raw = args["add_lists"], !(raw is NSNull) {
@@ -486,6 +540,119 @@ enum RemindersPrivate {
             out.merge(try listSelector(args)) { $1 }
         }
         return Request(action: "groups", args: out)
+    }
+
+    private static func listPin(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["list", "list_id", "smart_list", "smart_list_id", "pinned"])
+        let wantsList = args["list"] != nil || args["list_id"] != nil
+        let wantsSmart = args["smart_list"] != nil || args["smart_list_id"] != nil
+        if wantsList == wantsSmart {
+            throw fail(
+                "invalid_arguments",
+                "Pass a list (list or list_id) or a custom smart list (smart_list or smart_list_id)."
+            )
+        }
+        var out: [String: Any] = ["pinned": try bool(args, "pinned") ?? true]
+        if wantsList {
+            out.merge(try listSelector(args)) { $1 }
+        } else {
+            let name = try string(args, "smart_list")
+            let id = try identifier(args, "smart_list_id", required: false)
+            if name != nil && id != nil {
+                throw fail("conflicting_smart_list", "Pass smart_list or smart_list_id, not both.")
+            }
+            if let name { out["smart_list"] = name }
+            if let id { out["smart_list_id"] = id }
+        }
+        return Request(action: "list.pin", args: out)
+    }
+
+    /// The list options that `reminders_lists_create` and `reminders_lists_update` pass on to ReminderKit.
+    static let listOptionKeys: Set<String> = [
+        "symbol", "emoji", "group", "group_id", "groceries", "standard", "grocery_locale", "ungroup",
+    ]
+
+    /// Whether a call to `reminders_lists_create` or `reminders_lists_update` asks for anything that needs ReminderKit.
+    static func usesPrivateListOptions(_ args: [String: Any]) -> Bool {
+        args.contains { listOptionKeys.contains($0.key) && !($0.value is NSNull) }
+    }
+
+    /// The bridge's arguments for the list options in a call, without the list: icon or emoji, Groceries settings,
+    /// and group. `standard` and `ungroup` only apply to an update.
+    static func listOptions(_ args: [String: Any], isUpdate: Bool) throws -> [String: Any] {
+        var out: [String: Any] = [:]
+        let symbol = try string(args, "symbol")
+        let emoji = try string(args, "emoji")
+        if symbol != nil && emoji != nil { throw fail("invalid_arguments", "Pass symbol or emoji, not both.") }
+        if let symbol {
+            guard RemindersLists.iconNameSet.contains(symbol) else {
+                throw fail(
+                    "invalid_symbol",
+                    "symbol must be one of Reminders' list icon names, such as education3. Run reminders_list_icons for the list. Use emoji for an emoji badge."
+                )
+            }
+            out["icon"] = symbol
+        }
+        if let emoji {
+            guard isSingleEmoji(emoji) else { throw fail("invalid_emoji", "emoji must be a single emoji character.") }
+            out["emoji"] = emoji
+        }
+        let groceries = try bool(args, "groceries")
+        let standard = try bool(args, "standard")
+        let localeText = try string(args, "grocery_locale")
+        if !isUpdate, standard != nil {
+            throw fail("invalid_arguments", "standard only applies to reminders_lists_update.")
+        }
+        if groceries == true && standard == true {
+            throw fail("invalid_arguments", "Pass groceries or standard, not both.")
+        }
+        if standard == true && localeText != nil {
+            throw fail("invalid_arguments", "grocery_locale can't be combined with standard.")
+        }
+        if groceries == false || standard == false {
+            throw fail(
+                "invalid_arguments",
+                "groceries and standard take true. To leave Groceries mode, pass standard true on an update."
+            )
+        }
+        var locale: String?
+        if let localeText {
+            guard let normalized = RemindersLists.normalizedGroceryLocale(localeText) else {
+                throw fail("invalid_grocery_locale", "grocery_locale must look like en_US or it_IT.")
+            }
+            locale = normalized
+        }
+        if groceries == true {
+            out["groceries"] = true
+            out["grocery_locale"] = locale ?? RemindersLists.defaultGroceryLocale
+        } else if standard == true {
+            out["groceries"] = false
+        } else if let locale {
+            out["grocery_locale"] = locale
+        }
+        let group = try string(args, "group")
+        let groupID = try identifier(args, "group_id", required: false)
+        let ungroup = try bool(args, "ungroup")
+        if group != nil && groupID != nil { throw fail("conflicting_group", "Pass group or group_id, not both.") }
+        if !isUpdate, ungroup != nil {
+            throw fail("invalid_arguments", "ungroup only applies to reminders_lists_update.")
+        }
+        if ungroup == true && (group != nil || groupID != nil) {
+            throw fail("invalid_arguments", "Pass a group or ungroup, not both.")
+        }
+        if ungroup == false { throw fail("invalid_arguments", "ungroup takes true.") }
+        if let group { out["group"] = group }
+        if let groupID { out["group_id"] = groupID }
+        if ungroup == true { out["ungroup"] = true }
+        return out
+    }
+
+    private static func configureList(tool: String, _ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: listOptionKeys.union(["list_id"]))
+        var out = try listOptions(args, isUpdate: tool == "reminders_lists_update")
+        guard !out.isEmpty else { throw fail("nothing_to_change", "Pass at least one list option.") }
+        out["list_id"] = try identifier(args, "list_id")!
+        return Request(action: "list.configure", args: out)
     }
 
     /// The filter payload Reminders stores for a custom smart list.
@@ -601,15 +768,20 @@ enum RemindersPrivate {
         "reminders_tags": ["list"],
         "reminders_sections": ["list"],
         "reminders_subtasks": ["list"],
-        "reminders_groups": ["list"],
+        "reminders_groups": ["list", "get"],
         "reminders_smart_lists": ["list"],
         "reminders_templates": ["list"],
+    ]
+
+    /// The tools that only read, whatever they are called with.
+    static let readOnlyTools: Set<String> = [
+        "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
     /// Anything else writes, so a missing or unknown action counts as a write.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        if tool == "reminders_get_private" { return false }
+        if readOnlyTools.contains(tool) { return false }
         guard let reads = readActions[tool], let action = normalizedAction(args) else { return true }
         return !reads.contains(action)
     }
@@ -671,13 +843,15 @@ enum RemindersPrivate {
             default: return "reminders_lists_update"
             }
         case "reminders_restore": return "reminders_create"
-        case "reminders_list_appearance": return "reminders_lists_update"
+        case "reminders_list_appearance", "reminders_list_pin": return "reminders_lists_update"
+        case "reminders_lists_create": return "reminders_lists_create"
+        case "reminders_lists_update": return "reminders_lists_update"
         case "reminders_groups":
             switch action {
             case "create": return "reminders_lists_create"
             case "rename": return "reminders_lists_rename"
             case "delete": return "reminders_lists_delete"
-            case "list": return nil
+            case "list", "get": return nil
             default: return "reminders_lists_update"
             }
         case "reminders_smart_lists", "reminders_templates":
@@ -701,6 +875,24 @@ enum RemindersPrivate {
         resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
         listGate: ReminderListGate? = nil
     ) async throws -> [String: Any] {
+        let request = try preflight(tool: tool, arguments: arguments, defaults: defaults)
+        if tool == "reminders_add_link", let link = request.args["url"] as? String {
+            try await verifyResolution(of: link, resolver: resolver)
+        }
+        // The reminder lists that the person chose not to share stay out of reach here too.
+        let gate = listGate ?? .live(defaults: defaults)
+        try await gate.check(request, performer: performer)
+        let result = RemindersLists.addingGroupTotals(gate.filter(try await performer(request)))
+        return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+    }
+
+    /// What a call needs before it may reach ReminderKit: the setting, valid arguments, and the per-tool switch.
+    /// A public tool that also writes through ReminderKit calls this first, so it can refuse before it changes anything.
+    static func preflight(
+        tool: String,
+        arguments: [String: Any],
+        defaults: UserDefaults = .standard
+    ) throws -> Request {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         let request = try request(tool: tool, arguments: arguments)
         if let gate = governingSwitch(tool: tool, arguments: arguments),
@@ -708,14 +900,7 @@ enum RemindersPrivate {
         {
             throw fail("tool_disabled", "\(tool) is unavailable while \(gate) is disabled.")
         }
-        if tool == "reminders_add_link", let link = request.args["url"] as? String {
-            try await verifyResolution(of: link, resolver: resolver)
-        }
-        // The reminder lists that the person chose not to share stay out of reach here too.
-        let gate = listGate ?? .live(defaults: defaults)
-        try await gate.check(request, performer: performer)
-        let result = gate.filter(try await performer(request))
-        return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+        return request
     }
 }
 
@@ -782,11 +967,17 @@ struct ReminderListGate {
         for key in ["id", "parent_id"] {
             if let id = args[key] as? String, let list = listOfReminder(id) { try selection.require(list) }
         }
-        if let id = args["list_id"] as? String, let list = all.first(where: { $0.identifier == id }) {
-            try selection.require(list)
+        for key in ["list_id", "sibling_id"] {
+            if let id = args[key] as? String,
+                let list = all.first(where: { $0.identifier.lowercased() == id.lowercased() })
+            {
+                try selection.require(list)
+            }
         }
         // Lists can share a name, and ReminderKit may pick any of them, so one hidden list refuses the name.
-        let names = [args["list"] as? String].compactMap { $0 } + ((args["add_lists"] as? [String]) ?? [])
+        let names =
+            [args["list"] as? String, args["sibling"] as? String].compactMap { $0 }
+            + ((args["add_lists"] as? [String]) ?? [])
         for name in names {
             for list in all where list.title.lowercased() == name.lowercased() { try selection.require(list) }
         }
@@ -828,6 +1019,9 @@ struct ReminderListGate {
             return group
         }
         var out = result
+        if let lists = out["lists"] as? [[String: Any]] {
+            out["lists"] = lists.filter { selection.isSelected(($0["id"] as? String) ?? "") }
+        }
         if let groups = out["groups"] as? [[String: Any]] { out["groups"] = groups.map(shared) }
         if let group = out["group"] as? [String: Any] { out["group"] = shared(group) }
         return out

@@ -79,6 +79,11 @@ final class RemindersPrivateTests: XCTestCase {
             ("reminders_templates", ["action": "delete", "template": "T"], "reminders_lists_delete"),
             ("reminders_smart_lists", ["action": "create", "name": "S", "tags": ["a"]], "reminders_lists_create"),
             ("reminders_smart_lists", ["action": "delete", "smart_list": "S"], "reminders_lists_delete"),
+            ("reminders_list_pin", ["list": "Inbox"], "reminders_lists_update"),
+            (
+                "reminders_groups", ["action": "move_list", "group": "G", "list": "Inbox", "position": "first"],
+                "reminders_lists_update"
+            ),
         ]
     }
 
@@ -158,6 +163,8 @@ final class RemindersPrivateTests: XCTestCase {
             ("reminders_smart_lists", ["action": "list"]),
             ("reminders_subtasks", ["action": "list", "parent_id": id1]),
             ("reminders_sections", ["action": "list", "list": "Inbox"]),
+            ("reminders_groups", ["action": "get", "group": "G"]),
+            ("reminders_sharees", ["list": "Inbox"]),
         ]
         for (tool, args) in reads {
             var reachedBridge = false
@@ -633,7 +640,7 @@ final class RemindersPrivateTests: XCTestCase {
             "reminders_tags": ["add", "set", "remove", "clear"],
             "reminders_sections": ["create", "rename", "delete", "assign", "unassign"],
             "reminders_subtasks": ["create", "move"],
-            "reminders_groups": ["create", "rename", "delete", "add_list", "remove_list"],
+            "reminders_groups": ["create", "rename", "delete", "add_list", "remove_list", "move_list"],
             "reminders_smart_lists": ["create", "delete"],
             "reminders_templates": ["create", "apply", "delete"],
         ]
@@ -710,6 +717,8 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.smartListsTool(defaults: defaults),
             RemindersPrivateTools.templatesTool(defaults: defaults),
             RemindersPrivateTools.restore,
+            RemindersPrivateTools.listPin,
+            RemindersPrivateTools.sharees,
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }
