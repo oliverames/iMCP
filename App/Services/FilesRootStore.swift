@@ -118,6 +118,95 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
         lock.withLock { save(loadGrants().filter { $0.id != id }) }
     }
 
+    // MARK: - Folders that expose more than they seem to
+
+    /// Why sharing a folder needs the person to confirm it first (Oliver, 2026-12-02: allowed, with a warning).
+    enum Risk: Equatable {
+        /// The home folder itself.
+        case home
+        /// `~/Library` or a folder inside it.
+        case library
+        /// A folder that holds the home folder, such as `/Users`.
+        case containsHome
+        /// The top of a volume, such as `/Volumes/Backup`.
+        case volumeRoot(String)
+
+        var title: String {
+            switch self {
+            case .home: return "Share your whole home folder?"
+            case .library: return "Share a Library folder?"
+            case .containsHome: return "Share a folder that contains your home folder?"
+            case .volumeRoot(let name): return "Share all of “\(name)”?"
+            }
+        }
+
+        var message: String {
+            let library =
+                "~/Library, which holds app data and settings, and LaunchAgents, which run programs when you log in"
+            let hidden = "hidden folders such as ~/.ssh, which holds your SSH keys"
+            let changes =
+                "With “Allow tools that make changes” on, a client could also change these, for example to make a program start at login."
+            switch self {
+            case .home:
+                return
+                    "Clients could read everything in your home folder, including \(library), and \(hidden). \(changes) Share a smaller folder, such as Documents, unless you need all of it."
+            case .library:
+                return "This is in \(library). \(changes)"
+            case .containsHome:
+                return
+                    "Clients could read everything in your home folder, including \(library), and \(hidden), and the files of anyone else whose home folder is here. \(changes)"
+            case .volumeRoot(let name):
+                return
+                    "Clients could read everything on “\(name)”, including hidden folders and other people's files on it. \(changes)"
+            }
+        }
+    }
+
+    /// What sharing `path` would expose, or nil if it is an ordinary folder.
+    ///
+    /// All paths are canonical (links resolved). Names are compared ignoring case, as APFS does by default.
+    /// - Parameters:
+    ///   - home: The account's real home folder (not a sandbox container).
+    ///   - volumeRoots: The tops of the mounted volumes.
+    static func risk(ofPath path: String, home: String, volumeRoots: [String]) -> Risk? {
+        func components(_ path: String) -> [String] { URL(fileURLWithPath: path).standardized.pathComponents }
+        func starts(_ a: [String], with b: [String]) -> Bool {
+            a.count >= b.count && zip(a, b).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+        }
+        let folder = components(path)
+        let homeComponents = components(home)
+        let libraryComponents = homeComponents + ["Library"]
+        if folder.count == homeComponents.count, starts(folder, with: homeComponents) { return .home }
+        if starts(folder, with: libraryComponents) { return .library }
+        if starts(libraryComponents, with: folder) { return .containsHome }
+        let isMountPoint = folder.count == 3 && folder[1].caseInsensitiveCompare("Volumes") == .orderedSame
+        if isMountPoint
+            || volumeRoots.contains(where: { root in
+                let rootComponents = components(root)
+                return rootComponents.count == folder.count && starts(folder, with: rootComponents)
+            })
+        {
+            return .volumeRoot(folder.last ?? path)
+        }
+        return nil
+    }
+
+    /// What sharing the folder that the person chose would expose, read from the file system.
+    static func risk(of url: URL) -> Risk? {
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+        guard let path = FilesAccess.realPath(url.path) else { return nil }
+        // A sandboxed app's NSHomeDirectory is its container, so ask for the account's home.
+        let home = getpwuid(getuid()).flatMap { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        var roots: [String] = []
+        if let volume = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeURLKey]).volume,
+            let root = FilesAccess.realPath(volume.path)
+        {
+            roots.append(root)
+        }
+        return risk(ofPath: path, home: FilesAccess.realPath(home) ?? home, volumeRoots: roots)
+    }
+
     static func uniqueName(_ base: String, among names: [String]) -> String {
         var name = base
         var suffix = 2

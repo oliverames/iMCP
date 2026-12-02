@@ -1134,6 +1134,10 @@ Click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg"
 \> "Settings", click Files in the sidebar,
 and then click "Add Folder…" to choose a folder.
 Click "Remove" beside a folder to stop sharing it.
+Your home folder, `~/Library` or a folder in it, a folder that contains your home folder,
+or the top of a volume can be shared,
+but iMCP first says what that exposes (such as LaunchAgents and `~/.ssh`)
+and shares it only if you click "Share Anyway".
 iMCP keeps each folder as a security-scoped bookmark,
 which macOS ties to iMCP and which iMCP opens only while a tool runs.
 If a folder moves or stops working,
@@ -1184,7 +1188,10 @@ is refused and not written through.
   only if you pass the `expectedModified` or `expectedSha256`
   that `files_stat` or `files_read` returned and the file still matches,
   or pass `overwrite`.
-  A replaced file doesn't go to the Trash, so the default is to refuse.
+  The replaced file goes to the Trash as "<name> (replaced <time>)",
+  and the result gives its place there in `replacedItemInTrash`.
+  If the Trash refuses it, it stays next to the file under that name
+  (`replacedItemKeptAt`). iMCP never deletes it.
 - `files_append` adds text or base64 bytes to the end of a file, up to 4 MB per call.
   To write a big file in pieces, write the first piece and append the rest
   with `expectedSize` set to the file's size before the piece.
@@ -1195,6 +1202,8 @@ is refused and not written through.
 - `files_copy` copies a file inside the shared folders without its bytes
   passing through the client, so it works for files of any size.
   On APFS the copy is an instant clone.
+  A full copy is refused if it would leave less than 1 GB free
+  (or 5 percent of the volume, if that is smaller).
   It never replaces a file, and it copies files, not folders.
 - `files_trash` moves a file or folder to the Trash.
   iMCP never deletes anything for good.

@@ -354,7 +354,7 @@ enum FilesTools {
             Tool(
                 name: "files_write",
                 description:
-                    "Write a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call. The content is UTF-8 text, or base64 bytes when format is \"base64\". For a bigger file, write the first piece, then add the rest with files_append and expectedSize. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true; a replaced file doesn't go to the Trash. Allowed only while \(settingName) is on.",
+                    "Write a file, up to \(FilesLimits.maximumWriteBytes / 1_048_576) MB per call. The content is UTF-8 text, or base64 bytes when format is \"base64\". For a bigger file, write the first piece, then add the rest with files_append and expectedSize. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true. The file that is replaced goes to the Trash as \"<name> (replaced <time>)\", and the result says where (replacedItemInTrash); if the Trash refuses it, it is kept next to the file under that name (replacedItemKeptAt). Nothing is deleted. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),
@@ -520,7 +520,7 @@ enum FilesTools {
             Tool(
                 name: "files_copy",
                 description:
-                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
+                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. A copy that can't be a clone is refused if it would leave less than 1 GB, or 5 percent of the volume if that is smaller, free. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "from": .string(description: pathDescription),
