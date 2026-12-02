@@ -54,7 +54,10 @@ enum ShortcutSigning {
         guard !request.unsigned.isEmpty, request.unsigned.count <= maximumBytes else {
             return .failure("The shortcut file is empty or larger than \(maximumBytes) bytes.")
         }
-        let folder = workDirectory.appendingPathComponent("iMCP-shortcut-signing-\(UUID().uuidString)", isDirectory: true)
+        let folder = workDirectory.appendingPathComponent(
+            "iMCP-shortcut-signing-\(UUID().uuidString)",
+            isDirectory: true
+        )
         defer { try? FileManager.default.removeItem(at: folder) }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
