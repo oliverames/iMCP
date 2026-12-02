@@ -675,11 +675,12 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(services[0]["tapback"]?.arrayValue?.count, 6)
         XCTAssertEqual(services[1]["observed"]?.objectValue?["love"], .int(1))
         let cannot = try XCTUnwrap(types["sending"]?.objectValue?["cannotSend"]?.arrayValue)
-        XCTAssertTrue(cannot.contains("tapbacks and replies on SMS or RCS"))
-        XCTAssertTrue(cannot.contains("actions in group chats"))
+        XCTAssertTrue(cannot.contains("tapbacks"))
+        XCTAssertTrue(cannot.contains("threaded replies"))
+        XCTAssertTrue(cannot.contains("edits"))
+        XCTAssertTrue(cannot.contains("unsends"))
         let can = try XCTUnwrap(types["sending"]?.objectValue?["canSend"]?.arrayValue)
-        XCTAssertTrue(can.contains("tapbacks"))
-        XCTAssertTrue(can.contains("threaded replies"))
+        XCTAssertEqual(can, ["text", "files"])
     }
 
     // MARK: - App messages and stickers

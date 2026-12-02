@@ -281,7 +281,7 @@ start off too.
 Sending something to another person needs one more step.
 Even with **Allow tools that make changes** on,
 a tool that sends a message or an email
-(`messages_send`, `messages_send_attachment`, `messages_tapback`, `messages_reply`, `messages_edit`, and `messages_unsend` today; Mail's send tool arrives with its service)
+(`messages_send` and `messages_send_attachment` today; Mail's send tool arrives with its service)
 shows a window with the client's name, the recipient's exact handles, the service, and the full text,
 and sends only after you click its button.
 When a verified code signature admitted the connection,
@@ -1033,23 +1033,18 @@ switch Messages off and on in the iMCP menu to be asked for it.
 and writes them to `~/Library/Messages/Attachments/iMCP/` before asking Messages to send them,
 because Messages sends files from its own folder.
 Those copies stay there, since Messages keeps referring to them.
-Messages' scripting dictionary has one `send` command, for text or a file, and nothing else:
-no tapback, threaded reply, edit, Undo Send, read receipt, or group change (rename, members, leaving).
-The private route that BlueBubbles uses for these injects code into Messages and needs System Integrity Protection off,
-so iMCP doesn't take it.
-Instead, `messages_tapback`, `messages_reply`, `messages_edit`, and `messages_unsend`
-do what a person does in the Messages window: iMCP Helper opens the one-to-one conversation,
-picks out the message by its text, and uses its context menu through macOS Accessibility.
-Turn on **iMCP Helper** in System Settings > Privacy & Security > Accessibility for them to work.
-They need the message's `@id` from `messages_fetch`, work on iMessage only, and bring Messages to the front.
-iMCP checks the Messages database first: an edit must be within 15 minutes of sending and under 5 edits,
-and an unsend within 2 minutes, and a message from SMS or RCS is refused.
-Each action asks for your approval like a send does,
-and the result says whether iMCP then saw the change in the Messages database.
-`dryRun` finds the message in the window and changes nothing.
+Messages' scripting dictionary has one `send` command, for text or a file, and nothing else.
+iMCP therefore can't send a tapback, a threaded reply, an edit, an Undo Send, a read receipt,
+or a group change (rename, members, leaving):
+Messages offers no scripting or programmatic way to do them.
+The private route that BlueBubbles uses injects code into Messages and needs System Integrity Protection off,
+and the only other way is driving the Messages window with Accessibility clicks and keystrokes.
+iMCP does neither, because the Mac running it is usually in use by a person at the same time:
+it never takes over the screen, the keyboard, or the mouse.
+iMCP reads all of these.
 `messages_fetch` takes `messageId` to read one message with its reactions, edit history, and unsent state,
 and `repliesTo` to list the threaded replies to a message.
-`messages_tapback_types` lists what each service supports.
+`messages_tapback_types` lists what each service supports and says that iMCP sends only text and files.
 With `service` set to `auto`, a send picks iMessage, RCS, or SMS from your history with the recipient
 and says why in the confirmation.
 

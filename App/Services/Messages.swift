@@ -21,27 +21,19 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     static let shared = MessageService()
 
     /// Asks the person to approve each send. Tests replace it so that no window opens.
-    let confirmer: any OutboundConfirming
+    private let confirmer: any OutboundConfirming
     /// Rejects a known Automation denial before the person is asked.
     private let automationCheck: @Sendable () throws -> Void
     /// Puts a file where Messages can read it. Tests replace it so that no helper is needed.
     private let stager: AttachmentStager
-    /// Does one thing to one message in the Messages window. Tests replace it so that no helper is needed.
-    let actionClient: MessagesActionClient
-    /// The time that edit and unsend windows are measured against. Tests set their own.
-    let clock: @Sendable () -> Date
 
     init(
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
         automationCheck: @escaping @Sendable () throws -> Void = { try MessageService.checkAutomationPermission() },
-        stager: AttachmentStager = .helper,
-        actionClient: MessagesActionClient = .helper,
-        clock: @escaping @Sendable () -> Date = { Date() }
+        stager: AttachmentStager = .helper
     ) {
         self.confirmer = confirmer
         self.stager = stager
-        self.actionClient = actionClient
-        self.clock = clock
         self.automationCheck = automationCheck
         super.init()
     }
@@ -169,7 +161,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
-        return readTools + moreReadTools + writeTools + actionTools
+        return readTools + moreReadTools + writeTools
     }
 
     @ToolBuilder private var readTools: [Tool] {
@@ -498,8 +490,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
                 Canceling or leaving the confirmation unanswered for \(Int(OutboundConfirmation.timeout.components.seconds)) seconds sends nothing. \
-                The message goes to the conversation, not to a thread: \
-                use messages_reply for a threaded reply and messages_tapback for a reaction. \
+                The message goes to the conversation, not to a thread. \
+                iMCP can't send a tapback, a threaded reply, an edit, or an unsend: \
+                Messages offers no scripting or programmatic way to do them, and iMCP never drives the Messages window. \
                 Success means Messages accepted the message, not that it was delivered. \
                 When iMCP finds the sent message in the Messages database, \
                 the result's object has its @id, createdAt, and conversation (isPartOf). \
