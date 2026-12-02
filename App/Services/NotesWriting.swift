@@ -128,7 +128,7 @@ enum NotesWriteInput {
 struct NotesNoteRequest: Equatable, Sendable {
     let title: String
     let bodyHTML: String
-    let folder: NotesFolderPath
+    var folder: NotesFolderPath
     let account: String?
     let createMissingFolders: Bool
 
@@ -161,10 +161,33 @@ struct NotesNoteRequest: Equatable, Sendable {
     }
 }
 
+extension NotesNoteRequest {
+    /// The request with its folder written as the real names of the folders (see `NotesFolderResolver`).
+    func resolvingFolder(runner: any NotesScriptRunning) async throws -> NotesNoteRequest {
+        var copy = self
+        copy.folder = try await NotesFolderResolver.resolvedPath(
+            folder,
+            account: account,
+            allowMissingLeaves: createMissingFolders,
+            runner: runner
+        )
+        return copy
+    }
+}
+
+extension NotesFolderRequest {
+    /// The request with its parent written as the real names of the folders.
+    func resolvingParent(runner: any NotesScriptRunning) async throws -> NotesFolderRequest {
+        var copy = self
+        copy.parent = try await NotesFolderResolver.resolvedPath(parent, account: account, runner: runner)
+        return copy
+    }
+}
+
 /// The request to create a folder, once checked.
 struct NotesFolderRequest: Equatable, Sendable {
     let name: String
-    let parent: NotesFolderPath
+    var parent: NotesFolderPath
     let account: String?
 
     init(name: String, parent: String?, account: String?) throws {

@@ -411,7 +411,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Read one attachment of a message, by the @id that messages_fetch lists with attachments=true: \
                 the file, base64-encoded, with its name, type, and size. \
                 HEIC, HEIF, and TIFF images come back as JPEG unless convert is false. \
-                With output=content, an image or audio file comes back as MCP image or audio content instead.
+                With output=content, an image or audio file comes back as MCP image or audio content instead. \
+                An image is scaled down so its longest edge is at most maxDimension pixels (\(ImageDownscale.defaultMaxDimension) by default) \
+                and returned as JPEG or PNG, so full-size photos and large screenshots fit; the result gives the original and returned sizes. \
+                Pass original=true for the file's own bytes, which can be too big for a client to accept.
                 """,
             inputSchema: .object(
                 properties: [
@@ -425,6 +428,17 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     "convert": .boolean(
                         description: "Return HEIC, HEIF, and TIFF images as JPEG",
                         default: true
+                    ),
+                    "maxDimension": .integer(
+                        description:
+                            "Longest edge in pixels of a returned image; a larger image is scaled down to it. Ignored with original=true",
+                        default: .int(ImageDownscale.defaultMaxDimension),
+                        minimum: 64,
+                        maximum: ImageDownscale.maximumMaxDimension
+                    ),
+                    "original": .boolean(
+                        description: "Return an image's original bytes, with no scaling (convert still applies)",
+                        default: false
                     ),
                     "output": .string(
                         description:
@@ -474,7 +488,17 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 id: id,
                 maxBytes: maxBytes,
                 convert: arguments["convert"]?.boolValue ?? true,
-                asContent: output == "content"
+                asContent: output == "content",
+                maxDimension: try {
+                    let value = arguments["maxDimension"]?.intValue ?? ImageDownscale.defaultMaxDimension
+                    guard (64 ... ImageDownscale.maximumMaxDimension).contains(value) else {
+                        throw ArgumentError.invalid(
+                            "maxDimension must be between 64 and \(ImageDownscale.maximumMaxDimension)"
+                        )
+                    }
+                    return value
+                }(),
+                original: arguments["original"]?.boolValue ?? false
             )
         }
 
@@ -961,7 +985,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// images become JPEG. The file sits under `~/Library/Messages/Attachments`, which the
     /// sandbox hides from the Messages folder grant, so the read goes through the Attachments
     /// grant's own scope. Only bytes are returned, never the file's path on this Mac.
-    private func readAttachment(id: String, maxBytes: Int, convert: Bool, asContent: Bool) throws -> Value {
+    private func readAttachment(
+        id: String,
+        maxBytes: Int,
+        convert: Bool,
+        asContent: Bool,
+        maxDimension: Int = ImageDownscale.defaultMaxDimension,
+        original: Bool = false
+    ) throws -> Value {
         let access = try openDatabase()
         defer { access.stop() }
         let raw = try RawDatabase(access)
@@ -1044,7 +1075,24 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             found.mime.flatMap { $0.isEmpty ? nil : $0 }
             ?? UTType(filenameExtension: (resolvedName as NSString).pathExtension)?.preferredMIMEType
         var convertedFrom: String?
-        if convert, MessagesDecoding.needsImageConversion(mimeType: mime, name: name),
+        var scaleSummary: String?
+        let isImage = (mime?.hasPrefix("image/") ?? false) || MessagesDecoding.needsImageConversion(mimeType: mime, name: name)
+        if !original, isImage,
+            let scaled = ImageDownscale.scaled(
+                data,
+                maxDimension: maxDimension,
+                mimeType: mime,
+                reencodeUnsupported: convert
+            ), scaled.data != data
+        {
+            if scaled.mimeType != mime {
+                convertedFrom = mime ?? (name as NSString).pathExtension
+                name = ((name as NSString).deletingPathExtension) + (scaled.mimeType == "image/png" ? ".png" : ".jpg")
+            }
+            content = scaled.data
+            mime = scaled.mimeType
+            scaleSummary = ImageDownscale.summary(scaled)
+        } else if convert, MessagesDecoding.needsImageConversion(mimeType: mime, name: name),
             let jpeg = MessagesDecoding.jpegData(fromImage: data)
         {
             convertedFrom = mime ?? (name as NSString).pathExtension
@@ -1068,7 +1116,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         if let mime {
             part["encodingFormat"] = .string(mime)
         }
-        if let convertedFrom {
+        if let scaleSummary {
+            part["description"] = .string(
+                (convertedFrom.map { "Converted from \($0). " } ?? "") + scaleSummary
+            )
+        } else if let convertedFrom {
             part["description"] = .string("Converted to JPEG from \(convertedFrom)")
         }
         return .object(part)

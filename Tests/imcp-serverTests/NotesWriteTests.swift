@@ -299,6 +299,7 @@ final class NotesWriteTests: XCTestCase {
         var recorded: [NSAppleScript.Subroutine] { calls.withLock { $0 } }
 
         func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            if subroutine.name == "listFolders" { return [] }
             calls.withLock { $0.append(subroutine) }
             return subroutine.name == "createNote"
                 ? ["x-coredata://1/ICNote/p7", "Plan", "Notes", "iCloud"]

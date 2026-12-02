@@ -102,9 +102,12 @@ enum NotesOrganizeTools {
                 annotations: .init(title: "List Recent Notes", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
                 let limit = try NotesOrganizeInput.validatedLimit(try int("limit", in: arguments), default: 20)
-                let path =
-                    try string("folder", in: arguments).map(NotesFolderPath.parse) ?? NotesFolderPath(components: [])
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let path = try await NotesFolderResolver.resolvedPath(
+                    try string("folder", in: arguments).map(NotesFolderPath.parse) ?? NotesFolderPath(components: []),
+                    account: account,
+                    runner: runner
+                )
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.listNotes(account: account, folder: path)
@@ -216,8 +219,9 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(title: "Show Note Folder", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.showFolder(account: account, folder: path)
@@ -368,8 +372,12 @@ enum NotesOrganizeTools {
                         ids.append(try result.get().scriptID)
                     }
                 } else if let folder = try string("folder", in: arguments) {
-                    let path = try NotesOrganizeInput.requiredFolderPath(folder)
                     let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                    let path = try await NotesFolderResolver.resolvedPath(
+                        try NotesOrganizeInput.requiredFolderPath(folder),
+                        account: account,
+                        runner: runner
+                    )
                     let limit = min(try int("limit", in: arguments) ?? 25, NotesOrganizeInput.maximumBatch)
                     let fields = try await runner.run(
                         NotesOrganizeScripts.source,
@@ -580,7 +588,7 @@ enum NotesOrganizeTools {
                 let id = resolved.scriptID
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, account: account, mapper: mapper, runner: runner)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.moveNote(
@@ -622,9 +630,10 @@ enum NotesOrganizeTools {
                 )
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
                 let newName = try NotesWriteInput.validatedFolderName(try requiredString("newName", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.renameFolder(account: account, folder: path, newName: newName)
@@ -658,8 +667,9 @@ enum NotesOrganizeTools {
                 )
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
+                let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+                let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
                 let contents = try bool("deleteContents", in: arguments) ?? false
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
@@ -751,7 +761,7 @@ enum NotesOrganizeTools {
                 let references = try NotesOrganizeInput.validatedNoteReferences(try strings("ids", in: arguments) ?? [])
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let destination = try await NotesOrganizeInput.resolvedMove(target, mapper: mapper)
+                let destination = try await NotesOrganizeInput.resolvedMove(target, account: account, mapper: mapper, runner: runner)
                 let resolved = await mapper.resolve(references, kind: .note)
                 var results: [Value] = []
                 for (reference, outcome) in zip(references, resolved) {
@@ -870,10 +880,17 @@ enum NotesOrganizeTools {
                 guard !FileManager.default.fileExists(atPath: path) else {
                     throw NotesWriteError.invalid("a file already exists at path")
                 }
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.saveAttachment(id: id, attachmentID: attachment, path: path)
-                )
+                let fields: [String]
+                do {
+                    fields = try await runner.run(
+                        NotesOrganizeScripts.source,
+                        calling: NotesOrganizeScripts.saveAttachment(id: id, attachmentID: attachment, path: path)
+                    )
+                } catch NotesWriteError.scriptFailed(let message) where message.contains("AppleEvent handler failed") {
+                    throw NotesWriteError.scriptFailed(
+                        "\(message). Notes' scripting interface cannot save every kind of attachment (a scanned document is one). To read a scan, use notesctl_fetch_image: it returns a page as an image, or the PDF with original=true"
+                    )
+                }
                 return ["saved": .string(path), "name": .string(fields.dropFirst().first ?? "")] as Value
             },
         ]

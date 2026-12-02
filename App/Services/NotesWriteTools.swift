@@ -133,7 +133,8 @@ enum NotesWriteTools {
                     createMissingFolders: try bool("createMissingFolders", in: arguments) ?? false,
                     linkify: try bool("linkify", in: arguments) ?? true
                 )
-                let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createNote(request))
+                let resolved = try await request.resolvingFolder(runner: runner)
+                let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createNote(resolved))
                 guard result.count >= 4 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
                 }
@@ -188,7 +189,8 @@ enum NotesWriteTools {
                     parent: try string("parent", in: arguments),
                     account: try string("account", in: arguments)
                 )
-                let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createFolder(request))
+                let resolved = try await request.resolvingParent(runner: runner)
+                let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createFolder(resolved))
                 guard result.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
                 }
