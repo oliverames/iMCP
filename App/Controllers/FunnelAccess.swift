@@ -159,6 +159,22 @@ enum FunnelPolicy {
     }
 
     /// The secret in an `Authorization: Bearer` field.
+    /// Whether a request's `Authorization` field holds a token that is good for its host now:
+    /// an access token, or an OAuth access token for that host's address. Checked before the body is read,
+    /// to allow a larger body; it counts no failure, since the request is still authorized as usual afterwards.
+    static func carriesValidToken(
+        authorizationField: String?,
+        host: String?,
+        allowedHosts: Set<String>,
+        lookup: (String) -> Bool,
+        oauthLookup: (String, String) -> Bool
+    ) -> Bool {
+        guard let token = bearerToken(in: authorizationField) else { return false }
+        if lookup(token) { return true }
+        guard let host = matchedHost(in: host, allowedHosts: allowedHosts) else { return false }
+        return oauthLookup(token, publicURL(host: host))
+    }
+
     static func bearerToken(in field: String?) -> String? {
         guard let field else { return nil }
         let parts = field.split(separator: " ", maxSplits: 1)

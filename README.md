@@ -1167,10 +1167,10 @@ Reading, listing, and searching are always allowed:
   A binary file comes back as base64 up to 256 KB, and is refused beyond that
   unless you ask for it with `format: "base64"`, which returns up to 4 MB
   per call with `nextOffset`, so a file of any size can be read in pieces.
-  Local clients and the tailnet carry the full 4 MB of a read or write.
-  Through Cloudflare Tunnel or Funnel a request can't be larger than 1 MB,
-  so a write sent that way must be smaller,
-  and Claude Desktop and claude.ai may refuse a result over about 1 MB.
+  Local clients, the tailnet, and a signed-in client through Cloudflare Tunnel or Funnel
+  carry the full 4 MB of a read or write. Through Cloudflare Tunnel or Funnel, a request
+  without a valid token can't be larger than 1 MB.
+  Claude Desktop and claude.ai may refuse a result over about 1 MB.
 - `files_search` finds files by name, and text inside them,
   and stops at a limit or after a time budget of 10 seconds by default,
   and says when it did.

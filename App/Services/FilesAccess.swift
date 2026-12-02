@@ -408,15 +408,15 @@ enum FilesLimits {
     ///   (`MCPStdinFrames.maximumFrameBytes`) and 16 MiB per message into the app
     ///   (`SocketTransport.maximumMessageLength`). Replies have no cap of iMCP's.
     /// - Tailnet HTTP: 8 MiB per request body (`HTTPRequestParser.maximumBodyLength`).
-    /// - Cloudflare Tunnel and Funnel (claude.ai): 1 MiB per request body (`HTTPRequestParser.Limits.publicInternet`),
-    ///   so a write there already fails above about 1 MB of text or 750 KB of base64 bytes.
+    /// - Cloudflare Tunnel and Funnel (claude.ai): 8 MiB per request body for a request with a valid token, 1 MiB
+    ///   without one (`HTTPRequestParser.Limits.publicInternet`, `signedInMaximumBodyLength`; #30).
     /// - Claude Code: a reply over 16 MiB from an HTTP server fails; a text result over 50,000 characters is saved
     ///   to a file for the model instead of shown inline (code.claude.com/docs/en/mcp, "MCP output limits").
     /// - Claude Desktop and claude.ai publish no byte limit. Users report "Tool result is too large. Maximum size
     ///   is 1MB", and Anthropic's MCP Apps notes say results over about 150,000 characters go to the code sandbox.
     ///
-    /// No size above 4 MB works on every path (the tailnet body cap stops base64 writes at about 6 MB, and the
-    /// public paths are lower than 4 MB already), so it stays at 4 MB. Change it here only; the tools and their
+    /// No size above 4 MB works on every path (the 8 MiB body caps stop base64 writes at about 6 MB, and a
+    /// result over 1 MB may be refused by Claude Desktop and claude.ai), so it stays at 4 MB. Change it here only; the tools and their
     /// descriptions read it from here.
     static let maximumTransferBytes = 4_194_304
     /// The most that one read returns unless the client asks for less.

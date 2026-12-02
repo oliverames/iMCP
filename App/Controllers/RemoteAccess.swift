@@ -801,9 +801,21 @@ actor RemoteAccessServer {
         // A connection that takes one is served only if its request has a bearer token or renews one at
         // /token, and it waits less for that request.
         let reserved = FunnelPolicy.usesReservedSlot(openConnections: funnelConnections.count)
+        let hosts = publicHosts
+        let store = tokenStore
+        let oauth = oauthEndpoints.authority
         let http = HTTPServerConnection(
             connection,
             limits: .publicInternet,
+            allowsLargerBody: { message in
+                FunnelPolicy.carriesValidToken(
+                    authorizationField: message.header(HTTPHeaderName.authorization),
+                    host: message.header("Host"),
+                    allowedHosts: hosts,
+                    lookup: { store.token(secret: $0) != nil },
+                    oauthLookup: { oauth.authenticate(accessToken: $0, resource: $1) != nil }
+                )
+            },
             idleTimeout: FunnelPolicy.idleTimeout,
             firstRequestTimeout: reserved ? FunnelPolicy.reservedFirstRequestTimeout : FunnelPolicy.firstRequestTimeout,
             requestDeadline: FunnelPolicy.requestDeadline
@@ -1616,6 +1628,8 @@ final class HTTPServerConnection: @unchecked Sendable {
 
     private let connection: any TailnetConnection
     private let limits: HTTPRequestParser.Limits
+    /// Whether a request's headers earn it the larger body that `limits` allows.
+    private let allowsLargerBody: @Sendable (HTTPRequestMessage) -> Bool
     private let idleTimeout: Duration
     /// How long a new connection can wait for its first request, if shorter than `idleTimeout`.
     private let firstRequestTimeout: Duration?
@@ -1629,12 +1643,14 @@ final class HTTPServerConnection: @unchecked Sendable {
     init(
         _ connection: any TailnetConnection,
         limits: HTTPRequestParser.Limits = .tailnet,
+        allowsLargerBody: @escaping @Sendable (HTTPRequestMessage) -> Bool = { _ in false },
         idleTimeout: Duration = HTTPServerConnection.idleTimeout,
         firstRequestTimeout: Duration? = nil,
         requestDeadline: Duration? = nil
     ) {
         self.connection = connection
         self.limits = limits
+        self.allowsLargerBody = allowsLargerBody
         self.idleTimeout = idleTimeout
         self.firstRequestTimeout = firstRequestTimeout
         self.requestDeadline = requestDeadline
@@ -1693,7 +1709,7 @@ final class HTTPServerConnection: @unchecked Sendable {
         // When the request's first byte arrived. Bytes left over from the last read count as arrived.
         var firstByte: ContinuousClock.Instant? = buffer.isEmpty ? nil : .now
         while true {
-            let result = HTTPRequestParser.parse(buffer, limits: limits)
+            let result = HTTPRequestParser.parse(buffer, limits: limits, allowsLargerBody: allowsLargerBody)
             switch result {
             case .request(_, let length):
                 buffer =

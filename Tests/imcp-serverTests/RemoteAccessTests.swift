@@ -2047,6 +2047,58 @@ final class FunnelPolicyTests: XCTestCase {
         XCTAssertNil(limiter.retryAfter(now: start.addingTimeInterval(100)))
     }
 
+    func testASignedInPublicRequestMaySendALargerBody() {
+        let limits = HTTPRequestParser.Limits.publicInternet
+        guard let larger = limits.signedInMaximumBodyLength else { return XCTFail("Expected a larger limit") }
+        XCTAssertGreaterThan(larger, limits.maximumBodyLength)
+        func head(_ length: Int) -> Data {
+            Data("POST /mcp HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: \(length)\r\n\r\n".utf8)
+        }
+        let big = head(limits.maximumBodyLength + 1)
+        // Without the check passing, the public limit applies.
+        guard case .failure(let refused, _) = HTTPRequestParser.parse(big, limits: limits) else {
+            return XCTFail("Expected a failure")
+        }
+        XCTAssertEqual(refused, 413)
+        var checked: String?
+        let allowed = HTTPRequestParser.parse(big, limits: limits) { message in
+            checked = message.header("Authorization")
+            return true
+        }
+        XCTAssertEqual(allowed, .incomplete(expectsContinue: false))
+        XCTAssertEqual(checked, "Bearer t")
+        // Never more than the larger limit.
+        guard
+            case .failure(let tooBig, _) = HTTPRequestParser.parse(
+                head(larger + 1),
+                limits: limits,
+                allowsLargerBody: { _ in true }
+            )
+        else { return XCTFail("Expected a failure") }
+        XCTAssertEqual(tooBig, 413)
+    }
+
+    func testOnlyAValidTokenForTheHostEarnsTheLargerBody() {
+        let hosts: Set<String> = ["imcp.example"]
+        func check(_ field: String?, host: String? = "imcp.example") -> Bool {
+            FunnelPolicy.carriesValidToken(
+                authorizationField: field,
+                host: host,
+                allowedHosts: hosts,
+                lookup: { $0 == "good" },
+                oauthLookup: { token, resource in
+                    token == "oauth" && resource == FunnelPolicy.publicURL(host: "imcp.example")
+                }
+            )
+        }
+        XCTAssertTrue(check("Bearer good"))
+        XCTAssertTrue(check("Bearer oauth"))
+        XCTAssertFalse(check("Bearer oauth", host: "other.example"))
+        XCTAssertFalse(check("Bearer bad"))
+        XCTAssertFalse(check(nil))
+        XCTAssertFalse(check("Basic good"))
+    }
+
     func testPublicRequestLimitsAreSmallerThanTheTailnet() {
         let publicLimits = HTTPRequestParser.Limits.publicInternet
         let tailnet = HTTPRequestParser.Limits.tailnet

@@ -32,6 +32,9 @@ enum HTTPRequestParser {
         var maximumHeaderLength: Int
         var maximumBodyLength: Int
         var maximumHeaderFields: Int
+        /// A larger body that a request may have when the connection's check of its headers passes,
+        /// such as a valid bearer token. `nil` when every request gets `maximumBodyLength`.
+        var signedInMaximumBodyLength: Int? = nil
 
         /// For devices on the owner's tailnet.
         static let tailnet = Limits(
@@ -40,11 +43,14 @@ enum HTTPRequestParser {
             maximumHeaderFields: 200
         )
 
-        /// For anyone on the internet, such as through Tailscale Funnel.
+        /// For anyone on the internet, such as through Tailscale Funnel or Cloudflare Tunnel.
+        /// A request with a valid token may send as much as one on the tailnet, so that a large
+        /// `files_write` from a cloud client fits; one without stays small.
         static let publicInternet = Limits(
             maximumHeaderLength: 8 * 1024,
             maximumBodyLength: 1024 * 1024,
-            maximumHeaderFields: 50
+            maximumHeaderFields: 50,
+            signedInMaximumBodyLength: HTTPRequestParser.maximumBodyLength
         )
     }
 
@@ -60,7 +66,13 @@ enum HTTPRequestParser {
 
     private static let headerTerminator = Data("\r\n\r\n".utf8)
 
-    static func parse(_ buffer: Data, limits: Limits = .tailnet) -> Result {
+    /// - Parameter allowsLargerBody: checks a request's headers before its body is read,
+    ///   for the larger body that `limits.signedInMaximumBodyLength` allows.
+    static func parse(
+        _ buffer: Data,
+        limits: Limits = .tailnet,
+        allowsLargerBody: (HTTPRequestMessage) -> Bool = { _ in false }
+    ) -> Result {
         guard let terminator = buffer.range(of: headerTerminator) else {
             if buffer.count > limits.maximumHeaderLength {
                 return .failure(status: 431, reason: "Request header fields are too large.")
@@ -126,8 +138,9 @@ enum HTTPRequestParser {
         } else {
             contentLength = 0
         }
-        guard contentLength <= limits.maximumBodyLength else {
-            return .failure(status: 413, reason: "The request body is too large.")
+        if contentLength > limits.maximumBodyLength {
+            guard let larger = limits.signedInMaximumBodyLength, contentLength <= larger, allowsLargerBody(message)
+            else { return .failure(status: 413, reason: "The request body is too large.") }
         }
 
         let bodyStart = terminator.upperBound
