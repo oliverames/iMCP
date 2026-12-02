@@ -91,13 +91,13 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testAPreviewOfANoteWithAttachmentsDescribesTheTrashAndGivesARevision() async throws {
         let (trash, _, _) = trash([state(trash: false, [row("a")])])
         let answer = try await trash.intercept(
-            tool: "notesctl_preview_trash",
+            tool: "notes_preview_trash",
             arguments: ["note_uuid": .string(uuid), "folder_identifier": .string(folder)]
         )
         let envelope = try result(answer)
         XCTAssertEqual(envelope["succeeded"]?.boolValue, true)
         XCTAssertEqual(envelope["exitCode"]?.intValue, 0)
-        XCTAssertEqual(envelope["tool"]?.stringValue, "notesctl_preview_trash")
+        XCTAssertEqual(envelope["tool"]?.stringValue, "notes_preview_trash")
         let plan = try XCTUnwrap(envelope["result"]?.objectValue)
         XCTAssertEqual(plan["status"]?.stringValue, "planned")
         XCTAssertEqual(plan["attachments"]?.intValue, 1)
@@ -112,9 +112,9 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testANoteWithoutAttachmentsGoesToTheEngine() async throws {
         let (trash, runner, _) = trash([state(trash: false, [])])
         for (tool, arguments) in [
-            ("notesctl_preview_trash", ["note_uuid": Value.string(uuid), "folder_identifier": .string(folder)]),
+            ("notes_preview_trash", ["note_uuid": Value.string(uuid), "folder_identifier": .string(folder)]),
             (
-                "notesctl_trash",
+                "notes_trash",
                 [
                     "note_uuid": .string(uuid), "folder_identifier": .string(folder),
                     "revision_before": "automation-v1:abc",
@@ -125,7 +125,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
             XCTAssertNil(answer, tool)
         }
         XCTAssertTrue(runner.names.isEmpty)
-        let other = try await trash.intercept(tool: "notesctl_pin", arguments: [:])
+        let other = try await trash.intercept(tool: "notes_pin_by_uuid", arguments: [:])
         XCTAssertNil(other)
     }
 
@@ -139,7 +139,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         ])
         defer { try? FileManager.default.removeItem(at: backups) }
         let answer = try await trash.intercept(
-            tool: "notesctl_trash",
+            tool: "notes_trash",
             arguments: [
                 "note_uuid": .string(uuid), "folder_identifier": .string(folder),
                 "revision_before": .string(NotesAttachmentTrash.tokenPrefix + NotesContentHash.hash(of: "Plan\nline")),
@@ -161,7 +161,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let (trash, runner, backups) = trash([state(trash: false, [row("a")])])
         defer { try? FileManager.default.removeItem(at: backups) }
         let answer = try await trash.intercept(
-            tool: "notesctl_trash",
+            tool: "notes_trash",
             arguments: [
                 "note_uuid": .string(uuid), "folder_identifier": .string(folder),
                 "revision_before": .string(NotesAttachmentTrash.tokenPrefix + NotesContentHash.hash(of: "older")),
@@ -176,7 +176,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testAnEngineRevisionForANoteThatHasAttachmentsNowAsksForANewPreview() async throws {
         let (trash, runner, _) = trash([state(trash: false, [row("a")])])
         let answer = try await trash.intercept(
-            tool: "notesctl_trash",
+            tool: "notes_trash",
             arguments: [
                 "note_uuid": .string(uuid), "folder_identifier": .string(folder), "revision_before": "automation-v1:x",
             ]
@@ -193,7 +193,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let (trash, _, backups) = trash([state(trash: false, rows), state(trash: true, [row("a", marked: true)])])
         defer { try? FileManager.default.removeItem(at: backups) }
         let answer = try await trash.intercept(
-            tool: "notesctl_trash",
+            tool: "notes_trash",
             arguments: [
                 "note_uuid": .string(uuid), "folder_identifier": .string(folder),
                 "revision_before": .string(NotesAttachmentTrash.tokenPrefix + NotesContentHash.hash(of: "Plan\nline")),
@@ -210,7 +210,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testABatchPreviewWithANoteThatHasAttachmentsListsItemsForTheApplyStep() async throws {
         let (trash, _, _) = trash([state(trash: false, [row("a")])])
         let answer = try await trash.intercept(
-            tool: "notesctl_preview_batch",
+            tool: "notes_preview_batch",
             arguments: [
                 "operation": "trash",
                 "notes": [["identifier": .string(uuid), "folderIdentifier": .string(folder)]],
@@ -229,7 +229,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testABatchWithoutAttachmentsAndAMoveGoToTheEngine() async throws {
         let (trash, _, _) = trash([state(trash: false, [])])
         let plain = try await trash.intercept(
-            tool: "notesctl_preview_batch",
+            tool: "notes_preview_batch",
             arguments: [
                 "operation": "trash",
                 "notes": [["identifier": .string(uuid), "folderIdentifier": .string(folder)]],
@@ -237,7 +237,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         )
         XCTAssertNil(plain)
         let move = try await trash.intercept(
-            tool: "notesctl_preview_batch",
+            tool: "notes_preview_batch",
             arguments: [
                 "operation": "move", "folder": .string(folder),
                 "notes": [["identifier": .string(uuid), "folderIdentifier": .string(folder)]],
@@ -253,7 +253,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         ])
         defer { try? FileManager.default.removeItem(at: backups) }
         let answer = try await trash.intercept(
-            tool: "notesctl_apply_batch",
+            tool: "notes_apply_batch",
             arguments: [
                 "operation": "trash",
                 "items": [
@@ -279,7 +279,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testABatchApplyMixingRoutesAsksForANewPreview() async throws {
         let (trash, runner, _) = trash([state(trash: false, [row("a")])])
         let answer = try await trash.intercept(
-            tool: "notesctl_apply_batch",
+            tool: "notes_apply_batch",
             arguments: [
                 "operation": "trash",
                 "items": [
@@ -305,7 +305,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let (trash, runner, backups) = trash([state(trash: false, rows)])
         defer { try? FileManager.default.removeItem(at: backups) }
         let preview = try await trash.intercept(
-            tool: "notesctl_move",
+            tool: "notes_move_reviewed",
             arguments: [
                 "note_id": .string(uuid), "folder": .string(folder), "folder_identifier": .string(folder),
                 "dry_run": true,
@@ -319,7 +319,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         XCTAssertFalse(runner.names.contains("moveNote"))
 
         let applied = try await trash.intercept(
-            tool: "notesctl_move",
+            tool: "notes_move_reviewed",
             arguments: [
                 "note_id": .string(uuid), "folder": .string(folder), "folder_identifier": .string(folder),
                 "revision_before": .string(token),
@@ -340,7 +340,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testAMoveOfANoteWithoutAttachmentsGoesToTheEngine() async throws {
         let (trash, runner, _) = trash([state(trash: false, [])])
         let answer = try await trash.intercept(
-            tool: "notesctl_move",
+            tool: "notes_move_reviewed",
             arguments: ["note_id": .string(uuid), "folder": .string(folder), "dry_run": true]
         )
         XCTAssertNil(answer)
@@ -350,26 +350,26 @@ final class NotesAttachmentTrashTests: XCTestCase {
     func testRoutesAroundTheGuardsAreRefusedForANoteWithAttachments() async throws {
         let (trash, runner, _) = trash([state(trash: true, [row("a")])])
         let wrapped = try await trash.intercept(
-            tool: "notesctl_workspace_mutate",
+            tool: "notes_workspace_mutate",
             arguments: [
-                "operationId": "op-000000000001", "tool": "notesctl_trash",
+                "operationId": "op-000000000001", "tool": "notes_trash",
                 "arguments": ["note_uuid": .string(uuid), "revision_before": "automation-v1:x"],
             ]
         )
         XCTAssertEqual(try result(wrapped)["result"]?.objectValue?["code"]?.stringValue, "attachments_at_risk")
-        let run = try await trash.intercept(tool: "notesctl_run", arguments: ["args": ["move", .string(uuid), "Work"]])
+        let run = try await trash.intercept(tool: "notes_run", arguments: ["args": ["move", .string(uuid), "Work"]])
         XCTAssertEqual(try result(run)["succeeded"]?.boolValue, false)
         let dryRun = try await trash.intercept(
-            tool: "notesctl_run",
+            tool: "notes_run",
             arguments: ["args": ["move", .string(uuid), "Work", "--dry-run"]]
         )
         XCTAssertNil(dryRun)
         // rmfolder deletes only an empty folder, so the engine's own check decides.
-        let folderDelete = try await trash.intercept(tool: "notesctl_cli", arguments: ["args": ["rmfolder", "Old"]])
+        let folderDelete = try await trash.intercept(tool: "notes_cli", arguments: ["args": ["rmfolder", "Old"]])
         XCTAssertNil(folderDelete)
         let pin = try await trash.intercept(
-            tool: "notesctl_workspace_mutate",
-            arguments: ["operationId": "op-000000000002", "tool": "notesctl_pin", "arguments": [:]]
+            tool: "notes_workspace_mutate",
+            arguments: ["operationId": "op-000000000002", "tool": "notes_pin_by_uuid", "arguments": [:]]
         )
         XCTAssertNil(pin)
         XCTAssertTrue(runner.names.isEmpty)

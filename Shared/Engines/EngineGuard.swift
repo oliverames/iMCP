@@ -350,12 +350,12 @@ extension EngineSpec {
     /// The limits on the arguments of one of the engine's own tools, by the name that iMCP offers.
     func limits(on tool: String) -> EngineToolGuard? {
         if let variant = variants?.flatMap(\.tools).first(where: {
-            ($0.publicName ?? EngineHost.publicName($0.name, prefix: prefix)) == tool
+            ($0.publicName ?? publicName($0.name)) == tool
         }) {
             return variant.guardRules
         }
         return guards?.first { guarded in
-            guarded.tool.map { EngineHost.publicName($0, prefix: prefix) } == tool
+            guarded.tool.map(publicName) == tool
         }
     }
 

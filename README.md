@@ -1655,10 +1655,18 @@ An engine description limits what iMCP runs:
   because with it off they are listed but refuse every call.
   Switching off a native tool brings the engine tool back, which is intended:
   the native tool isn't offered then, so it covers nothing.
-  `remctl_lists`, `remctl_create_list`, and `remctl_update_list` are covered by the native list tools
+  `reminders_lists_numbered`, `reminders_create_list`, and `reminders_update_list` are covered by the native list tools
   (see "Reminder lists, groups, pins, and icons"), which makes them hidden but still callable.
-  `remctl_get_list` is not covered yet: its section and sharee identifiers are RemCTL's, and
+  `reminders_get_list` is not covered yet: its section and sharee identifiers are RemCTL's, and
   whether they equal ReminderKit's has to be checked on a throwaway list first.
+- `prefix` starts the name of each engine tool, and `names` gives some tools another name,
+  where the prefix alone would repeat the name of one of iMCP's own tools.
+  Engine tools are named like iMCP's own: `notes_`, `reminders_`, and `mail_`.
+  Where iMCP already has a tool of that name, the engine's tool says what it does differently,
+  such as `reminders_today_numbered`, whose reminders carry the numeric ids that the engine's changes take.
+- `formerNames` maps the names that iMCP offered for the engine's tools before to the names it offers now.
+  At launch, a tool that was switched off under its old name is switched off under the new one,
+  and an access token that names tools keeps them. Nothing is switched on.
 - `retired` removes an engine tool for good: it is never listed, a call is refused
   with the names of the tools that replace it, and so is a relayed change that names it.
   Cover a tool first, and retire it once nothing calls it.
@@ -1674,7 +1682,7 @@ An engine description limits what iMCP runs:
   under their switches, access token permissions, argument limits, and limits for other devices.
   A change that isn't mapped doesn't pass.
 
-The Reminders engine's `remctl_workspace_mutate` is such a tool:
+The Reminders engine's `reminders_workspace_mutate` is such a tool:
 a retried change runs once,
 and `expectedRevision` refuses a change to a single reminder that changed since it was read.
 
@@ -1706,12 +1714,12 @@ A test pins this (`EngineTests.testEngineWritesFollowTheirOwnSwitchesAndNotTheNa
 
 When a new Reminders tool takes over from an engine tool that you had switched off,
 it starts off too (`reminders_sharees`, `reminders_list_icons`, and `reminders_list_pin`
-follow `remctl_get_list`, `remctl_read`, and `remctl_run`). This happens once,
+follow the engine tools that are now `reminders_get_list`, `reminders_read`, and `reminders_run`). This happens once,
 turns nothing on, leaves the switches of tools that already existed as they are,
 and Settings under Reminders lists what moved until you dismiss it.
 
 `reminders_status` reports how the Reminders tools stand without reading a reminder:
-access, whether changes are allowed, which Reminders tools are switched off (the engine's `remctl_` tools included),
+access, whether changes are allowed, which Reminders tools are switched off (the engine's tools included),
 what the engine covers and has retired and, while "Private Reminders features" is on,
 whether this Mac's ReminderKit still has every class and selector iMCP uses.
 The helper still accepts only iMCP, signed by the helper's own team.

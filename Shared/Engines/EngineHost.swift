@@ -78,7 +78,7 @@ actor EngineHost {
         let spec = try spec(id)
         let retired = Set((spec.retired ?? []).map(\.tool))
         let main = try await listedEntries(spec, server: try await server(spec))
-            .compactMap { Self.tool(from: $0, prefix: spec.prefix) }
+            .compactMap { Self.tool(from: $0, spec: spec) }
             .filter { !retired.contains($0.name) }
         var added: [EngineTool] = []
         if let line = spec.readOnlyCommandLine, line.commands?.isEmpty == false {
@@ -95,7 +95,7 @@ actor EngineHost {
             else { continue }
             added += variant.tools.compactMap { declared in
                 entries.first { $0.objectValue?["name"]?.stringValue == declared.name }
-                    .flatMap { Self.tool(from: $0, prefix: spec.prefix, variant: declared) }
+                    .flatMap { Self.tool(from: $0, spec: spec, variant: declared) }
             }
         }
         let taken = Set(added.map(\.name))
@@ -125,7 +125,7 @@ actor EngineHost {
         var reading = Set<String>()
         for entry in entries {
             guard let object = entry.objectValue, let name = object["name"]?.stringValue else { continue }
-            names[Self.publicName(name, prefix: spec.prefix)] = name
+            names[spec.publicName(name)] = name
             if object["annotations"]?.objectValue?["readOnlyHint"]?.boolValue == true { reading.insert(name) }
         }
         toolNames[spec.id] = names
@@ -147,7 +147,7 @@ actor EngineHost {
         for variant in spec.variants ?? [] {
             guard
                 let declared = variant.tools.first(where: {
-                    ($0.publicName ?? Self.publicName($0.name, prefix: spec.prefix)) == name
+                    ($0.publicName ?? spec.publicName($0.name)) == name
                 })
             else { continue }
             let checked = try check(arguments, with: declared.guardRules, of: spec)
@@ -220,9 +220,8 @@ actor EngineHost {
         if toolNames[spec.id] == nil { _ = try await listedEntries(spec, server: server) }
         let offered = server.capabilities
         let rules = spec.offers
-        // Skills and prompts name the engine's tools without the prefix that iMCP adds.
-        let isRenamed = (toolNames[spec.id] ?? [:]).contains { $0.key != $0.value }
-        let note = isRenamed ? "In iMCP, the names of these tools start with \(spec.prefix)." : nil
+        // Skills and prompts name the engine's tools by the engine's own names.
+        let note = Self.namingNote(for: spec, offered: toolNames[spec.id] ?? [:])
         var surface = EngineSurface()
         if offered["prompts"] != nil {
             surface.prompts = try await pages("prompts/list", of: "prompts", from: server).compactMap { entry in
@@ -373,7 +372,19 @@ actor EngineHost {
         engineName.hasPrefix(prefix) ? engineName : prefix + engineName
     }
 
-    static func tool(from entry: Value, prefix: String, variant: EngineVariantTool? = nil) -> EngineTool? {
+    /// What to tell a client beside the engine's prompts and skills when iMCP offers its tools under other names,
+    /// or `nil` when the names are the engine's own. `offered` maps the names that iMCP offers to the engine's.
+    static func namingNote(for spec: EngineSpec, offered: [String: String]) -> String? {
+        guard offered.contains(where: { $0.key != $0.value }) else { return nil }
+        let exceptions = offered.filter { $0.key != publicName($0.value, prefix: spec.prefix) }
+            .map { "\($0.value) is \($0.key)" }
+            .sorted()
+        guard !exceptions.isEmpty else { return "In iMCP, the names of these tools start with \(spec.prefix)." }
+        return "In iMCP, the names of these tools start with \(spec.prefix), except that "
+            + exceptions.joined(separator: ", ") + "."
+    }
+
+    static func tool(from entry: Value, spec: EngineSpec, variant: EngineVariantTool? = nil) -> EngineTool? {
         guard let object = entry.objectValue, let name = object["name"]?.stringValue else { return nil }
         var schema = object["inputSchema"]?.objectValue ?? [:]
         // Strict MCP clients drop the whole tool list over a schema without an object type at its root.
@@ -384,7 +395,7 @@ actor EngineHost {
         let readOnly = enforced || (annotations["readOnlyHint"]?.boolValue ?? false)
         let destructive = !enforced && (annotations["destructiveHint"]?.boolValue ?? true)
         return EngineTool(
-            name: variant?.publicName ?? publicName(name, prefix: prefix),
+            name: variant?.publicName ?? spec.publicName(name),
             title: variant?.title ?? object["title"]?.stringValue ?? annotations["title"]?.stringValue,
             description: variant?.description ?? object["description"]?.stringValue ?? "",
             inputSchema: .object(schema),

@@ -1362,7 +1362,7 @@ final class NotesOrganizeTests: XCTestCase {
         var engine = NotesFolderEngine(
             unavailableReason: { nil },
             call: { tool, arguments in
-                XCTAssertEqual(tool, "notesctl_cli")
+                XCTAssertEqual(tool, "notes_cli")
                 let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
                 log.engine(args)
                 let folder = args.count > 3 ? args[3] : ""
@@ -1390,7 +1390,7 @@ final class NotesOrganizeTests: XCTestCase {
                 }
                 return EngineResult(
                     content: [],
-                    structuredContent: ["tool": "notesctl_cli", "exitCode": 0, "succeeded": true, "result": receipt],
+                    structuredContent: ["tool": "notes_cli", "exitCode": 0, "succeeded": true, "result": receipt],
                     isError: false,
                     meta: nil
                 )

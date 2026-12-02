@@ -6,8 +6,8 @@ import MCP
 /// The engine's own trash goes through a private route that makes Notes mark every attachment of the note for
 /// deletion about 9 to 25 seconds later, and Notes removes the marked rows when it quits. A note moved out of
 /// Recently Deleted by Notes' scripting `move` has its attachments marked the same way. So when a trash or move
-/// call (`notesctl_preview_trash`, `notesctl_trash`, `notesctl_move`, `notesctl_preview_batch`,
-/// `notesctl_apply_batch`) names a note that has attachments, iMCP answers it here: a trash with the same code as
+/// call (`notes_preview_trash`, `notes_trash`, `notes_move_reviewed`, `notes_preview_batch`,
+/// `notes_apply_batch`) names a note that has attachments, iMCP answers it here: a trash with the same code as
 /// `notes_delete`, a move with the same code as `notes_move` (which takes a note in Recently Deleted out through
 /// `notes_recover`'s code). The answer has the engine's shape: the same envelope (`tool`, `exitCode`, `succeeded`,
 /// `result`, ...), `revisionBefore` and `items` in a preview, and a status per note.
@@ -17,7 +17,7 @@ import MCP
 /// mark for about 90 seconds (`NotesAttachmentGuard.startTrashWatch`), and `notes_recover` clears marks again when
 /// the note is restored.
 ///
-/// The same changes made through `notesctl_workspace_mutate` and a `move` through `notesctl_run` are refused with
+/// The same changes made through `notes_workspace_mutate` and a `move` through `notes_run` are refused with
 /// the tool to use instead, since they would bypass this.
 ///
 /// The app does this, not the engine, because the engine runs in the helper and can't send Apple events in the
@@ -33,8 +33,8 @@ struct NotesAttachmentTrash: Sendable {
     static let moveTokenPrefix = "imcp-notes-move-v1:"
     static let moveLockedToken = moveTokenPrefix + "locked"
     static let tools: Set<String> = [
-        "notesctl_preview_trash", "notesctl_trash", "notesctl_preview_batch", "notesctl_apply_batch",
-        "notesctl_move", "notesctl_workspace_mutate", "notesctl_run",
+        "notes_preview_trash", "notes_trash", "notes_preview_batch", "notes_apply_batch",
+        "notes_move_reviewed", "notes_workspace_mutate", "notes_run",
     ]
 
     let mapper: any NotesIDMapping
@@ -62,12 +62,12 @@ struct NotesAttachmentTrash: Sendable {
     /// The result of the call, or nil when the engine should run it.
     func intercept(tool: String, arguments: [String: Value]) async throws -> EngineResult? {
         switch tool {
-        case "notesctl_preview_trash":
+        case "notes_preview_trash":
             guard let uuid = arguments["note_uuid"]?.stringValue, await attachmentCount(ofNote: uuid) > 0 else {
                 return nil
             }
             return await single(tool, uuid, .trash, folder: arguments["folder_identifier"]?.stringValue, apply: nil)
-        case "notesctl_trash":
+        case "notes_trash":
             guard let uuid = arguments["note_uuid"]?.stringValue else { return nil }
             let revision = arguments["revision_before"]?.stringValue ?? ""
             if revision.hasPrefix(Self.tokenPrefix) {
@@ -82,7 +82,7 @@ struct NotesAttachmentTrash: Sendable {
             // A preview that the engine made, for a note that has attachments by now.
             guard await attachmentCount(ofNote: uuid) > 0 else { return nil }
             return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
-        case "notesctl_move":
+        case "notes_move_reviewed":
             guard let note = arguments["note_id"]?.stringValue, let folder = arguments["folder"]?.stringValue else {
                 return nil
             }
@@ -97,13 +97,13 @@ struct NotesAttachmentTrash: Sendable {
             }
             guard await movesAtRisk(note) else { return nil }
             return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
-        case "notesctl_preview_batch":
+        case "notes_preview_batch":
             guard let operation = Self.operation(arguments),
                 let notes = arguments["notes"]?.arrayValue?.compactMap({ $0.objectValue }),
                 await anyAtRisk(notes.compactMap { $0["identifier"]?.stringValue }, operation)
             else { return nil }
             return await batch(tool, entries: notes, operation: operation, apply: false)
-        case "notesctl_apply_batch":
+        case "notes_apply_batch":
             guard let operation = Self.operation(arguments),
                 let items = arguments["items"]?.arrayValue?.compactMap({ $0.objectValue })
             else { return nil }
@@ -114,7 +114,7 @@ struct NotesAttachmentTrash: Sendable {
                 return nil
             }
             return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
-        case "notesctl_workspace_mutate":
+        case "notes_workspace_mutate":
             guard let inner = arguments["tool"]?.stringValue, inner != tool, Self.tools.contains(inner),
                 await wouldAnswer(inner, arguments["arguments"]?.objectValue ?? [:])
             else { return nil }
@@ -124,7 +124,7 @@ struct NotesAttachmentTrash: Sendable {
                 message:
                     "This change names a note that has attachments (or one iMCP could not check), which iMCP handles itself so that Notes doesn't lose them. Nothing was changed. Call \(inner) directly instead."
             )
-        case "notesctl_run":
+        case "notes_run":
             let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
             guard let index = args.prefix(3).firstIndex(of: "move"), !args.contains("--dry-run"),
                 let note = args[(index + 1)...].first(where: { !$0.hasPrefix("-") }),
@@ -134,7 +134,7 @@ struct NotesAttachmentTrash: Sendable {
                 tool,
                 code: "attachments_at_risk",
                 message:
-                    "That note has attachments (or iMCP could not check), so it was not moved here. Use notesctl_move or notes_move, which keep its attachments."
+                    "That note has attachments (or iMCP could not check), so it was not moved here. Use notes_move_reviewed or notes_move, which keep its attachments."
             )
         default:
             return nil
@@ -157,16 +157,16 @@ struct NotesAttachmentTrash: Sendable {
         return tokenPrefix
     }
 
-    /// Whether `intercept` would answer this call itself, for a call wrapped in `notesctl_workspace_mutate`.
+    /// Whether `intercept` would answer this call itself, for a call wrapped in `notes_workspace_mutate`.
     private func wouldAnswer(_ tool: String, _ arguments: [String: Value]) async -> Bool {
         switch tool {
-        case "notesctl_preview_trash", "notesctl_trash":
+        case "notes_preview_trash", "notes_trash":
             guard let uuid = arguments["note_uuid"]?.stringValue else { return false }
             return await attachmentCount(ofNote: uuid) > 0
-        case "notesctl_move":
+        case "notes_move_reviewed":
             guard let note = arguments["note_id"]?.stringValue else { return false }
             return await movesAtRisk(note)
-        case "notesctl_preview_batch", "notesctl_apply_batch":
+        case "notes_preview_batch", "notes_apply_batch":
             guard let operation = Self.operation(arguments) else { return false }
             let entries = (arguments["notes"] ?? arguments["items"])?.arrayValue?.compactMap(\.objectValue) ?? []
             return await anyAtRisk(entries.compactMap { $0["identifier"]?.stringValue }, operation)

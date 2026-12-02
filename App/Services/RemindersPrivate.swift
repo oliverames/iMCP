@@ -1375,9 +1375,9 @@ enum RemindersStatus {
         var retired: [EngineRetirement]
     }
 
-    /// The Reminders tools that the person switched off: iMCP's own (`reminders_`) and the engine's (`remctl_`).
+    /// The Reminders tools that the person switched off, iMCP's own and the engine's, which share the `reminders_` prefix.
     static func switchedOff(among names: [String], isDisabled: (String) -> Bool) -> [String] {
-        names.filter { ($0.hasPrefix("reminders_") || $0.hasPrefix("remctl_")) && isDisabled($0) }
+        names.filter { $0.hasPrefix("reminders_") && isDisabled($0) }
     }
 
     /// The name that `reminders_status` shows for each EventKit authorization state.

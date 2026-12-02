@@ -977,7 +977,7 @@ enum NotesOrganizeTools {
                     )
                 } catch NotesWriteError.scriptFailed(let message) where message.contains("AppleEvent handler failed") {
                     throw NotesWriteError.scriptFailed(
-                        "\(message). Notes' scripting interface cannot save every kind of attachment (a scanned document is one). To read a scan, use notesctl_fetch_image: it returns a page as an image, or the PDF with original=true"
+                        "\(message). Notes' scripting interface cannot save every kind of attachment (a scanned document is one). To read a scan, use notes_fetch_image: it returns a page as an image, or the PDF with original=true"
                     )
                 }
                 return ["saved": .string(path), "name": .string(fields.dropFirst().first ?? "")] as Value
@@ -1384,7 +1384,7 @@ enum NotesAttachmentStaging {
 struct NotesFolderEngine: Sendable {
     typealias Call = @Sendable (_ tool: String, _ arguments: [String: Value]) async throws -> EngineResult
 
-    static let tool = "notesctl_cli"
+    static let tool = "notes_cli"
 
     /// Why the engine can't be used now, or nil when it can.
     var unavailableReason: @Sendable () -> String?

@@ -16,6 +16,12 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var id: String
     /// Added to each tool name that doesn't start with it already.
     var prefix: String
+    /// The name that iMCP offers for some of the engine's tools, by the engine's own name, in place of the prefixed one.
+    /// It keeps an engine tool apart from one of iMCP's own tools that the prefix alone would collide with.
+    var names: [String: String]?
+    /// For each name that iMCP offered for one of these tools before, the name that it offers now.
+    /// iMCP carries the person's per-tool settings over to the new name (see `EngineToolRenames`).
+    var formerNames: [String: String]?
     /// The program to run. `${ENGINES}` stands for the engines directory.
     var executable: String
     /// Arguments that start the MCP server.
@@ -49,6 +55,11 @@ struct EngineSpec: Codable, Equatable, Sendable {
     /// `false` says that the tool changes data without the app, so iMCP doesn't open the app for the call.
     /// A tool that isn't listed needs the app, as before. Tools that only read never open it.
     var needsApp: [String: Bool]?
+
+    /// The name that iMCP offers for one of the engine's tools.
+    func publicName(_ engineName: String) -> String {
+        names?[engineName] ?? EngineHost.publicName(engineName, prefix: prefix)
+    }
 
     /// Whether iMCP holds the engine's app open for a call of `tool`.
     func holdsApp(for tool: String, readOnly: Bool) -> Bool {

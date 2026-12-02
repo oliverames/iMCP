@@ -1,3 +1,17 @@
+## 2026-12-02 - Engine tools are named like iMCP's own tools (branch `feat/tool-rename`, cut from `0ae591c`; not pushed, not built)
+
+**What changed**: The engine tools now carry the service prefix, `notes_`, `reminders_` and `mail_`, instead of the engines' own prefixes. The Notes and Mail names come from the private engines repository (same branch name). Here:
+- `EngineSpec` gains `names` (a name for an engine tool whose prefixed name would repeat one of iMCP's own) and `formerNames` (old offered name to new). `EngineHost` and the guards resolve names through `spec.publicName`, and the note added to an engine's prompts and skills lists the exceptions.
+- `Scripts/reminders-engine.json`: prefix `reminders_`; the reads that collide with native tools take `_numbered` (their results carry the engine's numeric ids), `resolve_location` is `reminders_geocode_address`, `export_remctl_file` is `reminders_export_file`; every reference and `formerNames` updated.
+- `EngineToolRenames` (in `EngineCatalog.swift`) moves switched-off tools to their new names at launch, after `RemindersMigration`, whose steps keep the names of their time. It never switches anything on and changes nothing once no old name is left. An access token or grant with custom tools still allows a tool named by its old name, and the token editor shows the new names. A cached engine tool list under old names is dropped until iMCP Helper lists the tools again, so a switched-off tool can't come back under its old name.
+- References in `NotesAttachmentTrash`, `NotesOrganizeTools`, `NotesIDMapper`, `RemindersPrivate`, the README and the tests use the new names.
+
+**Verification**: Xcode MCP, scheme imcp-serverTests: EngineTests, EngineGuardTests (5 new tests), EngineNeedsAppTests, NotesAttachmentTrashTests, NotesOrganizeTests, RemindersPrivateTests, RemindersMigrationTests, AccessTokenTests: 228 of 228 pass. `swift format lint --strict` is clean on every changed Swift file. The app target wasn't built; the changed app-only files (`ServerController`, `AdvancedSettingsView`) show no issues in Xcode's per-file check.
+
+**Left off at**: Needs the engines branch merged and assembled before a build, or the Notes and Mail tools keep their old names while the settings migration finds nothing to move. Not checked live with a client.
+
+---
+
 ## 2026-12-02 - Integrated #26-#30 and checked them live; two fixes the live checks found
 
 **What changed**: Merged `fix/notes-delete-folder`, `feat/files-folders-size`, `feat/reminders-sharing-deleted` and `feat/notes-edit-links-tables` onto main, plus Terminal's brew entry. Fixes from the live checks, each with tests:
