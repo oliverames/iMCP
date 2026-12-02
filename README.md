@@ -1288,8 +1288,14 @@ Recently Deleted that has attachments out through Notes' own recover code instea
 (`notes_recover`, below), which needs **Private Notes features**; without them the move says so and changes nothing.
 Every move or delete of a note with attachments saves their details first
 (`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
-`notes_delete_folder` with `deleteContents` does the same for every note in the folder,
-and deletes nothing if any note's details can't be saved.
+Notes' scripting can't delete an iCloud folder (it reports success and leaves the folder),
+so `notes_delete_folder` deletes folders through iMCP Helper and is refused, with nothing changed, without it.
+With `deleteContents`, every note in the folder and the folders inside it is read and backed up first
+(nothing changes if one can't be), then goes to Recently Deleted with `notes_delete`'s checks;
+the run stops at the first note that can't be moved safely, before any folder is deleted.
+The folders are then deleted deepest first, and the result lists the notes moved and the folders deleted.
+Default folders, Recently Deleted, smart folders and shared folders are refused.
+The Notes app may keep showing a deleted folder until it relaunches.
 If iMCP can't read the Notes database (it needs Full Disk Access), a note that scripting says has attachments,
 or whose attachments can't be counted, is not moved or deleted, and a check that can't read the rows back
 says the change is unverified.

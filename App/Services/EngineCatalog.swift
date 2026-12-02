@@ -126,6 +126,29 @@ final class EngineCatalog: @unchecked Sendable {
         lock.withLock { interceptors[engine] = interceptor }
     }
 
+    /// Why iMCP can't run this engine tool for one of its own tools now, or `nil` when it can: the engine must be
+    /// bundled, iMCP connected to iMCP Helper, and the tool among those the engine listed.
+    /// A call can still fail if the helper stopped since.
+    func callUnavailableReason(_ tool: String, engine: String) -> String? {
+        guard bundled.contains(engine) else { return "this copy of iMCP has no \(engine) engine" }
+        return lock.withLock {
+            guard transport != nil else { return "iMCP isn't connected to iMCP Helper" }
+            guard (cache[engine] ?? []).contains(where: { $0.name == tool }) else {
+                return "iMCP Helper hasn't listed the engine's \(tool) tool (is iMCP Helper running?)"
+            }
+            return nil
+        }
+    }
+
+    /// Runs an engine's tool for one of iMCP's own tools, which has its own checks: without the interceptors,
+    /// the hold on the engine's app, or a client's switches. Returns the engine's result, even one that reports
+    /// an error, and throws when the helper can't be reached.
+    func callTool(_ tool: String, engine: String, arguments: [String: Value]) async throws -> EngineResult {
+        let response = try await send(EngineRequest(operation: .call, engine: engine, tool: tool, arguments: arguments))
+        guard let result = response.result else { throw EngineError("The engine returned no result.") }
+        return result
+    }
+
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
     func setCompanions(_ tools: [Tool], for engine: String) {
         lock.withLock { companions[engine] = tools }

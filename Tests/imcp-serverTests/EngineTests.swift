@@ -223,6 +223,29 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(removed.objectValue?["text"], "app")
     }
 
+    func testCallToolGoesToTheEngineWithoutInterceptors() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let host = try XCTUnwrap(self.host)
+        let catalog = EngineCatalog(bundled: ["fake"], defaults: defaults) { await host.perform($0) }
+        XCTAssertNotNil(catalog.callUnavailableReason("fake_echo", engine: "fake"))
+        XCTAssertNotNil(catalog.callUnavailableReason("fake_echo", engine: "absent"))
+        _ = try await catalog.refresh("fake")
+        XCTAssertNil(catalog.callUnavailableReason("fake_echo", engine: "fake"))
+        catalog.setInterceptor(
+            { _, _ in
+                XCTFail("intercepted"); return nil
+            },
+            for: "fake"
+        )
+        let result = try await catalog.callTool("fake_echo", engine: "fake", arguments: ["text": "direct"])
+        XCTAssertEqual(result.structuredContent?.objectValue?["text"], "direct")
+        let unconnected = EngineCatalog(bundled: ["fake"], defaults: defaults)
+        XCTAssertEqual(
+            unconnected.callUnavailableReason("fake_echo", engine: "fake"),
+            "iMCP isn't connected to iMCP Helper"
+        )
+    }
+
     func testCatalogOffersRefreshedToolsAndKeepsThem() async throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let host = try XCTUnwrap(self.host)

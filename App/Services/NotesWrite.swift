@@ -35,7 +35,9 @@ extension NotesService {
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
-                rich: .live
+                rich: .live,
+                folderEngine: .catalog(EngineCatalog.shared),
+                folderTree: folderTreeReader
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools

@@ -7,6 +7,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
     private let scriptID = "x-coredata://ABC/ICNote/p12"
     private let uuid = "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10"
     private let folder = "9B2E6D31-7A44-4C8F-8E0D-3C5A1F7B2D90"
+    private let archive = "521DD43B-6E0A-4F7C-9D2B-8A1C3E5F7B90"
 
     private final class Runner: NotesScriptRunning {
         private let calls = OSAllocatedUnfairLock(initialState: [String]())
@@ -14,11 +15,14 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let plain: String
         init(plain: String = "Plan\nline") { self.plain = plain }
         func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            // After a move, the note is in Archive.
+            let moved = calls.withLock { $0.contains("moveNote") }
             calls.withLock { $0.append(subroutine.name) }
             switch subroutine.name {
             case "getNote":
                 return [
-                    "x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", "Work",
+                    "x-coredata://ABC/ICNote/p12", "Plan",
+                    moved ? "x-coredata://ABC/ICFolder/p4" : "x-coredata://ABC/ICFolder/p3", moved ? "Archive" : "Work",
                     "2026-11-16T09:30:00", "2026-11-17T10:00:00", plain, "<div>Plan</div>", "false", "false", "1",
                     "iCloud",
                 ]
@@ -65,7 +69,9 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let backups = FileManager.default.temporaryDirectory.appendingPathComponent("trash-\(UUID().uuidString)")
         return (
             NotesAttachmentTrash(
-                mapper: FakeNotesIDMapper(uuidByScriptID: [scriptID: uuid, "x-coredata://ABC/ICFolder/p3": folder]),
+                mapper: FakeNotesIDMapper(uuidByScriptID: [
+                    scriptID: uuid, "x-coredata://ABC/ICFolder/p3": folder, "x-coredata://ABC/ICFolder/p4": archive,
+                ]),
                 runner: runner,
                 attachmentGuard: NotesAttachmentGuard(
                     reader: Reader(states),
@@ -322,6 +328,12 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let receipt = try XCTUnwrap(try result(applied)["result"]?.objectValue)
         XCTAssertEqual(receipt["status"]?.stringValue, "moved")
         XCTAssertEqual(receipt["attachmentsChecked"]?.intValue, 1)
+        // The receipt names the folder the note is in now, and the one it left.
+        XCTAssertEqual(plan["folderIdentifier"]?.stringValue, folder)
+        XCTAssertNil(plan["previousFolderIdentifier"])
+        XCTAssertEqual(receipt["folderIdentifier"]?.stringValue, archive)
+        XCTAssertEqual(receipt["previousFolderIdentifier"]?.stringValue, folder)
+        XCTAssertEqual(receipt["folderScriptIdentifier"]?.stringValue, "x-coredata://ABC/ICFolder/p4")
         XCTAssertTrue(runner.names.contains("moveNote"))
     }
 
@@ -352,8 +364,9 @@ final class NotesAttachmentTrashTests: XCTestCase {
             arguments: ["args": ["move", .string(uuid), "Work", "--dry-run"]]
         )
         XCTAssertNil(dryRun)
+        // rmfolder deletes only an empty folder, so the engine's own check decides.
         let folderDelete = try await trash.intercept(tool: "notesctl_cli", arguments: ["args": ["rmfolder", "Old"]])
-        XCTAssertEqual(try result(folderDelete)["succeeded"]?.boolValue, false)
+        XCTAssertNil(folderDelete)
         let pin = try await trash.intercept(
             tool: "notesctl_workspace_mutate",
             arguments: ["operationId": "op-000000000002", "tool": "notesctl_pin", "arguments": [:]]

@@ -243,6 +243,73 @@ enum NotesIDTable {
         }
     }
 
+    /// The folder with this key and every folder inside it that isn't marked for deletion, the folder first and
+    /// then by depth. Empty when no folder has the key.
+    static func folderTree(databaseAt url: URL, primaryKey: Int64) throws -> [NotesFolderRecord] {
+        try withConnection(url) { connection in
+            guard let folder = try entity(named: NotesIDKind.folder.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var records: [NotesFolderRecord] = []
+            // The depth limit ends the recursion for folders whose parents form a loop.
+            try run(
+                connection,
+                """
+                WITH RECURSIVE tree(pk, depth) AS (
+                    SELECT Z_PK, 0 FROM ZICCLOUDSYNCINGOBJECT WHERE Z_PK = ?1 AND Z_ENT = ?2
+                    UNION
+                    SELECT child.Z_PK, tree.depth + 1 FROM ZICCLOUDSYNCINGOBJECT child
+                    JOIN tree ON child.ZPARENT = tree.pk
+                    WHERE child.Z_ENT = ?2 AND IFNULL(child.ZMARKEDFORDELETION, 0) = 0 AND tree.depth < 20
+                )
+                SELECT f.ZIDENTIFIER, f.ZTITLE2, parent.ZIDENTIFIER, account.ZIDENTIFIER, IFNULL(f.ZFOLDERTYPE, 0),
+                    f.ZSMARTFOLDERQUERYJSON IS NOT NULL, f.ZSERVERSHAREDATA IS NOT NULL,
+                    IFNULL(f.ZMARKEDFORDELETION, 0), tree.depth
+                FROM tree JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = tree.pk
+                LEFT JOIN ZICCLOUDSYNCINGOBJECT parent ON parent.Z_PK = f.ZPARENT AND parent.Z_ENT = ?2
+                LEFT JOIN ZICCLOUDSYNCINGOBJECT account ON account.Z_PK = f.ZOWNER
+                ORDER BY tree.depth, f.Z_PK
+                """,
+                [.integer(primaryKey), .integer(folder)]
+            ) { statement in
+                records.append(
+                    NotesFolderRecord(
+                        identifier: text(statement, 0) ?? "",
+                        title: text(statement, 1) ?? "",
+                        parentIdentifier: text(statement, 2),
+                        accountIdentifier: text(statement, 3) ?? "",
+                        folderType: sqlite3_column_int64(statement, 4),
+                        isSmart: sqlite3_column_int64(statement, 5) != 0,
+                        isShared: sqlite3_column_int64(statement, 6) != 0,
+                        isMarkedForDeletion: sqlite3_column_int64(statement, 7) != 0,
+                        depth: Int(sqlite3_column_int64(statement, 8))
+                    )
+                )
+            }
+            guard !records.isEmpty else { return [] }
+            // A folder inside a shared folder is shared too.
+            var sharedAbove = false
+            try run(
+                connection,
+                """
+                WITH RECURSIVE up(pk, depth) AS (
+                    SELECT ZPARENT, 0 FROM ZICCLOUDSYNCINGOBJECT WHERE Z_PK = ?1
+                    UNION
+                    SELECT f.ZPARENT, up.depth + 1 FROM ZICCLOUDSYNCINGOBJECT f JOIN up ON f.Z_PK = up.pk
+                    WHERE up.depth < 20
+                )
+                SELECT COUNT(*) FROM ZICCLOUDSYNCINGOBJECT f JOIN up ON f.Z_PK = up.pk
+                WHERE f.Z_ENT = ?2 AND f.ZSERVERSHAREDATA IS NOT NULL
+                """,
+                [.integer(primaryKey), .integer(folder)]
+            ) { statement in
+                sharedAbove = sqlite3_column_int64(statement, 0) > 0
+            }
+            if sharedAbove { records[0].isShared = true }
+            return records
+        }
+    }
+
     // MARK: SQLite
 
     private enum Binding {
@@ -425,6 +492,60 @@ struct NoNotesIDMapper: NotesIDMapping {
         throw NotesIDMapperError.unavailable("no database is available")
     }
     func uuids(forScriptIDs ids: [String]) async throws -> [String: String] {
+        throw NotesIDMapperError.unavailable("no database is available")
+    }
+}
+
+// MARK: - Folder trees
+
+/// One folder as the Notes database records it, for deleting it.
+struct NotesFolderRecord: Equatable, Sendable {
+    /// The folder's UUID as the database stores it (`ZIDENTIFIER`).
+    var identifier: String
+    var title: String
+    /// The UUID of the folder that holds it, or nil at the top of the account.
+    var parentIdentifier: String?
+    /// The UUID of its account.
+    var accountIdentifier: String
+    /// 0 for an ordinary folder; Notes gives its own folders (Recently Deleted is 1) other values.
+    var folderType: Int64
+    var isSmart: Bool
+    /// Whether it is shared, or sits inside a shared folder.
+    var isShared: Bool
+    var isMarkedForDeletion: Bool
+    /// How far below the folder being deleted it is: 0 for that folder.
+    var depth: Int
+}
+
+protocol NotesFolderTreeReading: Sendable {
+    /// The folder with this scripting id and every folder inside it, the folder first. Empty when the database has
+    /// no such folder; throws when the database can't be read.
+    func folderTree(ofFolder scriptID: String) async throws -> [NotesFolderRecord]
+}
+
+/// Reads folder trees from the Notes database, through the person's grant of access to its folder.
+struct NotesDatabaseFolderTreeReader: NotesFolderTreeReading {
+    typealias FolderAccess =
+        @Sendable (_ read: @Sendable (URL) throws -> [NotesFolderRecord]) async throws -> [NotesFolderRecord]
+
+    let access: FolderAccess
+
+    func folderTree(ofFolder scriptID: String) async throws -> [NotesFolderRecord] {
+        guard let parsed = NotesScriptID(scriptID), parsed.kind == .folder else {
+            throw NotesIDMapperError.unavailable("\(scriptID) is not a Notes folder id")
+        }
+        return try await access { folder in
+            try NotesIDTable.folderTree(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                primaryKey: parsed.primaryKey
+            )
+        }
+    }
+}
+
+/// Reads nothing, for code that has no database.
+struct NoNotesFolderTree: NotesFolderTreeReading {
+    func folderTree(ofFolder scriptID: String) async throws -> [NotesFolderRecord] {
         throw NotesIDMapperError.unavailable("no database is available")
     }
 }
