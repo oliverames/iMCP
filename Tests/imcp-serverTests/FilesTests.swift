@@ -813,7 +813,6 @@ final class FilesTests: XCTestCase {
         var text = String(repeating: "lorem ipsum dolor sit amet, filler line\n", count: 600_000)
         text += "the needle is here\n"
         try Data(text.utf8).write(to: shared.appendingPathComponent("huge.txt"))
-        let start = Date()
         let result =
             try FilesOperations.search(
                 in: [try access.resolve("Shared")],
