@@ -126,7 +126,7 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(update.parameters, [.string(noteID), .string(text), .string(text)])
         let path = try NotesFolderPath.parse("A/\(text)")
         XCTAssertEqual(
-            NotesOrganizeScripts.deleteFolder(account: text, folder: path, deleteContents: true).parameters,
+            NotesOrganizeScripts.folderToDelete(account: text, folder: path, deleteContents: true).parameters,
             [.string(text), .strings(["A", text]), .boolean(true)]
         )
         let append = NotesOrganizeScripts.appendToNote(id: noteID, expectedPlainText: nil, additionHTML: "x")
@@ -441,7 +441,7 @@ final class NotesOrganizeTests: XCTestCase {
             case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
             case "moveNote": return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive"]
             case "folderNoteTree": return ["x-coredata://ABC/ICNote/p12", "Plan", String(attachmentCount)]
-            case "deleteFolder": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
+            case "folderToDelete": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
             case "listNotes":
                 return [
                     "x-coredata://ABC/ICNote/p12", "Plan", "Work", "x-coredata://ABC/ICFolder/p3",
@@ -471,7 +471,9 @@ final class NotesOrganizeTests: XCTestCase {
         mapper: FakeNotesIDMapper? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        folderEngine: NotesFolderEngine = .unavailable,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree()
     ) -> [String: Tool] {
         Dictionary(
             uniqueKeysWithValues: NotesOrganizeTools.tools(
@@ -482,7 +484,9 @@ final class NotesOrganizeTests: XCTestCase {
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
-                rich: rich
+                rich: rich,
+                folderEngine: folderEngine,
+                folderTree: folderTree
             ).map { ($0.name, $0) }
         )
     }
@@ -1259,29 +1263,283 @@ final class NotesOrganizeTests: XCTestCase {
     }
 
     func testDeletingAFolderBacksUpItsNotesAttachmentsOrDeletesNothing() async throws {
+        let log = FolderLog()
+        let engine = folderEngine(log)
+        let tree = FakeFolderTree([folderRecord("F-WORK", "Work", parent: nil, depth: 0)])
         let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("blocker-\(UUID().uuidString)")
         try Data().write(to: blocker)
         defer { try? FileManager.default.removeItem(at: blocker) }
         let (blocked, _, _) = attachmentGuard([state(trash: false, [row("a")])], backups: blocker)
         let runner = FakeRunner(attachmentCount: 1)
         do {
-            _ = try await tools(runner: runner, attachmentGuard: blocked)["notes_delete_folder"]!([
+            _ = try await tools(runner: runner, attachmentGuard: blocked, folderEngine: engine, folderTree: tree)[
+                "notes_delete_folder"
+            ]!(["folder": "Work", "deleteContents": true])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" })
+        XCTAssertFalse(log.entries.contains { $0.hasPrefix("rmfolder F-") })
+
+        let (kept, _, folder) = attachmentGuard([state(trash: false, [row("a")]), state(trash: true, [row("a")])])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let deleted = try await tools(
+            runner: FakeRunner(attachmentCount: 1),
+            attachmentGuard: kept,
+            folderEngine: engine,
+            folderTree: tree
+        )["notes_delete_folder"]!(["folder": "Work", "deleteContents": true])
+        let object = try XCTUnwrap(deleted.objectValue)
+        let note = try XCTUnwrap(object["notesTrashed"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(note["attachmentsChecked"]?.intValue, 1)
+        XCTAssertNotNil(note["attachmentBackup"]?.stringValue)
+        XCTAssertEqual(object["identifier"]?.stringValue, "F-WORK")
+    }
+
+    // MARK: - Deleting a folder through the engine
+
+    /// The order of what a folder delete did: notes trashed and engine calls.
+    private final class FolderLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _entries: [String] = []
+        private var _engineArguments: [[String]] = []
+        var entries: [String] { lock.withLock { _entries } }
+        var engineArguments: [[String]] { lock.withLock { _engineArguments } }
+        func add(_ entry: String) { lock.withLock { _entries.append(entry) } }
+        func engine(_ args: [String]) { lock.withLock { _engineArguments.append(args) } }
+    }
+
+    /// A folder Old with notes One and Two, and a folder Old/Inner. A note in `failingTrash` can't be trashed.
+    private final class FolderRunner: NotesScriptRunning, @unchecked Sendable {
+        let log: FolderLog
+        let failingTrash: Set<String>
+        init(log: FolderLog, failingTrash: Set<String> = []) {
+            self.log = log
+            self.failingTrash = failingTrash
+        }
+
+        func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            var first: String?
+            if case .string(let id)? = subroutine.parameters.first { first = id }
+            switch subroutine.name {
+            case "listFolders":
+                return [
+                    "x-coredata://ABC/ICFolder/p20", "Old", "", "iCloud", "2",
+                    "x-coredata://ABC/ICFolder/p21", "Inner", "x-coredata://ABC/ICFolder/p20", "iCloud", "0",
+                ]
+            case "folderToDelete":
+                log.add("check")
+                return ["x-coredata://ABC/ICFolder/p20", "Old", "2", "1"]
+            case "folderNoteTree":
+                return ["x-coredata://ABC/ICNote/p31", "One", "0", "x-coredata://ABC/ICNote/p32", "Two", "0"]
+            case "getNote":
+                let id = first ?? ""
+                let title = id.hasSuffix("p31") ? "One" : "Two"
+                return [
+                    id, title, "x-coredata://ABC/ICFolder/p20", "Old", "2026-11-16T09:30:00", "2026-11-17T10:00:00",
+                    "text of \(title)", "<div>\(title)</div>", "false", "false", "0", "iCloud",
+                ]
+            case "deleteNote":
+                let id = first ?? ""
+                if failingTrash.contains(id) { throw NotesWriteError.stale }
+                log.add("trash \(id)")
+                return [id, "x"]
+            default:
+                return []
+            }
+        }
+    }
+
+    /// An engine that answers rmfolder's help, dry run and apply, and logs each call.
+    private func folderEngine(_ log: FolderLog, tombstoneVerified: Bool = true) -> NotesFolderEngine {
+        NotesFolderEngine(
+            unavailableReason: { nil },
+            call: { tool, arguments in
+                XCTAssertEqual(tool, "notesctl_cli")
+                let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                log.engine(args)
+                let folder = args.count > 3 ? args[3] : ""
+                let receipt: Value
+                if args.contains("--help") {
+                    receipt = "usage: rmfolder"
+                } else if args.contains("--dry-run") {
+                    log.add("rmfolder \(folder) dry run")
+                    receipt = ["status": "planned", "revisionBefore": .string("rev-\(folder)")]
+                } else {
+                    log.add("rmfolder \(folder)")
+                    receipt = ["status": "deleted", "tombstoneVerified": .bool(tombstoneVerified)]
+                }
+                return EngineResult(
+                    content: [],
+                    structuredContent: ["tool": "notesctl_cli", "exitCode": 0, "succeeded": true, "result": receipt],
+                    isError: false,
+                    meta: nil
+                )
+            }
+        )
+    }
+
+    private struct FakeFolderTree: NotesFolderTreeReading {
+        let records: [NotesFolderRecord]
+        init(_ records: [NotesFolderRecord]) { self.records = records }
+        func folderTree(ofFolder scriptID: String) async throws -> [NotesFolderRecord] { records }
+    }
+
+    private func folderRecord(_ id: String, _ title: String, parent: String?, depth: Int) -> NotesFolderRecord {
+        NotesFolderRecord(
+            identifier: id,
+            title: title,
+            parentIdentifier: parent,
+            accountIdentifier: "ACCOUNT",
+            folderType: 0,
+            isSmart: false,
+            isShared: false,
+            isMarkedForDeletion: false,
+            depth: depth
+        )
+    }
+
+    private var oldTree: FakeFolderTree {
+        FakeFolderTree([
+            folderRecord("F-OLD", "Old", parent: nil, depth: 0),
+            folderRecord("F-INNER", "Inner", parent: "F-OLD", depth: 1),
+        ])
+    }
+
+    func testDeletingAFolderIsRefusedBeforeAnyChangeWithoutTheEngine() async throws {
+        let log = FolderLog()
+        let runner = FolderRunner(log: log)
+        do {
+            _ = try await tools(runner: FakeRunner(), folderTree: oldTree)["notes_delete_folder"]!([
                 "folder": "Work", "deleteContents": true,
             ])
             XCTFail("expected a refusal")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("was not deleted"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("iMCP Helper"), error.localizedDescription)
         }
-        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteFolder" })
+        let unanswered = NotesFolderEngine(
+            unavailableReason: { nil },
+            call: { _, _ in throw EngineError("iMCP isn't connected to iMCP Helper yet.") }
+        )
+        do {
+            _ = try await tools(runner: runner, folderEngine: unanswered, folderTree: oldTree)["notes_delete_folder"]!(
+                ["folder": "Old", "deleteContents": true]
+            )
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription)
+        }
+        XCTAssertFalse(log.entries.contains { $0.hasPrefix("trash") || $0.hasPrefix("rmfolder") })
+    }
 
-        let (kept, _, folder) = attachmentGuard([state(trash: false, [row("a")]), state(trash: true, [row("a")])])
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let deleted = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)[
+    func testDeletingAFolderTrashesItsNotesThenDeletesItsFoldersDeepestFirst() async throws {
+        let log = FolderLog()
+        let result = try await tools(
+            runner: FolderRunner(log: log),
+            folderEngine: folderEngine(log),
+            folderTree: oldTree
+        )[
             "notes_delete_folder"
-        ]!(["folder": "Work", "deleteContents": true])
-        let object = try XCTUnwrap(deleted.objectValue)
-        XCTAssertEqual(object["attachmentsChecked"]?.intValue, 1)
-        XCTAssertEqual(object["attachmentBackups"]?.arrayValue?.count, 1)
+        ]!(["folder": "Old", "deleteContents": true])
+        XCTAssertEqual(
+            log.entries,
+            [
+                "check", "trash x-coredata://ABC/ICNote/p31", "trash x-coredata://ABC/ICNote/p32",
+                "rmfolder F-INNER dry run", "rmfolder F-INNER", "rmfolder F-OLD dry run", "rmfolder F-OLD",
+            ]
+        )
+        let calls = log.engineArguments.filter { !$0.contains("--help") }
+        XCTAssertEqual(
+            calls[1],
+            [
+                "rmfolder", "--private", "--json", "F-INNER", "--if-title", "Inner", "--if-account-identifier",
+                "ACCOUNT", "--if-parent-identifier", "F-OLD", "--if-revision", "rev-F-INNER",
+            ]
+        )
+        XCTAssertEqual(Array(calls[2].suffix(2)), ["--if-root", "--dry-run"])
+        let object = try XCTUnwrap(result.objectValue)
+        XCTAssertEqual(object["notesTrashed"]?.arrayValue?.count, 2)
+        XCTAssertEqual(
+            object["foldersDeleted"]?.arrayValue?.compactMap { $0.objectValue?["name"]?.stringValue },
+            ["Inner", "Old"]
+        )
+        XCTAssertEqual(object["notice"]?.stringValue, NotesOrganizeTools.folderRelaunchNotice)
+    }
+
+    func testAFolderDeleteStopsAtANoteThatCannotBeTrashed() async throws {
+        let log = FolderLog()
+        let runner = FolderRunner(log: log, failingTrash: ["x-coredata://ABC/ICNote/p32"])
+        do {
+            _ = try await tools(runner: runner, folderEngine: folderEngine(log), folderTree: oldTree)[
+                "notes_delete_folder"
+            ]!(["folder": "Old", "deleteContents": true])
+            XCTFail("expected the run to stop")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("Stopped at \"Two\""), message)
+            XCTAssertTrue(message.contains("No folder was deleted"), message)
+            XCTAssertTrue(message.contains("\"One\""), message)
+        }
+        XCTAssertEqual(log.entries, ["check", "trash x-coredata://ABC/ICNote/p31"])
+    }
+
+    func testAFolderDeleteWithoutAVerifiedTombstoneFails() async throws {
+        let log = FolderLog()
+        do {
+            _ = try await tools(
+                runner: FolderRunner(log: log),
+                folderEngine: folderEngine(log, tombstoneVerified: false),
+                folderTree: oldTree
+            )["notes_delete_folder"]!(["folder": "Old", "deleteContents": true])
+            XCTFail("expected a failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("tombstoneVerified"), error.localizedDescription)
+        }
+        XCTAssertFalse(log.entries.contains { $0.hasPrefix("rmfolder F-OLD") })
+    }
+
+    func testAFolderDeleteRefusesSmartAndSharedFolders() async throws {
+        for (smart, shared) in [(true, false), (false, true)] {
+            let log = FolderLog()
+            var record = folderRecord("F-OLD", "Old", parent: nil, depth: 0)
+            record.isSmart = smart
+            record.isShared = shared
+            do {
+                _ = try await tools(
+                    runner: FolderRunner(log: log),
+                    folderEngine: folderEngine(log),
+                    folderTree: FakeFolderTree([record])
+                )["notes_delete_folder"]!(["folder": "Old", "deleteContents": true])
+                XCTFail("expected a refusal")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription)
+            }
+            XCTAssertEqual(log.entries, ["check"])
+        }
+    }
+
+    func testAnEngineReceiptIsReadFromItsEnvelopeOrItsText() throws {
+        let failed = EngineResult(
+            content: [],
+            structuredContent: [
+                "exitCode": 1, "succeeded": false, "result": ["status": "error", "message": "folder is not empty"],
+            ],
+            isError: true,
+            meta: nil
+        )
+        XCTAssertThrowsError(try NotesOrganizeTools.engineReceipt(failed)) { error in
+            XCTAssertEqual(error.localizedDescription, "folder is not empty")
+        }
+        let text = EngineResult(
+            content: [["type": "text", "text": #"{"receipt":{"tombstoneVerified":true}}"#]],
+            structuredContent: nil,
+            isError: false,
+            meta: nil
+        )
+        let receipt = try NotesOrganizeTools.engineReceipt(text)
+        XCTAssertEqual(NotesOrganizeTools.receiptValue("tombstoneVerified", in: .object(receipt)), true)
     }
 
     // MARK: - Rich notes through notes_edit

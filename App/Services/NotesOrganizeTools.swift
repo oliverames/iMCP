@@ -47,7 +47,9 @@ enum NotesOrganizeTools {
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        folderEngine: NotesFolderEngine = .unavailable,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree()
     ) -> [Tool] {
         readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
             + writeTools(
@@ -58,7 +60,9 @@ enum NotesOrganizeTools {
                 traitLookup: traitLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
-                rich: rich
+                rich: rich,
+                folderEngine: folderEngine,
+                folderTree: folderTree
             )
     }
 
@@ -439,7 +443,9 @@ enum NotesOrganizeTools {
         traitLookup: @escaping NotesTraitLookup,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
-        rich: NotesRichRewrite? = nil
+        rich: NotesRichRewrite? = nil,
+        folderEngine: NotesFolderEngine = .unavailable,
+        folderTree: any NotesFolderTreeReading = NoNotesFolderTree()
     ) -> [Tool] {
         let formatValue: JSONSchema =
             .string(
@@ -725,12 +731,13 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete_folder",
                 description:
-                    "Delete a folder in the Notes app. A folder that holds notes or folders is refused unless deleteContents is true, and then its notes go to Recently Deleted with it. An account's default folder is never deleted. \(changesNotice)",
+                    "Delete a folder in the Notes app, with the folders inside it. A folder that holds notes or folders is refused unless deleteContents is true; then every note in it and in its folders first goes to Recently Deleted with notes_delete's checks (attachments backed up and watched), and the run stops before any folder is deleted if a note can't be moved safely. The folders are then deleted deepest first. The result lists the notes moved (notesTrashed, with their backups) and the folders deleted (foldersDeleted). An account's default folder, Recently Deleted, smart folders and shared folders are never deleted. It needs iMCP Helper and is refused, with nothing changed, without it. The Notes app may keep showing a deleted folder until it relaunches. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "folder": .string(description: "The folder, written as Parent/Child"),
                         "deleteContents": .boolean(
-                            description: "Delete the folder even though it holds notes or folders",
+                            description:
+                                "Move the notes in the folder and its folders to Recently Deleted, and delete those folders too",
                             default: false
                         ),
                         "account": accountValue,
@@ -749,39 +756,16 @@ enum NotesOrganizeTools {
                 let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
                 let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
-                let contents = try bool("deleteContents", in: arguments) ?? false
-                // Each note with attachments is backed up first, as a single delete does; one that can't be
-                // stops the whole call before anything changes.
-                let saved =
-                    contents
-                    ? try await folderSnapshots(account: account, folder: path, runner: runner, using: attachmentGuard)
-                    : []
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.deleteFolder(account: account, folder: path, deleteContents: contents)
+                return try await deleteFolder(
+                    path,
+                    account: account,
+                    deleteContents: try bool("deleteContents", in: arguments) ?? false,
+                    runner: runner,
+                    mapper: mapper,
+                    attachmentGuard: attachmentGuard,
+                    engine: folderEngine,
+                    folderTree: folderTree
                 )
-                guard fields.count >= 4 else {
-                    throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
-                }
-                var object: [String: Value] = [
-                    "deleted": .string(fields[0]), "name": .string(fields[1]),
-                    "notes": .int(Int(fields[2]) ?? 0), "folders": .int(Int(fields[3]) ?? 0),
-                ]
-                object.merge(await identifiers(fields[0], mapper: mapper)) { $1 }
-                if !saved.isEmpty {
-                    let checked = try await checkFolderNotes(saved, using: attachmentGuard)
-                    object["attachmentsChecked"] = .int(checked.reduce(0) { $0 + $1.rows.count })
-                    object["attachmentBackups"] = .array(checked.map { .string($0.backup.path) })
-                    let warnings = checked.compactMap(\.warning)
-                    if !warnings.isEmpty {
-                        object["attachmentsVerified"] = false
-                        object["warning"] = .string(warnings.joined(separator: " "))
-                    }
-                    if let seconds = checked.compactMap(\.watchSeconds).first {
-                        object["attachmentWatch"] = .string(NotesAttachmentGuard.watchNotice(seconds: seconds))
-                    }
-                }
-                return Value.object(object)
             },
 
             Tool(
@@ -1024,15 +1008,36 @@ enum NotesOrganizeTools {
             action: "trash",
             scriptAttachmentCount: note.attachmentCount
         )
+        return try await trashNote(
+            id,
+            title: note.title,
+            expectedPlainText: text,
+            saved: saved,
+            runner: runner,
+            attachmentGuard: attachmentGuard
+        )
+    }
+
+    /// Moves a note to Recently Deleted with Notes' own delete while its plain text is still `expectedPlainText`
+    /// (nil for a note locked with a password, which has none), then reads its attachments in `saved` again and
+    /// starts the background watch that clears any mark Notes puts on them.
+    static func trashNote(
+        _ id: String,
+        title: String,
+        expectedPlainText: String?,
+        saved: NotesAttachmentSnapshot?,
+        runner: any NotesScriptRunning,
+        attachmentGuard: NotesAttachmentGuard
+    ) async throws -> ([String], NotesAttachmentSnapshot?) {
         let fields = try await runner.run(
             NotesOrganizeScripts.source,
-            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: text)
+            calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: expectedPlainText)
         )
         guard var snapshot = saved else { return (fields, nil) }
-        snapshot = attachmentGuard.startTrashWatch(snapshot, title: note.title)
+        snapshot = attachmentGuard.startTrashWatch(snapshot, title: title)
         snapshot.warning = try await attachmentGuard.verify(
             snapshot,
-            title: note.title,
+            title: title,
             action: "Moving to Recently Deleted"
         )
         return (fields, snapshot)
@@ -1108,65 +1113,6 @@ enum NotesOrganizeTools {
         object["route"] = "notes_edit"
         object.merge(await identifiers(id, known: known, mapper: mapper)) { $1 }
         return .object(object)
-    }
-
-    /// Backs up the attachment rows of every note in a folder and the folders inside it, before the folder is
-    /// deleted. Throws, so that nothing is deleted, when any note's rows can't be backed up.
-    static func folderSnapshots(
-        account: String?,
-        folder: NotesFolderPath,
-        runner: any NotesScriptRunning,
-        using attachmentGuard: NotesAttachmentGuard
-    ) async throws -> [(snapshot: NotesAttachmentSnapshot, title: String)] {
-        let fields = try await runner.run(
-            NotesOrganizeScripts.source,
-            calling: NotesOrganizeScripts.folderNoteTree(account: account, folder: folder)
-        )
-        var saved: [(snapshot: NotesAttachmentSnapshot, title: String)] = []
-        for start in stride(from: 0, to: fields.count - fields.count % 3, by: 3) {
-            let (id, title) = (fields[start], fields[start + 1])
-            do {
-                if let snapshot = try await attachmentGuard.snapshot(
-                    scriptID: id,
-                    title: title,
-                    action: "delete folder",
-                    scriptAttachmentCount: Int(fields[start + 2])
-                ) {
-                    saved.append((snapshot, title))
-                }
-            } catch {
-                throw NotesAttachmentGuardError(
-                    message:
-                        "The folder was not deleted, because a note in it could not be backed up: \(error.localizedDescription)"
-                )
-            }
-        }
-        return saved
-    }
-
-    /// Starts the trash watch for each backed-up note of a deleted folder and checks its rows. Throws one error
-    /// that names every note that lost or had marked attachments.
-    static func checkFolderNotes(
-        _ saved: [(snapshot: NotesAttachmentSnapshot, title: String)],
-        using attachmentGuard: NotesAttachmentGuard
-    ) async throws -> [NotesAttachmentSnapshot] {
-        var checked: [NotesAttachmentSnapshot] = []
-        var losses: [String] = []
-        for (snapshot, title) in saved {
-            var watched = attachmentGuard.startTrashWatch(snapshot, title: title)
-            do {
-                watched.warning = try await attachmentGuard.verify(
-                    watched,
-                    title: title,
-                    action: "Moving to Recently Deleted with its folder"
-                )
-            } catch {
-                losses.append(error.localizedDescription)
-            }
-            checked.append(watched)
-        }
-        guard losses.isEmpty else { throw NotesAttachmentGuardError(message: losses.joined(separator: " ")) }
-        return checked
     }
 
     static func backupFields(_ object: [String: Value], _ snapshot: NotesAttachmentSnapshot?) -> [String: Value] {
@@ -1423,5 +1369,310 @@ enum NotesAttachmentStaging {
         let file = folder.appendingPathComponent(filename)
         try data.write(to: file)
         return file
+    }
+}
+
+// MARK: - Deleting a folder
+
+/// The Notes engine's delete of one empty folder, which `notes_delete_folder` uses.
+///
+/// Notes' scripting `delete` leaves an iCloud folder in place without an error (seen on macOS 27.3,
+/// 2026-12-02), so the folder itself is deleted by the engine in iMCP Helper, which deletes only an empty
+/// ordinary folder and refuses the rest.
+struct NotesFolderEngine: Sendable {
+    typealias Call = @Sendable (_ tool: String, _ arguments: [String: Value]) async throws -> EngineResult
+
+    static let tool = "notesctl_cli"
+
+    /// Why the engine can't be used now, or nil when it can.
+    var unavailableReason: @Sendable () -> String?
+    var call: Call
+
+    static let unavailable = NotesFolderEngine(
+        unavailableReason: { "this copy of iMCP has no Notes engine" },
+        call: { _, _ in throw EngineError("iMCP Helper isn't available.") }
+    )
+
+    static func catalog(_ catalog: EngineCatalog) -> NotesFolderEngine {
+        NotesFolderEngine(
+            unavailableReason: { catalog.callUnavailableReason(tool, engine: EngineCatalog.notesEngine) },
+            call: { tool, arguments in
+                try await catalog.callTool(tool, engine: EngineCatalog.notesEngine, arguments: arguments)
+            }
+        )
+    }
+}
+
+/// Why `notes_delete_folder` stopped, with what it had done by then.
+struct NotesFolderDeleteError: LocalizedError, Equatable {
+    var message: String
+    var errorDescription: String? { message }
+}
+
+extension NotesOrganizeTools {
+    static let folderRelaunchNotice =
+        "The Notes app may keep showing a deleted folder until it relaunches."
+
+    /// Deletes the folder at `path` and the folders inside it.
+    ///
+    /// Nothing changes until every check has passed: the engine answers, the folder isn't the default folder,
+    /// Recently Deleted, a smart folder or a shared one, and (with `deleteContents`) every note in the tree has
+    /// been read and its attachments backed up. Then each note goes to Recently Deleted with `notes_delete`'s
+    /// code, and the run stops at the first one that can't. Last, the folders are deleted deepest first, each
+    /// through the engine's dry run and then its apply, which must report the folder's tombstone as verified.
+    static func deleteFolder(
+        _ path: NotesFolderPath,
+        account: String?,
+        deleteContents: Bool,
+        runner: any NotesScriptRunning,
+        mapper: any NotesIDMapping,
+        attachmentGuard: NotesAttachmentGuard,
+        engine: NotesFolderEngine,
+        folderTree: any NotesFolderTreeReading
+    ) async throws -> Value {
+        if let reason = engine.unavailableReason() {
+            throw NotesFolderDeleteError(
+                message:
+                    "Nothing was changed. Notes' scripting can't delete an iCloud folder, so iMCP deletes folders through iMCP Helper, which isn't available: \(reason)."
+            )
+        }
+        let fields = try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.folderToDelete(account: account, folder: path, deleteContents: deleteContents)
+        )
+        guard fields.count >= 4 else { throw NotesWriteError.scriptFailed("Notes returned an unexpected answer") }
+        let (folderID, name) = (fields[0], fields[1])
+        if NotesFolderNames.isRecentlyDeleted(name) {
+            throw NotesFolderDeleteError(message: "Nothing was changed. Recently Deleted can't be deleted.")
+        }
+        let tree: [NotesFolderRecord]
+        do {
+            tree = try await folderTree.folderTree(ofFolder: folderID)
+        } catch {
+            throw NotesFolderDeleteError(
+                message:
+                    "Nothing was changed. iMCP reads the folder from the Notes database to delete it, and could not (\(error.localizedDescription)). \(NotesAttachmentGuard.accessAdvice)"
+            )
+        }
+        try requireDeletable(tree, name: name)
+        try await requireEngineAnswers(engine)
+
+        // Every note is read and backed up before anything changes.
+        var notes: [(id: String, title: String, text: String?, saved: NotesAttachmentSnapshot?)] = []
+        if deleteContents {
+            let listed = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.folderNoteTree(account: account, folder: path)
+            )
+            for start in stride(from: 0, to: listed.count - listed.count % 3, by: 3) {
+                let id = listed[start]
+                do {
+                    let note = try await fetchNote(id, runner: runner)
+                    let saved = try await attachmentGuard.snapshot(
+                        scriptID: id,
+                        title: note.title,
+                        action: "delete folder",
+                        scriptAttachmentCount: note.attachmentCount
+                    )
+                    notes.append((id, note.title, note.isPasswordProtected ? nil : note.plainText, saved))
+                } catch {
+                    throw NotesFolderDeleteError(
+                        message:
+                            "Nothing was changed. \"\(listed[start + 1])\" in the folder could not be read and backed up first: \(error.localizedDescription)"
+                    )
+                }
+            }
+        }
+
+        var trashed: [Value] = []
+        for note in notes {
+            do {
+                let (_, snapshot) = try await trashNote(
+                    note.id,
+                    title: note.title,
+                    expectedPlainText: note.text,
+                    saved: note.saved,
+                    runner: runner,
+                    attachmentGuard: attachmentGuard
+                )
+                var object: [String: Value] = ["name": .string(note.title)]
+                object.merge(await identifiers(note.id, mapper: mapper)) { $1 }
+                trashed.append(.object(backupFields(object, snapshot)))
+            } catch {
+                throw NotesFolderDeleteError(
+                    message:
+                        "Stopped at \"\(note.title)\" (\(note.id)): \(error.localizedDescription) No folder was deleted. \(trashedSummary(trashed))"
+                )
+            }
+        }
+
+        var deleted: [Value] = []
+        // Deepest first, so that each folder is empty when its turn comes.
+        let order = tree.enumerated().sorted { ($0.element.depth, $0.offset) > ($1.element.depth, $1.offset) }
+        for record in order.map(\.element) {
+            do {
+                try await deleteEmptyFolder(record, engine: engine)
+                deleted.append(["identifier": .string(record.identifier), "name": .string(record.title)])
+            } catch {
+                let done = deleted.compactMap { $0.objectValue?["name"]?.stringValue }
+                let folders =
+                    done.isEmpty
+                    ? "No folder was deleted." : "Folders deleted before it: \(done.joined(separator: ", "))."
+                throw NotesFolderDeleteError(
+                    message:
+                        "Stopped at the folder \"\(record.title)\" (\(record.identifier)): \(error.localizedDescription) \(folders) \(trashedSummary(trashed))"
+                )
+            }
+        }
+
+        var object: [String: Value] = [
+            "deleted": .string(folderID), "name": .string(name),
+            "notes": .int(Int(fields[2]) ?? 0), "folders": .int(Int(fields[3]) ?? 0),
+            "notesTrashed": .array(trashed), "foldersDeleted": .array(deleted),
+            "notice": .string(folderRelaunchNotice),
+        ]
+        object.merge(NotesIdentifiers.fields(folderID, uuids: [:], uuid: tree[0].identifier)) { $1 }
+        return .object(object)
+    }
+
+    /// Refuses a tree that holds a folder the engine must not be asked to delete, or one it can't name.
+    private static func requireDeletable(_ tree: [NotesFolderRecord], name: String) throws {
+        guard let top = tree.first, top.depth == 0 else {
+            throw NotesFolderDeleteError(
+                message: "Nothing was changed. The Notes database has no folder \"\(name)\" (it may have been deleted)."
+            )
+        }
+        for record in tree {
+            let label = "\"\(record.title.isEmpty ? name : record.title)\""
+            let refusal: String? =
+                if record.isMarkedForDeletion {
+                    "\(label) is already deleted"
+                } else if record.isSmart {
+                    "\(label) is a smart folder"
+                } else if record.folderType == 1 {
+                    "\(label) is Recently Deleted"
+                } else if record.folderType != 0 {
+                    "\(label) is a folder that Notes manages itself"
+                } else if record.isShared {
+                    "\(label) is shared, or inside a shared folder"
+                } else if record.identifier.isEmpty || record.title.isEmpty || record.accountIdentifier.isEmpty {
+                    "the Notes database doesn't name \(label) fully"
+                } else {
+                    nil
+                }
+            if let refusal { throw NotesFolderDeleteError(message: "Nothing was changed: \(refusal).") }
+        }
+    }
+
+    /// Asks the engine for rmfolder's help, which changes nothing, so that a helper that doesn't answer stops the
+    /// call before any note is moved.
+    private static func requireEngineAnswers(_ engine: NotesFolderEngine) async throws {
+        let help: EngineResult
+        do {
+            help = try await engine.call(NotesFolderEngine.tool, ["args": ["rmfolder", "--help"]])
+        } catch {
+            throw NotesFolderDeleteError(
+                message:
+                    "Nothing was changed. iMCP Helper's Notes engine didn't answer, and iMCP deletes folders through it: \(error.localizedDescription)"
+            )
+        }
+        let envelope = help.structuredContent?.objectValue ?? [:]
+        let answered = !help.isError && envelope["succeeded"]?.boolValue != false
+        guard answered || engineText(help).contains("rmfolder") else {
+            throw NotesFolderDeleteError(
+                message:
+                    "Nothing was changed. iMCP Helper's Notes engine can't delete folders: \(engineMessage(help, payload: nil))"
+            )
+        }
+    }
+
+    /// Deletes one empty folder through the engine: a dry run for its revision, then the apply with that revision,
+    /// whose receipt must report the folder's tombstone as verified.
+    private static func deleteEmptyFolder(_ record: NotesFolderRecord, engine: NotesFolderEngine) async throws {
+        var args = [
+            "rmfolder", "--private", "--json", record.identifier, "--if-title", record.title,
+            "--if-account-identifier", record.accountIdentifier,
+        ]
+        if let parent = record.parentIdentifier {
+            args += ["--if-parent-identifier", parent]
+        } else {
+            args.append("--if-root")
+        }
+        let dryRun: [String: Value] = ["args": .array((args + ["--dry-run"]).map { .string($0) })]
+        let plan = try engineReceipt(await engine.call(NotesFolderEngine.tool, dryRun))
+        guard let revision = receiptValue("revisionBefore", in: .object(plan))?.stringValue, !revision.isEmpty else {
+            throw NotesFolderDeleteError(message: "The engine's dry run gave no revision, so nothing was deleted.")
+        }
+        let apply: [String: Value] = ["args": .array((args + ["--if-revision", revision]).map { .string($0) })]
+        let applied = try engineReceipt(await engine.call(NotesFolderEngine.tool, apply))
+        let verified = receiptValue("tombstoneVerified", in: .object(applied))
+        guard verified?.boolValue == true else {
+            let shown = verified.map { "\($0)" } ?? "missing"
+            throw NotesFolderDeleteError(
+                message:
+                    "The engine ran the delete but did not verify it (tombstoneVerified is \(shown)). Check the folder in Notes after it relaunches."
+            )
+        }
+    }
+
+    /// The receipt in an engine result, or an error with the engine's message when the call failed.
+    static func engineReceipt(_ result: EngineResult) throws -> [String: Value] {
+        let envelope = result.structuredContent?.objectValue ?? [:]
+        var payload = envelope["result"]?.objectValue
+        if payload == nil, let stdout = envelope["stdout"]?.stringValue { payload = jsonObject(stdout) }
+        if payload == nil {
+            let texts = result.content.compactMap { $0.objectValue?["text"]?.stringValue }
+            payload = texts.lazy.compactMap(jsonObject).first
+        }
+        if payload == nil, !envelope.isEmpty, envelope["succeeded"] == nil { payload = envelope }
+        let exitCode = envelope["exitCode"]?.intValue ?? 0
+        let failed =
+            result.isError || envelope["succeeded"]?.boolValue == false || exitCode != 0
+            || payload?["status"]?.stringValue == "error" || payload?["ok"]?.boolValue == false
+        if failed { throw NotesFolderDeleteError(message: engineMessage(result, payload: payload)) }
+        guard let payload else { throw NotesFolderDeleteError(message: "The engine's answer had no receipt.") }
+        return payload
+    }
+
+    /// The first value under `key` in a receipt, looking a few objects deep.
+    static func receiptValue(_ key: String, in value: Value, depth: Int = 0) -> Value? {
+        guard depth < 4, let object = value.objectValue else { return nil }
+        if let found = object[key] { return found }
+        for nestedKey in object.keys.sorted() {
+            if let nested = object[nestedKey], let found = receiptValue(key, in: nested, depth: depth + 1) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private static func jsonObject(_ text: String) -> [String: Value]? {
+        try? JSONDecoder().decode([String: Value].self, from: Data(text.utf8))
+    }
+
+    private static func engineText(_ result: EngineResult) -> String {
+        let envelope = result.structuredContent?.objectValue ?? [:]
+        let streams = [envelope["stdout"], envelope["stderr"], envelope["error"]].compactMap { $0?.stringValue }
+        let blocks = result.content.compactMap { $0.objectValue?["text"]?.stringValue }
+        return (streams + blocks).joined(separator: "\n")
+    }
+
+    private static func engineMessage(_ result: EngineResult, payload: [String: Value]?) -> String {
+        let envelope = result.structuredContent?.objectValue ?? [:]
+        let candidates = [payload?["message"], payload?["error"], envelope["error"], envelope["stderr"]]
+        if let message = candidates.compactMap({ $0?.stringValue }).first(where: { !$0.isEmpty }) { return message }
+        let text = engineText(result)
+        return text.isEmpty ? "The engine refused the change." : text
+    }
+
+    private static func trashedSummary(_ trashed: [Value]) -> String {
+        guard !trashed.isEmpty else { return "No note was moved to Recently Deleted." }
+        let lines = trashed.compactMap(\.objectValue).map { note -> String in
+            let name = note["name"]?.stringValue ?? ""
+            let id = (note["identifier"] ?? note["scriptIdentifier"])?.stringValue ?? ""
+            let backup = note["attachmentBackup"]?.stringValue.map { ", attachment backup \($0)" } ?? ""
+            return "\"\(name)\" (\(id)\(backup))"
+        }
+        return "Moved to Recently Deleted before this: \(lines.joined(separator: "; "))."
     }
 }

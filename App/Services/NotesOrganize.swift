@@ -552,9 +552,11 @@ enum NotesOrganizeScripts {
         	end tell
         end renameFolder
 
-        -- Deletes a folder. A folder that holds notes or folders is refused unless deleteContents is true,
-        -- and then its notes go to Recently Deleted with it. The account's default folder is never deleted.
-        on deleteFolder(accountName, folderPath, deleteContents)
+        -- Checks a folder before it is deleted, and changes nothing: Notes' scripting delete leaves an iCloud folder in
+        -- place, so the folder itself is deleted elsewhere. A folder that holds notes or folders is refused unless
+        -- deleteContents is true, and the account's default folder always is.
+        -- It returns the folder's id and name, and how many notes and folders it holds.
+        on folderToDelete(accountName, folderPath, deleteContents)
         	if (count of folderPath) is 0 then error "A folder path is required" number 4008
         	set theAccount to my resolveAccount(accountName)
         	set theFolder to my resolveFolder(accountName, folderPath, false)
@@ -566,13 +568,8 @@ enum NotesOrganizeScripts {
         	if (noteTotal > 0 or subfolderTotal > 0) and not deleteContents then
         		error "The folder holds " & noteTotal & " notes and " & subfolderTotal & " folders; pass deleteContents to delete it with them" number 4010
         	end if
-        	tell application "Notes"
-        		set theName to name of theFolder
-        		set theID to id of theFolder
-        		delete theFolder
-        		return {theID, theName, noteTotal as text, subfolderTotal as text}
-        	end tell
-        end deleteFolder
+        	tell application "Notes" to return {id of theFolder, name of theFolder, noteTotal as text, subfolderTotal as text}
+        end folderToDelete
 
         -- The notes of a folder and of every folder inside it, as id, title, and attachment count for each note.
         on folderNoteTree(accountName, folderPath)
@@ -753,10 +750,11 @@ enum NotesOrganizeScripts {
         call("renameFolder", [.string(account ?? ""), .strings(folder.components), .string(newName)])
     }
 
-    static func deleteFolder(account: String?, folder: NotesFolderPath, deleteContents: Bool)
+    /// Checks the folder before it is deleted, and changes nothing: id, name, how many notes, how many folders.
+    static func folderToDelete(account: String?, folder: NotesFolderPath, deleteContents: Bool)
         -> NSAppleScript.Subroutine
     {
-        call("deleteFolder", [.string(account ?? ""), .strings(folder.components), .boolean(deleteContents)])
+        call("folderToDelete", [.string(account ?? ""), .strings(folder.components), .boolean(deleteContents)])
     }
 
     /// Every note in the folder and the folders inside it: id, title, and attachment count for each.

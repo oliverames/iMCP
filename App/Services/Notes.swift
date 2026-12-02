@@ -708,6 +708,17 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Reads a folder and the folders inside it from the database, for `notes_delete_folder`.
+    var folderTreeReader: NotesDatabaseFolderTreeReader {
+        let box = UncheckedServiceBox(service: self)
+        return NotesDatabaseFolderTreeReader { read in
+            try await box.service.withNotesFolder { folder in
+                try box.service.checkDatabaseAccess()
+                return try read(folder)
+            }
+        }
+    }
+
     /// The database, and the NotesShared bridge when the database can't be read.
     var idMapper: any NotesIDMapping {
         FallbackNotesIDMapper(primary: databaseIDMapper, fallback: NotesBridgeIDMapper.live)
