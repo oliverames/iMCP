@@ -266,6 +266,7 @@ final class NotesPrivateTests: XCTestCase {
             ("notes_pin", ["id": note, "pinned": true]),
             ("notes_append_rich", ["id": note, "content": "a", "expectedContentHash": "0"]),
             ("notes_create_markdown", ["markdown": "a"]),
+            ("notes_recover", ["id": note]),
             (
                 "notes_edit",
                 [
@@ -314,7 +315,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 9)
+        XCTAssertEqual(listed.count, 10)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])

@@ -1228,6 +1228,13 @@ or, for a batch, `expectedContentHashes` keyed by note id,
 and the script compares the text again in the run that deletes.
 A note locked with a password has no hash, so it is deleted without one.
 `notes_append` takes the hash too, but doesn't require it.
+Notes marks a note's attachments for deletion, and removes them when it quits, if another program moves
+the note out of Recently Deleted with scripting. So `notes_move` and `notes_batch_move` take a note in
+Recently Deleted that has attachments out through Notes' own recover code instead
+(`notes_recover`, below), which needs **Private Notes features**; without them the move says so and changes nothing.
+Every move or delete of a note with attachments saves their details first
+(`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
+`notes_attachments` leaves out an attachment that Notes has marked for deletion, and says how many.
 The hash covers a note's plain text, so a change that leaves the text alone,
 such as new bold type, doesn't change it.
 Without the setting, `notes_get`, `notes_list_recent`, `notes_selected`,
@@ -1253,7 +1260,7 @@ so nothing in a title or a note can change what the script does.
 
 **Private Notes features** is a second switch in iMCP's Notes settings,
 off by default, for what scripting can't do.
-It adds nine tools that go through Apple's unsupported NotesShared framework
+It adds ten tools that go through Apple's unsupported NotesShared framework
 (the code Notes itself uses),
 so they can store what scripting drops:
 `notes_native_tags` (native tags: list, add, remove, replace),
@@ -1266,6 +1273,9 @@ so tags, tables, links, and checklists stay),
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
 works while changes are off),
 `notes_create_markdown` (Notes' own Markdown importer),
+`notes_recover` (take a note out of Recently Deleted into a folder of its account with its attachments:
+it sets the folder as Notes does, clears any mark for deletion on the attachments, then reads them for about
+half a minute and clears a mark that comes back, reporting an error if one is missing or still marked),
 and `notes_structure` (pinned state, paragraph styles, checklist state, tables, links).
 Changing a note also needs **Allow tools that make changes**.
 The changes to an existing note take the `contentHash` that `notes_get` returned
