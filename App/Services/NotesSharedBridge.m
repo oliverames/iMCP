@@ -875,6 +875,8 @@ static NSDictionary *actionSyncPending(NSDictionary *args) {
     });
 }
 
+static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents);
+
 static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -900,6 +902,21 @@ static NSDictionary *actionStructure(NSDictionary *args) {
             out[@"tables"] = tables;
             out[@"links"] = links;
             if ([args[@"blocks"] boolValue]) out[@"blocks"] = blocks;
+            if ([args[@"paragraphs"] boolValue]) {
+                // The paragraphs as notes_edit counts them (an empty last paragraph after a final line feed is not one).
+                NSArray *all = editParagraphs(bodyOf(note), NO);
+                NSUInteger count = all.count > 1 && [[all.lastObject objectForKey:@"text"] length] == 0 ? all.count - 1 : all.count;
+                NSMutableArray *list = [NSMutableArray array];
+                for (NSUInteger i = 0; i < count; i++) {
+                    NSDictionary *e = all[i];
+                    NSString *t = e[@"text"];
+                    NSMutableDictionary *row = [@{ @"index" : @(i), @"style" : e[@"style"], @"text" : t.length > 200 ? [[t substringToIndex:200] stringByAppendingString:@"…"] : t,
+                                                   @"hasAttachment" : YN([t rangeOfString:@"\uFFFC"].location != NSNotFound), @"links" : e[@"links"] } mutableCopy];
+                    if (![e[@"checked"] isKindOfClass:[NSNull class]]) row[@"checked"] = e[@"checked"];
+                    [list addObject:row];
+                }
+                out[@"paragraphs"] = list;
+            }
             out[@"blockCount"] = @(blocks.count);
             out[@"cloudSync"] = cloudSyncOf(note);
             return out;
@@ -1700,7 +1717,9 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
         NSUInteger st = kStyleBody;
         if (style && [style respondsToSelector:SEL_(style)]) st = ((U0)objc_msgSend)(style, SEL_(style));
         NSMutableString *key = [NSMutableString stringWithFormat:@"s%lu", (unsigned long)st];
-        if (style && [style respondsToSelector:SEL_(indent)]) [key appendFormat:@"i%lu", (unsigned long)((UL0)objc_msgSend)(style, SEL_(indent))];
+        // A paragraph with no style record (an attachment's line that Notes hasn't saved yet) is body, indent 0, as Notes
+        // makes it on the next save, so the key is the same before and after.
+        [key appendFormat:@"i%lu", style && [style respondsToSelector:SEL_(indent)] ? (unsigned long)((UL0)objc_msgSend)(style, SEL_(indent)) : 0UL];
         if (style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote))) [key appendString:@"q"];
         BOOL done = NO;
         BOOL quote = style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote));
@@ -1979,6 +1998,10 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
     NSRange para = paragraphRangeAt(source.string, index);
     if (para.location == NSNotFound) fail(@"paragraph_not_found", @"The note's empty last paragraph has no character to carry a style or a format, so it can't be changed. Add text to it first, or change another paragraph.");
     BOOL emptyParagraph = [source.string characterAtIndex:para.location] == '\n';
+    // The paragraph's own line feed is part of it: bold left on the line feed shows as "**" in Markdown, and the
+    // style and run changes cover it.
+    NSRange full = para;
+    if (!emptyParagraph && NSMaxRange(para) < source.length && [source.string characterAtIndex:NSMaxRange(para)] == '\n') full.length += 1;
     NSString *key = paragraphStyleKey();
     id style = nil;
     if (f[@"style"] || f[@"checked"]) {
@@ -1993,10 +2016,12 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
     if (runChange && !emptyParagraph) {
         inside = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
         if (NSMaxRange(inside) > NSMaxRange(para)) fail(@"invalid_request", @"The text to format is outside the paragraph.");
+        // The whole paragraph's text takes its line feed with it.
+        if (inside.location == para.location && inside.length == para.length) inside = full;
     }
     BOOL holdsAttachment = [[source.string substringWithRange:para] rangeOfString:@"￼"].location != NSNotFound;
     if (!holdsAttachment) {
-        NSMutableAttributedString *replacement = [[source attributedSubstringFromRange:para] mutableCopy];
+        NSMutableAttributedString *replacement = [[source attributedSubstringFromRange:full] mutableCopy];
         [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
         NSRange local = NSMakeRange(inside.location - para.location, inside.length);
         for (NSArray *piece in formattedPieces(replacement, NSMakeRange(0, replacement.length), local, f, style)) {
@@ -2005,7 +2030,7 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
         SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
         need(note, sel);
         NSError *e = nil;
-        if (!((BReplace)objc_msgSend)(note, sel, para, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        if (!((BReplace)objc_msgSend)(note, sel, full, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
         return;
     }
     id storage = send0(note, SEL_(textStorage));
@@ -2013,7 +2038,7 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
     need(storage, SEL_(beginEditing));
     need(storage, SEL_(endEditing));
     if (![storage isKindOfClass:[NSAttributedString class]] || ![[storage string] isEqualToString:source.string]) fail(@"stale", kStaleMessage);
-    NSArray *pieces = formattedPieces(storage, para, inside, f, style);
+    NSArray *pieces = formattedPieces(storage, full, inside, f, style);
     sendV0(storage, SEL_(beginEditing));
     for (NSArray *piece in pieces) ((void (*)(id, SEL, id, NSRange))objc_msgSend)(storage, SEL_(setAttributes:range:), piece[1], [piece[0] rangeValue]);
     sendV0(storage, SEL_(endEditing));
@@ -2029,7 +2054,8 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
     if ([now.string characterAtIndex:para.location] == '\n') return nil;
     NSRange inside = para;
     if (f[@"start"]) inside = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
-    if (NSMaxRange(inside) > NSMaxRange(para)) return @"The formatted text is outside the paragraph.";
+    if (inside.location == para.location && inside.length == para.length && NSMaxRange(para) < now.length && [now.string characterAtIndex:NSMaxRange(para)] == '\n') inside.length += 1;
+    if (NSMaxRange(inside) > NSMaxRange(para) + 1) return @"The formatted text is outside the paragraph.";
     __block NSString *problem = nil;
     [now enumerateAttributesInRange:inside options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
         if (attrs[NSAttachmentAttributeName]) return;
@@ -2169,6 +2195,25 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSAttributedString *source = [now.string isEqualToString:after.string] ? now : linkedAfter;
             for (NSDictionary *f in merged) applyFormat(note, source, f);
         }
+        // Nothing is saved unless the note, as it stands in memory, has the planned text and every attachment and inline
+        // object it had, in order. Otherwise the unsaved edit is discarded.
+        {
+            NSString *wantText = after.string;
+            BOOL settled = NO;
+            NSMutableArray *candidates = [NSMutableArray arrayWithObject:bodyOf(note)];
+            if ([note respondsToSelector:SEL_(textStorage)]) {
+                id storage = send0(note, SEL_(textStorage));
+                if ([storage isKindOfClass:[NSAttributedString class]]) [candidates addObject:storage];
+            }
+            for (NSAttributedString *c in candidates) {
+                BOOL textOk = [c.string isEqualToString:wantText] || [c.string isEqualToString:[wantText stringByAppendingString:@"\n"]];
+                if (textOk && [attachmentIdentifiers(c) isEqualToArray:attachmentsBefore]) { settled = YES; break; }
+            }
+            if (!settled) {
+                rollbackSharedContext();
+                fail(@"verify_failed", @"The note, as the edit left it in memory, did not hold the planned text with every attachment and inline object unchanged, so nothing was saved.");
+            }
+        }
         saveContext(m);
 
         NSArray *expected = [args[@"after"] isKindOfClass:[NSArray class]] ? args[@"after"] : @[];
@@ -2184,14 +2229,26 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
             NSAttributedString *now = bodyOf(fn);
             NSMutableArray *differing = [NSMutableArray array];
             NSArray *got = editParagraphs(now, NO);
+            // Notes ends a note that ends in an attachment with a line feed when it saves. That is its own change, not the edit's.
+            BOOL settledTail = got.count == expected.count + 1 && [got.lastObject[@"text"] length] == 0 && expected.count > 0
+                && [expected.lastObject[@"text"] rangeOfString:@"\uFFFC"].location != NSNotFound;
+            if (settledTail) got = [got subarrayWithRange:NSMakeRange(0, got.count - 1)];
             BOOL sameCount = got.count == expected.count;
             for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
                 if (i >= got.count || i >= expected.count || ![got[i][@"text"] isEqualToString:expected[i][@"text"]]) { [differing addObject:@(i)]; continue; }
                 if ([formatted containsObject:@(i)]) continue;
+                NSString *want = expected[i][@"key"];
+                if ([want hasPrefix:@"new:"]) {
+                    // A paragraph the edit added: its key can't be known, so its style is checked.
+                    NSArray *parts = [want componentsSeparatedByString:@":"];
+                    if (parts.count < 2 || ![got[i][@"style"] isEqualToString:parts[1]]) [differing addObject:@(i)];
+                    continue;
+                }
                 NSString *fine = [expected[i][@"fine"] isKindOfClass:[NSString class]] ? expected[i][@"fine"] : @"";
-                if (![got[i][@"key"] isEqualToString:expected[i][@"key"]] || (fine.length && ![got[i][@"fine"] isEqualToString:fine])) [differing addObject:@(i)];
+                if (![got[i][@"key"] isEqualToString:want] || (fine.length && ![got[i][@"fine"] isEqualToString:fine])) [differing addObject:@(i)];
             }
-            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore], textOk = [now.string isEqualToString:after.string];
+            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore];
+            BOOL textOk = [now.string isEqualToString:after.string] || (settledTail && [now.string isEqualToString:[after.string stringByAppendingString:@"\n"]]);
             NSString *formatIssue = nil;
             for (NSDictionary *fm in merged) { formatIssue = formatProblem(now, got, fm); if (formatIssue) break; }
             NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];

@@ -275,10 +275,13 @@ enum NotesPrivate {
     static func request(tool: String, arguments args: [String: Any]) throws -> Request {
         switch tool {
         case "notes_structure":
-            try reject(args, allowed: ["id", "blocks"])
+            try reject(args, allowed: ["id", "blocks", "paragraphs"])
             return Request(
                 action: "structure",
-                args: ["id": try noteID(args), "blocks": try bool(args, "blocks") ?? false]
+                args: [
+                    "id": try noteID(args), "blocks": try bool(args, "blocks") ?? false,
+                    "paragraphs": try bool(args, "paragraphs") ?? false,
+                ]
             )
         case "notes_native_tags": return try tags(args)
         case "notes_pin":

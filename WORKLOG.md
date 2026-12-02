@@ -1,3 +1,21 @@
+## 2026-12-01 - notes_edit anywhere: live findings, range delete, paragraph list (branch `feat/notes-edit-anywhere`; not pushed)
+
+**Live run 1** (installed 83a981f, throwaway note, 53 of 62 steps passed). Causes:
+1. First edit after a table or image was added by another tool read back `verified: false`: Notes ends a note that ends in an attachment with a line feed when it saves, and gives the attachment's line a style record (indent 0) that it lacked. The paragraph key now treats a missing style as body, indent 0, and the read-back accepts that one added empty last paragraph. Not data loss.
+2. Both `insert_paragraphs` steps with extra styles read back `verified: false`: the native planner's placeholder key for new paragraphs was compared with the saved key. The read-back now checks the new paragraph's style instead.
+3. "table cells unchanged" failed in the script: `notes_table get` returns the table's `location`, which moves with text ahead of it. Script compares rows only. "Found the image paragraph" failed because structure blocks hide U+FFFC; the script now reads paragraphs with the marks from a no-op dry run.
+
+**Added** (all non-destructive):
+- B: a changed paragraph with no link or attachment is replaced whole from TopoText's document (`wholeParagraph`), so every character takes the attributes that document gave it; trimming the shared start and end had left a replaced ")" in the old bold run. `set_style` `clear_bold` and `format_text` `bold: false` now cover the paragraph's own line feed (bold left on it shows as `****` in Markdown), the read-back checks it, and the paragraph style is set on the line feed too.
+- C: `delete_range` (`from`, `to`, anchors, inclusive; `delete_paragraph` already had `through`). It refuses a range that holds an attachment or table (`edit_would_delete_attachment`, naming `keep_attachments`); with `keep_attachments: true` it deletes the other paragraphs and keeps those. The per-call cap is 200 (a safety limit).
+- D: `insert_paragraphs` accepts style `title` where the paragraph becomes paragraph 0 (position before paragraph 0); elsewhere `title_not_first`.
+- E: `notes_structure` takes `paragraphs: true` and returns index, style, text (200 characters), hasAttachment, links and checked, numbered the way `notes_edit` counts.
+- Nothing is saved unless the note as it stands in memory has the planned text and every attachment and inline object in order; otherwise the unsaved edit is rolled back (`verify_failed`).
+
+**Verified**: imcp-serverTests Notes classes and EngineTests, 296 of 296 (new tests per object kind: image, scan/paper, drawing, gallery, hashtag, mention, note-link chip, URL card, PDF, video, audio, text file, table, checklist state). iMCP Release build with `CODE_SIGNING_ALLOWED=NO`; `swift format lint --strict` clean. **Not verified live**: all of the above in an installed build.
+
+---
+
 ## 2026-12-01 - Open and show tools restored (d19526a)
 
 Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must not click, type or otherwise operate another app's interface (so the Accessibility-driven Messages tapback, reply, edit and unsend tools stay removed). Tools whose whole job is to open something for the person stay: notes_show, notes_show_folder, notes_show_account, notes_show_attachment, the notes_paragraph_link open action, mail_compose, phone_call, reminders_show and shortcuts_view are back, and shortcuts_create activates Shortcuts again so the Add Shortcut sheet is seen. 620968b is reverted.

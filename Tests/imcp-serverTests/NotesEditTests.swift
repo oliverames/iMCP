@@ -103,7 +103,7 @@ final class NotesEditTests: XCTestCase {
         )
     }
 
-    func testTheCallNeedsAHashAndBetweenOneAndTwentyEdits() throws {
+    func testTheCallNeedsAHashAndBetweenOneAndTwoHundredEdits() throws {
         let one: [String: Any] = ["op": "delete_paragraph", "paragraph": ["index": 0]]
         do {
             _ = try NotesEdit.parse(["id": id, "edits": [one]])
@@ -112,8 +112,8 @@ final class NotesEditTests: XCTestCase {
             XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "missing_expectedContentHash")
         }
         XCTAssertEqual(code([]), "invalid_edits")
-        XCTAssertEqual(code(Array(repeating: one, count: 21)), "invalid_edits")
-        XCTAssertEqual(try parse(Array(repeating: one, count: 20)).edits.count, 20)
+        XCTAssertEqual(code(Array(repeating: one, count: 201)), "invalid_edits")
+        XCTAssertEqual(try parse(Array(repeating: one, count: 200)).edits.count, 200)
         XCTAssertEqual(try parse([one], extra: ["dryRun": true]).dryRun, true)
         XCTAssertEqual(try parse([one]).dryRun, false)
         XCTAssertEqual(code([one], extra: ["dryRun": "yes"]), "invalid_dryRun")
@@ -221,7 +221,7 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(Set((root["properties"] as? [String: Any] ?? [:]).keys), NotesEdit.allowedProperties)
         let edits = try XCTUnwrap((root["properties"] as? [String: Any])?["edits"] as? [String: Any])
         XCTAssertEqual(edits["minItems"] as? Int, 1)
-        XCTAssertEqual(edits["maxItems"] as? Int, 20)
+        XCTAssertEqual(edits["maxItems"] as? Int, 200)
         let item = try XCTUnwrap(edits["items"] as? [String: Any])
         XCTAssertEqual(item["type"] as? String, "object")
         XCTAssertNil(item["oneOf"])
@@ -685,7 +685,8 @@ final class NotesEditTests: XCTestCase {
             NotesEdit.textHash(["Trip", "Pack light"].map { paragraph($0) })
         )
         let hunks = try XCTUnwrap(apply.args["hunks"] as? [[String: Int]])
-        XCTAssertEqual(hunks, [["location": 9, "length": 0, "afterLocation": 9, "afterLength": 6]])
+        // TopoText's document gives the new text its attributes, so a paragraph with no link or attachment is replaced whole.
+        XCTAssertEqual(hunks, [["location": 5, "length": 4, "afterLocation": 5, "afterLength": 10]])
         XCTAssertEqual(ran.result?["verified"] as? Bool, true)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, false)
         XCTAssertEqual(ran.result?["contentHash"] as? String, NotesContentHash.hash(of: "Plan"))
@@ -1073,14 +1074,13 @@ final class NotesEditTests: XCTestCase {
             ]
         ])
         XCTAssertTrue(plain.paragraphStyles.isEmpty)
-        XCTAssertEqual(
+        XCTAssertNil(
             code([
                 [
-                    "op": "insert_paragraphs", "position": ["end": true],
+                    "op": "insert_paragraphs", "position": ["before": ["index": 0]],
                     "paragraphs": [["text": "A", "style": "title"]],
                 ]
-            ]),
-            "invalid_style"
+            ])
         )
         XCTAssertEqual(
             code([
@@ -1549,5 +1549,161 @@ final class NotesEditTests: XCTestCase {
         let ran = await call(dryRun: false, writes: true)
         let after = try XCTUnwrap(ran.calls.requests.last?.args["after"] as? [[String: String]])
         XCTAssertEqual(after.map { $0["fine"] }, ["k", "k"])
+    }
+
+    // MARK: Nothing an edit doesn't target is lost
+
+    func testAnEditNextToEachKindOfObjectKeepsItAndRefusesToRemoveIt() throws {
+        let kinds = [
+            "public.jpeg", "public.png", "com.apple.paper", "com.apple.drawing.2", "com.apple.notes.gallery",
+            "com.apple.notes.inlinetextattachment.hashtag", "com.apple.notes.inlinetextattachment.mention",
+            "com.apple.notes.inlinetextattachment.link", "public.url", "com.adobe.pdf", "public.mpeg-4",
+            "com.apple.m4a-audio", "public.plain-text",
+        ]
+        for kind in kinds {
+            let before = nativeBefore([("one", []), ("x \u{FFFC} y", [kind]), ("tail", [])])
+            let text = Array(before.map(\.text).joined(separator: "\n").utf16)
+            // Text edits on both sides of it and a new paragraph after it.
+            let made = try nativeEdits(
+                [
+                    .replaceText(.match(try .init("x")), with: "ex"),
+                    .insertText("!", at: .endOfParagraph(.index(1))),
+                    .insertParagraphs([.init("new")], at: .after(.index(1))),
+                ],
+                on: before
+            )
+            XCTAssertEqual(made.after[1].text, "ex \u{FFFC} y!", kind)
+            XCTAssertEqual(made.after[1].attachmentTypes, [kind], kind)
+            XCTAssertEqual(made.after[1].key, before[1].key, kind)
+            let plan = try NotesEdit.plan(before: before, after: made.after)
+            for hunk in plan.hunks {
+                XCTAssertFalse(text[hunk.location ..< hunk.location + hunk.length].contains(0xFFFC), kind)
+            }
+            // The plan, applied, leaves exactly one mark in the same paragraph.
+            XCTAssertEqual(
+                apply(plan, to: before, from: made.after).filter { $0 == "\u{FFFC}" }.count,
+                1,
+                kind
+            )
+            // Nothing that removes it is planned.
+            for edit: NoteEdit in [
+                .deleteParagraphs(.index(1), through: nil),
+                .deleteParagraphs(.index(0), through: .index(2)),
+                .deleteText(.paragraphText(.index(1))),
+                .replaceText(.paragraphText(.index(1)), with: "gone"),
+            ] {
+                XCTAssertNotNil(nativeCode([edit], on: before), "\(kind) \(edit)")
+            }
+            // A range delete refuses it too, and with keep_attachments keeps its paragraph.
+            XCTAssertThrowsError(
+                try NativeNotesEdit.apply(
+                    [.deleteParagraphs(.index(0), through: .index(2))],
+                    paragraphStyles: [:],
+                    to: before
+                )
+            )
+            let kept = try NativeNotesEdit.apply(
+                [.deleteParagraphs(.index(0), through: .index(2))],
+                paragraphStyles: [:],
+                keepingAttachments: [0],
+                to: before
+            )
+            XCTAssertEqual(kept.after.map(\.text), ["x \u{FFFC} y"], kind)
+            XCTAssertEqual(kept.after[0].attachmentTypes, [kind], kind)
+        }
+    }
+
+    func testAChecklistItemKeepsItsStateWhenAnEditIsNextToIt() throws {
+        var before = nativeBefore([("a", []), ("one", []), ("two", []), ("z", [])])
+        before[1].style = "checklist"
+        before[1].checked = true
+        before[2].style = "checklist"
+        before[2].checked = false
+        let made = try nativeEdits([.replaceText(.match(try .init("a")), with: "A")], on: before)
+        XCTAssertEqual(made.after[1].key, before[1].key)
+        XCTAssertEqual(made.after[2].key, before[2].key)
+        XCTAssertEqual(made.after.map(\.checked), [nil, true, false, nil])
+        let plan = try NotesEdit.plan(before: before, after: made.after)
+        XCTAssertEqual(plan.hunks.count, 1)
+    }
+
+    func testATableOrADrawingTakesNoTextEditAndKeepsItsParagraph() throws {
+        let before = nativeBefore([("a", []), ("\u{FFFC}", [NativeNotesEdit.tableType]), ("b", [])])
+        XCTAssertEqual(
+            nativeCode([.replaceText(.paragraphText(.index(1)), with: "x")], on: before),
+            "edit_would_delete_attachment"
+        )
+        XCTAssertEqual(
+            nativeCode([.insertText("x", at: .startOfParagraph(.index(1)))], on: before),
+            "edit_touches_table_or_attachment"
+        )
+        let edited = try nativeEdits([.replaceText(.match(try .init("a")), with: "A")], on: before)
+        XCTAssertEqual(edited.after[1], before[1])
+    }
+
+    func testDeleteRangeIsAnInclusiveRangeThatRefusesAnAttachmentUnlessItIsKept() async throws {
+        let parsed = try parse([
+            ["op": "delete_range", "from": ["index": 1], "to": ["containing": "Tail"], "keep_attachments": true]
+        ])
+        XCTAssertEqual(parsed.edits, [.deleteParagraphs(.index(1), through: .containing("Tail"))])
+        XCTAssertEqual(parsed.keepingAttachments, [0])
+        XCTAssertEqual(code([["op": "delete_range", "from": ["index": 1]]]), "missing_to")
+        // The sample note has an image in paragraph 2: TopoText's refusal goes to the planner, which refuses and says how.
+        let refused = await formatCall(
+            edits: [["op": "delete_range", "from": ["index": 0], "to": ["index": 3]]],
+            editor: .failure(NoteEditError.attachmentInRange(type: nil))
+        )
+        XCTAssertEqual((refused.error as? NotesPrivate.Failure)?.code, "edit_would_delete_attachment")
+        XCTAssertTrue((refused.error as? NotesPrivate.Failure)?.message.contains("keep_attachments") == true)
+        XCTAssertFalse(refused.calls.requests.map(\.action).contains("edit_apply"))
+        let kept = await formatCall(
+            edits: [["op": "delete_range", "from": ["index": 0], "to": ["index": 3], "keep_attachments": true]]
+        )
+        XCTAssertNil(kept.error)
+        XCTAssertEqual(kept.calls.requests.last?.args["mode"] as? String, "native")
+        XCTAssertEqual(kept.calls.requests.last?.args["afterText"] as? String, "See \u{FFFC} here")
+        // A range with no attachment goes through TopoText as a delete_paragraph through does.
+        let plain = await formatCall(
+            edits: [["op": "delete_range", "from": ["index": 0], "to": ["index": 1]]],
+            after: ["See \u{FFFC} here", "Tail"],
+            editor: .success(Data([1]))
+        )
+        XCTAssertNil(plain.error)
+        XCTAssertEqual(plain.calls.requests.last?.args["mode"] as? String, "topotext")
+    }
+
+    func testTheCallCapIsASafetyLimitOfTwoHundredEdits() {
+        let one: [String: Any] = ["op": "delete_text", "find": "x"]
+        XCTAssertNil(code(Array(repeating: one, count: NotesEdit.maxEdits)))
+        XCTAssertEqual(NotesEdit.maxEdits, 200)
+        XCTAssertEqual(code(Array(repeating: one, count: NotesEdit.maxEdits + 1)), "invalid_edits")
+    }
+
+    func testATitleParagraphCanOnlyBeInsertedBeforeParagraphZero() throws {
+        let before = nativeBefore([("pic", []), ("b", [])])
+        let spec: [Int: [NotesEdit.ParagraphSpec]] = [0: [.init(style: "title", checked: false)]]
+        let made = try nativeEdits(
+            [.insertParagraphs([.init("Title")], at: .before(.index(0)))],
+            on: before,
+            styles: spec
+        )
+        XCTAssertEqual(made.after.map(\.style), ["title", "body", "body"])
+        for position: NoteEdit.ParagraphPosition in [.end, .after(.index(0)), .before(.index(1))] {
+            XCTAssertThrowsError(
+                try nativeEdits([.insertParagraphs([.init("Title")], at: position)], on: before, styles: spec)
+            ) { XCTAssertEqual(($0 as? NotesPrivate.Failure)?.code, "title_not_first") }
+        }
+    }
+
+    func testStructureCanReturnTheParagraphsTheWayNotesEditCountsThem() throws {
+        let request = try NotesPrivate.request(
+            tool: "notes_structure",
+            arguments: ["id": id, "paragraphs": true]
+        )
+        XCTAssertEqual(request.args["paragraphs"] as? Bool, true)
+        XCTAssertEqual(
+            try NotesPrivate.request(tool: "notes_structure", arguments: ["id": id]).args["paragraphs"] as? Bool,
+            false
+        )
     }
 }

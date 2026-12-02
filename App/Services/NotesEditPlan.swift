@@ -35,7 +35,7 @@ enum NotesReplicaIdentity {
 /// `edit_apply`, so everything here is unit tested without Apple's private framework.
 enum NotesEdit {
     static let toolName = "notes_edit"
-    static let maxEdits = 20
+    static let maxEdits = 200
     static let maxParagraphs = 100
     static let maxFindLength = 2_000
     static let previewTextLimit = 4_000
@@ -57,6 +57,8 @@ enum NotesEdit {
         /// Whether an edit carries U+FFFC, which stands for an attachment that stays where it is. TopoText refuses that
         /// text, so such a call is planned natively.
         var carriesAttachmentMarks = false
+        /// The `delete_range` edits (by index in `edits`) that keep the paragraphs holding an attachment and delete the rest.
+        var keepingAttachments: Set<Int> = []
         /// The style and run changes (`set_style`, `format_text`), applied after the text edits, to the note they leave.
         var formats: [Format] = []
         /// Whether web and mail addresses in the text that the edit adds become links. On unless the call turns it off.
@@ -73,8 +75,8 @@ enum NotesEdit {
         "title", "heading", "subheading", "body", "monospaced", "bulleted", "dashed", "numbered", "checklist",
     ]
 
-    /// The styles a new paragraph can have: all but title, which belongs to the first paragraph of a note.
-    static let newParagraphStyleNames: [String] = paragraphStyleNames.filter { $0 != "title" }
+    /// The styles a new paragraph can have. Title only where the paragraph lands first in the note (the planner checks).
+    static let newParagraphStyleNames: [String] = paragraphStyleNames
 
     /// A change to a paragraph's style or to the formatting of its text, keeping the text itself.
     ///
@@ -109,6 +111,7 @@ enum NotesEdit {
         "insert_text": ["text", "before", "after", "start_of_paragraph", "end_of_paragraph", "offset"],
         "replace_paragraph": ["paragraph", "with"],
         "delete_paragraph": ["paragraph", "through"],
+        "delete_range": ["from", "to", "keep_attachments"],
         "insert_paragraphs": ["paragraphs", "position"],
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
@@ -142,6 +145,10 @@ enum NotesEdit {
                     continue
                 }
                 parsed.edits.append(try edit(object, budget: &budget))
+                if object["op"] as? String == "delete_range", try NotesPrivate.bool(object, "keep_attachments") == true
+                {
+                    parsed.keepingAttachments.insert(parsed.edits.count - 1)
+                }
                 if let specs = try newParagraphSpecs(object),
                     specs.contains(where: { !topoTextStyles.contains($0.style) })
                 {
@@ -259,6 +266,8 @@ enum NotesEdit {
         case "delete_paragraph":
             let through = object["through"] == nil ? nil : try anchor(object, "through", &budget)
             return .deleteParagraphs(try anchor(object, "paragraph", &budget), through: through)
+        case "delete_range":
+            return .deleteParagraphs(try anchor(object, "from", &budget), through: try anchor(object, "to", &budget))
         case "insert_paragraphs":
             return .insertParagraphs(try newParagraphs(object, &budget), at: try position(object, &budget))
         default:
@@ -375,7 +384,7 @@ enum NotesEdit {
                 guard let given = given as? String, newParagraphStyleNames.contains(given) else {
                     throw fail(
                         "invalid_style",
-                        "style must be one of: \(newParagraphStyleNames.joined(separator: ", ")). A title is the first paragraph's style: use set_style on paragraph 0."
+                        "style must be one of: \(newParagraphStyleNames.joined(separator: ", "))."
                     )
                 }
                 name = given
@@ -582,7 +591,11 @@ enum NotesEdit {
     /// are kept, at the boundaries of whole Unicode scalars. A hunk never covers an attachment (U+FFFC); the plan
     /// is refused instead. The plan is checked by applying it to the text, so a plan that can't give the edited text is
     /// refused with `edit_mismatch` rather than written.
-    static func plan(before given: [Paragraph], after edited: [Paragraph]) throws -> Plan {
+    static func plan(
+        before given: [Paragraph],
+        after edited: [Paragraph],
+        wholeParagraph: Bool = false
+    ) throws -> Plan {
         guard !given.isEmpty, !edited.isEmpty else { throw fail("edit_mismatch", "The note has no paragraphs.") }
         let before = markedTail(given), after = markedTail(edited)
         let old = Layout(before), new = Layout(after)
@@ -617,7 +630,17 @@ enum NotesEdit {
             for k in 0 ..< paired {
                 let (b, a) = (firstOld + k, firstNew + k)
                 guard !identical(before[b], after[a]) else { continue }
-                hunks.append(contentsOf: try pairHunks(b, a, before: before, after: after, old: old, new: new))
+                hunks.append(
+                    contentsOf: try pairHunks(
+                        b,
+                        a,
+                        before: before,
+                        after: after,
+                        old: old,
+                        new: new,
+                        wholeParagraph: wholeParagraph
+                    )
+                )
                 let textChanged = before[b].text != after[a].text
                 diff.append(
                     DiffEntry(
@@ -723,7 +746,8 @@ enum NotesEdit {
         before: [Paragraph],
         after: [Paragraph],
         old: Layout,
-        new: Layout
+        new: Layout,
+        wholeParagraph: Bool
     ) throws -> [Hunk] {
         let location = old.starts[b], length = old.lengths[b]
         let afterLocation = new.starts[a], afterLength = new.lengths[a]
@@ -740,6 +764,15 @@ enum NotesEdit {
                 length += 1
                 afterLength += 1
             }
+            return [Hunk(location: location, length: length, afterLocation: afterLocation, afterLength: afterLength)]
+        }
+        // A paragraph with no link or attachment is replaced whole when TopoText's document gives the new text, so
+        // that every character takes the attributes that document gave it. Trimming the shared start and end would
+        // leave a changed paragraph's last characters in the old trailing run (a bold ")" that the edit replaced).
+        if wholeParagraph, before[b].links == 0, after[a].links == 0,
+            !Array(old.units[location ..< location + length]).contains(0xFFFC),
+            !Array(new.units[afterLocation ..< afterLocation + afterLength]).contains(0xFFFC)
+        {
             return [Hunk(location: location, length: length, afterLocation: afterLocation, afterLength: afterLength)]
         }
         // The same style: only the text between the shared start and end of each stretch changes.
@@ -1097,7 +1130,8 @@ enum NotesEdit {
         if parsed.edits.isEmpty {
             after = before
         } else {
-            let wantsNative = !parsed.paragraphStyles.isEmpty || parsed.carriesAttachmentMarks
+            let wantsNative =
+                !parsed.paragraphStyles.isEmpty || parsed.carriesAttachmentMarks || !parsed.keepingAttachments.isEmpty
             if !wantsNative {
                 do { edited = try await editor.edit(data, noteIdentifier: identifier, applying: parsed.edits) } catch {
                     guard nativeCanPlan(error) else { throw failure(error) }
@@ -1112,13 +1146,14 @@ enum NotesEdit {
                 let planned = try NativeNotesEdit.apply(
                     parsed.edits,
                     paragraphStyles: parsed.paragraphStyles,
+                    keepingAttachments: parsed.keepingAttachments,
                     to: before
                 )
                 native = planned
                 after = settledTail(before: before, after: planned.after)
             }
         }
-        let plan = try plan(before: before, after: after)
+        let plan = try plan(before: before, after: after, wholeParagraph: edited != nil)
         let resolved = try resolve(parsed.formats + (native?.formats ?? []), in: after)
         let described = resolved.map { describe($0, in: after) }
         let formatsChange = described.contains { $0.1 }

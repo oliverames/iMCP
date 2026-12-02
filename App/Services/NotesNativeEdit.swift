@@ -43,9 +43,9 @@ enum NativeNotesEdit {
         var checked: Bool?
     }
 
-    /// The key of the empty last paragraph, which has no character to carry a style: Notes' default style, "s3".
+    /// The key of the empty last paragraph, which has no character to carry a style: Notes' default style, "s3i0".
     static let tailKey: String = {
-        let digest = SHA256.hash(data: Data("s3".utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: Data("s3i0".utf8)).map { String(format: "%02x", $0) }.joined()
         return String(digest.prefix(16))
     }()
 
@@ -257,6 +257,15 @@ enum NativeNotesEdit {
             case .before(let anchor): at = try paragraph(anchor)
             case .after(let anchor): at = try paragraph(anchor) + 1
             }
+            for (number, piece) in pieces.enumerated() where piece.spec.style == "title" {
+                // Notes names the note from its first paragraph, so only the paragraph that lands first can be the title.
+                guard number == 0, at == 0 else {
+                    throw NativeNotesEdit.fail(
+                        "title_not_first",
+                        "A new paragraph can have the title style only where it becomes the first paragraph of the note (position before paragraph 0). Use heading or subheading here, or set_style on paragraph 0."
+                    )
+                }
+            }
             let made = pieces.map { piece -> Line in
                 defer { nextID += 1 }
                 let key = "new:\(piece.spec.style):\(piece.spec.checked)"
@@ -303,15 +312,25 @@ enum NativeNotesEdit {
             )
         }
 
-        mutating func delete(_ first: NoteEdit.ParagraphAnchor, through last: NoteEdit.ParagraphAnchor?) throws {
+        mutating func delete(
+            _ first: NoteEdit.ParagraphAnchor,
+            through last: NoteEdit.ParagraphAnchor?,
+            keepingAttachments keep: Bool
+        ) throws {
             var lower = try paragraph(first)
             var upper = try last.map { try paragraph($0) } ?? lower
             if upper < lower { swap(&lower, &upper) }
             if lines[lower ... upper].contains(where: { $0.units.contains(0xFFFC) }) {
-                throw NativeNotesEdit.fail(
-                    "edit_would_delete_attachment",
-                    "A paragraph in that range holds an attachment (U+FFFC), and an attachment is never removed. Leave that paragraph out, or edit the text beside the attachment."
-                )
+                guard keep else {
+                    throw NativeNotesEdit.fail(
+                        "edit_would_delete_attachment",
+                        "A paragraph in that range holds an attachment (U+FFFC), and an attachment is never removed. Pass keep_attachments: true to delete everything else in the range and keep those paragraphs, or leave that paragraph out of the range."
+                    )
+                }
+                for index in (lower ... upper).reversed() where !lines[index].units.contains(0xFFFC) {
+                    lines.remove(at: index)
+                }
+                return
             }
             let reachesEnd = upper == counted - 1
             let previousEmpty = lower > 0 && lines[lower - 1].units.isEmpty
@@ -332,6 +351,7 @@ enum NativeNotesEdit {
     static func apply(
         _ edits: [NoteEdit],
         paragraphStyles: [Int: [NotesEdit.ParagraphSpec]],
+        keepingAttachments: Set<Int> = [],
         to before: [NotesEdit.Paragraph]
     ) throws -> Result {
         var state = State(
@@ -361,7 +381,7 @@ enum NativeNotesEdit {
                 let offset = try state.offset(of: position)
                 try state.replace(offset ..< offset, with: Array(text.utf16))
             case .deleteParagraphs(let first, let last):
-                try state.delete(first, through: last)
+                try state.delete(first, through: last, keepingAttachments: keepingAttachments.contains(index))
             case .insertParagraphs(let paragraphs, let position):
                 let specs = paragraphStyles[index]
                 var pieces: [(units: [UInt16], spec: NotesEdit.ParagraphSpec)] = []
