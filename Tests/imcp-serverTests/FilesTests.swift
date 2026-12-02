@@ -892,16 +892,21 @@ final class FilesTests: XCTestCase {
         let copy = shared.appendingPathComponent("copy")
         let outside = sibling!
         XCTAssertThrowsError(
-            try copyFolder("Shared/dir", "Shared/copy", allowClone: false) { name in
-                guard name == "sub" else { return }
-                // Another process puts a file in the copy, and swaps the folder for a link out.
-                try? Data("theirs".utf8).write(to: copy.appendingPathComponent("theirs.txt"))
-                try? FileManager.default.removeItem(at: original.appendingPathComponent("sub"))
-                try? FileManager.default.createSymbolicLink(
-                    at: original.appendingPathComponent("sub"),
-                    withDestinationURL: outside
-                )
-            }
+            try copyFolder(
+                "Shared/dir",
+                "Shared/copy",
+                allowClone: false,
+                beforeCopying: { name in
+                    guard name == "sub" else { return }
+                    // Another process puts a file in the copy, and swaps the folder for a link out.
+                    try? Data("theirs".utf8).write(to: copy.appendingPathComponent("theirs.txt"))
+                    try? FileManager.default.removeItem(at: original.appendingPathComponent("sub"))
+                    try? FileManager.default.createSymbolicLink(
+                        at: original.appendingPathComponent("sub"),
+                        withDestinationURL: outside
+                    )
+                }
+            )
         ) {
             XCTAssertEqual($0 as? FilesError, .changedWhileWorking("Shared/dir/sub"))
         }
@@ -914,12 +919,18 @@ final class FilesTests: XCTestCase {
         let original = try makeTree()
         // Items added to a folder that the copy hasn't reached push it over its limit partway through.
         XCTAssertThrowsError(
-            try copyFolder("Shared/dir", "Shared/copy", allowClone: false, maximumEntries: 7) { name in
-                guard name == ".hidden" else { return }
-                for index in 0 ..< 3 {
-                    try? Data("x".utf8).write(to: original.appendingPathComponent("sub/zz\(index).txt"))
+            try copyFolder(
+                "Shared/dir",
+                "Shared/copy",
+                allowClone: false,
+                maximumEntries: 7,
+                beforeCopying: { name in
+                    guard name == ".hidden" else { return }
+                    for index in 0 ..< 3 {
+                        try? Data("x".utf8).write(to: original.appendingPathComponent("sub/zz\(index).txt"))
+                    }
                 }
-            }
+            )
         ) {
             guard case FilesError.tooLarge = $0 else { return XCTFail("\($0)") }
         }

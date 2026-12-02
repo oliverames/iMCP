@@ -466,7 +466,7 @@ final class NotesOrganizeTests: XCTestCase {
 
     private func tools(
         enabled: Bool = true,
-        runner: FakeRunner = FakeRunner(),
+        runner: any NotesScriptRunning = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: FakeNotesIDMapper? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
