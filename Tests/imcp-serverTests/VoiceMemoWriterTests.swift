@@ -31,7 +31,9 @@ final class VoiceMemoWriterTests: XCTestCase {
         let url = VoiceMemoWriter.osModelDirectory.appendingPathComponent("\(version).mom")
         let model = NSManagedObjectModel(contentsOf: url)!.copy() as! NSManagedObjectModel
         for entity in model.entities { entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self) }
-        if adjusted && version == VoiceMemoWriter.supportedModelVersion { VoiceMemoWriter.applyRuntimeAdjustments(to: model) }
+        if adjusted && version == VoiceMemoWriter.supportedModelVersion {
+            VoiceMemoWriter.applyRuntimeAdjustments(to: model)
+        }
         return model
     }
 
@@ -58,6 +60,7 @@ final class VoiceMemoWriterTests: XCTestCase {
                 object.setValue(row.title, forKey: "encryptedTitle")
                 object.setValue("2026-12-02T01:52:28Z", forKey: "customLabel")
                 object.setValue(row.title, forKey: "customLabelForSorting")
+                object.setValue(516, forKey: "flags")
                 object.setValue(Date(), forKey: "date")
                 object.setValue(row.deleted ? Date() : nil, forKey: "evictionDate")
             }
@@ -80,7 +83,9 @@ final class VoiceMemoWriterTests: XCTestCase {
     }
 
     /// The titles and history authors in the library, read the way Voice Memos would.
-    private func readLibrary() throws -> (titles: [String: String], authors: [String], updated: [String]) {
+    private func readLibrary() throws -> (
+        titles: [String: String], flags: [String: Int64], authors: [String], updated: [String]
+    ) {
         let coordinator = NSPersistentStoreCoordinator(
             managedObjectModel: model(version: VoiceMemoWriter.supportedModelVersion)
         )
@@ -94,8 +99,11 @@ final class VoiceMemoWriterTests: XCTestCase {
         context.persistentStoreCoordinator = coordinator
         return try context.performAndWait {
             var titles: [String: String] = [:]
+            var flags: [String: Int64] = [:]
             for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: "CloudRecording")) {
-                titles[object.value(forKey: "uniqueID") as! String] = object.value(forKey: "encryptedTitle") as? String
+                let id = object.value(forKey: "uniqueID") as! String
+                titles[id] = object.value(forKey: "encryptedTitle") as? String
+                flags[id] = (object.value(forKey: "flags") as? NSNumber)?.int64Value
             }
             let history = try context.execute(
                 NSPersistentHistoryChangeRequest.fetchHistory(after: nil as NSPersistentHistoryToken?)
@@ -104,7 +112,7 @@ final class VoiceMemoWriterTests: XCTestCase {
             let updated = transactions.filter { $0.author == "imcp" }
                 .flatMap { $0.changes ?? [] }
                 .flatMap { ($0.updatedProperties ?? []).map(\.name) }
-            return (titles, transactions.compactMap(\.author), updated.sorted())
+            return (titles, flags, transactions.compactMap(\.author), updated.sorted())
         }
     }
 
@@ -132,7 +140,9 @@ final class VoiceMemoWriterTests: XCTestCase {
         XCTAssertEqual(library.titles["A"], "Shiny new title")
         XCTAssertEqual(library.titles["B"], "Old B")
         XCTAssertEqual(library.authors, ["VoiceMemos", "imcp"])
-        XCTAssertEqual(library.updated, ["customLabelForSorting", "encryptedTitle"])
+        XCTAssertEqual(library.updated, ["customLabelForSorting", "encryptedTitle", "flags"])
+        XCTAssertEqual(library.flags["A"], 524)
+        XCTAssertEqual(library.flags["B"], 516)
     }
 
     func testRefusesAnotherModelVersionBeforeAnyCopyOrWrite() throws {

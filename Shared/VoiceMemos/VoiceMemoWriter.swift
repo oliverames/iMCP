@@ -43,6 +43,8 @@ struct VoiceMemoRenameResponse: Codable, Equatable, Sendable {
 enum VoiceMemoWriter {
     /// The one model version whose attributes this code was checked against.
     /// A later OS ships a newer model, and writes stay off until someone checks it.
+    /// The `flags` bit that Voice Memos sets when the person renames a recording.
+    static let typedTitleFlag: Int64 = 8
     static let supportedModelVersion = "VoiceMemos14"
     /// The transaction author on every change made here, so Voice Memos can tell it from its own.
     static let transactionAuthor = "imcp"
@@ -125,7 +127,8 @@ enum VoiceMemoWriter {
     /// so a library or OS that differs in any other way is refused.
     /// The write never touches `audioFuture`.
     static func applyRuntimeAdjustments(to model: NSManagedObjectModel) {
-        let audioFuture = model.entitiesByName["CloudRecording"]?.propertiesByName["audioFuture"] as? NSAttributeDescription
+        let audioFuture =
+            model.entitiesByName["CloudRecording"]?.propertiesByName["audioFuture"] as? NSAttributeDescription
         audioFuture?.allowsExternalBinaryDataStorage = true
     }
 
@@ -285,6 +288,12 @@ enum VoiceMemoWriter {
             object.setValue(newTitle, forKey: "encryptedTitle")
             // `customLabel` is left alone: in a real library it holds the recording's creation time, not its title.
             object.setValue(sortingLabel(for: newTitle), forKey: "customLabelForSorting")
+            // Voice Memos marks a title the person typed with a bit in `flags` (a rename in the app turned 516
+            // into 524), so the app doesn't replace it with a title of its own later.
+            let flags = (object.value(forKey: "flags") as? NSNumber)?.int64Value ?? 0
+            if flags & Self.typedTitleFlag == 0 {
+                object.setValue(NSNumber(value: flags | Self.typedTitleFlag), forKey: "flags")
+            }
             try context.save()
             return title(of: object)
         }
