@@ -1706,4 +1706,41 @@ final class NotesEditTests: XCTestCase {
             false
         )
     }
+
+    func testATitleInsertedAheadOfALineThatStartsWithAnInlineImageDoesNotPairWithIt() throws {
+        // The Henry's Grill note: line 0 is an inline image then text. A clean title goes in ahead of it, and the text
+        // after the image is removed, in one call. The new paragraph must not be paired with the image's line.
+        let before = nativeBefore([
+            ("\u{FFFC} Henry\u{2019}s Grill", ["public.jpeg"]), ("", []), ("\u{FFFC}", ["public.png"]),
+        ])
+        let made = try nativeEdits(
+            [
+                .insertParagraphs([.init("Henry\u{2019}s Grill")], at: .before(.index(0))),
+                .deleteText(.match(try .init(" Henry\u{2019}s Grill", in: .index(1)))),
+            ],
+            on: before,
+            styles: [0: [.init(style: "title", checked: false)]]
+        )
+        XCTAssertEqual(made.after.map(\.text), ["Henry\u{2019}s Grill", "\u{FFFC}", "", "\u{FFFC}"])
+        let plan = try NotesEdit.plan(before: before, after: made.after)
+        let text = Array(before.map(\.text).joined(separator: "\n").utf16)
+        for hunk in plan.hunks { XCTAssertFalse(text[hunk.location ..< hunk.location + hunk.length].contains(0xFFFC)) }
+        XCTAssertEqual(apply(plan, to: before, from: made.after), made.after.map(\.text).joined(separator: "\n"))
+        XCTAssertEqual(plan.hunks.count, 2)
+        // The same without the new paragraph's style, and with the text removal first.
+        let reversed = try nativeEdits(
+            [
+                .deleteText(.match(try .init(" Henry\u{2019}s Grill", in: .index(0)))),
+                .insertParagraphs([.init("Title")], at: .before(.index(0))),
+            ],
+            on: before
+        )
+        XCTAssertNoThrow(try NotesEdit.plan(before: before, after: reversed.after))
+        // A line that really loses its attachment is still refused.
+        let lost = nativeBefore([("\u{FFFC} x", ["public.jpeg"])])
+        let gone = [
+            NotesEdit.Paragraph(text: "new", key: "new:body:false"), NotesEdit.Paragraph(text: "x", key: lost[0].key),
+        ]
+        XCTAssertThrowsError(try NotesEdit.plan(before: lost, after: gone))
+    }
 }

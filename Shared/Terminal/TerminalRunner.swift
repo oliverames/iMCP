@@ -24,10 +24,67 @@ struct TerminalRunner: Sendable {
                 return TerminalResponse(path: try resolve(request.program))
             case .run:
                 return TerminalResponse(result: try await run(request))
+            case .list:
+                return TerminalResponse(programs: listPrograms())
             }
         } catch {
             return TerminalResponse(error: "\(error)")
         }
+    }
+
+    /// Folders that `list` reads: the places where people install their own tools.
+    /// /usr/bin and /bin hold hundreds of system programs, so only catalog entries are looked up there.
+    var listingFolders: [String] {
+        var folders = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin"]
+        // Formulae that Homebrew keeps out of its bin folder.
+        for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
+            let formulae = (try? FileManager.default.contentsOfDirectory(atPath: prefix)) ?? []
+            folders += formulae.sorted().map { "\(prefix)/\($0)/bin" }
+        }
+        return folders
+    }
+
+    /// The most programs that `list` returns.
+    static let listLimit = 2_000
+
+    /// The compiled programs and `#!` scripts that can run in the folders, each name once, by name.
+    /// A file of another kind, a folder, a shell, and a second link to the same file are left out.
+    func listPrograms(in folders: [String]? = nil) -> [TerminalListedProgram] {
+        var names = Set<String>()
+        var targets = Set<String>()
+        var programs: [TerminalListedProgram] = []
+        for folder in folders ?? listingFolders {
+            let entries = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+            for name in entries where !name.hasPrefix(".") && !names.contains(name) {
+                let path = "\(folder)/\(name)"
+                guard Self.isExecutableFile(path), let isScript = Self.kind(ofFileAt: path) else { continue }
+                let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                guard !targets.contains(target),
+                    TerminalProgramPolicy.refusal(forProgramAt: path) == nil,
+                    TerminalProgramPolicy.refusal(forProgramAt: target) == nil
+                else { continue }
+                names.insert(name)
+                targets.insert(target)
+                programs.append(TerminalListedProgram(name: name, path: path, isScript: isScript))
+                if programs.count >= Self.listLimit { return programs }
+            }
+        }
+        return programs
+    }
+
+    /// Whether the file is a script (true) or a compiled program (false), or nil for anything else.
+    static func kind(ofFileAt path: String) -> Bool? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 4), head.count >= 2 else { return nil }
+        if head.starts(with: [0x23, 0x21]) { return true }
+        let magic = [UInt8](head)
+        guard magic.count == 4 else { return nil }
+        let machO: [[UInt8]] = [
+            [0xFE, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE],
+            [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xBE, 0xBA, 0xFE, 0xCA],
+        ]
+        return machO.contains(magic) ? false : nil
     }
 
     /// The path of a program that may run.

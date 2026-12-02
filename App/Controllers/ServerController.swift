@@ -572,6 +572,9 @@ final class ServerController: ObservableObject {
             }
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             if enabled { self.refreshEngineTools() }
+            if enabled, config.service is TerminalService, HomeService.shared.state() != .notBundled {
+                TerminalService.shared.scanInBackground()
+            }
         }
     }
 
@@ -1153,6 +1156,18 @@ final class ServerController: ObservableObject {
 
         // No client can still read the image files that an earlier launch wrote.
         PhotosService.removeAllReferenceFiles()
+
+        // A tool that a client adds shows in Settings and in clients' lists at once.
+        TerminalService.shared.onToolsChanged = { [weak self] in
+            Task { @MainActor in
+                self?.objectWillChange.send()
+                self?.toolListChanged()
+            }
+        }
+        // Look for command-line tools in the background, so that Settings and clients have the result ready.
+        if UserDefaults.standard.bool(forKey: "terminalEnabled"), HomeService.shared.state() != .notBundled {
+            TerminalService.shared.scanInBackground()
+        }
 
         Task { [self] in
             // Initialize bindings from AppStorage before the server starts.

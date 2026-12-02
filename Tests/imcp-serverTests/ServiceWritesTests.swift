@@ -320,6 +320,8 @@ final class OSAllocatedCounter: @unchecked Sendable {
 
     var value: Int { lock.withLock { count } }
     func increment() { lock.withLock { count += 1 } }
+    func decrement() { lock.withLock { count -= 1 } }
+    func raise(to value: Int) { lock.withLock { count = max(count, value) } }
 }
 
 /// These tests encode a fake tool; they change no real data.

@@ -10,6 +10,53 @@
 
 ---
 ## 2026-12-01 - notes_edit anywhere: live findings, range delete, paragraph list (branch `feat/notes-edit-anywhere`; not pushed)
+## 2026-12-01 - notes_edit: a paragraph inserted ahead of an inline-image line (branch `fix/inline-attachment-text`, cut from `ca281d7`; not pushed)
+
+**Cause** (reproduced by live dry runs on the Henry's Grill note, which wrote nothing): inserting a title at paragraph 0 and removing the text after the inline image in the old line, in one call, was refused with "would delete, add or move an attachment". The edited list has one paragraph more than the note, and the diff paired paragraphs by position, so the new title was paired with the image's line (different keys) and the plan replaced that whole line, including its U+FFFC. A paragraph with attachments is now paired with the paragraph of the same key and attachment count first (`NotesEdit.plan`); the rest pair as before. Removing text beside an inline attachment alone, and restyling that paragraph, already worked in dry runs.
+
+**Verified**: new planner test with a line that starts with U+FFFC (insert plus delete in either order; a line that really loses its attachment is still refused); 301 of 301 across the Notes classes and EngineTests; `swift format lint --strict` clean. **Not verified live**: needs an install; then re-dry-run the insert plus delete on the Henry's Grill note.
+
+---
+
+## 2026-12-01 - CI: two tests that depended on the runner (chore/ci-worklog)
+
+- `testAddressesInPlainTextBecomeLinks`: the runner's address detector gives `http://www.example.com` for a typed `www.example.com`, and the code used whatever the detector returned. `NotesLinks` and `IMCPNotesRules linkRangesInText:` now open a scheme-less `www.` address over HTTPS. This is inferred from the failing assertion's text and a local run; the runner's `-quiet` log shows only the test names.
+- `testTheSigningToolAcceptsTheFileThatIsBuilt`: `shortcuts sign --mode anyone` asks Apple's servers, so a runner with no Apple Account or network refuses. When `CI` is set and signing is refused, the test throws `XCTSkip` with the tool's message. On a Mac it still fails.
+
+## 2026-12-01 - Home-server fallback install of 55ba369
+
+The fallback Mac (home-server) runs 55ba369 (Remote Access tunnel address behind Change Address). iMCP Helper there is awaiting Login Items approval. Recorded from the handoff; the install isn't in git and wasn't checked here.
+
+## 2026-12-01 - Messages Accessibility tools removed (2e350c3); open tools restored (d19526a)
+
+2e350c3 removed `messages_tapback`, `messages_reply`, `messages_edit`, `messages_unsend`, `MessagesActions.swift` and `MessagesAccessibility`, because iMCP doesn't operate another app's interface (14 files, 2,477 lines out). d19526a then restored the tools that only open something for the person; details in "Open and show tools restored".
+
+## 2026-12-01 - remove-remctl-run (5a6e9ec)
+
+`remctl_run` is out of the Reminders engine's tool list (`Scripts/reminders-engine.json`, `EngineCatalog`) and calls to it are refused in `EngineHost`. Tests in `EngineTests` updated.
+
+## 2026-12-01 - voice-memos-write (a5f99cf, 2194a4f, d63f28c)
+
+- a5f99cf: rename a recording through Core Data in iMCP Helper (`Shared/VoiceMemos/VoiceMemoWriter.swift`), after a backup of the library.
+- 2194a4f: open the library with the model as Voice Memos adjusts it; leave `customLabel` alone.
+- d63f28c: set the typed-title flag that a rename in the app sets.
+- Tests: `VoiceMemoWriterTests`.
+
+## 2026-12-01 - terminal-discovery (8052c8c)
+
+`TerminalCatalog` (curated tools with command templates) and `TerminalDiscovery`: iMCP Helper looks for each program, and Terminal settings list those found, each with an Add button that opens the add sheet prefilled. Nothing is added without the person choosing it.
+
+## 2026-12-01 - shortcuts-create (2dca826, 747d8a3)
+
+- 2dca826: `shortcuts_create` builds the workflow plist, signs it, and opens it in Shortcuts, which asks the person to confirm. Adds `shortcuts_folders`, a folder argument for `shortcuts_list`, and `shortcuts_view`.
+- 747d8a3: signing moved into iMCP Helper (`Helper/Services/ShortcutSigning.swift`), because `shortcuts sign` gets an HTTP 400 inside the sandboxed app.
+
+## 2026-12-01 - files-large (6e031c9, 09619b1)
+
+- 6e031c9: very large files. Binary writes in base64 with an `expectedSize` check on append (a retried piece can't be written twice), 4 MB per call for reads and writes, `files_copy` (clones on APFS), SHA-256 of any size, content search that streams line by line.
+- 09619b1: search fast path. Pieces without a match skip line work, so large files finish within the budget.
+
+## 2026-12-01 - notes_edit anywhere: live findings, range delete, paragraph list (branch `feat/notes-edit-anywhere`; on origin/main)
 
 **Live run 1** (installed 83a981f, throwaway note, 53 of 62 steps passed). Causes:
 1. First edit after a table or image was added by another tool read back `verified: false`: Notes ends a note that ends in an attachment with a line feed when it saves, and gives the attachment's line a style record (indent 0) that it lacked. The paragraph key now treats a missing style as body, indent 0, and the read-back accepts that one added empty last paragraph. Not data loss.
@@ -26,7 +73,7 @@
 **Verified**: imcp-serverTests Notes classes and EngineTests, 296 of 296 (new tests per object kind: image, scan/paper, drawing, gallery, hashtag, mention, note-link chip, URL card, PDF, video, audio, text file, table, checklist state). iMCP Release build with `CODE_SIGNING_ALLOWED=NO`; `swift format lint --strict` clean. **Not verified live**: all of the above in an installed build.
 
 ---
-## 2026-12-01 - Link cards in notes_list_attachments and notes_markdown; bare entities (branch `fix/notes-linkcards`, cut from `0be62d3`; not pushed)
+## 2026-12-01 - Link cards in notes_list_attachments and notes_markdown; bare entities (branch `fix/notes-linkcards`, cut from `0be62d3`; on origin/main)
 
 **Found**: the database path already reads a card's address (`ZURLSTRING`), title and summary, and `notes_read` already renders a card with an address as `[title](url)`. The Threads cards from Nov 21-26 in the Links folder return nothing from any read path because their attachment rows are gone: `notesctl_attachments --note-id`, TopoText's `attachmentRows` and Notes' own scripting all find no attachment, while the note text still holds the marker (`public.url`, e.g. E8E6FD2D in note E87190FB). The same cards returned titles and URLs through `notes_attachments` earlier today (scratch `sw_att.json`) while the notes sat in the Notes folder, so the rows were lost after the notes moved to Links (cause not established; check Notes sync before blaming the readers). This change cannot recover an address the database no longer has.
 
@@ -38,7 +85,7 @@
 
 Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must not click, type or otherwise operate another app's interface (so the Accessibility-driven Messages tapback, reply, edit and unsend tools stay removed). Tools whose whole job is to open something for the person stay: notes_show, notes_show_folder, notes_show_account, notes_show_attachment, the notes_paragraph_link open action, mail_compose, phone_call, reminders_show and shortcuts_view are back, and shortcuts_create activates Shortcuts again so the Add Shortcut sheet is seen. 620968b is reverted.
 
-## 2026-12-01 - notes_edit works anywhere in a note (branch `feat/notes-edit-anywhere`, cut from `937f184`; not pushed)
+## 2026-12-01 - notes_edit works anywhere in a note (branch `feat/notes-edit-anywhere`, cut from `937f184`; on origin/main)
 
 **Refusals found in the edit path and what became of each** (planner `NotesEditPlan.swift`, bridge `NotesSharedBridge.m`, TopoText 0.4.1's `NoteEditor`):
 
@@ -63,7 +110,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 ---
 
-## 2026-12-01 - Uploads of changes written into the Notes database while Notes runs (branch `fix/notes-push`, cut from `f5a620c`; not pushed)
+## 2026-12-01 - Uploads of changes written into the Notes database while Notes runs (branch `fix/notes-push`, cut from `f5a620c`; on origin/main)
 
 **Cause**: Notes decides what to upload from the upload state it holds in memory. A change written into the database by another process (the private Notes tools and the Notes engine's deep writes) leaves that state stale, so Notes logs "Not pushing because we've already pushed the latest version" for the note and skips it until Notes relaunches. A change that Notes saves itself does upload, with the note as it then is.
 
@@ -73,7 +120,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Verified**: imcp-serverTests NotesUploadNudgeTests (7), NotesPrivateTests, EngineTests: 71 of 71. **Not verified**: the live nudge in an installed build.
 
-## 2026-12-01 - Notes defects from the cleanup session (branch `fix/notes-defects`, cut from `24552c5`; not pushed)
+## 2026-12-01 - Notes defects from the cleanup session (branch `fix/notes-defects`, cut from `24552c5`; on origin/main)
 
 **Causes and changes**:
 1. `notes_edit` refused edits next to a trailing empty paragraph. That paragraph has no character to carry a style, so its key can equal the key of an empty paragraph in the middle of the note; the diff then paired the note's blank with the edited tail (or the reverse) and `pairHunks` refused the pair as a restyle of an empty last paragraph. The plan now marks an empty last paragraph so a tail only matches a tail, and the key sent for the read-back is the saved note's own (`settledTail`).
@@ -86,19 +133,19 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Verified**: imcp-serverTests NotesEditTests, NotesIDMapperTests, NotesOrganizeTests, NotesPrivateTests, NotesTests, NotesWriteTests, NotesInlineTests: 256 of 256. The new plan test fails with the tail marking off (same error as the cleanup session saw). iMCP Debug build succeeds (`CODE_SIGNING_ALLOWED=NO`). **Not verified live**: no real note was read back or edited; (4) and the trailing-paragraph trigger are inferred from the code.
 
-## 2026-12-01 - Connection notification wording, buttons, mute list (branch `feat/notification-wording`, cut from `25bc209`; not pushed)
+## 2026-12-01 - Connection notification wording, buttons, mute list (branch `feat/notification-wording`, cut from `25bc209`; on origin/main)
 
 **What changed**: the banner body is one plain line: what kind of app, then what it may do. Local signed: "An app from Anthropic on this Mac."; local unsigned: "A script on this Mac."; tailnet: "From “MacBook Pro” over Tailscale."; OAuth: "Over the internet, approved with sign-in."; access token on a public route: "Over the internet, with an access token." Remote sessions add "Read only.", "It can read and change your data." or "Limited to the tools you chose." from the token's or grant's `ToolPermissions` (`RemoteAccess.Caller.permissions`). A client on this Mac has no permission record, so its access is left out. The banner has a category with "Don't Notify for This App" and "Show in Settings"; a click on the banner also opens Settings > Clients. `AppDelegate` registers the category and is the `UNUserNotificationCenter` delegate (there was none). Muting stores the client identity and display name in `mutedConnectionNotificationApps` (`MutedConnectionApps`); `announceConnection` still records the connection in the coalescer but posts nothing for a muted app. Settings > General > Notifications lists each muted app under the picker with a Remove button.
 
 **Verified**: scheme imcp-serverTests, ConnectionNotificationTests: 12 of 12. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` fails on base too in `NotesSharedBridge.m` (`-Werror`, unused `sendV0`, from fcac4e5); with `GCC_TREAT_WARNINGS_AS_ERRORS=NO OTHER_CFLAGS='$(inherited) -Wno-error'` it succeeds.
 
 **Not verified live**: the banner buttons, the delegate callbacks, the Settings list.
-## 2026-12-01 - OAuth approval window in the connection alert style (branch `feat/oauth-approval-style`, cut from `63b28f0`; not pushed)
+## 2026-12-01 - OAuth approval window in the connection alert style (branch `feat/oauth-approval-style`, cut from `63b28f0`; on origin/main)
 
 **What changed**: `OAuthApprovalView` now uses the same alert as `ConnectionApprovalView` (borderless alert window, centered 64 pt icon, headline, callout notes, capsule Don't Allow / Allow buttons, one-second Allow delay). Shared pieces: `AppIcon`, `alertButtons()` and the new `approvalAlertFrame()` live in ConnectionApprovalView.swift. Known products are recognized by redirect host (`KnownOAuthApp`, https and exact host only): claude.ai and claude.com (Claude, or Claude Duet when the client name says so; logos reused from Settings), chatgpt.com, chat.openai.com, openai.com, platform.openai.com (ChatGPT, symbol only). Known host: product name and logo, green seal with just the host, no "registered itself" warning. Unknown host: the app's own name, caution badge, full redirect URI, warning kept. The client ID, full redirect URI and the service list moved behind a "Details" disclosure ("It can use N services"). Read-only is a checkbox with a one-line explanation, locked for `mcp:read`. Gemini/Google is not listed: no callback host is known in code or docs. Settings rows for Trusted and Connected cloud apps already share `LabeledContent` + `RowLabel`; left unchanged.
 
 **Verified**: imcp-serverTests OAuthTests, RemoteApprovalTests, SettingsCatalogTests: 95 of 95 (two new tests: host mapping, warning rules). Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded. `swift format lint --strict` clean on changed files. **Not verified**: RenderPreview timed out; no live look at the window.
-## 2026-12-01 - Public icon for claude.ai's connector list (branch `feat/public-icon`, cut from `63b28f0`; not pushed)
+## 2026-12-01 - Public icon for claude.ai's connector list (branch `feat/public-icon`, cut from `63b28f0`; on origin/main)
 
 **How claude.ai picks a custom connector's icon** (not documented by Anthropic; from the open report anthropics/claude-ai-mcp#152 and our own probe): it asks Google's favicon service for the connector's registrable domain (`google.com/s2/favicons?domain=imcp.dev`), once, when the connector is added. `serverInfo.icons` (MCP 2025-11-25, SEP-973) is not read for custom connectors. Google already returns a 64 px iMCP icon for imcp.dev, so the placeholder in the connector list is most likely the icon cached from when the connector was added. Removing and re-adding the connector is the way to refresh it.
 
@@ -107,7 +154,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 **Verified**: scheme imcp-serverTests, PublicSiteTests, ServerIdentityTests (new, 5), MCPInitializeCompatibilityTests, SocketTransportTests: 33 of 33. Release build of iMCP with `CODE_SIGNING_ALLOWED=NO` succeeded. `swift format lint --strict` clean on the changed files.
 
 **Not verified live**: a fresh add or re-add of the connector in claude.ai (the app has to be rebuilt and running, so the new assets are served at imcp.dev; Google's cache for imcp.dev may lag).
-## 2026-12-01 - Tappable links and link cards in Notes writes (branch `feat/notes-links`, cut from `63b28f0`; not pushed)
+## 2026-12-01 - Tappable links and link cards in Notes writes (branch `feat/notes-links`, cut from `63b28f0`; on origin/main)
 
 **Cause**: Notes links an address only while a person types it. Every iMCP write path put addresses in as plain text: the scripting tools (`notes_create`, `notes_update`, `notes_append`) sent escaped text with no `<a href>`, and Markdown links became "label (address)" text. The private paths (`notes_append_rich`, `notes_create_markdown`, checklist add, table create, `notes_edit`) built attributed strings with no link attribute. The attribute Notes stores is `NSLinkAttributeName` with an `NSURL` (the bridge already read it in `editParagraphs`, TopoText decodes it from the run's link field 9, and the app's own paragraph-link code never wrote one).
 
@@ -123,7 +170,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Not verified live**: whether Notes keeps `<a href>` from scripting as a link on this macOS, the attribute on a real note through each private path (the intermediate Markdown form in `notes_create_markdown` and the table-cell text in `notes_table` are the least certain), link cards (preview fetch, the attachment glyph, how iPhone draws the card after sync).
 
-## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; not pushed)
+## 2026-12-01 - OAuth scopes, phone full access, accessories_list limit, Music playlist switch (branch `feat/oauth-scopes-decisions`, cut from `00f8be0`; on origin/main)
 
 **What changed** (one commit per item):
 1. OAuth scopes (fork issue #3). Metadata lists `mcp`, `mcp:read`, `mcp:write`. `/authorize` takes a space-separated `scope`: none or `mcp` or `mcp:write` is a full request, `mcp:read` alone is read-only, anything unknown is refused with `invalid_scope` before the owner is asked. `OAuthApprovalRequest` carries `requestedScope`; the dialog's read-only toggle starts on unless the app named `mcp:write`, and for `mcp:read` it is locked on (also enforced in `setDecision`). Token response `scope`: `mcp:read` for a read-only grant, `mcp mcp:write` for a full one (stored on the grant as `OAuthGrant.scope`). A grant saved before this has no scope and keeps answering `mcp`. Refresh keeps the scope; asking for less narrows the grant for good (read-only from then on); asking for more is `invalid_scope` and does not rotate the token.
@@ -135,7 +182,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Not verified live**: the approval dialog with each scope, the phone's approve menu, a real client sending `scope`.
 
-## 2026-12-01 - Connection notifications (branch `feat/connection-notifications`, cut from `d053cdc`; not pushed)
+## 2026-12-01 - Connection notifications (branch `feat/connection-notifications`, cut from `d053cdc`; on origin/main)
 
 **What changed**: the "Client Connected" banner now says who connected and how, and Settings > General > Notifications has a "Connection notifications" picker (key `connectionNotificationMode` in UserDefaults): "Every connection" (the old behavior), "First connection from an app" (default), "Off". First connection: a client is announced the first time it connects after launch, then stays quiet while one of its connections is open and for 10 minutes after its last one closed (`ConnectionNotificationCoalescer`, a pure type). Content comes from `ConnectionNotificationContent`: title "Claude Code connected" (a signing identifier shows its last part), line 1 the route (this Mac with signer or unsigned, tailnet device name, internet), line 2 the trust (already trusted, iMCP credential, access token, OAuth). Remote sessions (tailnet, Funnel, Cloudflare) now notify too, through `RemoteAccess.setSessionStartedHandler`; before, only local auto-approved connections did. Thread identifier stays per client.
 
@@ -145,7 +192,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Not verified live**: real banners, the picker in the running app, remote session banners, notification permission (requested only after an "always allow" approval, as before).
 
-## 2026-12-01 - messages_send_attachment staging through the helper (branch `fix/messages-attachment-staging`, cut from `6043ec0`; not pushed)
+## 2026-12-01 - messages_send_attachment staging through the helper (branch `fix/messages-attachment-staging`, cut from `6043ec0`; on origin/main)
 
 **Cause**: the sandboxed app wrote the file into `~/Library/Messages/Attachments/iMCP/` itself. The entitlement exception for `/Users/*/Library/Messages/` did not make that write work on the signed build (live error: "You don't have permission to save the file ... in the folder iMCP"), and Full Disk Access does not lift the App Sandbox. The folder is Messages' own Attachments folder, which is where Messages reads a file it is handed to send.
 
@@ -237,7 +284,7 @@ Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must no
 
 **Not verified live**: a real engine call with its app closed. Nothing was installed or launched.
 
-## 2026-12-01 - Security review fixes (#4) (branch `fix/security-review`, cut from `f7ba25e`; not pushed)
+## 2026-12-01 - Security review fixes (#4) (branch `fix/security-review`, cut from `f7ba25e`; on origin/main)
 
 **What changed** (one commit per finding, each with tests):
 1. Approval flood over Funnel: with no sender address, `startPending` keys supersede, the denial cooldown and the per-sender pending cap by `client_id` (key `"<client_id>|"`). One app holds one waiting request and one dialog (the superseded one is closed through the cancel handler). Keyed by sender and app where the address is known, unchanged. The earlier rule (an unknown sender can't silence or replace another request) is gone on purpose: a stranger who knows a client_id can now silence that app for the cooldown. A registered client_id is a random secret; a metadata-document client_id is a public URL, so that case is open.
@@ -929,7 +976,9 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 ---
 
 
-## 2026-12-01 - Messages: tapback, reply, edit, unsend
+## 2026-12-01 - Messages: tapback, reply, edit, unsend (removed by 2e350c3)
+
+**Removed**: 2e350c3 deleted these four tools and their Accessibility runner; see "Messages Accessibility tools removed" above. The notes below record what was built.
 
 **What changed** (branch `feat/messages-actions`, cut from `sync/upstream-2026-11-30` at `c0e866f`):
 - Route: Accessibility automation of Messages.app from iMCP Helper (unsandboxed; the sandboxed app can't hold the permission). Checked and ruled out: Messages' sdef has only `send`, `login`, `logout`; Xcode's documentation shows App Intents and SiriKit messaging only for apps that adopt them, with nothing that drives Messages; the IMCore route needs SIP off or injection into Messages/imagent, which the brief forbids.
@@ -954,3 +1003,18 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 
 **Tests**: NotesFolderResolverTests, NotesOrganizeTests (nested, emoji, ambiguous), ImageDownscaleTests (12 MP JPEG and HEIC, 5K PNG, generated in the test).
 **Not verified**: nothing was installed, and no live note was read through the new builds. The engine changes for scans and for notes in Recently Deleted were checked only against the assembled engine's code and unit tests, not against the real Notes store. Whether the capability host returns a 25 MiB base64 result was not tested.
+---
+
+## 2026-12-01 - Terminal: automatic tool discovery reachable through MCP
+
+**What changed** (branch `feat/terminal-discover-tools`, cut from `sync/upstream-2026-11-30` at `ec91025`):
+- `terminal_discover` (read tool): runs the existing `TerminalDiscovery` scan through iMCP Helper's `resolve` operation plus the version probe, and returns each found program with path, version line, `is_new`, and its catalog commands (`catalog_name`, `command`, `description`, `read_only`, `already_added`), plus `not_found`. `refresh: true` scans again, otherwise the last scan is returned (`from_last_scan`). If iMCP Helper can't be reached it throws instead of returning an empty list.
+- `terminal_add_tool` (write tool, so listed only with "Allow tools that make changes"): adds one catalog command by `catalog_name`, or a custom `name`, `description`, `command`, with `read_only`, `ask_each_run`, `use_imcp_permissions`, `working_folder`, `timeout_seconds`. Same validation and store (`TerminalToolStore`, `terminalTools`) as the Settings sheet, the program path is resolved by the Helper, the person approves in the confirmation window (auto-approved when Approve automatically is on), and existing names are refused before anyone is asked. A catalog command that isn't read-only can't be marked read-only. `discover` and `add_tool` are reserved names.
+- Automatic scan: `ServerController.init` scans once in the background when Terminal is on, and `setService` scans when Terminal is turned on. The result is cached in `TerminalDiscoveryCache` and shared by Settings and `terminal_discover`; programs not seen by any earlier scan are marked New in Settings ("seen" set kept under `terminalSeenPrograms`). Nothing is added automatically.
+- Helper search folders (`TerminalRunner.searchPath`) already include `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `~/.local/bin`; a test now pins that.
+- Settings: "Look Again" re-scans, a failed scan shows its reason, and the tool list refreshes when a client adds a tool.
+
+**Verified**: Terminal test classes and `ServiceWritesTests` (see commit message for the run). A test runs discovery against the real `TerminalRunner` on the build Mac.
+**Not verified**: the installed app, the Settings window (nobody can see it from automation), and the confirmation window for `terminal_add_tool`.
+
+**Follow-up (same day): other command-line tools.** Discovery no longer stops at the 16 catalog programs. A new Helper operation `list` (`TerminalRunner.listPrograms`) lists the executables in /opt/homebrew/bin, /usr/local/bin, ~/.local/bin and Homebrew's `opt/*/bin` (not /usr/bin or /bin). It keeps only compiled Mach-O programs and `#!` scripts, each name once, skips hidden files, shells and a second link to the same file, and caps the list at 2,000. The app reports the ones the catalog doesn't cover as `other_tools` in `terminal_discover` (after the catalog `found`), each with a generic command `<full path> {args...}` (asks before each run, not read-only), `suggested_name`, `is_new` and `already_added`. A version line from `--version` is read only for compiled programs that are not on a denylist of interactive or long-running names (and name endings such as -server, -agent, d), 3 second limit, no shell, at most 6 at a time; scripts are never run. Settings shows them in a collapsed "Other command-line tools" group under the catalog suggestions. Nothing is added automatically. Tests: listing rules, probe policy, concurrency cap, generic template, `terminal_discover` output and adding a suggestion.

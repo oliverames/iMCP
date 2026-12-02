@@ -70,7 +70,12 @@ static NSDictionary *changed(NSString *selector) {
         BOOL web = ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])
             && ([matched hasPrefix:@"http://"] || [matched hasPrefix:@"https://"] || [matched hasPrefix:@"www."]);
         if (!mail && !web) continue;
-        [found addObject:@{ @"location" : @(r.range.location), @"length" : @(r.range.length), @"url" : url.absoluteString }];
+        // An address typed without a scheme opens over HTTPS, whichever scheme this macOS version's detector guesses.
+        NSString *address = url.absoluteString;
+        if ([scheme isEqualToString:@"http"] && [matched hasPrefix:@"www."] && [address.lowercaseString hasPrefix:@"http://"]) {
+            address = [@"https://" stringByAppendingString:[address substringFromIndex:7]];
+        }
+        [found addObject:@{ @"location" : @(r.range.location), @"length" : @(r.range.length), @"url" : address }];
     }
     return found;
 }

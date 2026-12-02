@@ -9,6 +9,8 @@ struct TerminalRequest: Codable, Equatable, Sendable {
         /// Finds the program and checks that it may run.
         case resolve
         case run
+        /// Lists the programs in the folders where people keep their own tools. `program` is ignored.
+        case list
     }
 
     var operation: Operation
@@ -28,6 +30,16 @@ struct TerminalResponse: Codable, Equatable, Sendable {
     var path: String?
     var result: TerminalResult?
     var error: String?
+    /// The programs found, for `list`.
+    var programs: [TerminalListedProgram]?
+}
+
+/// A program that `list` found.
+struct TerminalListedProgram: Codable, Equatable, Sendable {
+    var name: String
+    var path: String
+    /// Whether it is a script that starts with `#!`, not a compiled program.
+    var isScript: Bool
 }
 
 /// How a program ended and what it printed.
