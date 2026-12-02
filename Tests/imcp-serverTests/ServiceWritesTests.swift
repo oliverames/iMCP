@@ -354,4 +354,21 @@ final class ToolDefinitionTests: XCTestCase {
         XCTAssertEqual(positions, positions.sorted())
         XCTAssertTrue(json.contains("\"title\" : \"Write a Thing\""))
     }
+
+    func testClientsReadAnErrorsMessageNotItsSwiftDescription() {
+        XCTAssertEqual(
+            ToolErrorText.message(for: CalendarSelectionError.notShared("Groceries", kind: .reminderList)),
+            CalendarSelectionError.notShared("Groceries", kind: .reminderList).errorDescription
+        )
+        XCTAssertFalse(
+            ToolErrorText.message(for: CalendarSelectionError.notShared("Groceries", kind: .reminderList))
+                .contains("SelectionKind")
+        )
+        XCTAssertEqual(
+            ToolErrorText.message(for: WritesDisabledError(tool: "x")),
+            WritesDisabledError(tool: "x").description
+        )
+        struct Plain: Error {}
+        XCTAssertEqual(ToolErrorText.message(for: Plain()), "Plain()")
+    }
 }

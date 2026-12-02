@@ -435,7 +435,7 @@ enum MobilePeer {
                 return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
             } catch {
                 return CallTool.Result(
-                    content: [.text(text: "Error: \(error)", annotations: nil, _meta: nil)],
+                    content: [.text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)],
                     isError: true
                 )
             }

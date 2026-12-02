@@ -2483,7 +2483,9 @@ actor ServerNetworkManager {
                             return EngineCatalog.callResult(from: whole)
                         }
                         return CallTool.Result(
-                            content: [.text(text: "Error: \(error)", annotations: nil, _meta: nil)],
+                            content: [
+                                .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
+                            ],
                             isError: true
                         )
                     }

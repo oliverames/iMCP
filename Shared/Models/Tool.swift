@@ -151,3 +151,15 @@ final class ToolReplyBox: @unchecked Sendable {
 
     func set(_ reply: ToolReply) { lock.withLock { stored = reply } }
 }
+
+/// The text a client reads for a tool's error.
+enum ToolErrorText {
+    /// The error's own message when it has one, rather than Swift's description of the value,
+    /// such as `notShared("Groceries", kind: ...)`.
+    static func message(for error: any Error) -> String {
+        if let localized = error as? LocalizedError, let text = localized.errorDescription, !text.isEmpty {
+            return text
+        }
+        return String(describing: error)
+    }
+}
