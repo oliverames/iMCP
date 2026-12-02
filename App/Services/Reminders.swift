@@ -364,7 +364,8 @@ final class RemindersService: Service {
             try Self.rejectUnknownKeys(arguments, allowed: ["counts"])
             let reminderLists = self.sharedLists()
             var counts: [String: Value] = [:]
-            if try Self.boolArgument(arguments["counts"], default: false), !reminderLists.isEmpty {
+            let wantsCounts = try Self.boolArgument(arguments["counts"], default: false)
+            if wantsCounts, !reminderLists.isEmpty {
                 let reminders = try await self.fetch(
                     self.eventStore.predicateForReminders(in: reminderLists)
                 )
@@ -382,7 +383,14 @@ final class RemindersService: Service {
                     "isEditable": .bool(reminderList.allowsContentModifications),
                     "isSubscribed": .bool(reminderList.isSubscribed),
                 ]
-                if let found = counts[reminderList.calendarIdentifier] { row["counts"] = found }
+                if let found = counts[reminderList.calendarIdentifier] {
+                    row["counts"] = found
+                } else if wantsCounts {
+                    // A list with no reminders has no entry in listCounts; it still gets its zeros.
+                    row["counts"] = .object([
+                        "active": .int(0), "completed": .int(0), "overdue": .int(0), "total": .int(0),
+                    ])
+                }
                 return RemindersLists.merge(
                     row,
                     details: details.rows?[reminderList.calendarIdentifier.lowercased()],
