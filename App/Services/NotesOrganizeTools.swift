@@ -733,7 +733,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete_folder",
                 description:
-                    "Delete a folder in the Notes app, with the folders inside it. A folder that holds notes or folders is refused unless deleteContents is true; then every note in it and in its folders first goes to Recently Deleted with notes_delete's checks (attachments backed up and watched), and the run stops before any folder is deleted if a note can't be moved safely. The folders are then deleted deepest first. The result lists the notes moved (notesTrashed, with their backups) and the folders deleted (foldersDeleted). An account's default folder, Recently Deleted, smart folders and shared folders are never deleted. It needs iMCP Helper and is refused, with nothing changed, without it. The Notes app may keep showing a deleted folder until it relaunches. \(changesNotice)",
+                    "Delete a folder in the Notes app, with the folders inside it. A folder that holds notes or folders is refused unless deleteContents is true; then every note in it and in its folders first goes to Recently Deleted with notes_delete's checks (attachments backed up and watched), and the run stops before any folder is deleted if a note can't be moved safely. The folders are then deleted deepest first, once Notes has saved the notes' move (it waits up to 90 seconds for that, and otherwise says to run it again). The result lists the notes moved (notesTrashed, with their backups) and the folders deleted (foldersDeleted). An account's default folder, Recently Deleted, smart folders and shared folders are never deleted. It needs iMCP Helper and is refused, with nothing changed, without it. The Notes app may keep showing a deleted folder until it relaunches. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "folder": .string(description: "The folder, written as Parent/Child"),
@@ -1389,6 +1389,12 @@ struct NotesFolderEngine: Sendable {
     /// Why the engine can't be used now, or nil when it can.
     var unavailableReason: @Sendable () -> String?
     var call: Call
+    /// How often, and how many times, a folder delete asks again while Notes hasn't yet saved the move of the notes
+    /// it just put in Recently Deleted. Notes saves a scripted move on its own schedule, which is usually seconds
+    /// but can be longer, and the engine reads the saved database.
+    var saveRetries = 30
+    var retryInterval: Duration = .seconds(3)
+    var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static let unavailable = NotesFolderEngine(
         unavailableReason: { "this copy of iMCP has no Notes engine" },
@@ -1513,7 +1519,7 @@ extension NotesOrganizeTools {
         let order = tree.enumerated().sorted { ($0.element.depth, $0.offset) > ($1.element.depth, $1.offset) }
         for record in order.map(\.element) {
             do {
-                try await deleteEmptyFolder(record, engine: engine)
+                try await deleteEmptyFolder(record, engine: engine, waitingForSave: !trashed.isEmpty)
                 deleted.append(["identifier": .string(record.identifier), "name": .string(record.title)])
             } catch {
                 let done = deleted.compactMap { $0.objectValue?["name"]?.stringValue }
@@ -1590,7 +1596,15 @@ extension NotesOrganizeTools {
 
     /// Deletes one empty folder through the engine: a dry run for its revision, then the apply with that revision,
     /// whose receipt must report the folder's tombstone as verified.
-    private static func deleteEmptyFolder(_ record: NotesFolderRecord, engine: NotesFolderEngine) async throws {
+    ///
+    /// When this run moved notes to Recently Deleted, a dry run refused only because the database still has notes in
+    /// the folder is asked again: Notes saves a scripted move a little later, and quitting Notes to make it save would
+    /// let it delete attachments the trash watch is still clearing marks from.
+    private static func deleteEmptyFolder(
+        _ record: NotesFolderRecord,
+        engine: NotesFolderEngine,
+        waitingForSave: Bool
+    ) async throws {
         var args = [
             "rmfolder", "--private", "--json", record.identifier, "--if-title", record.title,
             "--if-account-identifier", record.accountIdentifier,
@@ -1601,7 +1615,24 @@ extension NotesOrganizeTools {
             args.append("--if-root")
         }
         let dryRun: [String: Value] = ["args": .array((args + ["--dry-run"]).map { .string($0) })]
-        let plan = try engineReceipt(await engine.call(NotesFolderEngine.tool, dryRun))
+        var attempt = 0
+        let plan: [String: Value]
+        while true {
+            do {
+                plan = try engineReceipt(await engine.call(NotesFolderEngine.tool, dryRun))
+                break
+            } catch let error as NotesFolderDeleteError where waitingForSave && holdsUnsavedNotes(error.message) {
+                guard attempt < engine.saveRetries else {
+                    let waited = engine.retryInterval * engine.saveRetries
+                    throw NotesFolderDeleteError(
+                        message:
+                            "Notes hasn't yet saved the move of its notes to Recently Deleted (iMCP waited \(waited.formatted(.units(allowed: [.seconds])))), so the database still lists notes in it. Run notes_delete_folder again in a minute or two; the notes already moved stay in Recently Deleted. Don't quit Notes to hurry it."
+                    )
+                }
+                attempt += 1
+                try await engine.pause(engine.retryInterval)
+            }
+        }
         guard let revision = receiptValue("revisionBefore", in: .object(plan))?.stringValue, !revision.isEmpty else {
             throw NotesFolderDeleteError(message: "The engine's dry run gave no revision, so nothing was deleted.")
         }
@@ -1615,6 +1646,11 @@ extension NotesOrganizeTools {
                     "The engine ran the delete but did not verify it (tombstoneVerified is \(shown)). Check the folder in Notes after it relaunches."
             )
         }
+    }
+
+    /// Whether the engine refused a folder because the database still lists notes in it.
+    static func holdsUnsavedNotes(_ message: String) -> Bool {
+        message.contains(" note(s)")
     }
 
     /// The receipt in an engine result, or an error with the engine's message when the call failed.

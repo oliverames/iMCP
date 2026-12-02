@@ -1351,9 +1351,15 @@ final class NotesOrganizeTests: XCTestCase {
         }
     }
 
-    /// An engine that answers rmfolder's help, dry run and apply, and logs each call.
-    private func folderEngine(_ log: FolderLog, tombstoneVerified: Bool = true) -> NotesFolderEngine {
-        NotesFolderEngine(
+    /// An engine that answers rmfolder's help, dry run and apply, and logs each call. The first `unsavedDryRuns` dry
+    /// runs are refused as the engine refuses a folder whose notes Notes hasn't saved out of it yet.
+    private func folderEngine(
+        _ log: FolderLog,
+        tombstoneVerified: Bool = true,
+        unsavedDryRuns: Int = 0,
+        saveRetries: Int = 30
+    ) -> NotesFolderEngine {
+        var engine = NotesFolderEngine(
             unavailableReason: { nil },
             call: { tool, arguments in
                 XCTAssertEqual(tool, "notesctl_cli")
@@ -1365,6 +1371,18 @@ final class NotesOrganizeTests: XCTestCase {
                     receipt = "usage: rmfolder"
                 } else if args.contains("--dry-run") {
                     log.add("rmfolder \(folder) dry run")
+                    if log.entries.filter({ $0.hasSuffix("dry run") }).count <= unsavedDryRuns {
+                        let refusal: Value = [
+                            "status": "error", "code": "unsafe_folder",
+                            "message": "Refusing to delete a folder with 1 note(s); move or delete them first",
+                        ]
+                        return EngineResult(
+                            content: [],
+                            structuredContent: ["exitCode": 1, "succeeded": false, "result": refusal],
+                            isError: true,
+                            meta: nil
+                        )
+                    }
                     receipt = ["status": "planned", "revisionBefore": .string("rev-\(folder)")]
                 } else {
                     log.add("rmfolder \(folder)")
@@ -1378,6 +1396,9 @@ final class NotesOrganizeTests: XCTestCase {
                 )
             }
         )
+        engine.saveRetries = saveRetries
+        engine.pause = { _ in log.add("pause") }
+        return engine
     }
 
     private struct FakeFolderTree: NotesFolderTreeReading {
@@ -1483,6 +1504,54 @@ final class NotesOrganizeTests: XCTestCase {
             XCTAssertTrue(message.contains("\"One\""), message)
         }
         XCTAssertEqual(log.entries, ["check", "trash x-coredata://ABC/ICNote/p31"])
+    }
+
+    func testAFolderDeleteWaitsForNotesToSaveTheNotesItTrashed() async throws {
+        let log = FolderLog()
+        let result = try await tools(
+            runner: FolderRunner(log: log),
+            folderEngine: folderEngine(log, unsavedDryRuns: 2),
+            folderTree: oldTree
+        )["notes_delete_folder"]!(["folder": "Old", "deleteContents": true])
+        XCTAssertEqual(
+            log.entries.filter { $0.hasPrefix("rmfolder F-INNER") || $0 == "pause" },
+            [
+                "rmfolder F-INNER dry run", "pause", "rmfolder F-INNER dry run", "pause", "rmfolder F-INNER dry run",
+                "rmfolder F-INNER",
+            ]
+        )
+        XCTAssertEqual(result.objectValue?["foldersDeleted"]?.arrayValue?.count, 2)
+
+        let stuck = FolderLog()
+        do {
+            _ = try await tools(
+                runner: FolderRunner(log: stuck),
+                folderEngine: folderEngine(stuck, unsavedDryRuns: 10, saveRetries: 3),
+                folderTree: oldTree
+            )["notes_delete_folder"]!(["folder": "Old", "deleteContents": true])
+            XCTFail("expected the run to stop")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("hasn't yet saved"), message)
+            XCTAssertTrue(message.contains("No folder was deleted"), message)
+        }
+        XCTAssertEqual(stuck.entries.filter { $0 == "pause" }.count, 3)
+        XCTAssertFalse(stuck.entries.contains("rmfolder F-INNER"))
+    }
+
+    func testAFolderDeleteDoesNotWaitWhenItTrashedNoNotes() async throws {
+        let log = FolderLog()
+        do {
+            _ = try await tools(
+                runner: FolderRunner(log: log),
+                folderEngine: folderEngine(log, unsavedDryRuns: 1),
+                folderTree: oldTree
+            )["notes_delete_folder"]!(["folder": "Old", "deleteContents": false])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("note(s)"), error.localizedDescription)
+        }
+        XCTAssertFalse(log.entries.contains("pause"))
     }
 
     func testAFolderDeleteWithoutAVerifiedTombstoneFails() async throws {
