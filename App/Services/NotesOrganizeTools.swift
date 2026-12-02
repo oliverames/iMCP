@@ -43,9 +43,10 @@ enum NotesOrganizeTools {
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: any NotesIDMapping,
-        traitLookup: @escaping NotesTraitLookup
+        traitLookup: @escaping NotesTraitLookup,
+        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] }
     ) -> [Tool] {
-        readTools(runner: runner, mapper: mapper)
+        readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
             + writeTools(
                 isEnabled: isEnabled,
                 runner: runner,
@@ -57,7 +58,11 @@ enum NotesOrganizeTools {
 
     // MARK: - Reading
 
-    static func readTools(runner: any NotesScriptRunning, mapper: any NotesIDMapping) -> [Tool] {
+    static func readTools(
+        runner: any NotesScriptRunning,
+        mapper: any NotesIDMapping,
+        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] }
+    ) -> [Tool] {
         [
             Tool(
                 name: "notes_get",
@@ -295,15 +300,30 @@ enum NotesOrganizeTools {
                     calling: NotesOrganizeScripts.listAttachments(resolved.scriptID)
                 )
                 let attachments = try NotesScriptAttachment.list(from: fields)
+                // Notes' scripting leaves out a card's address when the app hasn't loaded it, so the
+                // database's own record of each card supplies the url, title and summary.
+                let cards = (try? await linkCardLookup(resolved.scriptID)) ?? []
+                let cardScriptIDs = (try? await mapper.scriptIDs(forUUIDs: cards.map(\.id), kind: .attachment)) ?? [:]
+                var cardByScriptID: [String: NoteLinkCard] = [:]
+                for card in cards { cardScriptIDs[card.id.uppercased()].map { cardByScriptID[$0] = card } }
                 return [
                     "@context": "https://schema.org",
                     "@type": "ItemList",
                     "numberOfItems": .int(attachments.count),
                     "itemListElement": .array(
                         attachments.map {
-                            var object: [String: Value] = ["identifier": .string($0.id), "name": .string($0.name)]
+                            let card = cardByScriptID[$0.id]
+                            var object: [String: Value] = [
+                                "identifier": .string($0.id),
+                                "name": .string($0.name.isEmpty ? (card?.title ?? "") : $0.name),
+                            ]
                             if !$0.contentID.isEmpty { object["contentIdentifier"] = .string($0.contentID) }
-                            if !$0.url.isEmpty { object["url"] = .string($0.url) }
+                            if !$0.url.isEmpty {
+                                object["url"] = .string($0.url)
+                            } else if let card {
+                                object["url"] = .string(card.url)
+                            }
+                            if let summary = card?.summary { object["description"] = .string(summary) }
                             if let created = NotesDates.iso($0.created) { object["dateCreated"] = .string(created) }
                             return Value.object(object)
                         }
@@ -322,7 +342,10 @@ enum NotesOrganizeTools {
                 let note = try await fetchNote(resolved.scriptID, runner: runner)
                 var object = noteValue(note, uuids: await mapper.uuids(forResultIDs: [note.id, note.folderID]))
                 object["encodingFormat"] = "text/markdown"
-                object["text"] = .string(NotesExporter.markdown(NotesExportItem(note)))
+                let cards = (try? await linkCardLookup(resolved.scriptID)) ?? []
+                object["text"] = .string(
+                    NotesLinkCardMarkdown.appending(cards, to: NotesExporter.markdown(NotesExportItem(note)))
+                )
                 return Value.object(object)
             },
 

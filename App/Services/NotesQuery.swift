@@ -266,6 +266,9 @@ func attachmentValues(
             if let url = attachment.url {
                 object["url"] = .string(url.absoluteString)
             }
+            if kind == .webLink, let summary = attachment.summary, !summary.isEmpty {
+                object["description"] = .string(summary)
+            }
             if let size = fileSize(attachment) {
                 object["contentSize"] = .int(size)
             }
@@ -723,4 +726,59 @@ func searchNotes<Source: NoteSearchSource>(
         }
     }
     return page
+}
+
+// MARK: - Link cards
+
+/// A link card (a `public.url` attachment, such as the card the Threads share sheet adds):
+/// the address, title and summary that Notes keeps on the attachment's row.
+struct NoteLinkCard: Equatable, Sendable {
+    /// The attachment's UUID.
+    let id: String
+    let url: String
+    let title: String?
+    let summary: String?
+}
+
+/// Looks up a scripted note's link cards, by the note's scripting id.
+typealias NotesLinkCardLookup = @Sendable (String) async throws -> [NoteLinkCard]
+
+/// The link cards of a note that have an address, in the order they appear.
+func linkCards(in content: TopoText.Note.Content) -> [NoteLinkCard] {
+    var seen: Set<TopoText.Note.Attachment.ID> = []
+    var cards: [NoteLinkCard] = []
+    for paragraph in content.paragraphs {
+        for attachment in paragraph.runs.compactMap(\.attachment) {
+            guard attachment.kind == .webLink, let url = attachment.url?.absoluteString,
+                seen.insert(attachment.id).inserted
+            else { continue }
+            cards.append(
+                NoteLinkCard(
+                    id: attachment.id.description,
+                    url: url,
+                    title: attachment.title.flatMap { $0.isEmpty ? nil : $0 },
+                    summary: attachment.summary.flatMap { $0.isEmpty ? nil : $0 }
+                )
+            )
+        }
+    }
+    return cards
+}
+
+enum NotesLinkCardMarkdown {
+    /// The Markdown of a note from Notes' HTML leaves a link card out, so each card whose address
+    /// isn't already in the text follows it as `[title](url)` on a line of its own.
+    static func appending(_ cards: [NoteLinkCard], to markdown: String) -> String {
+        let missing = cards.filter { !markdown.contains($0.url) }
+        guard !missing.isEmpty else { return markdown }
+        let lines = missing.map { card -> String in
+            let title = (card.title ?? card.url)
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "[", with: "\\[")
+                .replacingOccurrences(of: "]", with: "\\]")
+            return "[\(title)](\(card.url))"
+        }
+        let body = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (body.isEmpty ? "" : body + "\n\n") + lines.joined(separator: "\n\n")
+    }
 }

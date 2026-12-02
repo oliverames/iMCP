@@ -281,6 +281,13 @@ final class NotesOrganizeTests: XCTestCase {
 
     // MARK: - Markdown and exports
 
+    func testEntitiesWithoutSemicolonDecode() {
+        XCTAssertEqual(
+            NotesHTMLToMarkdown.markdown(fromHTML: "<div>Shopping &amp Gear, &quot Henry&quot; &amp;amp; AT&T</div>"),
+            "Shopping & Gear, \" Henry\" &amp; AT&T"
+        )
+    }
+
     func testNotesHTMLBecomesMarkdown() {
         let html =
             "<div><h1>Plan</h1></div><div>Some <b>bold</b> and <i>italic</i> with <a href=\"https://example.com/a?b=1&amp;c=2\">a link</a> &amp; more</div><div><br></div><div><h2>Steps</h2></div><ul><li>one</li><li>two<ul><li>nested</li></ul></li></ul><ol><li>first</li><li>second</li></ol><div><tt>code</tt></div>"

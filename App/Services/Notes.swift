@@ -592,6 +592,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// The id is turned into the note's UUID by reading the database's own rows (`NotesIDMapper`).
     /// If the database can't be read, the NotesShared bridge is asked instead, which needs
     /// "Private Notes features" turned on; without either, this throws and the caller refuses.
+    func linkCards(ofScriptedNote scriptingID: String) async throws -> [NoteLinkCard] {
+        guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
+            let id = TopoText.Note.ID(uuid)
+        else { return [] }
+        try checkDatabaseAccess()
+        return try await withStore { store in
+            try await store.withSnapshot { linkCards(in: try $0.content(for: id)) }
+        }
+    }
+
     func traits(ofScriptedNote scriptingID: String) async throws -> NoteTraits {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)
