@@ -68,7 +68,9 @@
 		B13500000000000000000020 /* NotesWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000010 /* NotesWriteTests.swift */; };
 		D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000010 /* NotesUploadNudgeTests.swift */; };
 		D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */; };
+		D17900000000000000000061 /* ../../App/Services/NotesAttachmentTrash.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */; };
 		D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */; };
+		D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000040 /* NotesAttachmentTrashTests.swift */; };
 		D17900000000000000000031 /* NotesRecoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000030 /* NotesRecoverTests.swift */; };
 		B13500000000000000000021 /* ../../App/Services/NotesWriting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */; };
 		B13500000000000000000022 /* ../../App/Services/NotesWriteTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */; };
@@ -378,7 +380,9 @@
 		B13500000000000000000010 /* NotesWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWriteTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000010 /* NotesUploadNudgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesUploadNudgeTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesUploadNudge.swift; sourceTree = "<group>"; };
+		D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesAttachmentTrash.swift; sourceTree = "<group>"; };
 		D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesRecover.swift; sourceTree = "<group>"; };
+		D17900000000000000000040 /* NotesAttachmentTrashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesAttachmentTrashTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000030 /* NotesRecoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesRecoverTests.swift; sourceTree = "<group>"; };
 		B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWriting.swift; sourceTree = "<group>"; };
 		B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWriteTools.swift; sourceTree = "<group>"; };
@@ -802,7 +806,9 @@
 				B13500000000000000000010 /* NotesWriteTests.swift */,
 				D17900000000000000000010 /* NotesUploadNudgeTests.swift */,
 				D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */,
+				D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */,
 				D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */,
+				D17900000000000000000040 /* NotesAttachmentTrashTests.swift */,
 				D17900000000000000000030 /* NotesRecoverTests.swift */,
 				B13600000000000000000010 /* ServiceWritesTests.swift */,
 				B13600000000000000000020 /* ../../Shared/Models/ServiceWrites.swift */,
@@ -1395,7 +1401,9 @@
 				B13500000000000000000020 /* NotesWriteTests.swift in Sources */,
 				D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */,
 				D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */,
+				D17900000000000000000061 /* ../../App/Services/NotesAttachmentTrash.swift in Sources */,
 				D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */,
+				D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */,
 				D17900000000000000000031 /* NotesRecoverTests.swift in Sources */,
 				B13600000000000000000011 /* ServiceWritesTests.swift in Sources */,
 				B13600000000000000000021 /* ../../Shared/Models/ServiceWrites.swift in Sources */,

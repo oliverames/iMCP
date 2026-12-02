@@ -196,6 +196,33 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(response.error, "This build of iMCP Helper doesn't include the absent engine.")
     }
 
+    func testAnInterceptorAnswersACallInTheAppOrLetsTheEngineRunIt() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let host = try XCTUnwrap(self.host)
+        let catalog = EngineCatalog(bundled: ["fake"], defaults: defaults) { await host.perform($0) }
+        _ = try await catalog.refresh("fake")
+        let echo = try XCTUnwrap(catalog.tools(for: "fake").first { $0.name == "fake_echo" })
+        catalog.setInterceptor(
+            { tool, arguments in
+                guard arguments["text"]?.stringValue == "app" else { return nil }
+                return EngineResult(
+                    content: [],
+                    structuredContent: ["answeredBy": .string(tool)],
+                    isError: false,
+                    meta: nil
+                )
+            },
+            for: "fake"
+        )
+        let intercepted = try await echo.callAsFunction(["text": "app"])
+        XCTAssertEqual(intercepted.objectValue?["answeredBy"], "fake_echo")
+        let passed = try await echo.callAsFunction(["text": "engine"])
+        XCTAssertEqual(passed.objectValue?["text"], "engine")
+        catalog.setInterceptor(nil, for: "fake")
+        let removed = try await echo.callAsFunction(["text": "app"])
+        XCTAssertEqual(removed.objectValue?["text"], "app")
+    }
+
     func testCatalogOffersRefreshedToolsAndKeepsThem() async throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let host = try XCTUnwrap(self.host)

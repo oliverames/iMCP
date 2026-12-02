@@ -636,6 +636,19 @@ final class ServerController: ObservableObject {
             ],
             for: EngineCatalog.notesEngine
         )
+        // A trash of a note with attachments goes through Notes' own delete, which keeps them.
+        EngineCatalog.shared.setInterceptor(
+            { tool, arguments in
+                guard NotesAttachmentTrash.tools.contains(tool) else { return nil }
+                let trash = NotesAttachmentTrash(
+                    mapper: NotesService.shared.idMapper,
+                    runner: AppleNotesScriptRunner(),
+                    attachmentGuard: NotesAttachmentGuard(reader: NotesService.shared.attachmentReader)
+                )
+                return try await trash.intercept(tool: tool, arguments: arguments)
+            },
+            for: EngineCatalog.notesEngine
+        )
         // Registered with or without the engine, so that removing the engine doesn't remove it.
         EngineCompanions.registerReminderTools(in: EngineCatalog.shared) { url in
             await MainActor.run { NSWorkspace.shared.open(url) }

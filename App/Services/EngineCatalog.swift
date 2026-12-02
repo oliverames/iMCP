@@ -12,6 +12,8 @@ import MCP
 /// and a client gets an engine's prompts and resources only while it may call the engine's tools.
 final class EngineCatalog: @unchecked Sendable {
     typealias Transport = @Sendable (EngineRequest) async throws -> EngineResponse
+    /// Answers a call of an engine's tool in the app, or returns `nil` to let the engine run it.
+    typealias Interceptor = @Sendable (_ tool: String, _ arguments: [String: Value]) async throws -> EngineResult?
     /// For each engine whose service is on, the names of its tools that a client may call now.
     typealias Access = [String: Set<String>]
 
@@ -33,6 +35,8 @@ final class EngineCatalog: @unchecked Sendable {
     private var built: [String: [Tool]] = [:]
     /// iMCP's own tools that go with an engine's, for what the app does without the helper.
     private var companions: [String: [Tool]] = [:]
+    /// For each engine, what answers some of its calls in the app (see ``setInterceptor(_:for:)``).
+    private var interceptors: [String: Interceptor] = [:]
     private var transport: Transport?
     /// Opens the app that an engine's change goes through, or `nil` to open nothing.
     private let launcher: AppLauncher?
@@ -113,6 +117,14 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// Whether the engine's reads can open its app, so a read is held too unless marked as not needing it.
     static func holdsAppForReads(_ engine: String) -> Bool { engine == notesEngine }
+
+    /// Has the app answer some calls of an engine's tools itself, for what the engine can't do in the app's name.
+    ///
+    /// The interceptor sees each call after the tool's switches have allowed it, inside the same hold on the engine's
+    /// app, and returns the result in the engine's shape, or `nil` to let the engine run the call.
+    func setInterceptor(_ interceptor: Interceptor?, for engine: String) {
+        lock.withLock { interceptors[engine] = interceptor }
+    }
 
     /// Adds iMCP's own tools to the service that has this engine, with or without the engine.
     func setCompanions(_ tools: [Tool], for engine: String) {
@@ -434,13 +446,20 @@ final class EngineCatalog: @unchecked Sendable {
         ) { [weak self] arguments in
             guard let self else { throw EngineError("The engine catalog is gone.") }
             let request = EngineRequest(operation: .call, engine: engine, tool: name, arguments: arguments)
+            let interceptor = self.lock.withLock { self.interceptors[engine] }
+            let call: @Sendable () async throws -> EngineResponse = {
+                if let interceptor, let result = try await interceptor(name, arguments) {
+                    return EngineResponse(result: result)
+                }
+                return try await self.send(request)
+            }
             let response =
                 if self.holdsApp(for: name, engine: engine, readOnly: description.readOnly),
                     let launcher = self.launcher, let app = Self.app(for: engine)
                 {
-                    try await launcher.withApp(app) { try await self.send(request) }
+                    try await launcher.withApp(app) { try await call() }
                 } else {
-                    try await self.send(request)
+                    try await call()
                 }
             // A change that the engine writes into Notes' database uploads only after a nudge (see NotesUploadNudge).
             if engine == Self.notesEngine, !description.readOnly { NotesUploadNudge.shared.noteWritten() }
