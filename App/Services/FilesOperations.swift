@@ -478,14 +478,18 @@ enum FilesOperations {
     /// A file that is replaced doesn't reach the Trash, so the default is to refuse.
     ///
     /// The folder that holds the file is opened without following links,
-    /// a new file is created exclusively, and an existing one is replaced by renaming a new file over it,
+    /// a new file is created exclusively, and an existing one is replaced by swapping a new file in for it,
     /// so a link put in the path after it was checked is never written through.
+    /// The swap replaces only the file that was checked: see ``replace(_:with:in:checked:requireUnchanged:displayPath:)``.
+    /// - Parameter beforeReplace: Called once the new content is ready, just before the swap.
+    ///   Tests use it to change the file after the check.
     static func write(
         _ file: FilesAccess.Resolved,
         content: String,
         format: WriteFormat = .text,
         overwrite: Bool,
-        precondition: Precondition
+        precondition: Precondition,
+        beforeReplace: () -> Void = {}
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
@@ -541,13 +545,19 @@ enum FilesOperations {
                 fsync(output)
                 close(output)
                 outputIsOpen = false
-                guard renameat(parent.fd, temporary, parent.fd, diskName) == 0 else {
-                    throw FilesError.posix(errno, file.displayPath)
-                }
             } catch {
                 unlinkat(parent.fd, temporary, 0)
                 throw error
             }
+            beforeReplace()
+            try replace(
+                diskName,
+                with: temporary,
+                in: parent,
+                checked: info,
+                requireUnchanged: !precondition.isEmpty,
+                displayPath: file.displayPath
+            )
         } else {
             guard precondition.isEmpty else {
                 throw FilesError.changedSinceRead(
@@ -604,6 +614,70 @@ enum FilesOperations {
                     "\"\(displayPath)\" changed since you read it: its content no longer has the SHA-256 that you passed. Read it again before writing."
                 )
             }
+        }
+    }
+
+    /// Puts the file named `temporary` at `name`, but only in place of the file that was checked.
+    ///
+    /// A rename over `name` would replace whatever is there by then, including a file that another
+    /// process put in its place after the check. So the two are swapped (`RENAME_SWAP`), which is atomic,
+    /// and the item that comes out must be the checked file (same device and inode, and with
+    /// `requireUnchanged`, the same size and modification time). If it isn't, it is swapped back and
+    /// the write is refused. Either way the item left at `temporary` is removed.
+    ///
+    /// A volume that can't swap (some network and FAT volumes) gets the same check just before a plain rename,
+    /// which leaves a much smaller window.
+    static func replace(
+        _ name: String,
+        with temporary: String,
+        in parent: FilesDirectory,
+        checked: stat,
+        requireUnchanged: Bool,
+        displayPath: String
+    ) throws {
+        func isChecked(_ other: stat) -> Bool {
+            guard other.st_dev == checked.st_dev, other.st_ino == checked.st_ino else { return false }
+            guard requireUnchanged else { return true }
+            return other.st_size == checked.st_size
+                && other.st_mtimespec.tv_sec == checked.st_mtimespec.tv_sec
+                && other.st_mtimespec.tv_nsec == checked.st_mtimespec.tv_nsec
+        }
+        let changed = FilesError.changedSinceRead(
+            "\"\(displayPath)\" was replaced or changed by something else while iMCP wrote it. Nothing was changed. Read it again before writing."
+        )
+
+        if renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 {
+            // `temporary` now names what was at `name`, and `name` holds the new content.
+            var swappedOut = Darwin.stat()
+            if fstatat(parent.fd, temporary, &swappedOut, AT_SYMLINK_NOFOLLOW) == 0, isChecked(swappedOut) {
+                unlinkat(parent.fd, temporary, 0)
+                return
+            }
+            // Something else was at the name. Put it back, and drop the new content.
+            guard renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 else {
+                throw FilesError.changedSinceRead(
+                    "\"\(displayPath)\" was replaced by something else while iMCP wrote it, and putting that item back failed: \(String(cString: strerror(errno))). The new content is at \"\(displayPath)\" and the other item is named \"\(temporary)\" in the same folder."
+                )
+            }
+            unlinkat(parent.fd, temporary, 0)
+            throw changed
+        }
+
+        let code = errno
+        guard code == ENOTSUP || code == EINVAL else {
+            unlinkat(parent.fd, temporary, 0)
+            // ENOENT: the file was removed after the check.
+            throw code == ENOENT ? changed : FilesError.posix(code, displayPath)
+        }
+        var current = Darwin.stat()
+        guard fstatat(parent.fd, name, &current, AT_SYMLINK_NOFOLLOW) == 0, isChecked(current) else {
+            unlinkat(parent.fd, temporary, 0)
+            throw changed
+        }
+        guard renameat(parent.fd, temporary, parent.fd, name) == 0 else {
+            let code = errno
+            unlinkat(parent.fd, temporary, 0)
+            throw FilesError.posix(code, displayPath)
         }
     }
 
@@ -732,7 +806,18 @@ enum FilesOperations {
     /// Where a clone isn't possible, the content is copied in pieces by the system.
     /// The destination is created exclusively, so nothing is ever replaced, and a copy that fails is removed.
     /// Only files are copied. A link at the source is followed, and its target must be inside a shared folder.
-    static func copy(_ source: FilesAccess.Resolved, to destination: FilesAccess.Resolved) throws -> Value {
+    ///
+    /// A full copy (not a clone) is refused unless the destination volume keeps a margin free after it:
+    /// see ``spaceMargin(total:)``.
+    /// - Parameters:
+    ///   - allowClone: False skips the clone. Tests use it to reach the full copy on APFS.
+    ///   - space: Reads the free and total space of the destination's volume. Tests replace it.
+    static func copy(
+        _ source: FilesAccess.Resolved,
+        to destination: FilesAccess.Resolved,
+        allowClone: Bool = true,
+        space: (FilesDirectory) -> VolumeSpace? = FilesOperations.volumeSpace(of:)
+    ) throws -> Value {
         guard !source.isRoot, let sourceName = source.canonicalComponents.last else {
             throw FilesError.notAFile(source.displayPath)
         }
@@ -752,15 +837,28 @@ enum FilesOperations {
             throw FilesError.photosLibrary(source.displayPath)
         }
 
-        var cloned = true
-        if fclonefileat(input, destinationParent.fd, destinationName, 0) != 0 {
-            let code = errno
-            // EEXIST is final. Anything else (another volume, a file system without clones) falls back to a copy.
-            if code == EEXIST { throw FilesError.alreadyExists(destination.displayPath) }
-            guard code == ENOTSUP || code == EXDEV || code == EINVAL || code == ENOTTY else {
-                throw FilesError.posix(code, destination.displayPath)
+        var cloned = allowClone
+        if !allowClone || fclonefileat(input, destinationParent.fd, destinationName, 0) != 0 {
+            if allowClone {
+                let code = errno
+                // EEXIST is final. Anything else (another volume, a file system without clones) falls back to a copy.
+                if code == EEXIST { throw FilesError.alreadyExists(destination.displayPath) }
+                guard code == ENOTSUP || code == EXDEV || code == EINVAL || code == ENOTTY else {
+                    throw FilesError.posix(code, destination.displayPath)
+                }
             }
             cloned = false
+            // A clone takes no space, so only a full copy is checked. Space that can't be read isn't a reason to refuse.
+            if let space = space(destinationParent) {
+                let needed = Int64(info.st_size) + spaceMargin(total: space.total)
+                guard space.available >= needed else {
+                    throw FilesError.notEnoughSpace(
+                        path: destination.displayPath,
+                        needed: needed,
+                        available: space.available
+                    )
+                }
+            }
             let output = try destinationParent.openFile(
                 destinationName,
                 flags: O_WRONLY | O_CREAT | O_EXCL,
@@ -800,15 +898,45 @@ enum FilesOperations {
         )
     }
 
+    /// The free and total bytes of a volume.
+    struct VolumeSpace: Equatable {
+        var available: Int64
+        var total: Int64
+    }
+
+    /// The space of the volume that holds `folder`. The space for important use counts purgeable space,
+    /// as Finder does; `fstatfs` on the descriptor is the fallback.
+    static func volumeSpace(of folder: FilesDirectory) -> VolumeSpace? {
+        let values = try? URL(fileURLWithPath: folder.path).resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey,
+        ])
+        if let available = values?.volumeAvailableCapacityForImportantUsage, available > 0,
+            let total = values?.volumeTotalCapacity
+        {
+            return VolumeSpace(available: available, total: Int64(total))
+        }
+        var info = statfs()
+        guard fstatfs(folder.fd, &info) == 0 else { return nil }
+        let block = Int64(info.f_bsize)
+        return VolumeSpace(available: Int64(info.f_bavail) * block, total: Int64(info.f_blocks) * block)
+    }
+
+    /// What a full copy must leave free on the destination volume: 1 GB, or 5 percent of the volume's
+    /// capacity if that is smaller, so a small drive isn't held to a 1 GB margin.
+    static func spaceMargin(total: Int64) -> Int64 {
+        min(1_073_741_824, max(total, 0) / 20)
+    }
+
     /// Moves an item to the Trash, from which the person can put it back.
     ///
     /// The Trash API takes a path, and a sandboxed app can't rename into the real Trash by descriptor:
     /// `~/.Trash` is outside the app's container and outside every folder that the person shared.
     /// So the item is pinned instead. A descriptor to the item is opened from its folder's descriptor,
     /// the path is built from where that folder points, and the item at the path must be the pinned one
-    /// just before the move. After the move the pinned descriptor says where the item went (`F_GETPATH`
-    /// follows the file), and if that isn't the Trash, something else was swapped in and trashed:
-    /// iMCP puts it back where it was and reports it.
+    /// just before the move. After the move the item at the URL that `trashItem` returns must be the pinned one
+    /// (same device and inode). If it isn't, something else was swapped in and trashed: iMCP puts it back
+    /// where it was and reports it. The pinned descriptor must then say (`F_GETPATH` follows the file) that
+    /// the item is inside the real Trash for its volume, not merely under some folder named `.Trash`.
     /// - Parameters:
     ///   - beforeMove: Called before the second pin check. Tests use it to swap the item before trashing.
     ///   - afterCheck: Called after the pin check and just before `trashItem`. Tests use it to exercise post-trash recovery.
@@ -845,22 +973,28 @@ enum FilesOperations {
             throw FilesError.changedWhileWorking(item.displayPath)
         }
         afterCheck()
-        let url = URL(fileURLWithPath: parent.path).appendingPathComponent(name)
+        let folderURL = URL(fileURLWithPath: parent.path)
+        let url = folderURL.appendingPathComponent(name)
+        // Worked out before the move, while the folder is certainly there.
+        let trashes = trashDirectories(forItemIn: folderURL)
         var trashed: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
 
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(pin, F_GETPATH, &buffer) == 0 else {
+        guard let trashedURL = trashed as URL?, fcntl(pin, F_GETPATH, &buffer) == 0 else {
             // The item was moved, but iMCP can't tell where it went. Don't
             // report success: the pinned item may or may not be in the Trash.
             throw FilesError.trashUnverified(item.displayPath)
         }
-        let components = URL(fileURLWithPath: String(cString: buffer)).pathComponents
-        if !components.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }) {
+        // What the Trash API moved must be the pinned item. A folder named `.Trash` in the item's path proves
+        // nothing, so the item is compared by device and inode, not by where it is.
+        var atTrashed = Darwin.stat()
+        guard lstat(trashedURL.path, &atTrashed) == 0 else { throw FilesError.trashUnverified(item.displayPath) }
+        if !isPinned(atTrashed) {
             // Another item was trashed in its place. Put it back, and leave the pinned one where it is.
-            if let trashed = trashed as URL?, !FilesAccess.lexists(url.path) {
+            if !FilesAccess.lexists(url.path) {
                 do {
-                    try FileManager.default.moveItem(at: trashed, to: url)
+                    try FileManager.default.moveItem(at: trashedURL, to: url)
                 } catch {
                     throw FilesError.trashRestoreFailed(
                         path: item.displayPath,
@@ -870,7 +1004,44 @@ enum FilesOperations {
             }
             throw FilesError.changedWhileWorking(item.displayPath)
         }
+        // And it must now be inside the real Trash for its volume.
+        guard isInside(String(cString: buffer), anyOf: trashes) else {
+            throw FilesError.trashUnverified(item.displayPath)
+        }
         return ["path": .string(item.displayPath), "trashed": true]
+    }
+
+    /// The Trash folders that an item in `folder` can go to, with links resolved: the user's `~/.Trash`
+    /// (from the account's real home, since a sandboxed app's home is its container), what FileManager names
+    /// for the item's volume, and the volume's `.Trashes/<uid>`. Ones that don't exist are left out.
+    static func trashDirectories(forItemIn folder: URL) -> [String] {
+        var candidates: [String] = []
+        if let home = getpwuid(getuid())?.pointee.pw_dir {
+            candidates.append(String(cString: home) + "/.Trash")
+        }
+        if let trash = try? FileManager.default.url(
+            for: .trashDirectory,
+            in: .userDomainMask,
+            appropriateFor: folder,
+            create: false
+        ) {
+            candidates.append(trash.path)
+        }
+        if let volume = try? folder.resourceValues(forKeys: [.volumeURLKey]).volume {
+            candidates.append(volume.appendingPathComponent(".Trashes/\(getuid())").path)
+        }
+        var seen = Set<String>()
+        return candidates.compactMap { FilesAccess.realPath($0) }.filter { seen.insert($0).inserted }
+    }
+
+    /// Whether `path` is strictly inside one of `directories`. Both are canonical paths.
+    static func isInside(_ path: String, anyOf directories: [String]) -> Bool {
+        let components = URL(fileURLWithPath: path).pathComponents
+        return directories.contains { directory in
+            let prefix = URL(fileURLWithPath: directory).pathComponents
+            return components.count > prefix.count
+                && zip(components, prefix).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+        }
     }
 
     // MARK: -

@@ -520,7 +520,7 @@ enum FilesTools {
             Tool(
                 name: "files_copy",
                 description:
-                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
+                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. A copy that can't be a clone is refused if it would leave less than 1 GB, or 5 percent of the volume if that is smaller, free. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "from": .string(description: pathDescription),

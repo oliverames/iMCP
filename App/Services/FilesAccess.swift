@@ -30,6 +30,7 @@ enum FilesError: Error, LocalizedError, Equatable {
     case trashUnverified(String)
     case trashRestoreFailed(path: String, reason: String)
     case invalidArgument(String)
+    case notEnoughSpace(path: String, needed: Int64, available: Int64)
 
     /// The error for a failed system call on `path`.
     static func posix(_ code: Int32, _ path: String) -> FilesError {
@@ -90,6 +91,10 @@ enum FilesError: Error, LocalizedError, Equatable {
                 "Another item was moved to the Trash in the place of \"\(path)\", and putting it back failed: \(reason). Check the Trash for the item that was moved."
         case .invalidArgument(let message):
             return message
+        case .notEnoughSpace(let path, let needed, let available):
+            let format = { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+            return
+                "There isn't room to copy to \"\(path)\": the copy needs \(format(needed)), including a safety margin of 1 GB or 5 percent of the volume, and the volume has \(format(available)) free. Nothing was copied."
         }
     }
 }
