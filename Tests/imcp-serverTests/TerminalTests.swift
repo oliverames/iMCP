@@ -329,7 +329,7 @@ final class TerminalServiceTests: XCTestCase {
         git.readOnlyCommands = ["git -C {repo} status --short", "git -C {repo} log --oneline [-n {count:integer}]"]
         let (service, helper, confirmer, _) = try makeService([git])
         let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
-        XCTAssertTrue(tool.description?.contains("-C {repo} status --short") ?? false)
+        XCTAssertTrue(tool.description.contains("-C {repo} status --short"))
 
         _ = try await tool.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
         _ = try await tool.callAsFunction(["args": ["-C", "/r", "log", "--oneline", "-n", "5"]])
@@ -1048,6 +1048,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
         // Apple's own tools are on every Mac.
         let sips = try XCTUnwrap(program(result, "/usr/bin/sips"))
         XCTAssertEqual(sips["path"], "/usr/bin/sips")
-        XCTAssertNotNil(command(sips, "sips_image_info"))
+        XCTAssertEqual(sips["tool_name"], "terminal_sips")
+        XCTAssertEqual(sips["common_uses"]?.arrayValue?.count, 3)
     }
 }
