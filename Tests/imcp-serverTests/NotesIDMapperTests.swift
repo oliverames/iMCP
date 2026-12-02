@@ -325,6 +325,29 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertEqual(notIDs, [:])
     }
 
+    func testAnOlderNoteOrFolderKeepsItsLowercaseUUIDAndEveryCaseFindsIt() async throws {
+        let folder = try makeFolder()
+        let url = try makeDatabase(in: folder)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        for statement in [
+            "UPDATE ZICCLOUDSYNCINGOBJECT SET ZIDENTIFIER = LOWER(ZIDENTIFIER) WHERE Z_PK IN (7, 4)"
+        ] {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        sqlite3_close(connection)
+        let mapper = NotesDatabaseIDMapper { read in try read(folder) }
+        // Capitals, as a tool uppercases an id, name the same row that the database spells in lowercase.
+        let scripts = try await mapper.scriptIDs(forUUIDs: [noteUUID, noteUUID.lowercased()], kind: .note)
+        XCTAssertEqual(scripts, [noteUUID: "x-coredata://\(store)/ICNote/p7"])
+        let notes = try await mapper.storedUUIDs(forUUIDs: [noteUUID, otherNoteUUID], kind: .note)
+        XCTAssertEqual(notes, [noteUUID: noteUUID.lowercased(), otherNoteUUID: otherNoteUUID])
+        let folders = try await mapper.storedUUIDs(forUUIDs: [folderUUID.lowercased()], kind: .folder)
+        XCTAssertEqual(folders, [folderUUID: folderUUID.lowercased()])
+        let missing = try await mapper.storedUUIDs(forUUIDs: ["00000000-0000-0000-0000-000000000000"], kind: .note)
+        XCTAssertEqual(missing, [:])
+    }
+
     func testTheDatabaseIsOpenedReadOnly() throws {
         let folder = try makeFolder()
         let url = try makeDatabase(in: folder)

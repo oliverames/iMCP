@@ -711,10 +711,20 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             return id
         }
-        guard let id = TopoText.Note.ID(text) else {
+        guard let id = TopoText.Note.ID(await storedIdentifier(text, kind: .note)) else {
             throw ArgumentError.invalid("id must be the UUID (@id) or the x-coredata:// id of a note")
         }
         return id
+    }
+
+    /// A UUID in the spelling the database stores it, whatever case it was given in.
+    ///
+    /// TopoText finds a row by comparing the identifier exactly, and older notes and folders keep a lowercase
+    /// UUID. When the database can't be read or has no such row, the text is returned as given.
+    func storedIdentifier(_ text: String, kind: NotesIDKind) async -> String {
+        guard UUID(uuidString: text) != nil else { return text }
+        let found = try? await idMapper.storedUUIDs(forUUIDs: [text], kind: kind)
+        return found?[text.uppercased()] ?? text
     }
 
     /// Adds `identifier` (the UUID) and `scriptIdentifier` to each note and folder in a result,
@@ -1168,7 +1178,7 @@ extension TopoText.Folder {
     /// Whether the folder has the given identifier or name (ignoring case and diacritics).
     fileprivate func matches(_ nameOrIdentifier: String) -> Bool {
         let argument = nameOrIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.description == argument
+        return id.description.compare(argument, options: .caseInsensitive) == .orderedSame
             || name.compare(argument, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
     }
 

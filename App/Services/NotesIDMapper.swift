@@ -88,6 +88,20 @@ protocol NotesIDMapping: Sendable {
     /// The UUIDs of the rows with these scripting ids, keyed by the scripting id as given.
     /// A scripting id that no row has, or that is not in the database's own form, is left out.
     func uuids(forScriptIDs ids: [String]) async throws -> [String: String]
+
+    /// The UUIDs as the database stores them, keyed by uppercased UUID. A UUID that no row has is left out.
+    ///
+    /// Older notes and folders keep a lowercase UUID, and TopoText's lookups compare it exactly, so a UUID
+    /// has to be put in the stored spelling before it is given to them.
+    func storedUUIDs(forUUIDs uuids: [String], kind: NotesIDKind) async throws -> [String: String]
+}
+
+extension NotesIDMapping {
+    func storedUUIDs(forUUIDs uuids: [String], kind: NotesIDKind) async throws -> [String: String] {
+        let scripts = try await scriptIDs(forUUIDs: uuids, kind: kind)
+        let stored = try await self.uuids(forScriptIDs: Array(Set(scripts.values)))
+        return scripts.compactMapValues { stored[$0] }
+    }
 }
 
 // MARK: - The database

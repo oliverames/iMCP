@@ -42,7 +42,9 @@ extension NotesService {
 /// Plans `notes_edit` with TopoText's `NoteEditor`, which reads and returns bytes and writes nothing.
 struct NotesTopoEditing: NotesEditing {
     func edit(_ data: Data, noteIdentifier: String, applying edits: [NoteEdit]) async throws -> Data {
-        guard let id = TopoText.Note.ID(noteIdentifier.uppercased()) else {
+        // As the database stores it: an older note's UUID is lowercase, and TopoText compares it exactly.
+        let stored = await NotesService.shared.storedIdentifier(noteIdentifier, kind: .note)
+        guard let id = TopoText.Note.ID(stored) else {
             throw NotesPrivate.Failure(code: "bridge_failed", message: "The note's identifier was not a UUID.")
         }
         let note = try await NotesService.shared.noteForEditing(id)
