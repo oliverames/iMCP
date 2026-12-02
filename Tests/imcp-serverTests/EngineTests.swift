@@ -415,9 +415,24 @@ final class EngineGuardTests: XCTestCase {
     func testEveryRemindersToolThatTheAppNamesExistsInTheDescription() throws {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
-        // Nothing is covered until the replacements have been checked on a Mac with real data.
-        // Only the free-form command tool is retired.
-        XCTAssertNil(spec.covered)
+        // Stage A of the plan to replace the engine (oliverames/iMCP#18): the list tools are left out of the list.
+        // They still answer a call. remctl_get_list stays uncovered until the section and sharee identifiers
+        // have been compared with ReminderKit's on a throwaway list. Only the free-form command tool is retired.
+        XCTAssertEqual(
+            spec.covered,
+            [
+                EngineCoverage(tool: "remctl_lists", by: ["reminders_lists", "reminders_groups"]),
+                EngineCoverage(
+                    tool: "remctl_create_list",
+                    by: ["reminders_lists_create", "reminders_list_appearance"]
+                ),
+                EngineCoverage(
+                    tool: "remctl_update_list",
+                    by: ["reminders_lists_update", "reminders_list_appearance"]
+                ),
+            ]
+        )
+        XCTAssertFalse(spec.covered?.contains { $0.tool == "remctl_get_list" } ?? true)
         XCTAssertEqual(spec.retired?.map(\.tool), ["remctl_run"])
         let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
         let offered = Set(plugin.tools.map { spec.prefix + $0.name })
@@ -449,6 +464,32 @@ final class EngineGuardTests: XCTestCase {
         settings.set(true, forKey: RemindersPrivate.settingKey)
         let on = RemindersPrivate.coveringTools(among: offered, defaults: settings)
         XCTAssertEqual(catalog.coveredTools(by: on), ["remctl_set_flagged"])
+    }
+
+    func testTheManifestCoverageNamesRealNativeToolsAndNeedsThePrivateSetting() throws {
+        let spec = try Self.reminders()
+        let covered = try XCTUnwrap(spec.covered)
+        let native = Set(RemindersService().tools.map(\.name))
+        for entry in covered {
+            XCTAssertTrue(entry.tool.hasPrefix(spec.prefix), entry.tool)
+            XCTAssertFalse(entry.by.isEmpty, entry.tool)
+            for tool in entry.by {
+                XCTAssertTrue(native.contains(tool), "\(entry.tool) is covered by \(tool), which is not offered")
+            }
+            // Each list option that only ReminderKit can set is covered by a private tool, so the engine tool
+            // comes back while Private Reminders features is off.
+            XCTAssertFalse(Set(entry.by).isDisjoint(with: RemindersPrivate.toolNames), entry.tool)
+        }
+        let catalog = try catalog(covered: covered)
+        let settings = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let offered = Set(covered.flatMap(\.by))
+        let hiddenOff = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
+        XCTAssertEqual(hiddenOff, [])
+        settings.set(true, forKey: RemindersPrivate.settingKey)
+        let hiddenOn = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
+        XCTAssertEqual(hiddenOn, ["remctl_lists", "remctl_create_list", "remctl_update_list"])
+        // A covered tool is hidden, not removed: the call handler still answers it.
+        XCTAssertTrue(catalog.retiredTools().isDisjoint(with: hiddenOn))
     }
 
     func testSwitchingOffANativeToolBringsTheEngineToolBack() throws {

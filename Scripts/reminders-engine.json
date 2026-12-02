@@ -404,6 +404,29 @@
       }
     ]
   },
+  "covered": [
+    {
+      "tool": "remctl_lists",
+      "by": [
+        "reminders_lists",
+        "reminders_groups"
+      ]
+    },
+    {
+      "tool": "remctl_create_list",
+      "by": [
+        "reminders_lists_create",
+        "reminders_list_appearance"
+      ]
+    },
+    {
+      "tool": "remctl_update_list",
+      "by": [
+        "reminders_lists_update",
+        "reminders_list_appearance"
+      ]
+    }
+  ],
   "retired": [
     {
       "tool": "remctl_run",
