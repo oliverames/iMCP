@@ -1,3 +1,15 @@
+## 2026-12-02 - Terminal follows iMCP's main controls (no per-tool read or write settings)
+
+**Asked**: Oliver found the per-tool Edit options confusing (Only reads, Run without asking, Ask before each run, the command template) and wants Terminal to follow iMCP's main read and write controls. His choices: read-only commands always run, anything else needs "Allow tools that make changes" and approval per run (Approve automatically applies); permissions, folder and time limit stay under Advanced; Add Tool… picks a program instead of taking a template.
+
+**What changed**
+- A tool's read-only commands are its saved ones plus the catalog's for the same program (`allReadOnlyCommands`), not editable. While Terminal's "Allow tools that make changes" is off, a tool with read-only commands is listed as read-only and runs only those; one without any isn't listed. With it on, the tool is a write tool; any other arguments ask on the Mac. The run checks the setting again, so a tool listed earlier can't change things after the setting goes off. `confirmsEachRun` is gone (old saved data still loads).
+- `terminal_add_tool` takes `catalog_name` or `program` (a name or a path), plus the advanced options; the name, description, command, read_only and ask_each_run arguments are gone. `TerminalService.definition(forProgramAt:)` gives the catalog's tool for a known program, otherwise `<path> {args...}` (`TerminalCommand.quoted` for paths with spaces or quotes).
+- Settings: the "Allow tools that make changes" switch is in the Tools header (it used to sit at the bottom of the page, under the found list); rows show the program, the number of read-only commands, and "Other commands off" while the setting is off; the edit sheet shows the program, the read-only commands, Advanced and Delete; Add Tool… opens a file panel at /opt/homebrew/bin.
+- README's Terminal section is rewritten for this.
+
+**Verified**: Terminal tests 49 of 49. Full suite, Release build and install below.
+
 ## 2026-12-02 - Integrated: Terminal one tool per program, and the #25 review fixes for Notes, Reminders and Files
 
 Merged on `feat/terminal-one-tool-per-program`: the Terminal change and `fix/notes-review-gaps` (a50c76c), `fix/reminders-review-gaps` (823fd56), `fix/files-review-gaps` (52197ac), whose entries follow. Integration fixes: the live rich-rewrite editor moved to NotesWrite.swift (NotesTopoEditing is app-only, so the test target couldn't see it); a test had `await` inside `XCTUnwrap`; Files tests send replaced files to a temporary folder instead of the person's Trash (`FilesOperations.replacedFileTrash`), with one test checking the real Trash and removing only what it put there.

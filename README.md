@@ -1699,76 +1699,52 @@ After you turn on Full Disk Access, restart the helper from the same pane.
 ### Terminal tools (this fork)
 
 Settings > Terminal turns command-line programs on your Mac into MCP tools.
-Choose **Add Tool…**, type the command,
-and say what it does, so that AI apps know when to use it.
-Clients see each tool as `terminal_<name>`.
+Each program is one tool, such as `terminal_xcodebuild`, that takes any arguments,
+and each program is listed once.
+**Found on this Mac** offers common programs, such as `xcodebuild`, `ffmpeg`, `git`, and `rg`,
+with their common uses in the tool's description;
+**Add Tool…** adds any other program.
 
-The command is written like the usage lines that programs print:
+Terminal tools follow iMCP's usual controls, with no read or write settings of their own:
 
-```
-rg [--ignore-case] [--max-count {limit:integer}] {pattern} {folder}
-```
+- **Read-only commands always run**, without asking. For a program iMCP knows,
+  these are commands such as `xcodebuild -list` or `git status`;
+  the tool's edit sheet lists them. A run counts as one only if its arguments are exactly
+  what that command could make, so an added option or a value that would be read as an option
+  doesn't count.
+- **Anything else** needs Terminal's **Allow tools that make changes**, at the top of the Tools list,
+  and you approve each run in a window that shows the program and every argument,
+  with invisible characters written out. **Approve automatically** in General approves these
+  like iMCP's other confirmations. While the setting is off, a tool is offered only for its
+  read-only commands, and a program with none isn't offered.
 
-| In the command                    | What the client gets                                  |
-| --------------------------------- | ----------------------------------------------------- |
-| `{name}`                          | A required text argument                              |
-| `{name:integer}`, `{name:number}` | A required number                                     |
-| `{name...}`                       | A list, where each item is one argument               |
-| `[--limit {limit}]`               | An optional argument, passed with the words around it |
-| `[--all]`                         | A Boolean switch named `all`                          |
-| `'%{http_code}'`                  | Literal text: single quotes turn placeholders off     |
+The edit sheet's **Advanced** section has the rest:
 
-No shell reads the command or the values.
-Each word becomes exactly one argument,
-so wildcards, pipes, and `$` have no effect,
-and `~/` means your home folder only where you typed it.
-A value that starts with `-` is refused,
-so a client can't turn it into an option,
-except after `--`, in a list, as a number, or attached to your own text.
-Not every program treats `--` as the end of options (`find` doesn't),
-so check the program's help before you rely on it.
-Shells, `env`, `sudo`, `su`, and `doas` are refused as programs.
-A program given by name is looked for in
-`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`,
-and the system folders, which are also the program's `PATH`.
-The path found when you save the tool is the one that runs;
-save the tool again if the program moves.
-
-Each program is listed once.
-**Found on this Mac** offers common programs, such as `xcodebuild`, `ffmpeg`, `git`, and `rg`.
-Adding one makes a single tool, such as `terminal_xcodebuild`, that takes any arguments.
-Its description lists common uses, such as building a scheme or converting video
-with the Mac's hardware encoder.
-iMCP refuses a second tool for a program that already has one; change that tool instead.
-Builds from before this change had a tool per command; on first launch,
-tools of one program are folded into the one that takes any arguments,
-which keeps its name, switch, and permissions and takes the longest time limit.
-
-Each tool has these settings:
-
-- **Run without asking**: for a tool that takes any arguments, commands of the same program,
-  one per line, that only read. A run whose arguments one of them could have made,
-  with the same checks, runs without asking. Programs from **Found on this Mac**
-  start with their read-only commands here, such as `-list` for `xcodebuild`.
-- **Only reads**: off at first. A tool that changes things is listed only while
-  Terminal's **Allow tools that make changes** is on. A command with a `{name...}` list that doesn't
-  follow `--` can't be read-only, since the client can add options.
-- **Ask before each run**: on at first, for tools that change things.
-  A window shows the program and every argument, with invisible characters
-  written out, and the program runs only if you approve within 50 seconds.
-  **Approve automatically** approves these like iMCP's other confirmations.
 - **Use iMCP's permissions**: off at first. macOS then treats the program as
   responsible for its own protected requests. On, the program gets Full Disk
   Access and whatever else you allowed iMCP.
 - **Folder** and **Stop after**: where the program starts, and how long it may run
   (60 seconds at first, 10 minutes at most). Many clients stop waiting sooner.
 
+No shell reads the arguments. Each one is passed whole,
+so wildcards, pipes, `$`, and `~` have no effect.
+Shells, `env`, `sudo`, `su`, and `doas` are refused as programs.
+A program given by name is looked for in
+`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `~/.local/bin`,
+and the system folders, which are also the program's `PATH`.
+The path found when you add the tool is the one that runs;
+add the tool again if the program moves.
+Builds from before this change could save a tool per command, from a typed command template;
+on first launch, tools of one program are folded into the one that takes any arguments,
+and a tool still made from a template runs only its command.
+
 Output past 100 KB is cut, nothing can be typed into the program,
 and a program that exits with an error returns its output as a tool error.
 
 Think about what a tool lets a client do before you add it.
 Interpreters such as `python3`, and many programs' own options,
-can run any command, so a `{name...}` list on them is as good as a shell,
+can run any command, so such a tool is as good as a shell
+once Allow tools that make changes is on,
 and an AI app, including one that connects over the internet, can call it.
 
 The programs run in [iMCP Helper](#imcp-helper), because anything that the

@@ -2,6 +2,9 @@ import AppKit
 import SwiftUI
 
 /// The person's own command-line tools, in the Terminal service's pane.
+///
+/// Each tool is one program that takes any arguments. Its read-only commands always run;
+/// anything else follows Terminal's "Allow tools that make changes", and the person approves each run.
 struct TerminalToolsSection: View {
     @ObservedObject var serverController: ServerController
     let isOn: Bool
@@ -9,6 +12,7 @@ struct TerminalToolsSection: View {
     private let store = TerminalService.shared.store
     private let isHelperBundled = HomeService.shared.state() != .notBundled
 
+    @AppStorage private var areWritesEnabled: Bool
     @State private var definitions: [TerminalToolDefinition] = []
     @State private var edited: TerminalToolDefinition?
     @State private var found: [TerminalSuggestion] = []
@@ -16,19 +20,26 @@ struct TerminalToolsSection: View {
     @State private var showsOthers = false
     @State private var newPrograms: Set<String> = []
     @State private var lookError: String?
+    @State private var addError: String?
     @State private var isLooking = false
+
+    init(serverController: ServerController, isOn: Bool) {
+        self.serverController = serverController
+        self.isOn = isOn
+        _areWritesEnabled = AppStorage(
+            wrappedValue: TerminalService.shared.writesEnabledByDefault,
+            ServiceWrites.settingKey(forService: TerminalService.shared.serviceID)
+        )
+    }
 
     /// Found programs that don't have a tool yet.
     private var suggestions: [TerminalSuggestion] {
         found.filter { !TerminalDiscovery.isAdded($0, given: definitions) }
     }
 
-    /// Other tools whose generic command isn't added yet.
-    private var otherSuggestions: [(tool: TerminalOtherTool, template: TerminalCatalogEntry.Template)] {
-        others.compactMap { tool in
-            guard !TerminalDiscovery.isAdded(tool, given: definitions), let template = tool.template else { return nil }
-            return (tool, template)
-        }
+    /// Other programs that don't have a tool yet.
+    private var otherSuggestions: [TerminalOtherTool] {
+        others.filter { !TerminalDiscovery.isAdded($0, given: definitions) }
     }
 
     var body: some View {
@@ -46,11 +57,14 @@ struct TerminalToolsSection: View {
         .onReceive(serverController.objectWillChange.receive(on: RunLoop.main)) {
             definitions = store.definitions
         }
+        .onChange(of: areWritesEnabled) {
+            // Tell clients to list the tools again.
+            serverController.toolListChanged()
+        }
         .sheet(item: $edited) { definition in
             TerminalToolEditor(
                 original: definition,
                 isNew: !definitions.contains { $0.id == definition.id },
-                others: definitions,
                 onSave: save,
                 onDelete: delete
             )
@@ -60,24 +74,47 @@ struct TerminalToolsSection: View {
     private var toolsSection: some View {
         Section {
             if definitions.isEmpty {
-                Text("No tools yet. Add a command-line tool to offer it to AI apps.")
+                Text("No tools yet. Add a command-line program to offer it to AI apps.")
                     .foregroundStyle(.secondary)
             }
             ForEach(definitions) { definition in
                 row(definition)
             }
-            Button("Add Tool…") { edited = TerminalToolDefinition() }
-                .disabled(!isHelperBundled)
+            HStack {
+                Button("Add Tool…", action: chooseProgram)
+                    .disabled(!isHelperBundled)
+                if let addError {
+                    Text(addError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                }
+            }
         } header: {
-            Text("Tools")
+            HStack {
+                Text("Tools")
+                Spacer()
+                Text(Self.writesTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Toggle(Self.writesTitle, isOn: $areWritesEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .disabled(!isOn)
+            }
         } footer: {
             Text(
                 isHelperBundled
-                    ? "Each tool runs one program with the arguments that you set, without a shell. Tools run in iMCP Helper, outside iMCP's sandbox."
+                    ? "Each tool runs one program with the arguments the AI app gives, without a shell, in iMCP Helper. Read-only commands, such as xcodebuild -list or git status, always run. Anything else needs \(Self.writesTitle), and you approve each run unless Approve automatically is on in General."
                     : "This build of iMCP doesn't include iMCP Helper, which runs Terminal tools."
             )
         }
     }
+
+    /// The setting's name, as other services' panes and the refusal message say it.
+    private static let writesTitle = "Allow tools that make changes"
 
     private var foundSection: some View {
         Section {
@@ -92,13 +129,13 @@ struct TerminalToolsSection: View {
             }
             if !otherSuggestions.isEmpty {
                 DisclosureGroup(isExpanded: $showsOthers) {
-                    ForEach(otherSuggestions, id: \.tool.id) { item in
-                        otherRow(item.tool, template: item.template)
+                    ForEach(otherSuggestions) { tool in
+                        otherRow(tool)
                     }
                 } label: {
                     HStack(spacing: 6) {
                         Text("Other command-line tools (\(otherSuggestions.count))")
-                        if otherSuggestions.contains(where: { newPrograms.contains($0.tool.id) }) {
+                        if otherSuggestions.contains(where: { newPrograms.contains($0.id) }) {
                             Text("New").font(.caption2.bold()).foregroundStyle(.tint)
                         }
                     }
@@ -111,7 +148,7 @@ struct TerminalToolsSection: View {
         } footer: {
             Text(
                 lookError
-                    ?? "iMCP looked in the usual folders for common command-line tools. Nothing is added until you choose Add, and you can change anything before you save."
+                    ?? "iMCP looked in the usual folders for command-line tools. Nothing is added until you choose Add."
             )
         }
     }
@@ -139,7 +176,7 @@ struct TerminalToolsSection: View {
         }
     }
 
-    private func otherRow(_ tool: TerminalOtherTool, template: TerminalCatalogEntry.Template) -> some View {
+    private func otherRow(_ tool: TerminalOtherTool) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -158,8 +195,33 @@ struct TerminalToolsSection: View {
                 .truncationMode(.middle)
             }
             Spacer()
-            // Opens the add sheet with the command filled in. Nothing is saved until the person saves it.
-            Button("Add…") { edited = template.definition(programPath: tool.path) }
+            Button("Add…") { edited = TerminalService.definition(forProgramAt: tool.path) }
+        }
+    }
+
+    /// Asks for a program, then opens the add sheet for it. Nothing is saved until the person adds it.
+    private func chooseProgram() {
+        addError = nil
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
+        panel.prompt = "Choose"
+        panel.message = "Choose a command-line program, such as one in /opt/homebrew/bin."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                let path = try await TerminalService.shared.resolve(url.path)
+                if let existing = definitions.first(where: { $0.programKey == path }) {
+                    addError = "\(existing.toolName) already runs this program."
+                    return
+                }
+                edited = TerminalService.definition(forProgramAt: path)
+            } catch {
+                addError = error.localizedDescription
+            }
         }
     }
 
@@ -181,18 +243,17 @@ struct TerminalToolsSection: View {
 
     private func row(_ definition: TerminalToolDefinition) -> some View {
         let command = try? TerminalCommand(definition.command)
-        let readOnly = command.map(definition.isEffectivelyReadOnly) ?? false
         var notes: [String] = []
-        if command == nil {
-            notes.append("Needs fixing")
-        } else if readOnly {
-            notes.append("Read-only")
+        if let command {
+            if definition.isEffectivelyReadOnly(command) {
+                notes.append("Only reads")
+            } else {
+                let count = definition.allReadOnlyCommands(for: command).count
+                if count > 0 { notes.append(count == 1 ? "1 read-only command" : "\(count) read-only commands") }
+                if !areWritesEnabled { notes.append("Other commands off") }
+            }
         } else {
-            if !TerminalService.shared.areWritesEnabled() { notes.append("Writes off") }
-            notes.append(definition.confirmsEachRun ? "Asks first" : "Runs without asking")
-        }
-        if command != nil, !readOnly, definition.confirmsEachRun, !definition.readOnlyCommands.isEmpty {
-            notes.append("Read-only forms run without asking")
+            notes.append("Needs fixing")
         }
         if definition.inheritsPermissions { notes.append("iMCP's permissions") }
 
@@ -200,18 +261,11 @@ struct TerminalToolsSection: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(definition.toolName)
                     .monospaced()
-                Text(definition.command)
+                Text(definition.programPath.isEmpty ? definition.command : definition.programPath)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if !definition.programPath.isEmpty {
-                    Text("Runs \(definition.programPath)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
                 Text(notes.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(command == nil ? Color.orange : .secondary)
@@ -234,13 +288,7 @@ struct TerminalToolsSection: View {
     }
 
     private func save(_ definition: TerminalToolDefinition) throws {
-        let previous = definitions.first { $0.id == definition.id }
         try store.save(definition)
-        // A renamed tool that was off stays off.
-        if let previous, previous.name != definition.name, !serverController.isToolEnabled(previous.toolName) {
-            serverController.setTool(definition.toolName, enabled: false)
-            serverController.setTool(previous.toolName, enabled: true)
-        }
         changed()
     }
 
@@ -257,10 +305,9 @@ struct TerminalToolsSection: View {
     }
 }
 
-/// The sheet that adds or changes one Terminal tool.
+/// The sheet that adds a Terminal tool or changes its advanced settings.
 struct TerminalToolEditor: View {
     let isNew: Bool
-    let others: [TerminalToolDefinition]
     let onSave: (TerminalToolDefinition) throws -> Void
     let onDelete: (TerminalToolDefinition) -> Void
 
@@ -269,19 +316,17 @@ struct TerminalToolEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: TerminalToolDefinition
     @State private var saveError: String?
-    @State private var saving: Task<Void, Never>?
     @State private var isConfirmingDelete = false
+    @State private var showsAdvanced = false
 
     init(
         original: TerminalToolDefinition,
         isNew: Bool,
-        others: [TerminalToolDefinition],
         onSave: @escaping (TerminalToolDefinition) throws -> Void,
         onDelete: @escaping (TerminalToolDefinition) -> Void
     ) {
         self.original = original
         self.isNew = isNew
-        self.others = others
         self.onSave = onSave
         self.onDelete = onDelete
         _draft = State(initialValue: original)
@@ -289,119 +334,66 @@ struct TerminalToolEditor: View {
 
     var body: some View {
         let command = try? TerminalCommand(draft.command)
-        let problem = problem
+        let forms = command.map(draft.allReadOnlyCommands) ?? []
+        let isAnyArguments = command?.acceptsOptions == true
 
         VStack(spacing: 0) {
             Form {
                 Section {
-                    TextField(
-                        "Command",
-                        text: $draft.command,
-                        prompt: Text("rg [--ignore-case] {pattern} {folder}"),
-                        axis: .vertical
-                    )
-                    .font(.body.monospaced())
-                    .autocorrectionDisabled()
+                    LabeledContent("Program") {
+                        Text(draft.programPath.isEmpty ? (command?.program ?? draft.command) : draft.programPath)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                    }
+                    if !isAnyArguments {
+                        LabeledContent("Command") {
+                            Text(draft.command)
+                                .font(.body.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
                 } footer: {
                     Text(
-                        "A program and its arguments. {name} is filled in by the AI app; use {name:integer} or {name:number} for numbers, and {name...} for any number of arguments. [brackets] make a part optional, and a bracketed option such as [--all] becomes a switch."
+                        isAnyArguments
+                            ? "AI apps see this tool as \(draft.toolName) and can pass it any arguments."
+                            : "AI apps see this tool as \(draft.toolName). It was made with an earlier version of iMCP and runs only this command."
                     )
+                }
+
+                if !forms.isEmpty {
+                    Section {
+                        ForEach(forms, id: \.self) { form in
+                            Text(form)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    } header: {
+                        Text("Always runs")
+                    } footer: {
+                        Text(
+                            "These commands only read, so they run without asking, even while Allow tools that make changes is off. Anything else needs that setting and your approval."
+                        )
+                    }
                 }
 
                 Section {
-                    TextField("Name", text: $draft.name, prompt: Text("search_files"))
-                        .font(.body.monospaced())
-                        .autocorrectionDisabled()
-                        .onChange(of: draft.name) {
-                            draft.name = TerminalToolDefinition.sanitizedName(draft.name)
+                    DisclosureGroup("Advanced", isExpanded: $showsAdvanced) {
+                        Toggle(isOn: $draft.inheritsPermissions) {
+                            Text("Use iMCP's permissions")
+                            Text(
+                                "Gives this program Full Disk Access and iMCP's other macOS permissions. When off, macOS asks for the program's own access."
+                            )
                         }
-                    TextField(
-                        "Description",
-                        text: $draft.summary,
-                        prompt: Text("What it does, and when to use it"),
-                        axis: .vertical
-                    )
-                    .lineLimit(2 ... 5)
-                } footer: {
-                    if !draft.name.isEmpty { Text("AI apps see this tool as \(draft.toolName).") }
-                }
-
-                if let command, !command.parameters.isEmpty {
-                    Section("Filled in by the AI app") {
-                        ForEach(command.parameters, id: \.name) { parameter in
-                            TextField(
-                                text: description(of: parameter.name),
-                                prompt: Text("Describe it (optional)")
-                            ) {
-                                Text(parameter.name)
-                                    .monospaced()
-                                Text(label(for: parameter))
+                        LabeledContent("Folder") {
+                            TextField("Folder", text: $draft.workingDirectory, prompt: Text("Home folder"))
+                                .labelsHidden()
+                            Button("Choose…", action: chooseFolder)
+                        }
+                        Picker("Stop after", selection: $draft.timeoutSeconds) {
+                            ForEach(timeoutChoices, id: \.self) { seconds in
+                                Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds])))
+                                    .tag(seconds)
                             }
-                        }
-                    }
-                }
-
-                Section("Permissions") {
-                    Toggle(isOn: readOnly(command)) {
-                        Text("Only reads")
-                        Text(
-                            command?.acceptsOptions == true
-                                ? "Not available, because {name...} lets the AI app add its own options. Putting -- before it helps only if the program treats -- as the end of options."
-                                : "Turn on only if the command can't change anything. Other tools need \"Allow tools that make changes\"."
-                        )
-                    }
-                    .disabled(command?.acceptsOptions == true)
-
-                    if command?.acceptsOptions == true, draft.confirmsEachRun {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Run without asking")
-                            TextField(
-                                "Run without asking",
-                                text: readOnlyCommands,
-                                prompt: Text("One command per line, such as git status --short"),
-                                axis: .vertical
-                            )
-                            .labelsHidden()
-                            .font(.body.monospaced())
-                            .lineLimit(1 ... 8)
-                            .autocorrectionDisabled()
-                            Text(
-                                "Runs whose arguments match one of these commands don't ask. Use the same syntax as the command, and list only commands that can't change anything."
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if !(command.map(draft.isEffectivelyReadOnly) ?? draft.isReadOnly) {
-                        Toggle(isOn: $draft.confirmsEachRun) {
-                            Text("Ask before each run")
-                            Text(
-                                Unattended.isEnabled()
-                                    ? "Approve automatically is on in General, so iMCP approves these without asking."
-                                    : "Shows the exact arguments, and runs only if you approve."
-                            )
-                        }
-                    }
-
-                    Toggle(isOn: $draft.inheritsPermissions) {
-                        Text("Use iMCP's permissions")
-                        Text(
-                            "Gives this program Full Disk Access and iMCP's other macOS permissions. When off, macOS asks for the program's own access."
-                        )
-                    }
-                }
-
-                Section("Running") {
-                    LabeledContent("Folder") {
-                        TextField("Folder", text: $draft.workingDirectory, prompt: Text("Home folder"))
-                            .labelsHidden()
-                        Button("Choose…", action: chooseFolder)
-                    }
-                    Picker("Stop after", selection: $draft.timeoutSeconds) {
-                        ForEach(timeoutChoices, id: \.self) { seconds in
-                            Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds])))
-                                .tag(seconds)
                         }
                     }
                 }
@@ -414,31 +406,26 @@ struct TerminalToolEditor: View {
                 if !isNew {
                     Button("Delete…", role: .destructive) { isConfirmingDelete = true }
                 }
-                // Say what is missing only after the person has started.
-                if let message = saveError ?? (draft.command.isEmpty ? nil : problem) {
-                    Text(message)
+                if let saveError {
+                    Text(saveError)
                         .font(.caption)
                         .foregroundStyle(.red)
                         .lineLimit(3)
                         .textSelection(.enabled)
                 }
                 Spacer()
-                if saving != nil { ProgressView().controlSize(.small) }
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(isNew ? "Add" : "Save") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(problem != nil || saving != nil)
+                    .disabled(!isNew && draft == original)
             }
             .padding()
         }
-        .frame(width: 560, height: 620)
+        .frame(width: 520, height: 480)
         .onChange(of: draft) { saveError = nil }
-        // Cancel and Delete also stop a save that still waits for iMCP Helper.
-        .onDisappear { saving?.cancel() }
         .confirmationDialog("Delete \(original.toolName)?", isPresented: $isConfirmingDelete) {
             Button("Delete", role: .destructive) {
-                saving?.cancel()
                 onDelete(original)
                 dismiss()
             }
@@ -453,96 +440,31 @@ struct TerminalToolEditor: View {
         Set([10, 30, 60, 120, 300, 600, original.timeoutSeconds]).sorted()
     }
 
-    /// What stops the tool from being saved.
-    private var problem: String? {
-        do {
-            _ = try draft.validate(against: others)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    private func readOnly(_ command: TerminalCommand?) -> Binding<Bool> {
-        Binding(
-            get: { command.map(draft.isEffectivelyReadOnly) ?? draft.isReadOnly },
-            set: { draft.isReadOnly = $0 }
-        )
-    }
-
-    private var readOnlyCommands: Binding<String> {
-        Binding(
-            get: { draft.readOnlyCommands.joined(separator: "\n") },
-            set: { text in
-                draft.readOnlyCommands = text.split(whereSeparator: \.isNewline)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty }
-            }
-        )
-    }
-
-    private func description(of name: String) -> Binding<String> {
-        Binding(
-            get: { draft.parameterDescriptions[name] ?? "" },
-            set: { draft.parameterDescriptions[name] = $0.isEmpty ? nil : $0 }
-        )
-    }
-
-    private func label(for parameter: TerminalCommand.Parameter) -> String {
-        let kind =
-            switch parameter.kind {
-            case .text: "Text"
-            case .integer: "Whole number"
-            case .number: "Number"
-            case .list: "List of arguments"
-            case .flag: "Switch"
-            }
-        return parameter.isRequired ? "\(kind), required" : "\(kind), optional"
-    }
-
     private func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Choose"
-        panel.message = "Choose the folder that the command starts in."
+        panel.message = "Choose the folder that the program starts in."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         draft.workingDirectory = url.path
     }
 
-    /// Saves after iMCP Helper confirms that the program exists and may run.
     private func save() {
-        guard let command = try? TerminalCommand(draft.command) else { return }
-        let names = Set(command.parameters.map(\.name))
-        var edited = draft
-        edited.parameterDescriptions = draft.parameterDescriptions.filter { names.contains($0.key) }
-        saving = Task { [edited] in
-            defer { saving = nil }
-            var definition = edited
-            do {
-                definition.programPath = try await TerminalService.shared.resolve(command.program)
-                try Task.checkCancellation()
-                try onSave(definition)
-                dismiss()
-            } catch is CancellationError {
-                // The person closed the sheet.
-            } catch {
-                saveError = error.localizedDescription
-            }
+        do {
+            try onSave(draft)
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
         }
     }
 }
 
 #Preview("Add tool") {
     TerminalToolEditor(
-        original: TerminalToolDefinition(
-            name: "search_files",
-            summary: "Search file contents.",
-            command: "rg [--ignore-case] [--max-count {limit:integer}] {pattern} {folder}"
-        ),
+        original: TerminalService.definition(forProgramAt: "/usr/bin/git"),
         isNew: true,
-        others: [],
         onSave: { _ in },
         onDelete: { _ in }
     )

@@ -127,6 +127,14 @@ struct TerminalCommand: Equatable, Sendable {
         self.acceptsOptions = acceptsOptions
     }
 
+    /// A word that reads back as `text` exactly: as it is when it is plain, otherwise in single quotes,
+    /// where nothing is read as a placeholder.
+    static func quoted(_ text: String) -> String {
+        let plain = text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "/._+-".contains($0)) }
+        if plain, !text.isEmpty { return text }
+        return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     // MARK: - Reading the line
 
     /// Splits the line into words and optional groups, honoring quotes and backslashes.

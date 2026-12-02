@@ -77,7 +77,7 @@ struct ServiceSettingsView: View {
             }
 
             // Terminal's tools are the person's own, so its list also adds and edits them,
-            // and only the switch for tools that make changes is shown apart from it.
+            // and holds the switch for tools that make changes in its header.
             let isTerminal = config.service is TerminalService
             if isTerminal {
                 TerminalToolsSection(serverController: serverController, isOn: isOn)
@@ -105,7 +105,7 @@ struct ServiceSettingsView: View {
                 .animation(.default, value: isOn)
             }
 
-            if !sections.writeTools.isEmpty || (isTerminal && config.service.hasWriteTools) {
+            if !sections.writeTools.isEmpty {
                 WritesSection(
                     serverController: serverController,
                     service: config.service,

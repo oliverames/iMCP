@@ -276,8 +276,15 @@ final class TerminalServiceTests: XCTestCase {
     }
 
     func testADeclinedRunNeverReachesTheHelper() async throws {
-        let (service, helper, confirmer, _) = try makeService([writer])
+        let (service, helper, confirmer, defaults) = try makeService([writer])
         let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_write" })
+        // With "Allow tools that make changes" off, nobody is asked and nothing runs.
+        do {
+            _ = try await tool.callAsFunction(["file": "x"])
+            XCTFail("A change needs the setting.")
+        } catch is WritesDisabledError {}
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
         do {
             _ = try await tool.callAsFunction(["file": "a\u{202E}b"])
             XCTFail("A declined run must fail.")
@@ -327,17 +334,30 @@ final class TerminalServiceTests: XCTestCase {
     func testReadOnlyFormsOfAnAnyArgumentsToolRunWithoutAsking() async throws {
         var git = TerminalToolDefinition(name: "git", summary: "Runs git.", command: "git {args...}")
         git.readOnlyCommands = ["git -C {repo} status --short", "git -C {repo} log --oneline [-n {count:integer}]"]
-        let (service, helper, confirmer, _) = try makeService([git])
-        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
-        XCTAssertTrue(tool.description.contains("-C {repo} status --short"))
+        let (service, helper, confirmer, defaults) = try makeService([git])
+        // With "Allow tools that make changes" off, the tool is offered for its read-only commands only.
+        let reading = try XCTUnwrap(service.listedTools(defaults: defaults).first { $0.name == "terminal_git" })
+        XCTAssertFalse(reading.isWrite)
+        XCTAssertTrue(reading.description.contains("-C {repo} status --short"))
+        XCTAssertTrue(reading.description.contains("only those commands run now"))
 
-        _ = try await tool.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
-        _ = try await tool.callAsFunction(["args": ["-C", "/r", "log", "--oneline", "-n", "5"]])
+        _ = try await reading.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
+        _ = try await reading.callAsFunction(["args": ["-C", "/r", "log", "--oneline", "-n", "5"]])
+        do {
+            _ = try await reading.callAsFunction(["args": ["push"]])
+            XCTFail("A change needs the setting.")
+        } catch is WritesDisabledError {}
         XCTAssertTrue(confirmer.requests.isEmpty)
         let quiet = await helper.runs
         XCTAssertEqual(quiet.count, 2)
 
-        // Anything else asks, including a read-only form with something added.
+        // With it on, the tool changes things, and anything but a read-only command asks,
+        // including a read-only command with something added.
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
+        XCTAssertTrue(tool.isWrite)
+        _ = try await tool.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
+        XCTAssertTrue(confirmer.requests.isEmpty)
         for args: [Value] in [
             ["push"], ["-C", "/r", "status", "--short", "--porcelain"], ["-C", "-x", "status", "--short"],
         ] {
@@ -348,7 +368,27 @@ final class TerminalServiceTests: XCTestCase {
         }
         XCTAssertEqual(confirmer.requests.count, 3)
         let after = await helper.runs
-        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(after.count, 3)
+    }
+
+    func testAToolWithoutReadOnlyCommandsIsNotOfferedWhileChangesAreOff() throws {
+        let tool = TerminalService.definition(forProgramAt: "/opt/homebrew/bin/tokei")
+        XCTAssertEqual(tool.name, "tokei")
+        XCTAssertEqual(tool.command, "/opt/homebrew/bin/tokei {args...}")
+        let (service, _, _, defaults) = try makeService([tool])
+        XCTAssertFalse(service.listedTools(defaults: defaults).contains { $0.name == "terminal_tokei" })
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        XCTAssertTrue(service.listedTools(defaults: defaults).contains { $0.name == "terminal_tokei" })
+        // A catalog program gets the catalog's read-only commands, even when saved without them.
+        var git = TerminalService.definition(forProgramAt: "/usr/bin/git")
+        git.readOnlyCommands = []
+        let command = try TerminalCommand(git.command)
+        XCTAssertFalse(git.allReadOnlyCommands(for: command).isEmpty)
+        XCTAssertEqual(TerminalCommand.quoted("/Users/x y/bin/it's"), #"'/Users/x y/bin/it'\''s'"#)
+        XCTAssertEqual(
+            try TerminalCommand(TerminalCommand.quoted("/Users/x y/bin/it's") + " {args...}").program,
+            "/Users/x y/bin/it's"
+        )
     }
 
     func testReadOnlyFormsMustFitTheTool() throws {
@@ -733,28 +773,21 @@ final class TerminalDiscoverToolTests: XCTestCase {
 
     // MARK: - terminal_add_tool arguments
 
-    func testAddArgumentsNeedACatalogNameOrAWholeCommand() throws {
-        let catalog = try TerminalAddRequest([
-            "catalog_name": "rg_search", "timeout_seconds": 30, "ask_each_run": false,
-        ])
+    func testAddArgumentsNeedACatalogNameOrAProgram() throws {
+        let catalog = try TerminalAddRequest(["catalog_name": "rg_search", "timeout_seconds": 30])
         XCTAssertEqual(catalog.catalogName, "rg_search")
         XCTAssertEqual(catalog.timeoutSeconds, 30)
-        XCTAssertEqual(catalog.confirmsEachRun, false)
-        XCTAssertNil(catalog.isReadOnly)
 
-        let custom = try TerminalAddRequest([
-            "name": "t", "description": "d", "command": "ls {folder}", "read_only": true,
-            "use_imcp_permissions": true, "working_folder": "~/work",
+        let program = try TerminalAddRequest([
+            "program": "tokei", "use_imcp_permissions": true, "working_folder": "~/work",
         ])
-        XCTAssertEqual(custom.command, "ls {folder}")
-        XCTAssertEqual(custom.isReadOnly, true)
-        XCTAssertEqual(custom.inheritsPermissions, true)
-        XCTAssertEqual(custom.workingDirectory, "~/work")
+        XCTAssertEqual(program.program, "tokei")
+        XCTAssertEqual(program.inheritsPermissions, true)
+        XCTAssertEqual(program.workingDirectory, "~/work")
 
         XCTAssertThrowsError(try TerminalAddRequest([:]))
-        XCTAssertThrowsError(try TerminalAddRequest(["name": "t", "command": "ls"]), "A description is needed.")
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "command": "ls"]))
-        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "read_only": "yes"]))
+        XCTAssertThrowsError(try TerminalAddRequest(["program": "  "]))
+        XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "program": "ls"]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": 3]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 0]))
         XCTAssertThrowsError(try TerminalAddRequest(["catalog_name": "a", "timeout_seconds": 601]))
@@ -788,7 +821,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
             ["catalog_name": .string(template.name), "timeout_seconds": 20]
         )
         XCTAssertEqual(result["added"]?.stringValue, "terminal_rg")
-        XCTAssertEqual(result["read_only"], false)
+        XCTAssertEqual(result["read_only_commands"]?.arrayValue?.count, rg.templates.count)
         let saved = try XCTUnwrap(service.store.definitions.first)
         XCTAssertEqual(saved.programPath, "/opt/homebrew/bin/rg")
         XCTAssertEqual(saved.command, "rg {args...}")
@@ -798,8 +831,8 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(changes.value, 1)
         let shown = try XCTUnwrap(confirmer.requests.last)
         XCTAssertEqual(shown.action, "Add Terminal Tool")
-        XCTAssertTrue(shown.details.contains { $0.label == "Command" && $0.value == "rg {args...}" })
-        XCTAssertTrue(shown.details.contains { $0.label == "Without asking" })
+        XCTAssertTrue(shown.details.contains { $0.label == "Program" && $0.value == "/opt/homebrew/bin/rg" })
+        XCTAssertTrue(shown.details.contains { $0.label == "Always runs" })
 
         // The same program is refused before anyone is asked, by either name.
         let asked = confirmer.requests.count
@@ -814,25 +847,24 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(confirmer.requests.count, asked)
     }
 
-    func testAddingACustomCommandChecksTheNameTheCommandAndTheProgram() async throws {
-        let mac = Mac(["ls": "/bin/ls"])
+    func testAddingAProgramFindsItAndRefusesASecondTool() async throws {
+        let mac = Mac(["tokei": "/opt/homebrew/bin/tokei", "git": "/usr/bin/git"])
         let confirmer = Confirmer()
         let service = try makeService(mac: mac, confirmer: confirmer)
-        let base: [String: Value] = ["name": "list", "description": "Lists a folder.", "command": "ls {folder}"]
 
-        let result = try await call(service, "terminal_add_tool", base.merging(["read_only": true]) { $1 })
-        XCTAssertEqual(result["read_only"], true)
-        XCTAssertEqual(result["asks_before_each_run"], false)
-        XCTAssertEqual(service.store.definitions.first?.programPath, "/bin/ls")
+        let result = try await call(service, "terminal_add_tool", ["program": "tokei"])
+        XCTAssertEqual(result["added"]?.stringValue, "terminal_tokei")
+        XCTAssertEqual(result["read_only_commands"], [])
+        XCTAssertEqual(service.store.definitions.first?.command, "/opt/homebrew/bin/tokei {args...}")
+        // A program the catalog knows gets the catalog's tool, read-only commands included.
+        let git = try await call(service, "terminal_add_tool", ["program": "/usr/bin/git"])
+        XCTAssertEqual(git["added"]?.stringValue, "terminal_git")
+        XCTAssertFalse(git["read_only_commands"]?.arrayValue?.isEmpty ?? true)
 
         let failures: [(String, [String: Value])] = [
-            ("duplicate", base),
-            ("reserved", base.merging(["name": "discover"]) { $1 }),
-            ("bad name", base.merging(["name": "Bad Name"]) { $1 }),
-            ("bad command", base.merging(["name": "other", "command": "ls \"unclosed"]) { $1 }),
-            ("missing program", base.merging(["name": "other", "command": "nothing {x}"]) { $1 }),
-            ("relative folder", base.merging(["name": "other", "working_folder": "work"]) { $1 }),
-            ("blank description", base.merging(["name": "other", "description": "  "]) { $1 }),
+            ("duplicate", ["program": "tokei"]),
+            ("missing program", ["program": "nothing"]),
+            ("relative folder", ["catalog_name": "nope", "working_folder": "work"]),
         ]
         let asked = confirmer.requests.count
         for (label, values) in failures {
@@ -842,23 +874,12 @@ final class TerminalDiscoverToolTests: XCTestCase {
             } catch is TerminalError {}
         }
         XCTAssertEqual(confirmer.requests.count, asked, "Nobody is asked about a tool that can't be saved.")
-        XCTAssertEqual(service.store.definitions.count, 1)
+        XCTAssertEqual(service.store.definitions.count, 2)
     }
 
-    func testACatalogCommandThatChangesThingsCannotBeMarkedReadOnlyOrBeMissing() async throws {
+    func testACatalogProgramMustBeInstalledAndKnown() async throws {
         let mac = Mac(["ffmpeg": "/opt/homebrew/bin/ffmpeg"])
         let service = try makeService(mac: mac)
-        let writer = try XCTUnwrap(TerminalCatalog.entries.lazy.flatMap(\.templates).first { !$0.isReadOnly })
-        do {
-            _ = try await call(
-                service,
-                "terminal_add_tool",
-                ["catalog_name": .string(writer.name), "read_only": true]
-            )
-            XCTFail("A catalog program takes any arguments, so it can't be read-only.")
-        } catch let error as TerminalError {
-            XCTAssertTrue(error.message.contains("read-only"), error.message)
-        }
         let xcodebuild = try XCTUnwrap(TerminalCatalog.entries.first { $0.title == "xcodebuild" })
         do {
             _ = try await call(
@@ -967,7 +988,6 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(template.command, "/opt/homebrew/bin/tokei {args...}")
         XCTAssertFalse(template.isReadOnly)
         let definition = template.definition(programPath: tool.path)
-        XCTAssertTrue(definition.confirmsEachRun)
         XCTAssertNoThrow(try definition.validate(against: []))
         XCTAssertNil(TerminalOtherTool(name: "a", path: "/Users/x y/bin/a", isScript: false, version: nil).template)
         XCTAssertNil(TerminalOtherTool(name: "add_tool", path: "/x/add_tool", isScript: false, version: nil).template)
@@ -1014,14 +1034,10 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(names["newbie"], true)
         XCTAssertEqual(names["tokei"], false)
 
-        // The suggestion adds with the same tool: name and command from the list, approved by the person.
+        // The suggestion adds with the same tool, by its path, approved by the person.
         await mac.install("tokei", at: "/opt/homebrew/bin/tokei")
-        let result = try await call(
-            service,
-            "terminal_add_tool",
-            ["name": "tokei", "description": "Counts lines of code.", "command": "/opt/homebrew/bin/tokei {args...}"]
-        )
-        XCTAssertEqual(result["asks_before_each_run"], true)
+        let result = try await call(service, "terminal_add_tool", ["program": "/opt/homebrew/bin/tokei"])
+        XCTAssertEqual(result["added"]?.stringValue, "terminal_tokei")
         XCTAssertEqual(service.store.definitions.last?.programPath, "/opt/homebrew/bin/tokei")
     }
 
