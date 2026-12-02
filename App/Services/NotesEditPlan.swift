@@ -520,7 +520,12 @@ enum NotesEdit {
             let firstOld = i, firstNew = j
             while i < before.count, removed.contains(i) { i += 1 }
             while j < after.count, inserted.contains(j) { j += 1 }
-            let paired = min(i - firstOld, j - firstNew)
+            // The note's empty last paragraph, which the edited document fills with paragraphs added at the end of the
+            // note: the edited document has no empty paragraph after them. The tail has no line feed to replace and
+            // nothing after it, so those paragraphs, whatever their number or style, go in where it was.
+            let tailTaken = i == before.count && before.count > 1 && before[i - 1].text.isEmpty
+                && removed.contains(i - 1) && j == after.count && j - firstNew >= i - firstOld
+            let paired = tailTaken ? i - firstOld - 1 : min(i - firstOld, j - firstNew)
             for k in 0 ..< paired {
                 let (b, a) = (firstOld + k, firstNew + k)
                 guard !identical(before[b], after[a]) else { continue }
@@ -537,7 +542,29 @@ enum NotesEdit {
                     )
                 )
             }
-            if j - firstNew > paired {
+            if tailTaken {
+                let a0 = firstNew + paired
+                hunks.append(
+                    Hunk(
+                        location: old.units.count,
+                        length: 0,
+                        afterLocation: new.starts[a0],
+                        afterLength: new.units.count - new.starts[a0]
+                    )
+                )
+                for a in a0 ..< j {
+                    diff.append(
+                        DiffEntry(
+                            op: .insert,
+                            paragraph: a,
+                            before: nil,
+                            after: after[a].text,
+                            style: after[a].style,
+                            checked: after[a].checked
+                        )
+                    )
+                }
+            } else if j - firstNew > paired {
                 let (a0, a1) = (firstNew + paired, j)
                 hunks.append(try insertionHunk(at: firstOld + paired, after: a0 ..< a1, old: old, new: new))
                 for a in a0 ..< a1 {
@@ -613,13 +640,6 @@ enum NotesEdit {
         let afterLocation = new.starts[a], afterLength = new.lengths[a]
         guard before[b].key == after[a].key else {
             var length = length, afterLength = afterLength
-            // An empty last paragraph that the edited document fills, as when it holds an added paragraph at the end
-            // of the note: the tail has no line feed to replace and nothing after it, so the text goes in as it is.
-            if length == 0, b + 1 == before.count, a + 1 == after.count {
-                return afterLength == 0
-                    ? []
-                    : [Hunk(location: location, length: 0, afterLocation: afterLocation, afterLength: afterLength)]
-            }
             if length == 0 || afterLength == 0 {
                 // A style change has to replace characters. An empty paragraph's only one is its line feed.
                 guard b + 1 < before.count, a + 1 < after.count else {

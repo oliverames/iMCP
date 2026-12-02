@@ -734,6 +734,34 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(made.diff.map(\.after), ["New"])
     }
 
+    func testParagraphsOfAnyStyleAddedAtTheEndGoWhereTheEmptyLastParagraphWas() throws {
+        let styles: [(name: String, key: String)] = [
+            ("body", "s3"), ("bulleted", "s100i0"), ("dashed", "s101i0"), ("numbered", "s102i0"),
+            ("checklist", "s103d0"), ("heading", "s1"),
+        ]
+        let before = [paragraph("Head"), paragraph("Credentials backup:", key: "s3"), paragraph("", key: "tail")]
+        for style in styles {
+            for count in [1, 4] {
+                let added = (0 ..< count).map {
+                    paragraph("Item \($0)", key: style.key, style: style.name, checked: style.name == "checklist" ? false : nil)
+                }
+                // The edited document may end with the added paragraphs, or keep an empty paragraph after them.
+                for tail in [[], [paragraph("", key: "tail")], [paragraph("", key: style.key)]] {
+                    let after = [before[0], before[1]] + added + tail
+                    let made = try NotesEdit.plan(before: before, after: after)
+                    let expected = ([before[0], before[1]] + added + (tail.isEmpty ? [] : [paragraph("")]))
+                        .map(\.text).joined(separator: "\n")
+                    XCTAssertEqual(
+                        apply(made, to: before, from: after),
+                        expected,
+                        "\(style.name) x\(count), tail \(tail.map(\.key))"
+                    )
+                    XCTAssertEqual(made.diff.filter { $0.op == .insert }.count, count)
+                }
+            }
+        }
+    }
+
     func testAWriteNextToAnEmptyLastParagraphIsPlannedAndExpectsTheSavedKeyThere() async throws {
         let ran = await call(
             dryRun: false,
