@@ -267,7 +267,7 @@ struct ShortcutsImporter: Sendable {
             "name": .string(name),
             "actionCount": .int(actions.count),
             "message": .string(
-                "Shortcuts is showing its Add Shortcut sheet. The shortcut is not in the library until the person clicks Add Shortcut there."
+                "Shortcuts has an Add Shortcut sheet waiting, and iMCP did not bring Shortcuts to the front. The shortcut is not in the library until the person opens Shortcuts and clicks Add Shortcut there."
             ),
         ])
     }
@@ -317,7 +317,8 @@ struct SystemShortcutsImportSteps: ShortcutsImportSteps {
             throw ShortcutsCreateError.couldNotOpen("the Shortcuts app was not found")
         }
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
+        // The sheet waits in Shortcuts' window; iMCP never takes the front from the person's app.
+        configuration.activates = false
         do {
             try await NSWorkspace.shared.open([signedFile], withApplicationAt: app, configuration: configuration)
         } catch {

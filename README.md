@@ -106,7 +106,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/phone.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Phone</strong></td>
-    <td>View call history synced from your iPhone, filter calls by participant, date, or call type, and start calls with system confirmation.</td>
+    <td>View call history synced from your iPhone, and filter calls by participant, date, or call type.</td>
   </tr>
   <tr>
     <th width="48">
@@ -132,7 +132,7 @@ and a [growing list of clients][mcp-clients] that support the
       <img src="Assets/shortcuts.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Shortcuts</strong></td>
-    <td>List, run, and view shortcuts on your Mac, and start creating one that you confirm in Shortcuts.</td>
+    <td>List and run shortcuts on your Mac, and start creating one that you confirm in Shortcuts.</td>
   </tr>
   <tr>
     <th width="48"></th>
@@ -294,8 +294,7 @@ The window waits 50 seconds and then cancels,
 shows one request at a time,
 and has no "always allow",
 so each send needs its own click.
-Starting a call is the same:
-the Phone app asks you to confirm before dialing.
+iMCP doesn't start phone calls: that would open the Phone or FaceTime window on a Mac that someone is using.
 
 ### Approve connections
 
@@ -475,12 +474,11 @@ The bundled Reminders engine's own tools don't follow this choice yet.
 Mail store access uses [Envelope](https://github.com/mattt/Envelope),
 which reads the local index and message files
 and selects readable content with its internal MIME reader.
-iMCP manages folder access, tool arguments, JSON output, and composition.
+iMCP manages folder access, tool arguments, and JSON output.
 
 Mail reading requires access to `~/Library/Mail`.
-If folder access is unavailable, `mail_compose` can still open a compose window
-in the default email app.
-It does not save or send a message.
+iMCP doesn't open compose windows (there is no `mail_compose`),
+because that would take over the screen of a Mac that someone is using.
 
 Mail reads use a read-only SQLite connection and require WAL journal mode.
 iMCP does not change the index's journal mode or run checkpoints.
@@ -1231,8 +1229,7 @@ A note locked with a password has no hash, so it is deleted without one.
 The hash covers a note's plain text, so a change that leaves the text alone,
 such as new bold type, doesn't change it.
 Without the setting, `notes_get`, `notes_list_recent`, `notes_selected`,
-`notes_folder_tree`, `notes_default_location`, `notes_show`, `notes_show_folder`,
-`notes_show_account`, `notes_show_attachment`, `notes_list_attachments`, `notes_markdown`, and `notes_export`
+`notes_folder_tree`, `notes_default_location`, `notes_list_attachments`, `notes_markdown`, and `notes_export`
 read through the Notes app, and export to JSON, Markdown, or HTML.
 Even a new note keeps less than you might write,
 because Notes drops what it can't store:
@@ -1307,8 +1304,8 @@ Removing a tag leaves the empty line Notes put it on.
 With **Private Notes features** on,
 `notes_paragraph_link` makes a link to one paragraph that keeps working after the note is edited:
 `imcp-notes://link/<UUID>`.
-Click it anywhere on this Mac, or use the tool's `open` action,
-and iMCP shows the paragraph in Notes.
+Click it anywhere on this Mac and iMCP shows the paragraph in Notes.
+The tool has no `open` action, because iMCP doesn't bring Notes to the front on its own.
 
 Notes opens a paragraph by a hidden identifier,
 which it can replace or leave on two paragraphs.
@@ -1582,11 +1579,10 @@ that such a client may send:
 ]
 ```
 
-iMCP adds two tools that need no engine code:
+iMCP adds one tool that needs no engine code:
 `notes_attach_clipboard` attaches what is on this Mac's clipboard to a note,
-for clients on this Mac only,
-and `reminders_show` opens a reminder in the Reminders app.
-`reminders_show` is registered whether or not the Reminders engine is bundled.
+for clients on this Mac only.
+iMCP doesn't open reminders in the Reminders app, because that would take over the screen.
 
 The engine tools follow the same switches as every other tool:
 the service, "Allow tools that make changes", and the per-tool switches.

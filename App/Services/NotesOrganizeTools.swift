@@ -19,7 +19,6 @@ enum NotesOrganizeTools {
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
-        "notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment",
         "notes_list_attachments", "notes_markdown", "notes_export",
     ]
 
@@ -182,103 +181,6 @@ enum NotesOrganizeTools {
                 return [
                     "account": ["identifier": .string(fields[0]), "name": .string(fields[1])],
                     "folder": .object(folder),
-                ] as Value
-            },
-
-            Tool(
-                name: "notes_show",
-                description: "Open a note in the Notes window and bring Notes to the front.",
-                inputSchema: .object(properties: ["id": idValue], required: ["id"], additionalProperties: false),
-                annotations: .init(title: "Show Note", readOnlyHint: true, openWorldHint: false)
-            ) { arguments in
-                let resolved = try await requiredNote(in: arguments, mapper: mapper)
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.showNote(resolved.scriptID)
-                )
-                var object: [String: Value] = [
-                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
-                ]
-                object.merge(await identifiers(fields.first ?? "", known: resolved, mapper: mapper)) { $1 }
-                return Value.object(object)
-            },
-
-            Tool(
-                name: "notes_show_folder",
-                description: "Open a folder in the Notes window and bring Notes to the front.",
-                inputSchema: .object(
-                    properties: [
-                        "folder": .string(description: "The folder, written as Parent/Child"),
-                        "account": accountValue,
-                    ],
-                    required: ["folder"],
-                    additionalProperties: false
-                ),
-                annotations: .init(title: "Show Note Folder", readOnlyHint: true, openWorldHint: false)
-            ) { arguments in
-                let path = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
-                let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.showFolder(account: account, folder: path)
-                )
-                var object: [String: Value] = [
-                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
-                ]
-                object.merge(await identifiers(fields.first ?? "", mapper: mapper)) { $1 }
-                return Value.object(object)
-            },
-
-            Tool(
-                name: "notes_show_account",
-                description: "Show an account in the Notes window and bring Notes to the front.",
-                inputSchema: .object(
-                    properties: [
-                        "account": .string(
-                            description:
-                                "The account's name, such as iCloud, as notes_accounts lists it. Leave it out for the default account"
-                        )
-                    ],
-                    additionalProperties: false
-                ),
-                annotations: .init(title: "Show Note Account", readOnlyHint: true, openWorldHint: false)
-            ) { arguments in
-                let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.showAccount(account)
-                )
-                return [
-                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
-                ] as Value
-            },
-
-            Tool(
-                name: "notes_show_attachment",
-                description:
-                    "Show one of a note's attachments in the Notes window and bring Notes to the front. List the attachment ids with notes_list_attachments.",
-                inputSchema: .object(
-                    properties: [
-                        "id": idValue,
-                        "attachmentId": .string(
-                            description:
-                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
-                        ),
-                    ],
-                    required: ["id", "attachmentId"],
-                    additionalProperties: false
-                ),
-                annotations: .init(title: "Show Note Attachment", readOnlyHint: true, openWorldHint: false)
-            ) { arguments in
-                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
-                let resolved = try await requiredNote(in: arguments, mapper: mapper)
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.showAttachment(id: resolved.scriptID, attachmentID: attachment)
-                )
-                return [
-                    "shown": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
-                    "note": .object(await identifiers(resolved.scriptID, known: resolved, mapper: mapper)),
                 ] as Value
             },
 

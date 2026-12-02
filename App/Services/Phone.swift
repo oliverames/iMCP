@@ -107,68 +107,6 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
                 "itemListElement": Value.array(calls.map(\.value)),
             ]
         }
-
-        Tool(
-            name: "phone_call",
-            description:
-                "Start a phone call from the Mac (via iPhone). The system asks the user to confirm before dialing.",
-            inputSchema: .object(
-                properties: [
-                    "phoneNumber": .string(
-                        description:
-                            "Phone number to call. E.164 format is recommended. Digits, a leading +, and common formatting only; * and # are not supported."
-                    )
-                ],
-                required: ["phoneNumber"],
-                additionalProperties: false
-            ),
-            annotations: .init(
-                title: "Call Phone Number",
-                readOnlyHint: false,
-                destructiveHint: false,
-                openWorldHint: true
-            )
-        ) { arguments in
-            guard let phoneNumber = arguments["phoneNumber"]?.stringValue,
-                !phoneNumber.isEmpty
-            else {
-                throw CallError.missingPhoneNumber
-            }
-
-            // Accept only digits, a leading "+", and common formatting; reject anything else
-            // rather than silently dialing a different number (e.g. "help911" -> "911").
-            // The Phone app refuses tel: URLs containing "*" or "#", so those are rejected too.
-            let digits = Set("0123456789")
-            let dialable = digits.union("+")
-            let formatting = Set(" -().")
-            guard phoneNumber.allSatisfy({ dialable.contains($0) || formatting.contains($0) })
-            else {
-                throw CallError.invalidPhoneNumber(phoneNumber)
-            }
-
-            let dialString = phoneNumber.filter { !formatting.contains($0) }
-            guard dialString.contains(where: digits.contains) else {
-                throw CallError.invalidPhoneNumber(phoneNumber)
-            }
-
-            var components = URLComponents()
-            components.scheme = "tel"
-            components.path = dialString
-            guard let url = components.url else {
-                throw CallError.invalidPhoneNumber(phoneNumber)
-            }
-
-            log.debug("Requesting phone call to \(dialString)")
-            guard NSWorkspace.shared.open(url) else {
-                throw CallError.openFailed
-            }
-
-            return CommunicateAction(
-                recipient: Person(telephone: dialString),
-                status: .potential,
-                description: "The system asked the user to confirm the call."
-            )
-        }
     }
 
     // MARK: - Database Access
@@ -375,24 +313,6 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
             switch self {
             case .invalid(let message):
                 return "Invalid argument: \(message)"
-            }
-        }
-    }
-
-    private enum CallError: LocalizedError {
-        case missingPhoneNumber
-        case invalidPhoneNumber(String)
-        case openFailed
-
-        var errorDescription: String? {
-            switch self {
-            case .missingPhoneNumber:
-                return "A phone number is required"
-            case .invalidPhoneNumber(let number):
-                return "Invalid phone number: \(number)"
-            case .openFailed:
-                return
-                    "Failed to start the call. Check that your iPhone is nearby and Calls on Other Devices is enabled."
             }
         }
     }
