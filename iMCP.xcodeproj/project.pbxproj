@@ -66,6 +66,8 @@
 		B14000000000000000000021 /* ../../App/Services/CalendarSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B14000000000000000000011 /* ../../App/Services/CalendarSelection.swift */; };
 		B13300000000000000000020 /* MusicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13300000000000000000010 /* MusicTests.swift */; };
 		B13500000000000000000020 /* NotesWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000010 /* NotesWriteTests.swift */; };
+		D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000010 /* NotesUploadNudgeTests.swift */; };
+		D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */; };
 		B13500000000000000000021 /* ../../App/Services/NotesWriting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */; };
 		B13500000000000000000022 /* ../../App/Services/NotesWriteTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */; };
 		B13700000000000000000020 /* FilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B13700000000000000000010 /* FilesTests.swift */; };
@@ -367,6 +369,8 @@
 		B13700000000000000000013 /* ../../App/Services/FilesTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/FilesTools.swift; sourceTree = "<group>"; };
 		B13400000000000000000010 /* AppleScriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleScriptTests.swift; sourceTree = "<group>"; };
 		B13500000000000000000010 /* NotesWriteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWriteTests.swift; sourceTree = "<group>"; };
+		D17900000000000000000010 /* NotesUploadNudgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesUploadNudgeTests.swift; sourceTree = "<group>"; };
+		D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesUploadNudge.swift; sourceTree = "<group>"; };
 		B13500000000000000000011 /* ../../App/Services/NotesWriting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWriting.swift; sourceTree = "<group>"; };
 		B13500000000000000000012 /* ../../App/Services/NotesWriteTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWriteTools.swift; sourceTree = "<group>"; };
 		B13300000000000000000011 /* ../../App/Services/Music.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Music.swift; sourceTree = "<group>"; };
@@ -782,6 +786,8 @@
 				A40000000000000000000011 /* ../../App/Services/Home.swift */,
 				A40000000000000000000019 /* ../../App/Services/HomeHelperLocator.swift */,
 				B13500000000000000000010 /* NotesWriteTests.swift */,
+				D17900000000000000000010 /* NotesUploadNudgeTests.swift */,
+				D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */,
 				B13600000000000000000010 /* ServiceWritesTests.swift */,
 				B13600000000000000000020 /* ../../Shared/Models/ServiceWrites.swift */,
 				7E2A00000000000000000010 /* TerminalTests.swift */,
@@ -1366,6 +1372,8 @@
 				A40000000000000000000021 /* ../../App/Services/Home.swift in Sources */,
 				A40000000000000000000029 /* ../../App/Services/HomeHelperLocator.swift in Sources */,
 				B13500000000000000000020 /* NotesWriteTests.swift in Sources */,
+				D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */,
+				D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */,
 				B13600000000000000000011 /* ServiceWritesTests.swift in Sources */,
 				B13600000000000000000021 /* ../../Shared/Models/ServiceWrites.swift in Sources */,
 				7E2A00000000000000000011 /* TerminalTests.swift in Sources */,

@@ -442,6 +442,8 @@ final class EngineCatalog: @unchecked Sendable {
                 } else {
                     try await self.send(request)
                 }
+            // A change that the engine writes into Notes' database uploads only after a nudge (see NotesUploadNudge).
+            if engine == Self.notesEngine, !description.readOnly { NotesUploadNudge.shared.noteWritten() }
             guard let result = response.result else { throw EngineError("The engine returned no result.") }
             // iMCP gives the client the engine's whole result, even one that reports an error.
             ToolCallContext.reply?.set(
