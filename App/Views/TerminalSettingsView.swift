@@ -18,12 +18,9 @@ struct TerminalToolsSection: View {
     @State private var lookError: String?
     @State private var isLooking = false
 
-    /// Found tools with at least one command that isn't added yet.
-    private var suggestions: [(suggestion: TerminalSuggestion, templates: [TerminalCatalogEntry.Template])] {
-        found.compactMap { suggestion in
-            let templates = TerminalDiscovery.remainingTemplates(of: suggestion, given: definitions)
-            return templates.isEmpty ? nil : (suggestion, templates)
-        }
+    /// Found programs that don't have a tool yet.
+    private var suggestions: [TerminalSuggestion] {
+        found.filter { !TerminalDiscovery.isAdded($0, given: definitions) }
     }
 
     /// Other tools whose generic command isn't added yet.
@@ -90,8 +87,8 @@ struct TerminalToolsSection: View {
                     Text("Looking for tools…").foregroundStyle(.secondary)
                 }
             }
-            ForEach(suggestions, id: \.suggestion.id) { item in
-                suggestionRow(item.suggestion, templates: item.templates)
+            ForEach(suggestions) { suggestion in
+                suggestionRow(suggestion)
             }
             if !otherSuggestions.isEmpty {
                 DisclosureGroup(isExpanded: $showsOthers) {
@@ -119,9 +116,7 @@ struct TerminalToolsSection: View {
         }
     }
 
-    private func suggestionRow(_ suggestion: TerminalSuggestion, templates: [TerminalCatalogEntry.Template])
-        -> some View
-    {
+    private func suggestionRow(_ suggestion: TerminalSuggestion) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -140,16 +135,7 @@ struct TerminalToolsSection: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            if templates.count == 1, let template = templates.first {
-                Button("Add…") { prefill(template, path: suggestion.path) }
-            } else {
-                Menu("Add…") {
-                    ForEach(templates) { template in
-                        Button(template.title) { prefill(template, path: suggestion.path) }
-                    }
-                }
-                .fixedSize()
-            }
+            Button("Add…") { edited = suggestion.entry.definition(programPath: suggestion.path) }
         }
     }
 
@@ -172,13 +158,9 @@ struct TerminalToolsSection: View {
                 .truncationMode(.middle)
             }
             Spacer()
-            Button("Add…") { prefill(template, path: tool.path) }
+            // Opens the add sheet with the command filled in. Nothing is saved until the person saves it.
+            Button("Add…") { edited = template.definition(programPath: tool.path) }
         }
-    }
-
-    /// Opens the add sheet with the command filled in. Nothing is saved until the person saves it.
-    private func prefill(_ template: TerminalCatalogEntry.Template, path: String) {
-        edited = template.definition(programPath: path)
     }
 
     /// Shows the scan that iMCP made at launch, or makes one. Shared with `terminal_discover`.
@@ -208,6 +190,9 @@ struct TerminalToolsSection: View {
         } else {
             if !TerminalService.shared.areWritesEnabled() { notes.append("Writes off") }
             notes.append(definition.confirmsEachRun ? "Asks first" : "Runs without asking")
+        }
+        if command != nil, !readOnly, definition.confirmsEachRun, !definition.readOnlyCommands.isEmpty {
+            notes.append("Read-only forms run without asking")
         }
         if definition.inheritsPermissions { notes.append("iMCP's permissions") }
 
@@ -367,6 +352,27 @@ struct TerminalToolEditor: View {
                     }
                     .disabled(command?.acceptsOptions == true)
 
+                    if command?.acceptsOptions == true, draft.confirmsEachRun {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Run without asking")
+                            TextField(
+                                "Run without asking",
+                                text: readOnlyCommands,
+                                prompt: Text("One command per line, such as git status --short"),
+                                axis: .vertical
+                            )
+                            .labelsHidden()
+                            .font(.body.monospaced())
+                            .lineLimit(1 ... 8)
+                            .autocorrectionDisabled()
+                            Text(
+                                "Runs whose arguments match one of these commands don't ask. Use the same syntax as the command, and list only commands that can't change anything."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+
                     if !(command.map(draft.isEffectivelyReadOnly) ?? draft.isReadOnly) {
                         Toggle(isOn: $draft.confirmsEachRun) {
                             Text("Ask before each run")
@@ -461,6 +467,17 @@ struct TerminalToolEditor: View {
         Binding(
             get: { command.map(draft.isEffectivelyReadOnly) ?? draft.isReadOnly },
             set: { draft.isReadOnly = $0 }
+        )
+    }
+
+    private var readOnlyCommands: Binding<String> {
+        Binding(
+            get: { draft.readOnlyCommands.joined(separator: "\n") },
+            set: { text in
+                draft.readOnlyCommands = text.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
         )
     }
 

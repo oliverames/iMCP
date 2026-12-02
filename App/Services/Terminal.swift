@@ -16,6 +16,9 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
     var programPath = ""
     /// What each placeholder and switch means, for clients.
     var parameterDescriptions: [String: String] = [:]
+    /// For a tool that takes any arguments: command lines of the same program that only read.
+    /// A run whose arguments one of them could have made runs without asking.
+    var readOnlyCommands: [String] = []
     var isReadOnly = false
     /// Whether the person approves each run. Tools that only read never ask.
     var confirmsEachRun = true
@@ -64,7 +67,74 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
         guard folder.isEmpty || folder.hasPrefix("/") || folder.hasPrefix("~/") || folder == "~" else {
             throw TerminalError("The folder must be a full path.")
         }
-        return try TerminalCommand(command)
+        let parsed = try TerminalCommand(command)
+        _ = try readOnlyForms(for: parsed)
+        return parsed
+    }
+
+    /// The parsed `readOnlyCommands`. Throws what to fix.
+    ///
+    /// Only the arguments of a form matter: the tool always runs its own program.
+    func readOnlyForms(for command: TerminalCommand) throws -> [TerminalCommand] {
+        guard !readOnlyCommands.isEmpty else { return [] }
+        guard command.acceptsOptions else {
+            throw TerminalError("Commands that run without asking are only for a tool that takes any arguments.")
+        }
+        let program = (command.program as NSString).lastPathComponent
+        return try readOnlyCommands.map { line in
+            let form: TerminalCommand
+            do { form = try TerminalCommand(line) } catch {
+                throw TerminalError("\(line): \(error.localizedDescription)")
+            }
+            guard (form.program as NSString).lastPathComponent == program else {
+                throw TerminalError("\(line) doesn't run \(program).")
+            }
+            guard !form.acceptsOptions else {
+                throw TerminalError("\(line) lets the AI app add its own options, so it can't run without asking.")
+            }
+            return form
+        }
+    }
+
+    /// Whether a run with these arguments only reads: a read-only form could have made exactly these arguments.
+    func isReadOnlyRun(_ arguments: [String], command: TerminalCommand, home: String) -> Bool {
+        guard let forms = try? readOnlyForms(for: command) else { return false }
+        return forms.contains { $0.produces(arguments, home: home) }
+    }
+}
+
+extension TerminalToolDefinition {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, summary, command, programPath, parameterDescriptions, readOnlyCommands, isReadOnly
+        case confirmsEachRun, inheritsPermissions, workingDirectory, timeoutSeconds
+    }
+
+    /// Reads tools saved by any earlier version, which may lack newer fields.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = TerminalToolDefinition()
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? defaults.name
+        summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? defaults.summary
+        command = try container.decodeIfPresent(String.self, forKey: .command) ?? defaults.command
+        programPath = try container.decodeIfPresent(String.self, forKey: .programPath) ?? defaults.programPath
+        parameterDescriptions =
+            try container.decodeIfPresent([String: String].self, forKey: .parameterDescriptions) ?? [:]
+        readOnlyCommands = try container.decodeIfPresent([String].self, forKey: .readOnlyCommands) ?? []
+        isReadOnly = try container.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? defaults.isReadOnly
+        confirmsEachRun =
+            try container.decodeIfPresent(Bool.self, forKey: .confirmsEachRun) ?? defaults.confirmsEachRun
+        inheritsPermissions =
+            try container.decodeIfPresent(Bool.self, forKey: .inheritsPermissions) ?? defaults.inheritsPermissions
+        workingDirectory =
+            try container.decodeIfPresent(String.self, forKey: .workingDirectory) ?? defaults.workingDirectory
+        timeoutSeconds = try container.decodeIfPresent(Int.self, forKey: .timeoutSeconds) ?? defaults.timeoutSeconds
+    }
+
+    /// The program that the tool runs, for telling tools of one program apart.
+    var programKey: String? {
+        if !programPath.isEmpty { return programPath }
+        return (try? TerminalCommand(command))?.program
     }
 }
 
@@ -86,6 +156,7 @@ final class TerminalToolStore: @unchecked Sendable {
     }
 
     /// Adds the tool, or replaces the one with the same ID, after validating it.
+    /// A new tool for a program that already has one is refused, so that each program is listed once.
     func save(_ definition: TerminalToolDefinition) throws {
         try lock.withLock {
             var all = load()
@@ -93,10 +164,80 @@ final class TerminalToolStore: @unchecked Sendable {
             if let index = all.firstIndex(where: { $0.id == definition.id }) {
                 all[index] = definition
             } else {
+                if let program = definition.programKey, let existing = all.first(where: { $0.programKey == program }) {
+                    throw TerminalError(
+                        "\(existing.toolName) already runs \(program). Change that tool instead, so that the program is listed once."
+                    )
+                }
                 all.append(definition)
             }
             defaults.set(try JSONEncoder().encode(all), forKey: Self.defaultsKey)
         }
+    }
+
+    static let consolidatedKey = "terminalToolsConsolidated"
+
+    /// Once per Mac, folds tools that run the same program into the one that takes any arguments.
+    /// Returns the names of the tools that were folded in.
+    @discardableResult
+    func consolidateOnce() -> [String] {
+        lock.withLock {
+            guard !defaults.bool(forKey: Self.consolidatedKey) else { return [] }
+            let (kept, removed) = Self.consolidated(load())
+            if !removed.isEmpty {
+                guard let data = try? JSONEncoder().encode(kept) else { return [] }
+                defaults.set(data, forKey: Self.defaultsKey)
+            }
+            defaults.set(true, forKey: Self.consolidatedKey)
+            return removed.map(\.toolName)
+        }
+    }
+
+    /// Tools of one program, folded into the one that takes any arguments. That tool can already run
+    /// whatever the others ran, after asking. It keeps its own name, switch, and permissions,
+    /// takes the longest time limit, and runs without asking the forms that only read:
+    /// those of folded tools marked read-only, and the catalog's for the program.
+    /// A program with no such tool keeps all its tools, since folding them would widen what may run.
+    static func consolidated(
+        _ definitions: [TerminalToolDefinition]
+    ) -> (kept: [TerminalToolDefinition], removed: [TerminalToolDefinition]) {
+        var kept = definitions
+        var removed: [TerminalToolDefinition] = []
+        let groups = Dictionary(grouping: definitions.indices) { definitions[$0].programKey ?? "" }
+        for (program, indices) in groups where !program.isEmpty && indices.count > 1 {
+            guard
+                let generalIndex = indices.first(where: {
+                    (try? TerminalCommand(definitions[$0].command))?.acceptsOptions == true
+                }),
+                let general = try? TerminalCommand(definitions[generalIndex].command)
+            else { continue }
+            var merged = definitions[generalIndex]
+            var forms = merged.readOnlyCommands
+            let name = (program as NSString).lastPathComponent
+            if let entry = TerminalCatalog.entries.first(where: { ($0.program as NSString).lastPathComponent == name })
+            {
+                forms += entry.readOnlyCommands
+            }
+            for index in indices where index != generalIndex {
+                let other = definitions[index]
+                if other.isReadOnly, let command = try? TerminalCommand(other.command), !command.acceptsOptions {
+                    forms.append(other.command)
+                }
+                merged.timeoutSeconds = max(merged.timeoutSeconds, other.timeoutSeconds)
+                removed.append(other)
+            }
+            var seen = Set<String>()
+            merged.readOnlyCommands = forms.filter { seen.insert($0).inserted }
+            // A form that doesn't fit the program is dropped rather than keeping the duplicates.
+            merged.readOnlyCommands = merged.readOnlyCommands.filter { line in
+                var single = merged
+                single.readOnlyCommands = [line]
+                return (try? single.readOnlyForms(for: general)) != nil
+            }
+            kept[generalIndex] = merged
+        }
+        let removedIDs = Set(removed.map(\.id))
+        return (kept.filter { !removedIDs.contains($0.id) }, removed)
     }
 
     func remove(_ id: UUID) {
@@ -151,6 +292,7 @@ final class TerminalService: Service {
         discoveryCache = TerminalDiscoveryCache(defaults: store.defaults)
         self.confirmer = confirmer
         self.home = home
+        store.consolidateOnce()
     }
 
     /// The account's home folder, which in the sandbox isn't `NSHomeDirectory()`.
@@ -176,7 +318,7 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_discover",
             description:
-                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with ready-made commands. other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin, each with a generic command to add. Shows what is already added. Set refresh to scan again instead of using the last scan.",
+                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg; each becomes one tool that takes any arguments, with common uses in its description, and runs the listed read-only forms without asking. other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin, each with a generic command to add. Shows what is already added. Set refresh to scan again instead of using the last scan.",
             inputSchema: .object(
                 properties: [
                     "refresh": .boolean(description: "Scan the Mac again. Off by default, which uses the last scan.")
@@ -195,11 +337,11 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_add_tool",
             description:
-                "Adds one Terminal tool, either a ready-made command from terminal_discover (give catalog_name) or your own command (give name, description, and command). The user approves it on the Mac. A name that is already used is refused.",
+                "Adds one Terminal tool, either a program from terminal_discover (give catalog_name) or your own command (give name, description, and command). The user approves it on the Mac. Each program gets one tool, so a program or name that is already used is refused.",
             inputSchema: .object(
                 properties: [
                     "catalog_name": .string(
-                        description: "The catalog_name of a command that terminal_discover listed."
+                        description: "The catalog_name of a program that terminal_discover listed."
                     ),
                     "name": .string(
                         description: "For your own command: the tool's name, in lowercase letters, digits, - and _."
@@ -213,7 +355,7 @@ final class TerminalService: Service {
                     ),
                     "read_only": .boolean(
                         description:
-                            "The command only reads. Such a tool runs without asking. Catalog commands keep their own setting unless you turn it off."
+                            "For your own command: it only reads, so it runs without asking. Not for a catalog program, which takes any arguments."
                     ),
                     "ask_each_run": .boolean(
                         description: "The user approves each run. On by default, and ignored for read-only tools."
@@ -247,23 +389,28 @@ final class TerminalService: Service {
     func addTool(_ request: TerminalAddRequest, clientName: String?) async throws -> Value {
         var definition: TerminalToolDefinition
         if let catalogName = request.catalogName {
+            // A command's name from before one tool per program still finds its program.
             guard
-                let template = TerminalCatalog.entries.lazy.flatMap(\.templates).first(where: { $0.name == catalogName }
-                ),
-                let entry = TerminalCatalog.entries.first(where: { $0.templates.contains(template) })
+                let entry = TerminalCatalog.entries.first(where: {
+                    $0.toolName == catalogName || $0.templates.contains { $0.name == catalogName }
+                })
             else {
                 throw TerminalError(
-                    "There is no catalog command named \(catalogName). Call terminal_discover for the names."
+                    "There is no catalog program named \(catalogName). Call terminal_discover for the names."
                 )
             }
-            if request.isReadOnly == true, !template.isReadOnly {
-                throw TerminalError("\(catalogName) can change things, so it can't be marked read-only.")
+            if request.isReadOnly == true {
+                throw TerminalError(
+                    "\(entry.toolName) takes any arguments, so it can't be marked read-only. Its read-only forms run without asking."
+                )
             }
             var found = try await discover().scan.suggestions.first { $0.id == entry.id }
             if found == nil { found = try await discover(refresh: true).scan.suggestions.first { $0.id == entry.id } }
             guard let found else { throw TerminalError("\(entry.title) isn't installed on this Mac.") }
-            definition = template.definition(programPath: found.path)
-            if request.isReadOnly == false { definition.isReadOnly = false }
+            if let existing = store.definitions.first(where: { $0.programKey == found.path }) {
+                throw TerminalError("\(existing.toolName) already runs \(found.path).")
+            }
+            definition = entry.definition(programPath: found.path)
         } else {
             // `TerminalAddRequest` has checked that these are all given.
             definition = TerminalToolDefinition(
@@ -319,6 +466,15 @@ final class TerminalService: Service {
             details.append(.init(label: "Folder", value: definition.workingDirectory, isIdentifier: true))
         }
         details.append(.init(label: "Time limit", value: "\(definition.timeoutSeconds) seconds"))
+        if asks, !definition.readOnlyCommands.isEmpty {
+            details.append(
+                .init(
+                    label: "Without asking",
+                    value: definition.readOnlyCommands.joined(separator: "\n"),
+                    isIdentifier: true
+                )
+            )
+        }
         return OutboundConfirmationRequest(
             action: "Add Terminal Tool",
             clientName: clientName,
@@ -345,6 +501,11 @@ final class TerminalService: Service {
         if asks {
             description +=
                 " The user approves each run on the Mac, within \(OutboundConfirmation.timeout.components.seconds) seconds."
+            let forms = definition.readOnlyCommands.map { TerminalCatalogEntry.usage(of: $0) }
+            if !forms.isEmpty {
+                description +=
+                    " These forms only read and run without asking: " + forms.joined(separator: "; ") + "."
+            }
         }
         return Tool(
             name: definition.toolName,
@@ -370,6 +531,7 @@ final class TerminalService: Service {
         asks: Bool
     ) async throws -> Value {
         let arguments = try command.arguments(for: values, home: home)
+        let asks = asks && !definition.isReadOnlyRun(arguments, command: command, home: home)
         let folder = definition.workingDirectory
         var request = TerminalRequest(
             operation: .run,

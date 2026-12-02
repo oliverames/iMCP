@@ -324,6 +324,124 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_add_tool"])
     }
 
+    func testReadOnlyFormsOfAnAnyArgumentsToolRunWithoutAsking() async throws {
+        var git = TerminalToolDefinition(name: "git", summary: "Runs git.", command: "git {args...}")
+        git.readOnlyCommands = ["git -C {repo} status --short", "git -C {repo} log --oneline [-n {count:integer}]"]
+        let (service, helper, confirmer, _) = try makeService([git])
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
+        XCTAssertTrue(tool.description?.contains("-C {repo} status --short") ?? false)
+
+        _ = try await tool.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
+        _ = try await tool.callAsFunction(["args": ["-C", "/r", "log", "--oneline", "-n", "5"]])
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        let quiet = await helper.runs
+        XCTAssertEqual(quiet.count, 2)
+
+        // Anything else asks, including a read-only form with something added.
+        for args: [Value] in [
+            ["push"], ["-C", "/r", "status", "--short", "--porcelain"], ["-C", "-x", "status", "--short"],
+        ] {
+            do {
+                _ = try await tool.callAsFunction(["args": .array(args)])
+                XCTFail("\(args) must ask.")
+            } catch is OutboundConfirmationError {}
+        }
+        XCTAssertEqual(confirmer.requests.count, 3)
+        let after = await helper.runs
+        XCTAssertEqual(after.count, 2)
+    }
+
+    func testReadOnlyFormsMustFitTheTool() throws {
+        var tool = TerminalToolDefinition(name: "git", summary: "Runs git.", command: "git {args...}")
+        tool.readOnlyCommands = ["rg {pattern}"]
+        XCTAssertThrowsError(try tool.validate(against: []), "A form of another program.")
+        tool.readOnlyCommands = ["git log {rest...}"]
+        XCTAssertThrowsError(try tool.validate(against: []), "A form that takes options.")
+        tool.readOnlyCommands = ["git status"]
+        tool.command = "git status {file}"
+        XCTAssertThrowsError(try tool.validate(against: []), "Forms are only for a tool that takes any arguments.")
+    }
+
+    func testEachProgramGetsOneTool() throws {
+        let (service, _, _, _) = try makeService([writer])
+        var second = TerminalToolDefinition(name: "touch2", summary: "Touches.", command: "touch {args...}")
+        XCTAssertThrowsError(try service.store.save(second)) { error in
+            XCTAssertTrue("\(error)".contains("terminal_write already runs touch"), "\(error)")
+        }
+        second.command = "cat {file}"
+        XCTAssertNoThrow(try service.store.save(second))
+        // Changing a tool that is already saved is still allowed.
+        var edited = writer
+        edited.summary = "Touches a file."
+        XCTAssertNoThrow(try service.store.save(edited))
+    }
+
+    func testToolsSavedByAnEarlierVersionStillLoad() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalTests.\(UUID().uuidString)"))
+        let old =
+            #"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"read","summary":"Reads.","command":"cat {file}","programPath":"/bin/cat","parameterDescriptions":{},"isReadOnly":true,"confirmsEachRun":true,"inheritsPermissions":false,"workingDirectory":"","timeoutSeconds":60}]"#
+        defaults.set(Data(old.utf8), forKey: TerminalToolStore.defaultsKey)
+        let loaded = TerminalToolStore(defaults: defaults).definitions
+        XCTAssertEqual(loaded.map(\.name), ["read"])
+        XCTAssertEqual(loaded.first?.readOnlyCommands, [])
+    }
+
+    func testToolsOfOneProgramFoldIntoTheAnyArgumentsTool() throws {
+        let path = "/usr/bin/xcodebuild"
+        let general = TerminalToolDefinition(
+            name: "xcodebuild",
+            summary: "Runs xcodebuild.",
+            command: "\(path) {args...}",
+            programPath: path,
+            inheritsPermissions: true
+        )
+        var list = TerminalToolDefinition(
+            name: "xcodebuild_list",
+            summary: "Lists.",
+            command: "\(path) -list [-project {project}]",
+            programPath: path,
+            isReadOnly: true
+        )
+        list.timeoutSeconds = 30
+        var build = TerminalToolDefinition(
+            name: "xcodebuild_build",
+            summary: "Builds.",
+            command: "\(path) build -scheme {scheme}",
+            programPath: path
+        )
+        build.timeoutSeconds = 600
+        let ffmpegList = TerminalToolDefinition(
+            name: "ffmpeg_encoders",
+            summary: "Lists encoders.",
+            command: "ffmpeg -hide_banner -encoders",
+            programPath: "/opt/homebrew/bin/ffmpeg"
+        )
+        let (kept, removed) = TerminalToolStore.consolidated([list, general, build, ffmpegList])
+        XCTAssertEqual(
+            kept.map(\.name),
+            ["xcodebuild", "ffmpeg_encoders"],
+            "Without an any-arguments tool, nothing folds."
+        )
+        XCTAssertEqual(Set(removed.map(\.name)), ["xcodebuild_list", "xcodebuild_build"])
+        let merged = try XCTUnwrap(kept.first)
+        XCTAssertEqual(merged.id, general.id)
+        XCTAssertEqual(merged.timeoutSeconds, 600)
+        XCTAssertTrue(merged.inheritsPermissions)
+        XCTAssertTrue(merged.readOnlyCommands.contains(list.command), "A read-only tool keeps running without asking.")
+        XCTAssertFalse(merged.readOnlyCommands.contains(build.command))
+        let catalog = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == path })
+        XCTAssertTrue(Set(catalog.readOnlyCommands).isSubset(of: merged.readOnlyCommands))
+        XCTAssertNoThrow(try merged.validate(against: []))
+
+        // It happens once per Mac.
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalTests.\(UUID().uuidString)"))
+        defaults.set(try JSONEncoder().encode([list, general, build]), forKey: TerminalToolStore.defaultsKey)
+        let store = TerminalToolStore(defaults: defaults)
+        XCTAssertEqual(Set(store.consolidateOnce()), ["terminal_xcodebuild_list", "terminal_xcodebuild_build"])
+        XCTAssertEqual(store.definitions.map(\.name), ["xcodebuild"])
+        XCTAssertEqual(store.consolidateOnce(), [])
+    }
+
     func testFailuresCarryTheProgramsOutput() {
         let failed = TerminalResult(exitCode: 2, output: "half", errorOutput: "why", truncated: false, timedOut: false)
         XCTAssertThrowsError(try TerminalService.value(from: failed, timeoutSeconds: 5)) { error in
@@ -361,6 +479,43 @@ final class TerminalCatalogTests: XCTestCase {
             )
             XCTAssertFalse(template.summary.contains("—"))
         }
+        XCTAssertEqual(Set(TerminalCatalog.entries.map(\.toolName)).count, TerminalCatalog.entries.count)
+        for entry in TerminalCatalog.entries {
+            let definition = entry.definition(programPath: entry.program)
+            let command = try definition.validate(against: [])
+            XCTAssertTrue(command.acceptsOptions, "\(entry.title) takes any arguments.")
+            XCTAssertEqual(
+                try definition.readOnlyForms(for: command).count,
+                entry.templates.filter(\.isReadOnly).count,
+                "\(entry.title): every read-only command runs without asking."
+            )
+            XCTAssertFalse(definition.summary.contains("—"))
+        }
+    }
+
+    func testReadOnlyFormsRecognizeOnlyTheArgumentsTheyCouldMake() throws {
+        let rg = try TerminalCommand(
+            "rg [--ignore-case] [--glob {glob}] [--max-count {limit:integer}] -- {pattern} {folder}"
+        )
+        let home = "/Users/someone"
+        XCTAssertTrue(rg.produces(["--", "todo", "/src"], home: home))
+        XCTAssertTrue(rg.produces(["--ignore-case", "--max-count", "3", "--", "-x", "/src"], home: home))
+        XCTAssertFalse(rg.produces(["--max-count", "three", "--", "x", "/src"], home: home))
+        XCTAssertFalse(rg.produces(["--pre", "sh", "--", "x", "/src"], home: home))
+        XCTAssertFalse(rg.produces(["--", "x"], home: home))
+        XCTAssertFalse(rg.produces(["--", "x", "/src", "extra"], home: home))
+
+        // A value that would be read as an option is refused here as it is when filling the line in.
+        let jq = try TerminalCommand("jq [--raw-output] {filter} {file}")
+        XCTAssertTrue(jq.produces([".a", "f.json"], home: home))
+        XCTAssertFalse(jq.produces(["--from-file", "f.json"], home: home))
+
+        let log = try TerminalCommand("git -C {repo} log --oneline [-n {count:integer}] [-- {paths...}]")
+        XCTAssertTrue(log.produces(["-C", "/r", "log", "--oneline", "--", "a", "b"], home: home))
+        XCTAssertTrue(log.produces(["-C", "/r", "log", "--oneline"], home: home))
+        // After --, paths are only paths, whatever they start with.
+        XCTAssertTrue(log.produces(["-C", "/r", "log", "--oneline", "--", "a", "-p"], home: home))
+        XCTAssertFalse(log.produces(["-C", "/r", "log", "--oneline", "-p"], home: home))
     }
 
     func testXcodebuildUsesOnlyApplesCopyAndFfmpegUsesVideoToolbox() throws {
@@ -399,13 +554,15 @@ final class TerminalCatalogTests: XCTestCase {
         XCTAssertEqual(suggestions.first?.path, "\(root)/rg")
     }
 
-    func testAddedCommandsAreNotOfferedAgain() throws {
+    func testAProgramWithAToolIsNotOfferedAgain() throws {
         let entry = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
         let suggestion = TerminalSuggestion(entry: entry, path: "/opt/homebrew/bin/rg", version: nil)
-        XCTAssertEqual(TerminalDiscovery.remainingTemplates(of: suggestion, given: []).count, entry.templates.count)
-        let added = entry.templates[0].definition(programPath: suggestion.path)
-        let renamed = TerminalToolDefinition(name: "mine", command: entry.templates[1].command)
-        XCTAssertTrue(TerminalDiscovery.remainingTemplates(of: suggestion, given: [added, renamed]).isEmpty)
+        XCTAssertFalse(TerminalDiscovery.isAdded(suggestion, given: []))
+        XCTAssertTrue(TerminalDiscovery.isAdded(suggestion, given: [entry.definition(programPath: suggestion.path)]))
+        let byPath = TerminalToolDefinition(name: "mine", command: "rg {pattern}", programPath: suggestion.path)
+        XCTAssertTrue(TerminalDiscovery.isAdded(suggestion, given: [byPath]))
+        let other = TerminalToolDefinition(name: "mine", command: "fd {pattern}", programPath: "/opt/homebrew/bin/fd")
+        XCTAssertFalse(TerminalDiscovery.isAdded(suggestion, given: [other]))
     }
 
     func testVersionLineTakesTheFirstLine() {
@@ -492,16 +649,12 @@ final class TerminalDiscoverToolTests: XCTestCase {
         result["found"]?.arrayValue?.compactMap(\.objectValue).first { $0["program"]?.stringValue == name }
     }
 
-    private func command(_ program: [String: Value]?, _ name: String) -> [String: Value]? {
-        program?["commands"]?.arrayValue?.compactMap(\.objectValue).first { $0["catalog_name"]?.stringValue == name }
-    }
-
     // MARK: - terminal_discover
 
-    func testDiscoverListsFoundProgramsAndMarksAddedCommands() async throws {
+    func testDiscoverListsFoundProgramsAndMarksAddedOnes() async throws {
         let mac = Mac(["rg": "/opt/homebrew/bin/rg", "ffmpeg": "/opt/homebrew/bin/ffmpeg"])
         let rg = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
-        let added = rg.templates[0].definition(programPath: "/opt/homebrew/bin/rg")
+        let added = rg.definition(programPath: "/opt/homebrew/bin/rg")
         let service = try makeService(mac: mac, saved: [added])
 
         let result = try await call(service, "terminal_discover")
@@ -510,11 +663,15 @@ final class TerminalDiscoverToolTests: XCTestCase {
         let found = try XCTUnwrap(program(result, "rg"))
         XCTAssertEqual(found["path"], "/opt/homebrew/bin/rg")
         XCTAssertEqual(found["version"], "/opt/homebrew/bin/rg 1.0")
-        XCTAssertEqual(command(found, added.name)?["already_added"], true)
-        XCTAssertEqual(command(found, rg.templates[1].name)?["already_added"], false)
-        XCTAssertEqual(command(found, added.name)?["command"]?.stringValue, added.command)
-        XCTAssertEqual(command(found, added.name)?["read_only"]?.boolValue, rg.templates[0].isReadOnly)
-        XCTAssertNotNil(command(found, added.name)?["description"]?.stringValue)
+        XCTAssertEqual(found["catalog_name"], "rg")
+        XCTAssertEqual(found["tool_name"], "terminal_rg")
+        XCTAssertEqual(found["command"]?.stringValue, "rg {args...}")
+        XCTAssertEqual(found["already_added"], true)
+        XCTAssertEqual(program(result, "ffmpeg")?["already_added"], false)
+        let uses = try XCTUnwrap(found["common_uses"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(uses.count, rg.templates.count)
+        XCTAssertTrue(uses.allSatisfy { $0["runs_without_asking"] == true })
+        XCTAssertNotNil(found["description"]?.stringValue)
         XCTAssertNil(program(result, "jq"))
         XCTAssertTrue(result["not_found"]?.arrayValue?.contains("jq") ?? false)
     }
@@ -613,7 +770,8 @@ final class TerminalDiscoverToolTests: XCTestCase {
         let changes = OSAllocatedCounter()
         service.onToolsChanged = { changes.increment() }
         let rg = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
-        let template = try XCTUnwrap(rg.templates.first { !$0.isReadOnly } ?? rg.templates.first)
+        // A command's name from before one tool per program finds the program's tool.
+        let template = try XCTUnwrap(rg.templates.first)
 
         confirmer.answer = .declined
         do {
@@ -629,24 +787,29 @@ final class TerminalDiscoverToolTests: XCTestCase {
             "terminal_add_tool",
             ["catalog_name": .string(template.name), "timeout_seconds": 20]
         )
-        XCTAssertEqual(result["added"]?.stringValue, "terminal_\(template.name)")
+        XCTAssertEqual(result["added"]?.stringValue, "terminal_rg")
+        XCTAssertEqual(result["read_only"], false)
         let saved = try XCTUnwrap(service.store.definitions.first)
         XCTAssertEqual(saved.programPath, "/opt/homebrew/bin/rg")
-        XCTAssertEqual(saved.command, template.command)
+        XCTAssertEqual(saved.command, "rg {args...}")
         XCTAssertEqual(saved.timeoutSeconds, 20)
-        XCTAssertEqual(saved.isReadOnly, template.isReadOnly)
+        XCTAssertFalse(saved.isReadOnly)
+        XCTAssertEqual(saved.readOnlyCommands, rg.templates.map(\.command))
         XCTAssertEqual(changes.value, 1)
         let shown = try XCTUnwrap(confirmer.requests.last)
         XCTAssertEqual(shown.action, "Add Terminal Tool")
-        XCTAssertTrue(shown.details.contains { $0.label == "Command" && $0.value == template.command })
+        XCTAssertTrue(shown.details.contains { $0.label == "Command" && $0.value == "rg {args...}" })
+        XCTAssertTrue(shown.details.contains { $0.label == "Without asking" })
 
-        // The same name is refused before anyone is asked.
+        // The same program is refused before anyone is asked, by either name.
         let asked = confirmer.requests.count
-        do {
-            _ = try await call(service, "terminal_add_tool", ["catalog_name": .string(template.name)])
-            XCTFail("A name that exists must be refused.")
-        } catch let error as TerminalError {
-            XCTAssertEqual(error.message, "Another tool is named \(template.name).")
+        for name in ["rg", template.name] {
+            do {
+                _ = try await call(service, "terminal_add_tool", ["catalog_name": .string(name)])
+                XCTFail("A program that has a tool must be refused.")
+            } catch let error as TerminalError {
+                XCTAssertEqual(error.message, "terminal_rg already runs /opt/homebrew/bin/rg.")
+            }
         }
         XCTAssertEqual(confirmer.requests.count, asked)
     }
@@ -692,7 +855,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
                 "terminal_add_tool",
                 ["catalog_name": .string(writer.name), "read_only": true]
             )
-            XCTFail("A catalog command can't claim to be read-only when it isn't.")
+            XCTFail("A catalog program takes any arguments, so it can't be read-only.")
         } catch let error as TerminalError {
             XCTAssertTrue(error.message.contains("read-only"), error.message)
         }

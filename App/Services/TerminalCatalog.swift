@@ -3,10 +3,13 @@ import Foundation
 /// A well-known command-line tool and ready-made commands for it.
 ///
 /// The catalog is plain data. Discovery only offers an entry when its program is on the Mac,
-/// and nothing is added until the person chooses it.
+/// and nothing is added until the person chooses it. Each entry becomes one tool that takes any arguments,
+/// so that a program is listed once. Its ready-made commands are examples in that tool's description,
+/// and the ones that only read run without asking.
 struct TerminalCatalogEntry: Equatable, Identifiable, Sendable {
     struct Template: Equatable, Identifiable, Sendable {
-        /// The tool's name for clients, after `terminal_`.
+        /// A name for the command. Before one tool per program, the tool's name after `terminal_`,
+        /// and still accepted as a `catalog_name`.
         let name: String
         /// What the person sees when choosing among an entry's commands.
         let title: String
@@ -44,6 +47,44 @@ struct TerminalCatalogEntry: Equatable, Identifiable, Sendable {
     let templates: [Template]
 
     var id: String { program }
+
+    /// The tool's name after `terminal_`: the program's own name.
+    var toolName: String { TerminalToolDefinition.sanitizedName((program as NSString).lastPathComponent) }
+
+    /// The commands that only read and can't take options from a client, which run without asking.
+    var readOnlyCommands: [String] {
+        templates.filter { template in
+            template.isReadOnly && (try? TerminalCommand(template.command))?.acceptsOptions == false
+        }.map(\.command)
+    }
+
+    /// The one tool for this program: any arguments, with the ready-made commands as examples.
+    func definition(programPath: String) -> TerminalToolDefinition {
+        var summary = summary + " Pass the arguments in args, one per item."
+        if !templates.isEmpty {
+            summary += " Common uses:"
+            for template in templates {
+                summary += "\n- \(template.title): \(Self.usage(of: template.command)). \(template.summary)"
+            }
+        }
+        return TerminalToolDefinition(
+            name: toolName,
+            summary: summary,
+            command: "\(program) {args...}",
+            programPath: programPath,
+            parameterDescriptions: [
+                "args": "The arguments for \(title), one per item, as you would type them after it."
+            ],
+            readOnlyCommands: readOnlyCommands,
+            timeoutSeconds: templates.map(\.timeoutSeconds).max() ?? TerminalLimits.defaultTimeout
+        )
+    }
+
+    /// A command line without its program, for a description.
+    static func usage(of command: String) -> String {
+        let words = command.split(separator: " ", maxSplits: 1)
+        return words.count == 2 ? String(words[1]) : ""
+    }
 }
 
 enum TerminalCatalog {

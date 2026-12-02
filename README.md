@@ -1703,8 +1703,22 @@ and the system folders, which are also the program's `PATH`.
 The path found when you save the tool is the one that runs;
 save the tool again if the program moves.
 
+Each program is listed once.
+**Found on this Mac** offers common programs, such as `xcodebuild`, `ffmpeg`, `git`, and `rg`.
+Adding one makes a single tool, such as `terminal_xcodebuild`, that takes any arguments.
+Its description lists common uses, such as building a scheme or converting video
+with the Mac's hardware encoder.
+iMCP refuses a second tool for a program that already has one; change that tool instead.
+Builds from before this change had a tool per command; on first launch,
+tools of one program are folded into the one that takes any arguments,
+which keeps its name, switch, and permissions and takes the longest time limit.
+
 Each tool has these settings:
 
+- **Run without asking**: for a tool that takes any arguments, commands of the same program,
+  one per line, that only read. A run whose arguments one of them could have made,
+  with the same checks, runs without asking. Programs from **Found on this Mac**
+  start with their read-only commands here, such as `-list` for `xcodebuild`.
 - **Only reads**: off at first. A tool that changes things is listed only while
   Terminal's **Allow tools that make changes** is on. A command with a `{name...}` list that doesn't
   follow `--` can't be read-only, since the client can add options.

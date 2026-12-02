@@ -1,3 +1,17 @@
+## 2026-12-02 - Terminal: one tool per program (branch `feat/terminal-one-tool-per-program`, cut from `9f592af`)
+
+**Asked**: Oliver's Terminal settings listed `terminal_xcodebuild` and `terminal_ffmpeg` (any arguments) next to seven narrower tools for the same two programs. He wants each program listed once, with everything it can do.
+
+**What changed**
+- A catalog entry now becomes one tool named after the program (`TerminalCatalogEntry.definition(programPath:)`): `<program> {args...}`, the entry's ready-made commands as "Common uses" in its description, and the longest of their time limits. `terminal_discover` lists one item per program (`catalog_name`, `tool_name`, `command`, `common_uses`, `already_added`); `terminal_add_tool` takes the program's name, and an old command name (such as `xcodebuild_list`) still finds its program. Settings shows one Add button per program.
+- `TerminalToolDefinition.readOnlyCommands`: command lines of the same program that only read. A run whose arguments one of them could have made runs without asking. `TerminalCommand.produces(_:home:)` looks for values that fit and then fills the read-only line in with them, so a match passes the same checks the old narrow tool made (a value that could be read as an option is still refused before `--`). Catalog programs start with their read-only commands; the editor has a "Run without asking" field.
+- The store refuses a new tool for a program that already has one. Edits of existing tools are still allowed.
+- `TerminalToolStore.consolidateOnce()` (runs once per Mac, from `TerminalService.init`): tools of one program fold into the one that takes any arguments, which keeps its name, switch and permissions, takes the longest time limit, and gets the read-only commands of folded read-only tools plus the catalog's for that program. A program with no any-arguments tool keeps its tools, since folding them would widen what may run. Stale per-tool switches of folded tools are left in `disabledTools` (harmless).
+- Saved tools now decode with every field optional, so older saved data still loads.
+
+**Verified**: `swift format lint --strict` on the changed files. Not built or tested yet; it goes into the combined pass with the #25 fixes.
+**Not verified**: the merge on Oliver's real settings (expected: 9 tools become `terminal_xcodebuild` and `terminal_ffmpeg`), and Settings by eye.
+
 ## 2026-12-02 - Live checks: Reminders M1 and the Notes attachment routes (integrated on `sync/upstream-2026-11-30`)
 
 **Reminders M1, live on throwaway lists "iMCP test M1 A/B/C" and group "iMCP test M1 Group"** (all deleted afterwards):

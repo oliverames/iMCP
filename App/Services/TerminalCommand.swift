@@ -326,6 +326,85 @@ struct TerminalCommand: Equatable, Sendable {
         return result
     }
 
+    // MARK: - Recognizing a filled-in line
+
+    /// Whether a client could have made exactly these arguments with this command.
+    ///
+    /// It looks for values that fit and then fills the line in with them, so a match passes
+    /// every check that `arguments(for:home:)` makes. A word that mixes text and a placeholder never matches.
+    func produces(_ arguments: [String], home: String) -> Bool {
+        guard arguments.count <= 256 else { return false }
+        let kinds = Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.kind) })
+        var found = false
+
+        func expected(_ word: Word) -> String? {
+            var text = ""
+            for (position, segment) in word.segments.enumerated() {
+                guard case .literal(let value) = segment else { return nil }
+                text += position == 0 && value.hasPrefix("~/") ? home + value.dropFirst() : value
+            }
+            return text
+        }
+
+        /// Every way that `words` can take arguments from `start`, with the values that they bind.
+        func bind(_ words: ArraySlice<Word>, from start: Int, _ values: [String: Value]) -> [(Int, [String: Value])] {
+            guard let word = words.first else { return [(start, values)] }
+            let rest = words.dropFirst()
+            if let literal = expected(word) {
+                guard start < arguments.count, arguments[start] == literal else { return [] }
+                return bind(rest, from: start + 1, values)
+            }
+            guard word.segments.count == 1, case .placeholder(let name) = word.segments[0], let kind = kinds[name]
+            else { return [] }
+            if kind == .list {
+                return (start ... arguments.count).flatMap { end in
+                    var bound = values
+                    bound[name] = .array(arguments[start ..< end].map { .string($0) })
+                    return bind(rest, from: end, bound)
+                }
+            }
+            guard start < arguments.count else { return [] }
+            let argument = arguments[start]
+            var bound = values
+            switch kind {
+            case .integer:
+                guard let number = Int(argument) else { return [] }
+                bound[name] = .int(number)
+            case .number:
+                if let number = Int(argument) {
+                    bound[name] = .int(number)
+                } else if let number = Double(argument) {
+                    bound[name] = .double(number)
+                } else {
+                    return []
+                }
+            default:
+                bound[name] = .string(argument)
+            }
+            return bind(rest, from: start + 1, bound)
+        }
+
+        func visit(_ index: Int, _ position: Int, _ values: [String: Value]) {
+            guard !found else { return }
+            guard index < parts.count else {
+                found = position == arguments.count && (try? self.arguments(for: values, home: home)) == arguments
+                return
+            }
+            switch parts[index] {
+            case .word(let word):
+                for (next, bound) in bind([word][...], from: position, values) { visit(index + 1, next, bound) }
+            case .optional(let words, let flag):
+                visit(index + 1, position, values)
+                for (next, var bound) in bind(words[...], from: position, values) where next > position {
+                    if let flag { bound[flag] = .bool(true) }
+                    visit(index + 1, next, bound)
+                }
+            }
+        }
+        visit(0, 0, [:])
+        return found
+    }
+
     private static func text(_ value: Value?, kind: Parameter.Kind, name: String) throws -> String {
         switch (kind, value) {
         case (.text, .string(let text)) where !text.contains("\0"):

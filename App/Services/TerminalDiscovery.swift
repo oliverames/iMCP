@@ -145,12 +145,12 @@ enum TerminalDiscovery {
         added.contains { $0.name == template.name || $0.command == template.command }
     }
 
-    /// The commands of a suggestion that the person hasn't added yet.
-    static func remainingTemplates(
-        of suggestion: TerminalSuggestion,
-        given added: [TerminalToolDefinition]
-    ) -> [TerminalCatalogEntry.Template] {
-        suggestion.entry.templates.filter { !isAdded($0, given: added) }
+    /// Whether the program already has a tool: one that runs it, or one with its name.
+    static func isAdded(_ suggestion: TerminalSuggestion, given added: [TerminalToolDefinition]) -> Bool {
+        added.contains { definition in
+            definition.name == suggestion.entry.toolName || definition.programKey == suggestion.path
+                || definition.programKey == suggestion.entry.program
+        }
     }
 
     /// The first non-empty line of a program's output, trimmed to a short length.
@@ -295,22 +295,25 @@ extension TerminalService {
     static func discoverResult(scan: TerminalScan, cached: Bool, added: [TerminalToolDefinition]) -> Value {
         let found = Set(scan.suggestions.map(\.id))
         let programs: [Value] = scan.suggestions.map { suggestion in
-            let commands: [Value] = suggestion.entry.templates.map { template in
+            let definition = suggestion.entry.definition(programPath: suggestion.path)
+            let uses: [Value] = suggestion.entry.templates.map { template in
                 [
-                    "catalog_name": .string(template.name),
-                    "tool_name": .string(TerminalToolDefinition.namePrefix + template.name),
-                    "command": .string(template.command),
-                    "description": .string(template.summary),
-                    "read_only": .bool(template.isReadOnly),
-                    "already_added": .bool(TerminalDiscovery.isAdded(template, given: added)),
+                    "title": .string(template.title),
+                    "arguments": .string(TerminalCatalogEntry.usage(of: template.command)),
+                    "runs_without_asking": .bool(definition.readOnlyCommands.contains(template.command)),
                 ]
             }
             var program: [String: Value] = [
+                "catalog_name": .string(suggestion.entry.toolName),
+                "tool_name": .string(definition.toolName),
                 "program": .string(suggestion.entry.program),
                 "title": .string(suggestion.entry.title),
+                "description": .string(suggestion.entry.summary),
                 "path": .string(suggestion.path),
+                "command": .string(definition.command),
                 "is_new": .bool(scan.newPrograms.contains(suggestion.id)),
-                "commands": .array(commands),
+                "already_added": .bool(TerminalDiscovery.isAdded(suggestion, given: added)),
+                "common_uses": .array(uses),
             ]
             if let version = suggestion.version { program["version"] = .string(version) }
             return .object(program)
