@@ -1647,9 +1647,194 @@ final class NotesOrganizeTests: XCTestCase {
             paragraphs.map { $0["style"] as? String },
             ["heading", "numbered", "checklist", "monospaced", nil]
         )
-        XCTAssertEqual(paragraphs.last?["text"] as? String, "See site (https://example.com) now")
+        XCTAssertEqual(paragraphs.last?["text"] as? String, "See site now")
         XCTAssertEqual(paragraphs[2]["checked"] as? Bool, true)
         XCTAssertEqual(NotesRichRewrite.paragraphs("a\nb", format: .plaintext).count, 2)
+        // Plain text keeps every mark as typed.
+        XCTAssertEqual(
+            NotesRichRewrite.paragraphs("**a** [b](https://c.d)", format: .plaintext).first?["text"] as? String,
+            "**a** [b](https://c.d)"
+        )
+    }
+
+    // MARK: Inline Markdown kept as Notes' formatting
+
+    private typealias Mark = NotesRichRewrite.InlineMark
+
+    func testInlineMarkdownGivesTheTextAndWhatEachMarkCovers() {
+        let (text, marks) = NotesRichRewrite.inlineMarkdown(
+            "See [the site](https://example.org/a_(b)) **now**, *then* __also__ _this_ and ~~not~~ `x*y*`"
+        )
+        XCTAssertEqual(text, "See the site now, then also this and not x*y*")
+        XCTAssertEqual(
+            marks,
+            [
+                Mark(start: 4, length: 8, link: "https://example.org/a_(b)"),
+                Mark(start: 13, length: 3, bold: true),
+                Mark(start: 18, length: 4, italic: true),
+                Mark(start: 23, length: 4, bold: true),
+                Mark(start: 28, length: 4, italic: true),
+                Mark(start: 37, length: 3, strikethrough: true),
+            ]
+        )
+    }
+
+    func testMarksNestAndPlainAsterisksAndUnderscoresStayText() {
+        let nested = NotesRichRewrite.inlineMarkdown("**bold [link](https://a.b) here** and ***both***")
+        XCTAssertEqual(nested.text, "bold link here and both")
+        XCTAssertEqual(
+            nested.marks,
+            [
+                Mark(start: 5, length: 4, link: "https://a.b"),
+                Mark(start: 0, length: 14, bold: true),
+                Mark(start: 19, length: 4, bold: true, italic: true),
+            ]
+        )
+        for literal in ["2 * 3 * 4", "snake_case_name", "a ** b", "**open", "~single~", "\\*not\\*", "[no link]"] {
+            let parsed = NotesRichRewrite.inlineMarkdown(literal)
+            XCTAssertTrue(parsed.marks.isEmpty, literal)
+        }
+        XCTAssertEqual(NotesRichRewrite.inlineMarkdown("\\*not\\*").text, "*not*")
+        XCTAssertEqual(NotesRichRewrite.inlineMarkdown("snake_case_name").text, "snake_case_name")
+        // Emoji and other characters outside the basic plane count as two UTF-16 units, as notes_edit counts.
+        XCTAssertEqual(NotesRichRewrite.inlineMarkdown("🎉 **x**").marks, [Mark(start: 3, length: 1, bold: true)])
+    }
+
+    func testALinkFormatTextWouldRefuseStaysTextWithItsAddress() {
+        for (source, shown) in [
+            ("[doc](readme.md)", "doc (readme.md)"),
+            ("[n](notes://showNote?identifier=X)", "n (notes://showNote?identifier=X)"),
+            ("[x](javascript:alert(1))", "x (javascript:alert(1))"),
+        ] {
+            let parsed = NotesRichRewrite.inlineMarkdown(source)
+            XCTAssertEqual(parsed.text, shown, source)
+            XCTAssertTrue(parsed.marks.isEmpty, source)
+        }
+        // An empty label shows the address and links it.
+        let bare = NotesRichRewrite.inlineMarkdown("[](https://a.b)")
+        XCTAssertEqual(bare.text, "https://a.b")
+        XCTAssertEqual(bare.marks, [Mark(start: 0, length: 11, link: "https://a.b")])
+        XCTAssertEqual(
+            NotesRichRewrite.inlineMarkdown("**a** [b](https://c.d)", linksAsText: true).text,
+            "a b (https://c.d)"
+        )
+    }
+
+    func testEachMarkNamesExactlyItsOwnSpotWhenTheTextRepeats() throws {
+        let (text, marks) = NotesRichRewrite.inlineMarkdown("go go **go** and [go](https://a.b) gogo")
+        XCTAssertEqual(text, "go go go and go gogo")
+        let edits = try XCTUnwrap(NotesRichRewrite.formatEdits(marks, text: text, paragraph: 3))
+        XCTAssertEqual(edits.count, 2)
+        XCTAssertEqual(edits[0]["find"] as? String, "go")
+        XCTAssertEqual(edits[0]["occurrence"] as? Int, 3)
+        XCTAssertEqual(edits[0]["bold"] as? Bool, true)
+        XCTAssertEqual(edits[1]["occurrence"] as? Int, 4)
+        XCTAssertEqual(edits[1]["link"] as? String, "https://a.b")
+        XCTAssertEqual((edits[1]["paragraph"] as? [String: Any])?["index"] as? Int, 3)
+        // Overlapping matches count, as notes_edit counts them: "aa" in "aaa" is found at 0 and at 1.
+        XCTAssertEqual(NotesRichRewrite.occurrence(of: "aa", at: 1, in: "aaa"), 2)
+        XCTAssertNil(NotesRichRewrite.occurrence(of: "aa", at: 2, in: "aaa"))
+        // A mark over the whole paragraph needs no find, and marks on one stretch go in one edit.
+        let whole = NotesRichRewrite.inlineMarkdown("**[all](https://a.b)**")
+        let one = try XCTUnwrap(NotesRichRewrite.formatEdits(whole.marks, text: whole.text, paragraph: 0))
+        XCTAssertEqual(one.count, 1)
+        XCTAssertNil(one[0]["find"])
+        XCTAssertEqual(one[0]["bold"] as? Bool, true)
+        XCTAssertEqual(one[0]["link"] as? String, "https://a.b")
+    }
+
+    func testTheFormatEditsNotesEditGetsResolveToTheMarkedText() throws {
+        // What notes_edit resolves each produced edit to is the marked stretch.
+        let line = "a b a **b** a [b](https://x.y) b"
+        let (text, marks) = NotesRichRewrite.inlineMarkdown(line)
+        let edits = try XCTUnwrap(NotesRichRewrite.formatEdits(marks, text: text, paragraph: 0))
+        let parsed = try NotesEdit.parse(["id": "x-coredata://S/ICNote/p1", "expectedContentHash": "h", "edits": edits])
+        let resolved = try NotesEdit.resolve(parsed.formats, in: [NotesEdit.Paragraph(text: text, key: "k")])
+        XCTAssertEqual(resolved.map { [$0.start, $0.length] }, marks.map { [$0.start, $0.length] })
+        XCTAssertEqual(resolved.map(\.format.link), [nil, .set("https://x.y")])
+    }
+
+    func testUpdateAndAppendSendTheMarksAsFormatTextAfterTheParagraphs() throws {
+        let update = NotesRichRewrite.updateArguments(
+            id: noteID,
+            expectedHash: "h",
+            title: "Plan",
+            body: "Intro\n- **Buy** [milk](https://shop.example)",
+            format: .markdown,
+            linkify: true,
+            existing: 2
+        )
+        let steps = try XCTUnwrap(update["edits"] as? [[String: Any]])
+        XCTAssertEqual(
+            steps.map { $0["op"] as? String },
+            ["insert_paragraphs", "delete_range", "format_text", "format_text"]
+        )
+        let inserted = try XCTUnwrap(steps[0]["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(inserted.map { $0["text"] as? String }, ["Plan", "Intro", "Buy milk"])
+        // The title is paragraph 0, so the list item is paragraph 2.
+        XCTAssertEqual(steps[2]["find"] as? String, "Buy")
+        XCTAssertEqual((steps[2]["paragraph"] as? [String: Any])?["index"] as? Int, 2)
+        XCTAssertEqual(steps[3]["link"] as? String, "https://shop.example")
+        _ = try NotesEdit.parse(update)
+
+        let append = NotesRichRewrite.appendArguments(
+            id: noteID,
+            expectedHash: "h",
+            text: "One\n~~Two~~",
+            format: .markdown,
+            linkify: true,
+            existing: 5
+        )
+        let added = try XCTUnwrap(append["edits"] as? [[String: Any]])
+        XCTAssertEqual(added.count, 2)
+        XCTAssertEqual((added[1]["paragraph"] as? [String: Any])?["index"] as? Int, 6)
+        XCTAssertEqual(added[1]["strikethrough"] as? Bool, true)
+        XCTAssertNil(added[1]["find"])
+        _ = try NotesEdit.parse(append)
+        // Without the note's paragraph count, the marks can't be placed: links stay readable as text.
+        let unplaced = NotesRichRewrite.appendArguments(
+            id: noteID,
+            expectedHash: "h",
+            text: "**a** [b](https://c.d)",
+            format: .markdown,
+            linkify: true
+        )
+        let only = try XCTUnwrap((unplaced["edits"] as? [[String: Any]])?.first?["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(only.first?["text"] as? String, "a b (https://c.d)")
+        XCTAssertEqual((unplaced["edits"] as? [Any])?.count, 1)
+    }
+
+    func testMarksPastTheEditLimitLeaveTheirParagraphsAsPlainText() throws {
+        let body = (0 ..< 250).map { "**p\($0)** [l](https://a.b/\($0))" }.joined(separator: "\n")
+        let update = NotesRichRewrite.updateArguments(
+            id: noteID,
+            expectedHash: "h",
+            title: "T",
+            body: body,
+            format: .markdown,
+            linkify: true,
+            existing: 1
+        )
+        let parsed = try NotesEdit.parse(update)
+        XCTAssertLessThanOrEqual((update["edits"] as? [Any])?.count ?? 0, NotesEdit.maxEdits)
+        let texts = (update["edits"] as? [[String: Any]] ?? []).compactMap { $0["paragraphs"] as? [[String: Any]] }
+            .flatMap { $0 }.map { $0["text"] as? String ?? "" }
+        XCTAssertEqual(texts.count, 251)
+        XCTAssertEqual(texts[1], "p0 l")
+        XCTAssertEqual(texts[250], "p249 l (https://a.b/249)")
+        XCTAssertEqual(parsed.formats.count, NotesEdit.maxEdits - 4)
+    }
+
+    func testAppendingMarkdownToARichNoteAsksWhereTheNewParagraphsStart() async throws {
+        let runner = FakeRunner(shared: true)
+        let edits = RichEdits()
+        _ = try await tools(runner: runner, rich: edits.rewrite(enabled: true, paragraphs: 4))["notes_append"]!([
+            "id": .string(noteID), "text": "See [it](https://example.org)", "format": "markdown",
+        ])
+        let steps = try XCTUnwrap(edits.calls.first?["edits"] as? [[String: Any]])
+        XCTAssertEqual(steps.last?["op"] as? String, "format_text")
+        XCTAssertEqual((steps.last?["paragraph"] as? [String: Any])?["index"] as? Int, 4)
+        XCTAssertEqual(steps.last?["link"] as? String, "https://example.org")
     }
 
     func testTheVerifierMatchesByContentWhenAMoveToAnotherAccountMakesNewRows() {

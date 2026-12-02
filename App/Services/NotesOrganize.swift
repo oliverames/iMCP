@@ -879,6 +879,10 @@ enum NotesRewriteGuard {
 /// `notes_append` adds the text as new paragraphs at the end. `notes_update` puts the title and body in as new
 /// paragraphs at the top, then deletes the old paragraphs with `keep_attachments`, so attachments and tables stay
 /// (after the new text) and everything else is replaced.
+///
+/// Markdown's inline marks are kept as Notes' own formatting: `[text](url)` becomes text with a link, `**bold**` and
+/// `__bold__` bold, `*italic*` and `_italic_` italic, `~~text~~` strikethrough. Each becomes a `format_text` edit on
+/// exactly the text it covers (`find` with the `occurrence` that names that spot), applied after the paragraphs are in.
 struct NotesRichRewrite: Sendable {
     /// Whether Private Notes features are on now.
     var isEnabled: @Sendable () -> Bool
@@ -887,17 +891,22 @@ struct NotesRichRewrite: Sendable {
     /// Runs `notes_edit` with these arguments.
     var edit: @Sendable (_ arguments: [String: Any]) async throws -> [String: Any]
 
-    /// The `notes_edit` arguments that add `text` at the end of the note.
+    /// The `notes_edit` arguments that add `text` at the end of the note. `existing` is how many paragraphs the note
+    /// has now, where the new ones start; without it, inline Markdown marks are dropped and links become "text (url)".
     static func appendArguments(
         id: String,
         expectedHash: String,
         text: String,
         format: NotesContentFormat,
-        linkify: Bool
+        linkify: Bool,
+        existing: Int? = nil
     ) -> [String: Any] {
-        let edits = chunks(paragraphs(text, format: format)).map { chunk -> [String: Any] in
+        let parsed = parse(text, format: format)
+        let (new, formats) = place(parsed, firstIndex: existing, budget: NotesEdit.maxEdits - chunkCount(parsed.count))
+        var edits = chunks(new).map { chunk -> [String: Any] in
             ["op": "insert_paragraphs", "paragraphs": chunk, "position": ["end": true]]
         }
+        edits += formats
         return ["id": id, "expectedContentHash": expectedHash, "linkify": linkify, "edits": edits]
     }
 
@@ -912,7 +921,11 @@ struct NotesRichRewrite: Sendable {
         linkify: Bool,
         existing: Int
     ) -> [String: Any] {
-        let new: [[String: Any]] = [["text": title, "style": "title"]] + paragraphs(body, format: format)
+        let parsed = parse(body, format: format)
+        let fixed = chunkCount(parsed.count + 1) + (existing > 0 ? 1 : 0)
+        // The title is paragraph 0, so the body's paragraphs start at 1.
+        let (bodyParagraphs, formats) = place(parsed, firstIndex: 1, budget: NotesEdit.maxEdits - fixed)
+        let new: [[String: Any]] = [["text": title, "style": "title"]] + bodyParagraphs
         var edits: [[String: Any]] = []
         var placed = 0
         for chunk in chunks(new) {
@@ -926,7 +939,12 @@ struct NotesRichRewrite: Sendable {
                 "keep_attachments": true,
             ])
         }
+        edits += formats
         return ["id": id, "expectedContentHash": expectedHash, "linkify": linkify, "edits": edits]
+    }
+
+    private static func chunkCount(_ paragraphs: Int) -> Int {
+        (paragraphs + NotesEdit.maxParagraphs - 1) / NotesEdit.maxParagraphs
     }
 
     private static func chunks(_ paragraphs: [[String: Any]]) -> [[[String: Any]]] {
@@ -935,12 +953,52 @@ struct NotesRichRewrite: Sendable {
         }
     }
 
-    /// The paragraphs of `text`. Markdown's headings, lists, checklists and code blocks become Notes' own styles;
-    /// a link becomes its text followed by its address, and emphasis marks are dropped.
-    static func paragraphs(_ text: String, format: NotesContentFormat) -> [[String: Any]] {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        guard format == .markdown else { return lines.map { ["text": $0] } }
+    /// One new paragraph: its style fields, its text without Markdown's inline marks and what those marks cover, and
+    /// the text to use when the marks can't be applied (links as "text (url)", no other marks).
+    struct Paragraph {
+        var fields: [String: Any]
+        var text: String
+        var marks: [InlineMark]
+        var plain: String
+    }
+
+    /// The paragraphs as `insert_paragraphs` takes them, and the `format_text` edits for their marks. A paragraph
+    /// whose marks can't each be named exactly, or that would take the call past `budget` edits, gets its plain text.
+    private static func place(
+        _ paragraphs: [Paragraph],
+        firstIndex: Int?,
+        budget: Int
+    ) -> ([[String: Any]], [[String: Any]]) {
+        var remaining = budget
         var out: [[String: Any]] = []
+        var formats: [[String: Any]] = []
+        for (offset, paragraph) in paragraphs.enumerated() {
+            var fields = paragraph.fields
+            if paragraph.marks.isEmpty {
+                fields["text"] = paragraph.text
+            } else if let first = firstIndex,
+                let edits = formatEdits(paragraph.marks, text: paragraph.text, paragraph: first + offset),
+                edits.count <= remaining
+            {
+                fields["text"] = paragraph.text
+                formats += edits
+                remaining -= edits.count
+            } else {
+                fields["text"] = paragraph.plain
+            }
+            out.append(fields)
+        }
+        return (out, formats)
+    }
+
+    /// The paragraphs of `text`. Markdown's headings, lists, checklists and code blocks become Notes' own styles,
+    /// and its inline marks are read out of the text (`inlineMarkdown`).
+    static func parse(_ text: String, format: NotesContentFormat) -> [Paragraph] {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard format == .markdown else {
+            return lines.map { Paragraph(fields: [:], text: $0, marks: [], plain: $0) }
+        }
+        var out: [Paragraph] = []
         var inCode = false
         for line in lines {
             if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
@@ -948,45 +1006,307 @@ struct NotesRichRewrite: Sendable {
                 continue
             }
             if inCode {
-                out.append(["text": line, "style": "monospaced"])
+                out.append(Paragraph(fields: ["style": "monospaced"], text: line, marks: [], plain: line))
                 continue
             }
-            out.append(markdownParagraph(line))
+            let (fields, rest) = markdownParagraph(line)
+            let rich = inlineMarkdown(rest)
+            out.append(
+                Paragraph(
+                    fields: fields,
+                    text: rich.text,
+                    marks: rich.marks,
+                    plain: inlineMarkdown(rest, linksAsText: true).text
+                )
+            )
         }
         return out
     }
 
-    private static func markdownParagraph(_ line: String) -> [String: Any] {
+    /// The paragraphs of `text` as `insert_paragraphs` takes them, with inline marks taken out of the text.
+    static func paragraphs(_ text: String, format: NotesContentFormat) -> [[String: Any]] {
+        parse(text, format: format).map { paragraph in
+            var fields = paragraph.fields
+            fields["text"] = paragraph.text
+            return fields
+        }
+    }
+
+    /// A Markdown line's style fields and the text after its block marker.
+    private static func markdownParagraph(_ line: String) -> ([String: Any], String) {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        func rest(_ prefix: String) -> String { inline(String(trimmed.dropFirst(prefix.count))) }
+        func rest(_ prefix: String) -> String { String(trimmed.dropFirst(prefix.count)) }
         for (prefix, checked) in [
             ("- [ ] ", false), ("* [ ] ", false), ("- [x] ", true), ("- [X] ", true), ("* [x] ", true),
         ]
         where trimmed.hasPrefix(prefix) {
-            return ["text": rest(prefix), "style": "checklist", "checked": checked]
+            return (["style": "checklist", "checked": checked], rest(prefix))
         }
         for (prefix, style) in [("### ", "subheading"), ("## ", "subheading"), ("# ", "heading")]
         where trimmed.hasPrefix(prefix) {
-            return ["text": rest(prefix), "style": style]
+            return (["style": style], rest(prefix))
         }
         for prefix in ["- ", "* ", "+ "] where trimmed.hasPrefix(prefix) {
-            return ["text": rest(prefix), "style": "bulleted"]
+            return (["style": "bulleted"], rest(prefix))
         }
         if let match = trimmed.range(of: #"^\d+[.)] "#, options: .regularExpression) {
-            return ["text": inline(String(trimmed[match.upperBound...])), "style": "numbered"]
+            return (["style": "numbered"], String(trimmed[match.upperBound...]))
         }
-        if trimmed.hasPrefix("> ") { return ["text": rest("> ")] }
-        return ["text": inline(line)]
+        if trimmed.hasPrefix("> ") { return ([:], rest("> ")) }
+        return ([:], line)
     }
 
-    /// Inline Markdown as plain text: `[text](url)` becomes `text (url)`, and `**`, `__` and backticks go.
-    private static func inline(_ text: String) -> String {
-        var out = text.replacingOccurrences(
-            of: #"\[([^\]]*)\]\(([^)\s]+)\)"#,
-            with: "$1 ($2)",
-            options: .regularExpression
-        )
-        for mark in ["**", "__", "`"] { out = out.replacingOccurrences(of: mark, with: "") }
-        return out
+    // MARK: - Inline marks
+
+    /// A stretch of a paragraph's text that Markdown marked, in UTF-16 units from the paragraph's start.
+    struct InlineMark: Equatable {
+        var start: Int
+        var length: Int
+        var bold = false
+        var italic = false
+        var strikethrough = false
+        /// The address, already checked by `NotesEdit.linkTarget`.
+        var link: String?
+    }
+
+    /// Inline Markdown in `text`: the text without its marks, and what each mark covers in it. Code spans keep their
+    /// text and lose their backticks; a backslash keeps the punctuation after it as text. A link whose address
+    /// `format_text` would refuse (a relative path, another scheme) stays "text (url)". With `linksAsText`, every link
+    /// is "text (url)" and no marks are kept, which is what a paragraph gets when its marks can't be applied.
+    static func inlineMarkdown(_ text: String, linksAsText: Bool = false) -> (text: String, marks: [InlineMark]) {
+        var parser = InlineParser(chars: Array(text), linksAsText: linksAsText)
+        parser.parse(0 ..< parser.chars.count)
+        return (parser.out, parser.marks)
+    }
+
+    private struct InlineParser {
+        let chars: [Character]
+        let linksAsText: Bool
+        var out = ""
+        var marks: [InlineMark] = []
+
+        init(chars: [Character], linksAsText: Bool) {
+            self.chars = chars
+            self.linksAsText = linksAsText
+        }
+
+        private var offset: Int { out.utf16.count }
+
+        mutating func parse(_ range: Range<Int>) {
+            var i = range.lowerBound
+            let end = range.upperBound
+            while i < end {
+                let c = chars[i]
+                if c == "\\", i + 1 < end, chars[i + 1].isASCII, chars[i + 1].isPunctuation || chars[i + 1].isSymbol {
+                    out.append(chars[i + 1])
+                    i += 2
+                    continue
+                }
+                if c == "`", let close = first("`", from: i + 1, to: end) {
+                    out += String(chars[(i + 1) ..< close])
+                    i = close + 1
+                    continue
+                }
+                if c == "[", let found = link(at: i, to: end) {
+                    let (labelEnd, urlEnd) = found
+                    let address = String(chars[(labelEnd + 2) ..< urlEnd])
+                    let target = linksAsText ? nil : try? NotesEdit.linkTarget(address)
+                    let start = offset
+                    parse((i + 1) ..< labelEnd)
+                    if offset == start {
+                        // An empty label shows the address itself.
+                        out += address
+                    } else if target == nil {
+                        out += " (\(address))"
+                    }
+                    if let target { record(from: start, link: target) }
+                    i = urlEnd + 1
+                    continue
+                }
+                if c == "*" || c == "_" || c == "~" {
+                    var run = 0
+                    while i + run < end, chars[i + run] == c { run += 1 }
+                    if let next = emphasis(at: i, run: run, to: end) {
+                        i = next
+                    } else {
+                        out += String(repeating: String(c), count: run)
+                        i += run
+                    }
+                    continue
+                }
+                out.append(c)
+                i += 1
+            }
+        }
+
+        private func first(_ c: Character, from start: Int, to end: Int) -> Int? {
+            (start ..< max(start, end)).first { chars[$0] == c }
+        }
+
+        private func isWord(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+
+        /// The end of a link's label (its `]`) and of its address (its `)`), for a `[` at `i`. The address has no
+        /// spaces; parentheses inside it must balance.
+        private func link(at i: Int, to end: Int) -> (Int, Int)? {
+            var depth = 0
+            var j = i + 1
+            while j < end {
+                if chars[j] == "\\" {
+                    j += 2
+                    continue
+                }
+                if chars[j] == "`", let close = first("`", from: j + 1, to: end) {
+                    j = close + 1
+                    continue
+                }
+                if chars[j] == "[" {
+                    depth += 1
+                } else if chars[j] == "]" {
+                    if depth == 0 { break }
+                    depth -= 1
+                }
+                j += 1
+            }
+            guard j + 1 < end, chars[j] == "]", chars[j + 1] == "(" else { return nil }
+            var k = j + 2
+            var parens = 0
+            while k < end {
+                if chars[k].isWhitespace { return nil }
+                if chars[k] == "(" {
+                    parens += 1
+                } else if chars[k] == ")" {
+                    if parens == 0 { break }
+                    parens -= 1
+                }
+                k += 1
+            }
+            guard k < end, k > j + 2 else { return nil }
+            return (j, k)
+        }
+
+        /// Emphasis that opens with the run of `run` marks at `i`: where parsing goes on after it, or nil when the run
+        /// is plain text (no closing run of the same length, a space after it, or `_` inside a word).
+        private mutating func emphasis(at i: Int, run: Int, to end: Int) -> Int? {
+            let c = chars[i]
+            guard c == "~" ? run == 2 : run <= 3 else { return nil }
+            guard i + run < end, !chars[i + run].isWhitespace else { return nil }
+            if c == "_", i > 0, isWord(chars[i - 1]) { return nil }
+            var j = i + run
+            while j < end {
+                if chars[j] == "\\" {
+                    j += 2
+                    continue
+                }
+                if chars[j] == "`", let close = first("`", from: j + 1, to: end) {
+                    j = close + 1
+                    continue
+                }
+                // A mark inside a link's address doesn't close anything.
+                if chars[j] == "[", let found = link(at: j, to: end) {
+                    j = found.1 + 1
+                    continue
+                }
+                guard chars[j] == c else {
+                    j += 1
+                    continue
+                }
+                var length = 0
+                while j + length < end, chars[j + length] == c { length += 1 }
+                let closes =
+                    length == run && !chars[j - 1].isWhitespace
+                    && (c != "_" || j + length >= end || !isWord(chars[j + length]))
+                if closes {
+                    let start = offset
+                    parse((i + run) ..< j)
+                    if c == "~" {
+                        record(from: start, strikethrough: true)
+                    } else {
+                        record(from: start, bold: run >= 2, italic: run != 2)
+                    }
+                    return j + length
+                }
+                j += length
+            }
+            return nil
+        }
+
+        private mutating func record(
+            from start: Int,
+            bold: Bool = false,
+            italic: Bool = false,
+            strikethrough: Bool = false,
+            link: String? = nil
+        ) {
+            guard !linksAsText, offset > start else { return }
+            marks.append(
+                InlineMark(
+                    start: start,
+                    length: offset - start,
+                    bold: bold,
+                    italic: italic,
+                    strikethrough: strikethrough,
+                    link: link
+                )
+            )
+        }
+    }
+
+    /// The `format_text` edits that put `marks` on paragraph `paragraph`, whose text is `text`: one per stretch, with
+    /// every mark on that stretch. Each names its stretch by `find` and the `occurrence` that `notes_edit` counts to
+    /// reach it (matches may overlap, as it counts them); a stretch that is the whole paragraph needs neither. Nil when
+    /// a stretch can't be named that way.
+    static func formatEdits(_ marks: [InlineMark], text: String, paragraph: Int) -> [[String: Any]]? {
+        var stretches: [InlineMark] = []
+        for mark in marks {
+            if let index = stretches.firstIndex(where: { $0.start == mark.start && $0.length == mark.length }) {
+                stretches[index].bold = stretches[index].bold || mark.bold
+                stretches[index].italic = stretches[index].italic || mark.italic
+                stretches[index].strikethrough = stretches[index].strikethrough || mark.strikethrough
+                stretches[index].link = stretches[index].link ?? mark.link
+            } else {
+                stretches.append(mark)
+            }
+        }
+        let units = text as NSString
+        var edits: [[String: Any]] = []
+        for stretch in stretches.sorted(by: { ($0.start, -$0.length) < ($1.start, -$1.length) }) {
+            guard stretch.length > 0, stretch.start + stretch.length <= units.length else { return nil }
+            var edit: [String: Any] = ["op": "format_text", "paragraph": ["index": paragraph]]
+            if stretch.start != 0 || stretch.length != units.length {
+                let find = units.substring(with: NSRange(location: stretch.start, length: stretch.length))
+                guard find.utf16.count <= NotesEdit.maxFindLength,
+                    let occurrence = occurrence(of: find, at: stretch.start, in: text)
+                else { return nil }
+                edit["find"] = find
+                edit["occurrence"] = occurrence
+            }
+            if stretch.bold { edit["bold"] = true }
+            if stretch.italic { edit["italic"] = true }
+            if stretch.strikethrough { edit["strikethrough"] = true }
+            if let link = stretch.link { edit["link"] = link }
+            edits.append(edit)
+        }
+        return edits
+    }
+
+    /// Which match of `find` in `text` starts at `start` and covers exactly `find`, counted the way `notes_edit`
+    /// resolves `format_text`'s `occurrence` (overlapping matches count), or nil when none does.
+    static func occurrence(of find: String, at start: Int, in text: String) -> Int? {
+        let units = text as NSString
+        let length = (find as NSString).length
+        var begin = 0
+        var count = 0
+        while begin < units.length {
+            let match = units.range(
+                of: find,
+                options: [],
+                range: NSRange(location: begin, length: units.length - begin)
+            )
+            guard match.location != NSNotFound, match.length > 0, match.location <= start else { return nil }
+            count += 1
+            if match.location == start { return match.length == length ? count : nil }
+            begin = match.location + 1
+        }
+        return nil
     }
 }
