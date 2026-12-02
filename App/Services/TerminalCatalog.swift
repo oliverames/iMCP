@@ -343,6 +343,71 @@ enum TerminalCatalog {
             ]
         ),
         .init(
+            program: "brew",
+            title: "Homebrew (brew)",
+            summary: "Installs, upgrades, and lists command-line programs and apps from Homebrew.",
+            versionArguments: ["--version"],
+            templates: [
+                .init(
+                    name: "brew_list",
+                    title: "List installed packages",
+                    summary: "Lists the installed formulae, or apps with --cask, optionally with their versions.",
+                    command: "brew list [--versions] [--cask]",
+                    isReadOnly: true
+                ),
+                .init(
+                    name: "brew_info",
+                    title: "Show package info",
+                    summary:
+                        "Shows a formula's or app's description, version, dependencies, and whether it is installed.",
+                    command: "brew info [--cask] {name}",
+                    parameterDescriptions: ["name": "The formula or app, such as ripgrep."],
+                    isReadOnly: true
+                ),
+                .init(
+                    name: "brew_search",
+                    title: "Search packages",
+                    summary: "Finds formulae and apps whose names match some text.",
+                    command: "brew search {query}",
+                    parameterDescriptions: ["query": "Part of the name, or /regex/."],
+                    isReadOnly: true,
+                    timeoutSeconds: 120
+                ),
+                .init(
+                    name: "brew_outdated",
+                    title: "List outdated packages",
+                    summary: "Lists the installed formulae, or apps with --cask, that have newer versions.",
+                    command: "brew outdated [--cask]",
+                    isReadOnly: true,
+                    timeoutSeconds: 120
+                ),
+                .init(
+                    name: "brew_deps",
+                    title: "Show dependencies",
+                    summary: "Shows what a formula depends on, as a tree.",
+                    command: "brew deps --tree {name}",
+                    parameterDescriptions: ["name": "The formula, such as ffmpeg."],
+                    isReadOnly: true
+                ),
+                .init(
+                    name: "brew_install",
+                    title: "Install a package",
+                    summary: "Installs a formula, or an app with --cask.",
+                    command: "brew install [--cask] {name}",
+                    parameterDescriptions: ["name": "The formula or app, such as ripgrep."],
+                    timeoutSeconds: 600
+                ),
+                .init(
+                    name: "brew_upgrade",
+                    title: "Upgrade packages",
+                    summary: "Upgrades one package, or every outdated one when no name is given.",
+                    command: "brew upgrade [{name}]",
+                    parameterDescriptions: ["name": "The formula or app to upgrade."],
+                    timeoutSeconds: 600
+                ),
+            ]
+        ),
+        .init(
             program: "gh",
             title: "GitHub CLI (gh)",
             summary: "Reads pull requests, issues, and workflow runs on GitHub.",
