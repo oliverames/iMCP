@@ -1,3 +1,7 @@
+## 2026-12-01 - Open and show tools restored (d19526a)
+
+Oliver's rule is narrower than the no-UI-automation branch read it: iMCP must not click, type or otherwise operate another app's interface (so the Accessibility-driven Messages tapback, reply, edit and unsend tools stay removed). Tools whose whole job is to open something for the person stay: notes_show, notes_show_folder, notes_show_account, notes_show_attachment, the notes_paragraph_link open action, mail_compose, phone_call, reminders_show and shortcuts_view are back, and shortcuts_create activates Shortcuts again so the Add Shortcut sheet is seen. 620968b is reverted.
+
 ## 2026-12-01 - notes_edit works anywhere in a note (branch `feat/notes-edit-anywhere`, cut from `937f184`; not pushed)
 
 **Refusals found in the edit path and what became of each** (planner `NotesEditPlan.swift`, bridge `NotesSharedBridge.m`, TopoText 0.4.1's `NoteEditor`):
