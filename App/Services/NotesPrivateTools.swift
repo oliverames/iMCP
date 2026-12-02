@@ -33,7 +33,8 @@ enum NotesPrivateTools {
         readOnly: Bool = false,
         destructive: Bool = false,
         defaults: UserDefaults = .standard,
-        editor: any NotesEditing = NotesEditingUnavailable()
+        editor: any NotesEditing = NotesEditingUnavailable(),
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> Tool {
         var description = description
         var properties = properties
@@ -76,7 +77,8 @@ enum NotesPrivateTools {
                 tool: name,
                 arguments: plain,
                 defaults: settings.defaults,
-                editor: editor
+                editor: editor,
+                attachmentGuard: attachmentGuard
             )
             if NotesPrivate.isWrite(tool: name, arguments: plain) { NotesUploadNudge.shared.noteWritten() }
             return try NotesPrivateArguments.value(result)
@@ -88,18 +90,46 @@ enum NotesPrivateTools {
     }
 
     /// The tools, for the Notes service to append to its own. `editor` plans `notes_edit` with TopoText.
-    static func tools(editor: any NotesEditing) -> [Tool] {
-        all(defaults: .standard, editor: editor)
+    /// `attachmentGuard` reads and saves a note's attachment rows for `notes_recover`.
+    static func tools(editor: any NotesEditing, attachmentGuard: NotesAttachmentGuard = .unreadable) -> [Tool] {
+        all(defaults: .standard, editor: editor, attachmentGuard: attachmentGuard)
     }
 
     /// The tools as `defaults` has them. "Allow tools that make changes" decides what the mixed tools offer.
-    static func all(defaults: UserDefaults, editor: any NotesEditing = NotesEditingUnavailable()) -> [Tool] {
+    static func all(
+        defaults: UserDefaults,
+        editor: any NotesEditing = NotesEditingUnavailable(),
+        attachmentGuard: NotesAttachmentGuard = .unreadable
+    ) -> [Tool] {
         [
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults), link(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor),
+            recover(defaults: defaults, attachmentGuard: attachmentGuard),
         ]
+    }
+
+    static func recover(defaults: UserDefaults, attachmentGuard: NotesAttachmentGuard = .unreadable) -> Tool {
+        make(
+            name: NotesRecover.toolName,
+            title: "Recover Note",
+            description:
+                "Take a note out of Recently Deleted and put it back in a folder, using Notes' own recover code, so its attachments (images, files, link cards, scans) are kept. notes_move would lose them: Notes marks the attachments of a note that another program moves out of Recently Deleted and removes them when it quits. The note goes to folder (written as Parent/Child, or an x-coredata:// folder id from notes_folders) in its own account, or to its account's default folder. The attachments' details are saved first (attachmentBackup), any mark for deletion on them is cleared, and iMCP reads them for about half a minute afterwards, clearing a mark that comes back; an error says if one is missing or still marked, and then Notes must not be quit. Takes about 30 seconds for a note with attachments. Needs Private Notes features and Allow tools that make changes.",
+            properties: [
+                "id": .string(description: idHelp),
+                "folder": .string(
+                    description:
+                        "The folder to put the note in, written as Parent/Child, or its x-coredata:// id. Its account's default folder when left out"
+                ),
+                "account": .string(description: "Account name, to choose among folders with the same name"),
+                "expectedContentHash": hashHelp,
+            ],
+            required: ["id"],
+            destructive: false,
+            defaults: defaults,
+            attachmentGuard: attachmentGuard
+        )
     }
 
     static func structure(defaults: UserDefaults) -> Tool {

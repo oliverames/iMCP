@@ -19,6 +19,7 @@ import TopoText
 /// (see `ServiceWrites`), which starts off.
 extension NotesService {
     var tools: [Tool] {
+        let attachmentGuard = NotesAttachmentGuard(reader: attachmentReader)
         // `return` turns off the protocol's result builder.
         return readTools
             + NotesWriteTools.tools(
@@ -31,9 +32,10 @@ extension NotesService {
                 mapper: idMapper,
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
-                attachmentGuard: NotesAttachmentGuard(reader: attachmentReader)
+                attachmentGuard: attachmentGuard,
+                recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard)
             )
-            + NotesPrivateTools.tools(editor: NotesTopoEditing())
+            + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }

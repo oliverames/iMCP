@@ -45,7 +45,8 @@ enum NotesOrganizeTools {
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
-        attachmentGuard: NotesAttachmentGuard = .unreadable
+        attachmentGuard: NotesAttachmentGuard = .unreadable,
+        recovery: any NotesRecovering = NotesRecoveryUnavailable()
     ) -> [Tool] {
         readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
             + writeTools(
@@ -54,7 +55,8 @@ enum NotesOrganizeTools {
                 attachmentFolder: attachmentFolder,
                 mapper: mapper,
                 traitLookup: traitLookup,
-                attachmentGuard: attachmentGuard
+                attachmentGuard: attachmentGuard,
+                recovery: recovery
             )
     }
 
@@ -433,7 +435,8 @@ enum NotesOrganizeTools {
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
-        attachmentGuard: NotesAttachmentGuard = .unreadable
+        attachmentGuard: NotesAttachmentGuard = .unreadable,
+        recovery: any NotesRecovering = NotesRecoveryUnavailable()
     ) -> [Tool] {
         let formatValue: JSONSchema =
             .string(
@@ -590,7 +593,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is refused (Notes loses its attachments when another program moves it out; restore it in the Notes app with Recover). For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. \(changesNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -625,7 +628,8 @@ enum NotesOrganizeTools {
                     destination: destination,
                     account: account,
                     runner: runner,
-                    attachmentGuard: attachmentGuard
+                    attachmentGuard: attachmentGuard,
+                    recovery: recovery
                 )
                 guard fields.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
@@ -767,7 +771,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is refused, because Notes loses its attachments when another program moves it out; restore it in the Notes app with Recover. \(changesNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -807,7 +811,8 @@ enum NotesOrganizeTools {
                             destination: destination,
                             account: account,
                             runner: runner,
-                            attachmentGuard: attachmentGuard
+                            attachmentGuard: attachmentGuard,
+                            recovery: recovery
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(fields.first ?? note.scriptID, known: note, mapper: mapper)) {
@@ -939,7 +944,7 @@ enum NotesOrganizeTools {
     /// Deletes a note only while it still holds the text behind the caller's hash. The note is read
     /// to compare the hash, and the script compares the text again in the run that deletes it.
     /// A note with attachments has them saved first and read again afterwards.
-    private static func deleteReviewedNote(
+    static func deleteReviewedNote(
         _ id: String,
         expected: String?,
         runner: any NotesScriptRunning,
@@ -958,24 +963,36 @@ enum NotesOrganizeTools {
         return (fields, snapshot)
     }
 
-    /// Moves a note. A note in Recently Deleted that has attachments is refused, because Notes marks
-    /// its attachments for deletion when it is moved out. Any other note with attachments has them
+    /// Moves a note. A note in Recently Deleted that has attachments leaves it through `NotesRecover`, because
+    /// Notes marks the attachments of a note that scripting moves out. Any other note with attachments has them
     /// saved first and read again afterwards.
     private static func guardedMove(
         _ note: NotesResolved,
         destination: (path: NotesFolderPath, folderID: String?),
         account: String?,
         runner: any NotesScriptRunning,
-        attachmentGuard: NotesAttachmentGuard
+        attachmentGuard: NotesAttachmentGuard,
+        recovery: any NotesRecovering
     ) async throws -> ([String], NotesAttachmentSnapshot?) {
         let current = try? await fetchNote(note.scriptID, runner: runner)
         let title = current?.title ?? note.scriptID
-        try await attachmentGuard.requireMovable(
+        if try await attachmentGuard.attachmentsLeavingRecentlyDeleted(
             scriptID: note.scriptID,
             title: title,
             folderName: current?.folder,
             scriptAttachmentCount: current?.attachmentCount ?? 0
-        )
+        ) != nil {
+            let outcome = try await recovery.recover(
+                scriptID: note.scriptID,
+                title: title,
+                to: NotesRecover.Destination(
+                    path: destination.folderID == nil ? destination.path.components.joined(separator: "/") : nil,
+                    folderID: destination.folderID,
+                    account: account
+                )
+            )
+            return ([outcome.scriptID, outcome.title, outcome.folder], outcome.snapshot)
+        }
         let snapshot = try await attachmentGuard.snapshot(scriptID: note.scriptID, title: title, action: "move")
         let fields = try await runner.run(
             NotesOrganizeScripts.source,

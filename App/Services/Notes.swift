@@ -773,14 +773,38 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
         }
 
-        return [
+        // Notes hides an attachment that it has marked for deletion, and removes it when it quits. notes_get and
+        // the scripting count don't see it, so it is left out here too, and said to be left out.
+        let marked = await markedAttachmentIDs(ofNote: id)
+        let (shown, hidden) = withoutMarkedAttachments(attachments, markedIDs: marked)
+        var result: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "ItemList",
             "name": "Note Attachments",
             "url": .string(noteURL(for: id)),
-            "numberOfItems": .int(attachments.count),
-            "itemListElement": .array(attachments),
+            "numberOfItems": .int(shown.count),
+            "itemListElement": .array(shown),
         ]
+        if hidden > 0 {
+            result["numberOfAttachmentsMarkedForDeletion"] = .int(hidden)
+            result["markedForDeletionNote"] = .string(markedForDeletionNote)
+        }
+        return .object(result)
+    }
+
+    /// What a result says about attachments it left out because Notes marked them for deletion.
+    private var markedForDeletionNote: String {
+        "Notes has marked these attachments for deletion and removes them when it quits, so they are not listed. A note in Recently Deleted can be put back with notes_recover, which clears the marks while the files still exist."
+    }
+
+    /// The ids (the attachments' UUIDs) of the note's attachments that Notes has marked for deletion, or none
+    /// when the database can't say.
+    private func markedAttachmentIDs(ofNote id: TopoText.Note.ID) async -> Set<String> {
+        let uuid = id.description
+        guard let scriptID = (try? await databaseIDMapper.scriptIDs(forUUIDs: [uuid], kind: .note))?[uuid],
+            let state = try? await attachmentReader.state(ofNote: scriptID)
+        else { return [] }
+        return Set(state.rows.filter { $0.markedForDeletion }.map { $0.id.uppercased() })
     }
 
     private func accountsResult() async throws -> Value {

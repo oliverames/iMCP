@@ -6,8 +6,10 @@ import SQLite3
 // Reproduced on 2026-12-01 on throwaway notes: moving a note out of Recently Deleted with the
 // scripting `move` command makes Notes set `ZMARKEDFORDELETION = 1` on every attachment row of the
 // note (link cards and images alike), even when Notes itself put the note in Recently Deleted.
-// Notes then deletes those rows for good the next time it quits. So a move out of Recently Deleted
-// is refused for a note that has attachments; the person restores it with Recover in the Notes app.
+// Notes then deletes those rows for good the next time it quits. So a note with attachments does not
+// leave Recently Deleted through scripting. `NotesRecover` takes it out with Notes' own recover code
+// instead (NotesShared, in this process), clears any mark on its attachments, and watches the rows
+// for a while (`NotesAttachmentGuard.settle`).
 //
 // Every other trash or move of a note that has attachments is checked: the attachment rows are
 // saved to a backup folder first and read again afterwards, so that a loss is reported while Notes
@@ -226,15 +228,19 @@ struct NotesAttachmentGuard: Sendable {
     let backups: NotesAttachmentBackupStore
     /// How long to wait before each read after a change. Notes marks rows a moment later, not at once.
     let delays: [Duration]
+    /// How long to wait before each read while watching a recovered note (`settle`).
+    let watchDelays: [Duration]
 
     init(
         reader: any NotesAttachmentReading,
         backups: NotesAttachmentBackupStore = NotesAttachmentBackupStore(root: NotesAttachmentBackupStore.defaultRoot),
-        delays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)]
+        delays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)],
+        watchDelays: [Duration] = NotesAttachmentGuard.settleDelays
     ) {
         self.reader = reader
         self.backups = backups
         self.delays = delays
+        self.watchDelays = watchDelays
     }
 
     /// A guard for code that has no database to read, such as tests of other behavior. It still refuses a move
@@ -242,34 +248,39 @@ struct NotesAttachmentGuard: Sendable {
     static let unreadable = NotesAttachmentGuard(
         reader: UnreadableAttachments(),
         backups: NotesAttachmentBackupStore(root: FileManager.default.temporaryDirectory),
-        delays: []
+        delays: [],
+        watchDelays: []
     )
 
     static let restoreAdvice =
-        "Restore it in the Notes app instead: open Recently Deleted and use Recover (the Edit menu's Recover, or the Recover button). Notes loses the attachments of a note that another program moves out of Recently Deleted, and removes them when Notes quits."
+        "Restore it in the Notes app instead: open Recently Deleted and use Recover (the Edit menu's Recover, or the Recover button)."
 
-    /// Refuses to move a note out of Recently Deleted when it has attachments, or when that can't be checked.
+    /// How many attachments a note has that a move out of Recently Deleted could lose, or nil when the note is
+    /// not in Recently Deleted or has none. Such a move goes through `NotesRecover`, not scripting.
+    ///
+    /// Throws when the note is in Recently Deleted and iMCP can't tell whether it has attachments.
     ///
     /// - Parameter folderName: the note's folder as scripting reports it, used when the database can't be read.
-    func requireMovable(scriptID: String, title: String, folderName: String?, scriptAttachmentCount: Int) async throws {
+    func attachmentsLeavingRecentlyDeleted(
+        scriptID: String,
+        title: String,
+        folderName: String?,
+        scriptAttachmentCount: Int
+    ) async throws -> Int? {
         let state: NotesAttachmentState
         do {
             state = try await reader.state(ofNote: scriptID)
         } catch {
-            guard let folderName, NotesFolderNames.isRecentlyDeleted(folderName) else { return }
+            guard let folderName, NotesFolderNames.isRecentlyDeleted(folderName) else { return nil }
             throw NotesAttachmentGuardError(
                 message:
                     "\"\(title)\" is in Recently Deleted and iMCP could not check whether it has attachments (\(error.localizedDescription)), so it was not moved. \(Self.restoreAdvice)"
             )
         }
         let inTrash = state.inRecentlyDeleted || folderName.map(NotesFolderNames.isRecentlyDeleted) == true
-        guard inTrash else { return }
+        guard inTrash else { return nil }
         let count = max(state.contentRows.count, scriptAttachmentCount)
-        guard count > 0 else { return }
-        throw NotesAttachmentGuardError(
-            message:
-                "\"\(title)\" is in Recently Deleted and has \(count) attachment\(count == 1 ? "" : "s"), so it was not moved. \(Self.restoreAdvice)"
-        )
+        return count > 0 ? count : nil
     }
 
     /// Saves the note's attachment rows. Returns nil when the note has none, or when the database can't be read.
@@ -312,6 +323,14 @@ struct NotesAttachmentGuard: Sendable {
 
     /// The attachments that are gone or marked for deletion, each described.
     static func problems(before: [NotesAttachmentRow], after: NotesAttachmentState) -> [String] {
+        let found = assess(before: before, after: after)
+        return found.missing + found.marked
+    }
+
+    /// The attachments that are gone, and the ones newly marked for deletion, each described.
+    static func assess(before: [NotesAttachmentRow], after: NotesAttachmentState) -> (
+        missing: [String], marked: [String]
+    ) {
         var remaining = after.rows
         var unmatched: [NotesAttachmentRow] = []
         var found: [(NotesAttachmentRow, NotesAttachmentRow)] = []
@@ -323,18 +342,76 @@ struct NotesAttachmentGuard: Sendable {
             }
         }
         // A move to another account makes new rows, so what is left is matched by what it holds.
-        var problems: [String] = []
+        var missing: [String] = []
         for row in unmatched {
             if let index = remaining.firstIndex(where: { $0.signature == row.signature }) {
                 found.append((row, remaining.remove(at: index)))
             } else {
-                problems.append("\(row.label) is missing")
+                missing.append("\(row.label) is missing")
             }
         }
+        var marked: [String] = []
         for (old, current) in found where current.markedForDeletion && !old.markedForDeletion {
-            problems.append("\(old.label) is marked for deletion")
+            marked.append("\(old.label) is marked for deletion")
         }
-        return problems
+        return (missing, marked)
+    }
+
+    /// How long `settle` waits before each read: about half a minute in all, since Notes has marked rows
+    /// as late as 25 seconds after a change.
+    static let settleDelays: [Duration] = [
+        .milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(12),
+    ]
+
+    /// Watches the note's attachment rows after a recover. A row marked for deletion is cleared again with `repair`;
+    /// a row that is gone can't be, so it ends the watch.
+    ///
+    /// - Returns: how many times a mark had to be cleared again.
+    /// - Throws: when a row is missing, or one is still marked after the last read.
+    func settle(
+        _ snapshot: NotesAttachmentSnapshot,
+        scriptID: String? = nil,
+        title: String,
+        action: String,
+        repair: @Sendable () async throws -> Void
+    ) async throws -> Int {
+        // After a recover no row may be marked, including one that was marked before it.
+        let baseline = snapshot.rows.map { row -> NotesAttachmentRow in
+            var copy = row
+            copy.markedForDeletion = false
+            return copy
+        }
+        var repairs = 0
+        var last: [String] = []
+        var repairedSinceRead = false
+        for delay in watchDelays {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let after = try? await reader.state(ofNote: scriptID ?? snapshot.scriptID) else { continue }
+            repairedSinceRead = false
+            let found = Self.assess(before: baseline, after: after)
+            last = found.missing + found.marked
+            if !found.missing.isEmpty { break }
+            if !found.marked.isEmpty {
+                repairs += 1
+                repairedSinceRead = true
+                try? await repair()
+            }
+        }
+        // The last repair has not been read back yet.
+        if repairedSinceRead {
+            if let after = try? await reader.state(ofNote: scriptID ?? snapshot.scriptID) {
+                last = Self.problems(before: baseline, after: after)
+            } else {
+                last = []
+            }
+        }
+        guard last.isEmpty else {
+            throw NotesAttachmentGuardError(
+                message:
+                    "\(action) \"\(title)\" was carried out, but Notes lost or marked for deletion \(last.count) of its \(snapshot.rows.count) attachments (\(last.joined(separator: "; "))). Notes removes marked attachments when it quits, so don't quit Notes yet. The attachments' details are saved in \(snapshot.backup.path)."
+            )
+        }
+        return repairs
     }
 }
 

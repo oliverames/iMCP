@@ -467,7 +467,8 @@ final class NotesOrganizeTests: XCTestCase {
         runner: FakeRunner = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: FakeNotesIDMapper? = nil,
-        attachmentGuard: NotesAttachmentGuard = .unreadable
+        attachmentGuard: NotesAttachmentGuard = .unreadable,
+        recovery: any NotesRecovering = NotesRecoveryUnavailable()
     ) -> [String: Tool] {
         Dictionary(
             uniqueKeysWithValues: NotesOrganizeTools.tools(
@@ -476,7 +477,8 @@ final class NotesOrganizeTests: XCTestCase {
                 attachmentFolder: attachmentFolder,
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
-                attachmentGuard: attachmentGuard
+                attachmentGuard: attachmentGuard,
+                recovery: recovery
             ).map { ($0.name, $0) }
         )
     }
@@ -1055,30 +1057,55 @@ final class NotesOrganizeTests: XCTestCase {
         .success(NotesAttachmentState(exists: true, inRecentlyDeleted: trash, rows: rows))
     }
 
-    func testMovingANoteWithAttachmentsOutOfRecentlyDeletedIsRefusedBeforeAnyScriptMoves() async throws {
+    /// Records what it was asked to recover and answers like a recover that worked.
+    private final class FakeRecovery: NotesRecovering {
+        private let asked = OSAllocatedUnfairLock(initialState: [(String, NotesRecover.Destination)]())
+        var requests: [(String, NotesRecover.Destination)] { asked.withLock { $0 } }
+        func recover(
+            scriptID: String,
+            title: String,
+            to destination: NotesRecover.Destination
+        ) async throws -> NotesRecover.Outcome {
+            asked.withLock { $0.append((scriptID, destination)) }
+            return NotesRecover.Outcome(
+                scriptID: scriptID,
+                title: title,
+                folder: "Work",
+                account: "iCloud",
+                snapshot: nil,
+                marksCleared: 0,
+                marksClearedAgain: 0,
+                verified: true
+            )
+        }
+    }
+
+    func testMovingANoteWithAttachmentsOutOfRecentlyDeletedGoesThroughRecoverNotScripting() async throws {
+        let (guarded, _, _) = attachmentGuard([state(trash: true, [row("a"), row("b")])])
+        let runner = FakeRunner(folder: "Recently Deleted", attachmentCount: 2)
+        let recovery = FakeRecovery()
+        let all = tools(runner: runner, attachmentGuard: guarded, recovery: recovery)
+        let moved = try await all["notes_move"]!(["id": .string(noteID), "folder": "Work", "account": "iCloud"])
+        XCTAssertEqual(moved.objectValue?["folder"]?.stringValue, "Work")
+        let batch = try await all["notes_batch_move"]!(["ids": [.string(noteID)], "folder": "Work"])
+        XCTAssertEqual(batch.objectValue?["succeeded"]?.intValue, 1)
+        XCTAssertEqual(recovery.requests.count, 2)
+        XCTAssertEqual(recovery.requests[0].0, noteID)
+        XCTAssertEqual(recovery.requests[0].1, NotesRecover.Destination(path: "Work", folderID: nil, account: "iCloud"))
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testARecoverThatCannotRunIsAnErrorThatNamesPrivateFeaturesAndMovesNothing() async throws {
         let (guarded, _, _) = attachmentGuard([state(trash: true, [row("a"), row("b")])])
         let runner = FakeRunner(folder: "Recently Deleted", attachmentCount: 2)
         let all = tools(runner: runner, attachmentGuard: guarded)
-        let calls: [(String, () async throws -> Value)] = [
-            ("notes_move", { try await all["notes_move"]!(["id": .string(self.noteID), "folder": "Work"]) }),
-            (
-                "notes_batch_move",
-                {
-                    let result = try await all["notes_batch_move"]!(["ids": [.string(self.noteID)], "folder": "Work"])
-                    let message = result.objectValue?["results"]?.arrayValue?.first?.objectValue?["error"]?.stringValue
-                    throw NotesAttachmentGuardError(message: message ?? "no error")
-                }
-            ),
-        ]
-        for (name, call) in calls {
-            do {
-                _ = try await call()
-                XCTFail("\(name) moved a note with attachments out of Recently Deleted")
-            } catch {
-                let message = error.localizedDescription
-                XCTAssertTrue(message.contains("2 attachments"), "\(name): \(message)")
-                XCTAssertTrue(message.contains("Recover"), "\(name): \(message)")
-            }
+        do {
+            _ = try await all["notes_move"]!(["id": .string(noteID), "folder": "Work"])
+            XCTFail("expected an error")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("Private Notes features"), message)
+            XCTAssertTrue(message.contains("Recover"), message)
         }
         XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
     }
