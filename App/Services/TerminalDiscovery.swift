@@ -1,4 +1,6 @@
 import Foundation
+import MCP
+import os
 
 /// A catalog tool that is installed on this Mac.
 struct TerminalSuggestion: Equatable, Identifiable, Sendable {
@@ -45,14 +47,17 @@ enum TerminalDiscovery {
         }
     }
 
+    /// Whether a tool with this name or this command line is already added.
+    static func isAdded(_ template: TerminalCatalogEntry.Template, given added: [TerminalToolDefinition]) -> Bool {
+        added.contains { $0.name == template.name || $0.command == template.command }
+    }
+
     /// The commands of a suggestion that the person hasn't added yet.
     static func remainingTemplates(
         of suggestion: TerminalSuggestion,
         given added: [TerminalToolDefinition]
     ) -> [TerminalCatalogEntry.Template] {
-        suggestion.entry.templates.filter { template in
-            !added.contains { $0.name == template.name || $0.command == template.command }
-        }
+        suggestion.entry.templates.filter { !isAdded($0, given: added) }
     }
 
     /// The first non-empty line of a program's output, trimmed to a short length.
@@ -64,10 +69,72 @@ enum TerminalDiscovery {
     }
 }
 
+/// What one scan of the Mac found.
+struct TerminalScan: Equatable, Sendable {
+    var suggestions: [TerminalSuggestion]
+    var date: Date
+    /// Programs that no earlier scan found. Empty for the first scan on this Mac.
+    var newPrograms: Set<String>
+}
+
+/// The last scan, kept so that Settings and clients share one result,
+/// and the programs that scans have found, so that a new one can be pointed out.
+final class TerminalDiscoveryCache: @unchecked Sendable {
+    static let seenKey = "terminalSeenPrograms"
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var scan: TerminalScan?
+    private var inflight: Task<TerminalScan, Error>?
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    var last: TerminalScan? { lock.withLock { scan } }
+
+    /// The last scan unless `refresh` is set or there is none. Callers that ask while a scan runs share it.
+    func scan(
+        refresh: Bool,
+        perform: @escaping @Sendable () async throws -> [TerminalSuggestion]
+    ) async throws -> (scan: TerminalScan, cached: Bool) {
+        let (task, cached): (Task<TerminalScan, Error>, Bool) = lock.withLock {
+            if let inflight { return (inflight, false) }
+            if !refresh, let scan { return (Task { scan }, true) }
+            let task = Task { [self] in
+                do {
+                    let found = try await perform()
+                    return lock.withLock {
+                        let result = record(found)
+                        scan = result
+                        inflight = nil
+                        return result
+                    }
+                } catch {
+                    lock.withLock { inflight = nil }
+                    throw error
+                }
+            }
+            inflight = task
+            return (task, false)
+        }
+        return (try await task.value, cached)
+    }
+
+    /// Call only with `lock` held.
+    private func record(_ found: [TerminalSuggestion]) -> TerminalScan {
+        let ids = Set(found.map(\.id))
+        let seen = defaults.stringArray(forKey: Self.seenKey).map(Set.init)
+        defaults.set(Array((seen ?? []).union(ids)).sorted(), forKey: Self.seenKey)
+        return TerminalScan(suggestions: found, date: Date(), newPrograms: seen.map { ids.subtracting($0) } ?? [])
+    }
+}
+
 extension TerminalService {
-    /// Looks for a program the way that running it would.
-    func locate(_ program: String) async -> String? {
-        try? await resolve(program)
+    /// The catalog tools that are installed. Without `refresh`, the last scan, if there is one.
+    /// Throws when iMCP Helper can't be reached, so that "nothing found" never hides a broken setup.
+    func discover(refresh: Bool = false) async throws -> (scan: TerminalScan, cached: Bool) {
+        try await discoveryCache.scan(refresh: refresh) { [self] in try await scanMac() }
     }
 
     /// Runs the program once with fixed arguments to read its version.
@@ -84,5 +151,66 @@ extension TerminalService {
             result.exitCode == 0, !result.timedOut
         else { return nil }
         return TerminalDiscovery.versionLine(from: result.output)
+    }
+
+    /// Looks in the background, for launch and for turning Terminal on. A failure shows on the next look.
+    func scanInBackground() {
+        Task { _ = try? await discover(refresh: true) }
+    }
+
+    private func scanMac() async throws -> [TerminalSuggestion] {
+        let failures = OSAllocatedUnfairLock(initialState: [String]())
+        let found = await TerminalDiscovery.discover(
+            locate: { [self] program in
+                do {
+                    let response = try await transport(TerminalRequest(operation: .resolve, program: program))
+                    return response.path
+                } catch {
+                    failures.withLock { $0.append("\(error)") }
+                    return nil
+                }
+            },
+            version: { [self] in await versionLine(of: $0, arguments: $1) }
+        )
+        // Every program failing to answer means iMCP Helper didn't, not that the Mac has none of them.
+        if found.isEmpty, let message = failures.withLock({ $0 }).first,
+            failures.withLock({ $0.count }) >= TerminalCatalog.entries.count
+        {
+            throw TerminalError("iMCP couldn't reach iMCP Helper to look for tools. \(message)")
+        }
+        return found
+    }
+
+    /// What `terminal_discover` returns.
+    static func discoverResult(scan: TerminalScan, cached: Bool, added: [TerminalToolDefinition]) -> Value {
+        let found = Set(scan.suggestions.map(\.id))
+        let programs: [Value] = scan.suggestions.map { suggestion in
+            let commands: [Value] = suggestion.entry.templates.map { template in
+                [
+                    "catalog_name": .string(template.name),
+                    "tool_name": .string(TerminalToolDefinition.namePrefix + template.name),
+                    "command": .string(template.command),
+                    "description": .string(template.summary),
+                    "read_only": .bool(template.isReadOnly),
+                    "already_added": .bool(TerminalDiscovery.isAdded(template, given: added)),
+                ]
+            }
+            var program: [String: Value] = [
+                "program": .string(suggestion.entry.program),
+                "title": .string(suggestion.entry.title),
+                "path": .string(suggestion.path),
+                "is_new": .bool(scan.newPrograms.contains(suggestion.id)),
+                "commands": .array(commands),
+            ]
+            if let version = suggestion.version { program["version"] = .string(version) }
+            return .object(program)
+        }
+        let missing = TerminalCatalog.entries.filter { !found.contains($0.id) }.map { Value.string($0.program) }
+        return [
+            "scanned_at": .string(scan.date.formatted(.iso8601)),
+            "from_last_scan": .bool(cached),
+            "found": .array(programs),
+            "not_found": .array(missing),
+        ]
     }
 }

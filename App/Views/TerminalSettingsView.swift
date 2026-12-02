@@ -12,6 +12,8 @@ struct TerminalToolsSection: View {
     @State private var definitions: [TerminalToolDefinition] = []
     @State private var edited: TerminalToolDefinition?
     @State private var found: [TerminalSuggestion] = []
+    @State private var newPrograms: Set<String> = []
+    @State private var lookError: String?
     @State private var isLooking = false
 
     /// Found tools with at least one command that isn't added yet.
@@ -25,13 +27,17 @@ struct TerminalToolsSection: View {
     var body: some View {
         Group {
             toolsSection
-            if isHelperBundled, !suggestions.isEmpty || isLooking {
+            if isHelperBundled, !suggestions.isEmpty || isLooking || lookError != nil {
                 foundSection
             }
         }
         .task {
             definitions = store.definitions
             if isHelperBundled { await look() }
+        }
+        // A tool that a client added.
+        .onReceive(serverController.objectWillChange.receive(on: RunLoop.main)) {
+            definitions = store.definitions
         }
         .sheet(item: $edited) { definition in
             TerminalToolEditor(
@@ -77,13 +83,14 @@ struct TerminalToolsSection: View {
             ForEach(suggestions, id: \.suggestion.id) { item in
                 suggestionRow(item.suggestion, templates: item.templates)
             }
-            Button("Look Again") { Task { await look() } }
+            Button("Look Again") { Task { await look(refresh: true) } }
                 .disabled(isLooking)
         } header: {
             Text("Found on this Mac")
         } footer: {
             Text(
-                "iMCP looked in the usual folders for common command-line tools. Nothing is added until you choose Add, and you can change anything before you save."
+                lookError
+                    ?? "iMCP looked in the usual folders for common command-line tools. Nothing is added until you choose Add, and you can change anything before you save."
             )
         }
     }
@@ -93,7 +100,12 @@ struct TerminalToolsSection: View {
     {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(suggestion.entry.title)
+                HStack(spacing: 6) {
+                    Text(suggestion.entry.title)
+                    if newPrograms.contains(suggestion.id) {
+                        Text("New").font(.caption2.bold()).foregroundStyle(.tint)
+                    }
+                }
                 Text(suggestion.entry.summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -122,15 +134,19 @@ struct TerminalToolsSection: View {
         edited = template.definition(programPath: path)
     }
 
-    private func look() async {
+    /// Shows the scan that iMCP made at launch, or makes one. Shared with `terminal_discover`.
+    private func look(refresh: Bool = false) async {
         guard !isLooking else { return }
         isLooking = true
         defer { isLooking = false }
-        let service = TerminalService.shared
-        found = await TerminalDiscovery.discover(
-            locate: { await service.locate($0) },
-            version: { await service.versionLine(of: $0, arguments: $1) }
-        )
+        do {
+            let result = try await TerminalService.shared.discover(refresh: refresh).scan
+            found = result.suggestions
+            newPrograms = result.newPrograms
+            lookError = nil
+        } catch {
+            lookError = error.localizedDescription
+        }
     }
 
     private func row(_ definition: TerminalToolDefinition) -> some View {

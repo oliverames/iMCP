@@ -983,3 +983,16 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 
 **Tests**: NotesFolderResolverTests, NotesOrganizeTests (nested, emoji, ambiguous), ImageDownscaleTests (12 MP JPEG and HEIC, 5K PNG, generated in the test).
 **Not verified**: nothing was installed, and no live note was read through the new builds. The engine changes for scans and for notes in Recently Deleted were checked only against the assembled engine's code and unit tests, not against the real Notes store. Whether the capability host returns a 25 MiB base64 result was not tested.
+---
+
+## 2026-12-01 - Terminal: automatic tool discovery reachable through MCP
+
+**What changed** (branch `feat/terminal-discover-tools`, cut from `sync/upstream-2026-11-30` at `ec91025`):
+- `terminal_discover` (read tool): runs the existing `TerminalDiscovery` scan through iMCP Helper's `resolve` operation plus the version probe, and returns each found program with path, version line, `is_new`, and its catalog commands (`catalog_name`, `command`, `description`, `read_only`, `already_added`), plus `not_found`. `refresh: true` scans again, otherwise the last scan is returned (`from_last_scan`). If iMCP Helper can't be reached it throws instead of returning an empty list.
+- `terminal_add_tool` (write tool, so listed only with "Allow tools that make changes"): adds one catalog command by `catalog_name`, or a custom `name`, `description`, `command`, with `read_only`, `ask_each_run`, `use_imcp_permissions`, `working_folder`, `timeout_seconds`. Same validation and store (`TerminalToolStore`, `terminalTools`) as the Settings sheet, the program path is resolved by the Helper, the person approves in the confirmation window (auto-approved when Approve automatically is on), and existing names are refused before anyone is asked. A catalog command that isn't read-only can't be marked read-only. `discover` and `add_tool` are reserved names.
+- Automatic scan: `ServerController.init` scans once in the background when Terminal is on, and `setService` scans when Terminal is turned on. The result is cached in `TerminalDiscoveryCache` and shared by Settings and `terminal_discover`; programs not seen by any earlier scan are marked New in Settings ("seen" set kept under `terminalSeenPrograms`). Nothing is added automatically.
+- Helper search folders (`TerminalRunner.searchPath`) already include `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `~/.local/bin`; a test now pins that.
+- Settings: "Look Again" re-scans, a failed scan shows its reason, and the tool list refreshes when a client adds a tool.
+
+**Verified**: Terminal test classes and `ServiceWritesTests` (see commit message for the run). A test runs discovery against the real `TerminalRunner` on the build Mac.
+**Not verified**: the installed app, the Settings window (nobody can see it from automation), and the confirmation window for `terminal_add_tool`.
