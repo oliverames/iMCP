@@ -22,8 +22,12 @@ final class HelperAccessModelTests: XCTestCase {
         }
 
         func model(_ engine: HelperEngine = .notes) -> HelperAccessModel {
+            model(engines: [engine])
+        }
+
+        func model(engines: [HelperEngine]) -> HelperAccessModel {
             HelperAccessModel(
-                engine: engine,
+                engines: engines,
                 client: .init(
                     permissionState: { self.states[$0] ?? .granted },
                     requestPermission: { permission in
@@ -32,8 +36,8 @@ final class HelperAccessModelTests: XCTestCase {
                         self.states[permission] = self.answer
                     },
                     helperState: { self.helperState },
-                    refreshTools: {
-                        self.requests.append("tools")
+                    refreshTools: { engine in
+                        self.requests.append(engine == .notes ? "tools" : "tools \(engine.rawValue)")
                         if let error = self.refreshError { throw error }
                     },
                     register: { self.requests.append("register") },
@@ -55,7 +59,7 @@ final class HelperAccessModelTests: XCTestCase {
         let fake = try Fake()
         for (engine, names) in [
             (HelperEngine.notes, ["Full Disk Access", "Notes Automation", "Speech Recognition"]),
-            (.reminders, ["Full Disk Access", "Reminders", "Reminders Automation"]),
+            (.reminders, ["Full Disk Access", "Reminders Automation", "Reminders"]),
             (.mail, ["Full Disk Access", "Mail Automation"]),
         ] {
             let model = fake.model(engine)
@@ -66,6 +70,31 @@ final class HelperAccessModelTests: XCTestCase {
             HelperEngine.allCases.map(\.rawValue),
             [EngineCatalog.notesEngine, EngineCatalog.remindersEngine, EngineCatalog.mailEngine]
         )
+    }
+
+    func testTheHelperPaneListsEachPermissionOnceWithWhoNeedsIt() async throws {
+        let fake = try Fake()
+        let model = fake.model(engines: HelperEngine.allCases)
+        await model.check()
+        XCTAssertEqual(
+            model.rows.map(\.permission.name),
+            [
+                "Full Disk Access", "Notes Automation", "Reminders Automation", "Mail Automation",
+                "Speech Recognition", "Reminders",
+            ]
+        )
+        XCTAssertEqual(HelperEngine.engines(HelperEngine.allCases, needing: .fullDiskAccess), [.notes, .reminders, .mail])
+        XCTAssertEqual(HelperEngine.engines(HelperEngine.allCases, needing: .speechRecognition), [.notes])
+        XCTAssertEqual(HelperEngine.engines([.mail], needing: .reminders), [])
+    }
+
+    func testRefreshAsksForEveryEngineOrJustOne() async throws {
+        let fake = try Fake()
+        let model = fake.model(engines: HelperEngine.allCases)
+        await model.refresh()
+        XCTAssertEqual(fake.requests, ["tools", "tools reminders", "tools mail"])
+        await model.refresh(.mail)
+        XCTAssertEqual(fake.requests, ["tools", "tools reminders", "tools mail", "tools mail"])
     }
 
     func testAPermissionThatIsNotAllowedHasAButtonThatCanAllowIt() throws {

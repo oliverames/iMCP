@@ -16,6 +16,8 @@
 		E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */; };
 		E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */; };
 		E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000070 /* HelperAccessModelTests.swift */; };
+		E7C2000000000000000000F0 /* ../../App/Views/HelperOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000F0 /* ../../App/Views/HelperOverview.swift */; };
+		E7C2000000000000000000F1 /* HelperOverviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000F1 /* HelperOverviewTests.swift */; };
 		E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000090 /* HomeAccessGateTests.swift */; };
 		E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */; };
 		E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000E0 /* WindowConcealmentTests.swift */; };
@@ -338,6 +340,8 @@
 		E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCatalog.swift; sourceTree = "<group>"; };
 		E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperAccessModel.swift; sourceTree = "<group>"; };
 		E7C100000000000000000070 /* HelperAccessModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperAccessModelTests.swift; sourceTree = "<group>"; };
+		E7C1000000000000000000F0 /* ../../App/Views/HelperOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperOverview.swift; sourceTree = "<group>"; };
+		E7C1000000000000000000F1 /* HelperOverviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperOverviewTests.swift; sourceTree = "<group>"; };
 		E7C100000000000000000090 /* HomeAccessGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAccessGateTests.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/WindowConcealment.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000E0 /* WindowConcealmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowConcealmentTests.swift; sourceTree = "<group>"; };
@@ -939,6 +943,8 @@
 				E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */,
 				E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */,
 				E7C100000000000000000070 /* HelperAccessModelTests.swift */,
+				E7C1000000000000000000F0 /* ../../App/Views/HelperOverview.swift */,
+				E7C1000000000000000000F1 /* HelperOverviewTests.swift */,
 				E7C100000000000000000090 /* HomeAccessGateTests.swift */,
 				E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */,
 				E7C1000000000000000000E0 /* WindowConcealmentTests.swift */,
@@ -1534,6 +1540,8 @@
 				E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */,
 				E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */,
 				E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */,
+				E7C2000000000000000000F0 /* ../../App/Views/HelperOverview.swift in Sources */,
+				E7C2000000000000000000F1 /* HelperOverviewTests.swift in Sources */,
 				E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */,
 				E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */,
 				E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */,

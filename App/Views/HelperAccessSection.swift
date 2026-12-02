@@ -1,115 +1,5 @@
 import AppKit
-import ServiceManagement
 import SwiftUI
-
-/// What an engine adds to Notes, Reminders, or Mail: the permissions that it needs,
-/// and how many tools iMCP Helper lists for it.
-struct HelperAccessSection: View {
-    var isOn: Bool
-    var toolCount: Int
-
-    @State private var model: HelperAccessModel
-
-    init(serverController: ServerController, engine: HelperEngine, isOn: Bool, toolCount: Int) {
-        self.isOn = isOn
-        self.toolCount = toolCount
-        _model = State(
-            initialValue: HelperAccessModel(
-                engine: engine,
-                client: .live(engine: engine, serverController: serverController)
-            )
-        )
-    }
-
-    var body: some View {
-        Section {
-            LabeledContent {
-                HStack {
-                    if model.isWorking {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel("Working")
-                    }
-                    helperButtons
-                        .disabled(model.isWorking || !isOn)
-                }
-            } label: {
-                Text("iMCP Helper")
-                Text(toolSummary)
-            }
-            // Permissions can be granted while the service is off. Checking asks for nothing.
-            .task(id: isOn) { await model.check() }
-            // A grant made in System Settings shows when the person comes back.
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                Task { await model.check() }
-            }
-
-            ForEach(model.rows) { row in
-                PermissionRow(
-                    name: row.permission.name,
-                    status: row.state.text,
-                    kind: kind(row.state),
-                    isGranted: row.state == .granted
-                ) {
-                    switch row.action {
-                    case .allow:
-                        Button("Allow") { Task { await model.allow(row.permission) } }
-                            .disabled(model.isWorking)
-                            .accessibilityLabel("Allow \(row.permission.name)")
-                    case .openSettings(let url):
-                        Button("Open Settings") { _ = NSWorkspace.shared.open(url) }
-                            .accessibilityLabel("Open Settings for \(row.permission.name)")
-                    case nil:
-                        EmptyView()
-                    }
-                }
-            }
-        } footer: {
-            if let note = model.note {
-                if note.isError {
-                    Text(note.text)
-                        .foregroundStyle(.red)
-                } else {
-                    Text(note.text)
-                }
-            }
-        }
-    }
-
-    private var toolSummary: String {
-        switch toolCount {
-        case 0: "No tools listed"
-        case 1: "1 tool listed"
-        default: "\(toolCount) tools listed"
-        }
-    }
-
-    @ViewBuilder
-    private var helperButtons: some View {
-        switch model.helperState {
-        case nil, .notBundled:
-            EmptyView()
-        case .notRegistered:
-            Button("Register") { Task { await model.register() } }
-                .accessibilityLabel("Register iMCP Helper")
-        case .needsApproval:
-            Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-        case .registered:
-            Button("Refresh") { Task { await model.refresh() } }
-                .accessibilityLabel("Refresh tools")
-            Button("Restart") { Task { await model.restart() } }
-                .accessibilityLabel("Restart iMCP Helper")
-        }
-    }
-
-    private func kind(_ state: PermissionState) -> StatusBadge.Kind {
-        switch state {
-        case .granted: .good
-        case .denied: .attention
-        case .notDetermined, .notChecked: .neutral
-        }
-    }
-}
 
 /// A permission or status with its state, and the button that changes it.
 struct PermissionRow<Actions: View>: View {
@@ -244,7 +134,7 @@ extension HelperEngine {
 
 extension HelperAccessModel.Client {
     /// This Mac's permissions and this build's iMCP Helper. Tools that it lists anew go on to clients.
-    static func live(engine: HelperEngine, serverController: ServerController) -> Self {
+    static func live(serverController: ServerController) -> Self {
         Self(
             permissionState: { await SystemPermissions.state(of: $0) },
             requestPermission: {
@@ -253,7 +143,7 @@ extension HelperAccessModel.Client {
                 NSApp.activate(ignoringOtherApps: true)
             },
             helperState: { HomeService.shared.state() },
-            refreshTools: {
+            refreshTools: { engine in
                 guard try await EngineCatalog.shared.refresh(engine.rawValue) else { return }
                 serverController.objectWillChange.send()
                 serverController.toolListChanged()

@@ -1,6 +1,5 @@
 import AppKit
 import EventKit
-import ServiceManagement
 import SwiftUI
 
 /// The Settings pane for one service:
@@ -32,18 +31,32 @@ struct ServiceSettingsView: View {
                 }
             }
 
+            // Fork-only: what iMCP Helper does for this service. Its controls are in the iMCP Helper pane.
             if config.service is HomeService {
-                HomeHelperSection(isHomeOn: isOn)
+                HelperServiceSection(
+                    serverController: serverController,
+                    engine: nil,
+                    line: "Home reaches HomeKit through iMCP Helper.",
+                    isOn: isOn,
+                    includesHomeAccess: true
+                )
             }
 
             if let engine = HelperEngine(service: config.service),
                 EngineCatalog.shared.isBundled(engine.rawValue)
             {
-                HelperAccessSection(
+                let tools = config.service.tools.map(\.name)
+                HelperServiceSection(
                     serverController: serverController,
                     engine: engine,
-                    isOn: isOn,
-                    toolCount: EngineCatalog.shared.tools(for: engine.rawValue).count
+                    line: HelperOverview.serviceLine(
+                        toolCount: HelperOverview.engineToolCount(
+                            serviceTools: tools,
+                            engineTools: EngineCatalog.shared.toolNames(for: engine.rawValue)
+                        ),
+                        of: tools.count
+                    ),
+                    isOn: isOn
                 )
             }
 
@@ -80,6 +93,14 @@ struct ServiceSettingsView: View {
             // and holds the switch for tools that make changes in its header.
             let isTerminal = config.service is TerminalService
             if isTerminal {
+                if HomeService.shared.state() != .notBundled {
+                    HelperServiceSection(
+                        serverController: serverController,
+                        engine: nil,
+                        line: "Terminal's tools run in iMCP Helper.",
+                        isOn: isOn
+                    )
+                }
                 TerminalToolsSection(serverController: serverController, isOn: isOn)
             }
 
@@ -343,106 +364,6 @@ private struct WritesSection: View {
             get: { state.isOn },
             set: { isWriteEnabled = $0 }
         )
-    }
-}
-
-/// Whether iMCP Helper's launch agent is registered, which Home needs.
-private struct HomeHelperSection: View {
-    var isHomeOn: Bool
-
-    @State private var state = HomeService.shared.state()
-    @State private var isWorking = false
-    @State private var isConfirmingUnregister = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        Section {
-            LabeledContent {
-                switch state {
-                case .notBundled:
-                    EmptyView()
-                case .notRegistered:
-                    Button("Register") { register() }
-                        .disabled(isWorking)
-                case .needsApproval:
-                    Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                case .registered:
-                    Button("Unregister…") { isConfirmingUnregister = true }
-                        .disabled(isWorking)
-                }
-            } label: {
-                Text("iMCP Helper")
-                Text(description)
-            }
-            // An approval given in Login Items shows when the person comes back.
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                let current = HomeService.shared.state()
-                if current != state {
-                    state = current
-                    errorMessage = nil
-                }
-            }
-
-            if state != .notBundled {
-                // Allow registers the helper if it isn't, so the row above is read again.
-                HomeAccessRow(isHomeOn: isHomeOn) { state = HomeService.shared.state() }
-            }
-        } footer: {
-            // Once the helper is registered, the Home access row says what's wrong.
-            if let errorMessage, state != .registered {
-                Text(errorMessage)
-                    .foregroundStyle(.red)
-            } else if state == .notBundled {
-                Text("This build of iMCP doesn't include iMCP Helper, which Home needs to reach HomeKit.")
-            }
-        }
-        .confirmationDialog("Unregister iMCP Helper?", isPresented: $isConfirmingUnregister) {
-            Button("Unregister", role: .destructive) {
-                Task {
-                    isWorking = true
-                    defer { isWorking = false }
-                    do {
-                        try await HomeService.shared.unregister()
-                        errorMessage = nil
-                    } catch {
-                        errorMessage = error.localizedDescription
-                    }
-                    state = HomeService.shared.state()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("iMCP Helper stops, and Home tools stop working until you register it again or turn Home on.")
-        }
-        // Turning Home on registers the helper, and turns Home off again if that fails.
-        .task(id: isHomeOn) {
-            state = HomeService.shared.state()
-            errorMessage = await HomeService.shared.lastFailure
-        }
-    }
-
-    private var description: String {
-        switch state {
-        case .notBundled: "Not included in this build"
-        case .notRegistered: "Not registered"
-        case .needsApproval: "Waiting for your approval in Login Items"
-        case .registered: "Registered. macOS starts it when iMCP needs HomeKit."
-        }
-    }
-
-    private func register() {
-        Task {
-            isWorking = true
-            defer { isWorking = false }
-            do {
-                try await HomeService.shared.register()
-                errorMessage = nil
-                if isHomeOn { try await HomeService.shared.activate() }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            state = HomeService.shared.state()
-        }
     }
 }
 

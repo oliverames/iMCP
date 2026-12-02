@@ -89,10 +89,40 @@ enum HelperEngine: String, CaseIterable {
         case .mail: [.fullDiskAccess, .automation(.mail)]
         }
     }
+
+    /// The service the engine adds tools to, as Settings names it.
+    var serviceName: String {
+        switch self {
+        case .notes: "Notes"
+        case .reminders: "Reminders"
+        case .mail: "Mail"
+        }
+    }
+
+    /// What `engines` need together, each permission once: Full Disk Access first, then the engines'
+    /// Automation in engine order, then the rest.
+    static func permissions(for engines: [HelperEngine]) -> [EnginePermission] {
+        var seen = Set<EnginePermission>()
+        let all = engines.flatMap(\.permissions).filter { seen.insert($0).inserted }
+        func rank(_ permission: EnginePermission) -> Int {
+            switch permission {
+            case .fullDiskAccess: 0
+            case .automation: 1
+            case .reminders, .speechRecognition: 2
+            }
+        }
+        // A stable sort keeps the engines' order within each group.
+        return all.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+    }
+
+    /// The engines in `engines` that need `permission`.
+    static func engines(_ engines: [HelperEngine], needing permission: EnginePermission) -> [HelperEngine] {
+        engines.filter { $0.permissions.contains(permission) }
+    }
 }
 
-/// What Settings shows for one engine: the permissions that it needs,
-/// whether iMCP Helper can run it, and what to do next.
+/// What Settings shows for one or more engines: the permissions that they need,
+/// whether iMCP Helper can run them, and what to do next.
 @MainActor
 @Observable
 final class HelperAccessModel {
@@ -102,7 +132,8 @@ final class HelperAccessModel {
         /// Asks macOS for the permission, which can show its prompt.
         var requestPermission: @MainActor (EnginePermission) async throws -> Void
         var helperState: @MainActor () -> HomeHelperLocator.State
-        var refreshTools: @MainActor () async throws -> Void
+        /// Asks iMCP Helper for one engine's tools.
+        var refreshTools: @MainActor (HelperEngine) async throws -> Void
         var register: @MainActor () async throws -> Void
         var restart: @MainActor () async throws -> Void
     }
@@ -145,15 +176,21 @@ final class HelperAccessModel {
     /// Why the last action failed.
     private var failure: String?
 
-    private let engine: HelperEngine
+    let engines: [HelperEngine]
+    private let permissions: [EnginePermission]
     private let client: Client
     private let defaults: UserDefaults
 
-    init(engine: HelperEngine, client: Client, defaults: UserDefaults = .standard) {
-        self.engine = engine
+    init(engines: [HelperEngine], client: Client, defaults: UserDefaults = .standard) {
+        self.engines = engines
+        permissions = HelperEngine.permissions(for: engines)
         self.client = client
         self.defaults = defaults
         needsRestart = defaults.bool(forKey: Self.needsRestartKey)
+    }
+
+    convenience init(engine: HelperEngine, client: Client, defaults: UserDefaults = .standard) {
+        self.init(engines: [engine], client: client, defaults: defaults)
     }
 
     var note: Note? {
@@ -185,9 +222,14 @@ final class HelperAccessModel {
         await perform { try await self.client.requestPermission(permission) }
     }
 
-    /// Asks the helper for the engine's tools.
+    /// Asks the helper for the engines' tools.
     func refresh() async {
         await perform { try await self.refreshTools() }
+    }
+
+    /// Asks the helper for one engine's tools.
+    func refresh(_ engine: HelperEngine) async {
+        await perform { try await self.refreshTools([engine]) }
     }
 
     func register() async {
@@ -222,17 +264,19 @@ final class HelperAccessModel {
     }
 
     /// Asks only a registered helper, since a request registers it, which can open Login Items.
-    private func refreshTools() async throws {
+    private func refreshTools(_ only: [HelperEngine]? = nil) async throws {
         guard client.helperState() == .registered else { return }
-        do { try await client.refreshTools() } catch let error as EngineError {
-            throw EngineError("Couldn't list the tools. \(error.message)")
+        for engine in only ?? engines {
+            do { try await client.refreshTools(engine) } catch let error as EngineError {
+                throw EngineError("Couldn't list the tools. \(error.message)")
+            }
         }
     }
 
     private func read() async {
         helperState = client.helperState()
         var next: [Row] = []
-        for permission in engine.permissions {
+        for permission in permissions {
             next.append(Row(permission: permission, state: await client.permissionState(permission)))
         }
         rows = next

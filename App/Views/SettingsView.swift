@@ -59,6 +59,8 @@ struct SettingsView: View {
                     ClientsSettingsView(serverController: serverController)
                 case .mobile:
                     MobileSettingsView(serverController: serverController)
+                case .helper:
+                    HelperSettingsView(serverController: serverController)
                 case .remoteAccess:
                     RemoteAccessSettingsView(serverController: serverController)
                 case .advanced:

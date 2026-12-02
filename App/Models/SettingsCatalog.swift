@@ -9,19 +9,22 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
     case general
     case clients
     case mobile
+    /// iMCP Helper, which is fork-only.
+    case helper
     case remoteAccess
     case advanced
     /// The pane for the service with this `ServiceConfig.id`.
     case service(String)
 
     /// The tabs, in the order the sidebar lists them.
-    static let tabs: [SettingsPane] = [.general, .clients, .mobile, .remoteAccess, .advanced]
+    static let tabs: [SettingsPane] = [.general, .clients, .mobile, .helper, .remoteAccess, .advanced]
 
     init(rawValue: String) {
         switch rawValue {
         case "general": self = .general
         case "clients": self = .clients
         case "mobile": self = .mobile
+        case "helper": self = .helper
         case "remoteAccess": self = .remoteAccess
         case "advanced": self = .advanced
         default: self = .service(rawValue)
@@ -33,6 +36,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
         case .general: "general"
         case .clients: "clients"
         case .mobile: "mobile"
+        case .helper: "helper"
         case .remoteAccess: "remoteAccess"
         case .advanced: "advanced"
         case .service(let id): id
@@ -44,6 +48,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
         case .general: "General"
         case .clients: "Clients"
         case .mobile: "iPhone & iPad"
+        case .helper: "iMCP Helper"
         case .remoteAccess: "Remote Access"
         case .advanced: "Advanced"
         case .service(let id): id
@@ -55,6 +60,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
         case .general: "gearshape"
         case .clients: "app.connected.to.app.below.fill"
         case .mobile: "ipad.and.iphone"
+        case .helper: "checkmark.shield"
         case .remoteAccess: "network"
         case .advanced: "wrench.and.screwdriver"
         case .service: "square.grid.2x2"
@@ -62,7 +68,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
     }
 }
 
-/// Every control in the five tabs and the tab it lives in.
+/// Every control in the tabs and the tab it lives in.
 /// The list guards against a setting vanishing when a tab is rearranged.
 /// The per-service panes are not listed: they are unchanged.
 enum SettingsItem: CaseIterable, Sendable {
@@ -73,6 +79,8 @@ enum SettingsItem: CaseIterable, Sendable {
     case trustedApps, approveAgainList, connectedCloudApps
     // iPhone & iPad
     case pairedDevices, pairDevice, unpairDevice, routeList, connectVia, approveOnIPhone, activityHistory
+    // iMCP Helper
+    case helperStatus, helperRestart, helperServices, helperRefreshTools, helperPermissions, helperRegistration
     // Remote Access
     case accessChoice, tailscaleChecklist, cloudflareChecklist, publicAddress, funnelPolicySnippet
     case tailscaleLogOut, cloudflareAccount
@@ -90,6 +98,9 @@ enum SettingsItem: CaseIterable, Sendable {
         case .pairedDevices, .pairDevice, .unpairDevice, .routeList, .connectVia, .approveOnIPhone,
             .activityHistory:
             .mobile
+        case .helperStatus, .helperRestart, .helperServices, .helperRefreshTools, .helperPermissions,
+            .helperRegistration:
+            .helper
         case .accessChoice, .tailscaleChecklist, .cloudflareChecklist, .publicAddress, .funnelPolicySnippet,
             .tailscaleLogOut, .cloudflareAccount:
             .remoteAccess

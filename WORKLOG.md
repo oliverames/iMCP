@@ -1,3 +1,16 @@
+## 2026-12-02 - iMCP Helper gets its own Settings pane (branch `feat/helper-pane`, cut from `df0ac6e`; not pushed, not built for Release)
+
+**Asked**: Oliver found the helper confusing: Notes said "56 tools listed" through the helper though not all of Notes' tools go through it, and several services use the helper without saying so. He wanted a Helper item beside General, Clients and iPhone & iPad, with all the helper's controls in it.
+
+**What changed**:
+- Settings has an iMCP Helper pane (`SettingsPane.helper`, after iPhone & iPad, symbol `checkmark.shield`; `HelperSettingsView.swift`). It shows whether the helper is registered and answering (asking a registered helper starts it, as Home access already did), with Restart; each service that uses it and what for (the Notes, Reminders and Mail engines with their tool counts and Refresh; Home; Terminal; Messages file staging; Voice Memos renames; Shortcuts signing), each with a button to that service's pane; every permission once, saying which services need it, plus Home access; and Register or Unregister under Advanced, with a line that iMCP registers a stuck helper again by itself.
+- Service panes keep one line and a Show button. Notes, Reminders and Mail say how many of the tools in the pane run in the helper, counted from the engine's own tool list (`EngineCatalog.toolNames`), so iMCP's companion tools no longer count. Their Refresh, Restart and permission rows moved to the pane; a missing permission or an unregistered helper is still named in the service's footer. Home keeps its Home access row; its Register and Unregister moved. Terminal gets the same line.
+- `HelperAccessModel` covers several engines (`init(engines:)`, `refresh(_:)`, per-engine `refreshTools`), and `HelperOverview.swift` holds the pane's wording and counts. `HelperAccessSection` and `HomeHelperSection` are gone.
+
+**Verification**: Xcode MCP: app scheme `iMCP` (Debug) builds with no warnings in the changed files and no per-file issues; HelperOverviewTests (new, 5), HelperAccessModelTests (2 new), HomeAccessModelTests and SettingsCatalogTests 26/26; full `imcp-serverTests` 1784/1784. `swift format lint --strict` clean on every changed Swift file.
+
+**Not verified**: The pane hasn't been seen on screen; the Debug app wasn't run, since it would register the helper to the DerivedData copy. Xcode's headless service rewrote `project.pbxproj` (dropping duplicate keys) while it had the project open; the commit carries only the four added entries.
+
 ## 2026-12-02 - Tool rename integrated, built and installed
 
 **What changed**: Merged `feat/tool-rename` (a8224b2) onto main after the OAuth access change; engines main b69dbfb. Engines reassembled with `IMCP_REPO` pointing at this checkout (`dist` current at b69dbfb), then a signed Release built from the main clone and installed (previous app in iMCP-backups/iMCP-before-tool-rename-2026-12-02.app).

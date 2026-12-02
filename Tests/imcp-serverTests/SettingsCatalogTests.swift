@@ -12,6 +12,7 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(SettingsItem.trustedApps.tab, .clients)
         XCTAssertEqual(SettingsItem.connectedCloudApps.tab, .clients)
         XCTAssertEqual(SettingsItem.routeList.tab, .mobile)
+        XCTAssertEqual(SettingsItem.helperPermissions.tab, .helper)
         XCTAssertEqual(SettingsItem.accessChoice.tab, .remoteAccess)
         XCTAssertEqual(SettingsItem.accessTokens.tab, .advanced)
         XCTAssertEqual(SettingsItem.mobileOverrides.tab, .advanced)
@@ -24,6 +25,8 @@ final class SettingsCatalogTests: XCTestCase {
         XCTAssertEqual(SettingsPane.general.rawValue, "general")
         XCTAssertEqual(SettingsPane.clients.rawValue, "clients")
         XCTAssertEqual(SettingsPane.mobile.rawValue, "mobile")
+        XCTAssertEqual(SettingsPane.helper.rawValue, "helper")
+        XCTAssertEqual(SettingsPane(rawValue: "helper"), .helper)
         XCTAssertEqual(SettingsPane.remoteAccess.rawValue, "remoteAccess")
         XCTAssertEqual(SettingsPane.advanced.rawValue, "advanced")
     }
