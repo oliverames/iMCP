@@ -636,7 +636,7 @@ final class ServerController: ObservableObject {
             ],
             for: EngineCatalog.notesEngine
         )
-        // A trash of a note with attachments goes through Notes' own delete, which keeps them.
+        // A trash of a note with attachments goes through Notes' own delete, as the Notes app does; notes_recover brings it back.
         EngineCatalog.shared.setInterceptor(
             { tool, arguments in
                 guard NotesAttachmentTrash.tools.contains(tool) else { return nil }

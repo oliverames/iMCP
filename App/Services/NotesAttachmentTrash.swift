@@ -99,7 +99,7 @@ struct NotesAttachmentTrash: Sendable {
             )
             receipt["attachments"] = .int(count)
             receipt["message"] =
-                "This note has attachments, so iMCP moves it with Notes' own delete, which keeps them. It can be recovered from Recently Deleted for about 30 days."
+                "This note has attachments, so iMCP moves it to Recently Deleted with Notes' own delete, as the Notes app does. Recover it with notes_recover, or Recover in the Notes app, which restore its attachments; it can be recovered for about 30 days."
             return receipt
         }
         let hash = String(revision.dropFirst(Self.tokenPrefix.count))

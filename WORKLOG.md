@@ -1,3 +1,23 @@
+## 2026-12-02 - Live checks: Reminders M1 and the Notes attachment routes (integrated on `sync/upstream-2026-11-30`)
+
+**Reminders M1, live on throwaway lists "iMCP test M1 A/B/C" and group "iMCP test M1 Group"** (all deleted afterwards):
+- `reminders_status`: ReminderKit 83 checked, none missing. `tools/list` no longer has `remctl_lists`, `remctl_create_list` or `remctl_update_list`; `remctl_get_list` stays.
+- Create with `symbol: education3`, `emoji`, and `groceries` + `grocery_locale`: all `verified: true` and read back by `reminders_lists_get` with `details: "full"`. `standard: true` turns Groceries off.
+- Groups: create with two lists, `get`, `move_list` first, after, before and last, a list put in the group with `reminders_lists_update group`, then `ungroup`. Each read back in the asked order with `verified: true`. Not compared with the Reminders sidebar by eye.
+- Pin, pin again (`changed: false`), unpin: verified. `reminders_sharees` on an unshared list: empty.
+- Counts: one active reminder with a subtask and one completed reminder give `reminders_lists` active 2, completed 1 (subtasks counted) and `reminders_groups get` active 1, completed 1 (top level only), as documented.
+- Bug found and fixed (c358b14): `reminders_lists` with `counts` left out `counts` for a list with no reminders; it now gives zeros.
+- Not checked live: the setting-off fallback, a hidden list's refusal, the switch migration, and the `remctl_get_list` section and sharee id comparison (needs a list shared with a second account; Oliver's call).
+
+**Notes attachment routes, live on throwaway note "iMCP recover test 2026-12-02"** (image + link card, in a throwaway folder; both deleted afterwards):
+- `notesctl_preview_trash` answered `status: planned`, `route: notes_delete` instead of refusing; `notesctl_trash` moved it to Recently Deleted through Notes' own delete.
+- About 45 s later both attachment rows had `ZMARKEDFORDELETION = 1`. So Notes' own delete can mark attachments too; the earlier note that it never does was wrong or read too early. A second `notes_delete` of the same note left them unmarked through a Notes quit and relaunch. The trash message no longer says Notes' delete "keeps" them; it points to `notes_recover`.
+- `notes_recover` first failed twice, fixed here: the shared context still held the note from before the delete, so it was refused as not in Recently Deleted (b3cb8b0 reads the note, folder and attachments again first); then the attachment fetch named `ICBaseAttachment`, which is a class and not an entity (fixed to `ICAttachment`). A failed bridge action now rolls back the shared context's unsaved changes, so a half-done change can't be saved by a later action.
+- After the fixes `notes_recover` cleared 2 marks, watched 30 s with none returning, and the note was back in its folder. 60 s later and again after quitting and relaunching Notes: both rows unmarked, `recover.png` still on disk.
+- `notes_move` out of Recently Deleted (the second route) did the same: unmarked before and after a Notes quit and relaunch, file on disk.
+- AppleScript text shows two U+FFFC for one image; `notes_structure` shows one image object, so it is not a duplicate.
+- Not verified: whether Notes purges marked attachments of a note that stays in Recently Deleted when it quits.
+
 ## 2026-12-02 - Reminders M1: lists, groups, pins, sharees (#18; branch `feat/reminders-m1`, cut from `d4dadd1`; not pushed)
 
 **What changed**
