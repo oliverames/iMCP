@@ -860,14 +860,20 @@ enum NotesScripts {
         -- Finds the folder named childName directly inside parentRef, an account or a folder.
         -- Folders are listed with their nested folders in some versions of Notes,
         -- so the folder's container must be parentRef.
+        -- A folder deleted moments ago can still be listed while none of its properties can be read,
+        -- so a folder that can't be read is skipped.
         on findChild(parentRef, childName)
         	tell application "Notes"
         		set parentID to id of parentRef
         		considering case
         			repeat with candidate in (folders of parentRef)
-        				if (name of candidate) is childName then
-        					if (id of (container of candidate)) is parentID then return contents of candidate
-        				end if
+        				set matched to false
+        				try
+        					if (name of candidate) is childName then
+        						if (id of (container of candidate)) is parentID then set matched to true
+        					end if
+        				end try
+        				if matched then return contents of candidate
         			end repeat
         		end considering
         	end tell

@@ -329,12 +329,15 @@ enum NotesOrganizeScripts {
         end accountNameOf
 
         -- The folders directly inside an account or a folder.
+        -- A folder deleted moments ago can still be listed while none of its properties can be read; it is skipped.
         on childFolders(parentRef)
         	set found to {}
         	tell application "Notes"
         		set parentID to id of parentRef
         		repeat with candidate in (folders of parentRef)
-        			if (id of (container of candidate)) is parentID then set end of found to contents of candidate
+        			try
+        				if (id of (container of candidate)) is parentID then set end of found to contents of candidate
+        			end try
         		end repeat
         	end tell
         	return found
@@ -370,13 +373,17 @@ enum NotesOrganizeScripts {
         	end if
         	set results to {}
         	repeat with scope in scopes
-        		tell application "Notes"
-        			set folderName to name of scope
-        			set folderID to id of scope
-        			set noteIDs to id of every note of scope
-        			set noteNames to name of every note of scope
-        			set noteDates to modification date of every note of scope
-        		end tell
+        		-- A folder deleted moments ago can still be listed while none of its properties can be read; it is skipped.
+        		set noteIDs to {}
+        		try
+        			tell application "Notes"
+        				set folderName to name of scope
+        				set folderID to id of scope
+        				set noteIDs to id of every note of scope
+        				set noteNames to name of every note of scope
+        				set noteDates to modification date of every note of scope
+        			end tell
+        		end try
         		repeat with position from 1 to (count of noteIDs)
         			set end of results to item position of noteIDs
         			set end of results to item position of noteNames
