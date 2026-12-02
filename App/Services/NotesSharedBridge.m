@@ -191,7 +191,13 @@ static id onContext(NSManagedObjectContext *moc, id (^block)(void)) {
     __block id result = nil;
     __block NSException *thrown = nil;
     [moc performBlockAndWait:^{
-        @try { result = block(); } @catch (NSException *ex) { thrown = ex; }
+        @try {
+            result = block();
+        } @catch (NSException *ex) {
+            thrown = ex;
+            // Leave nothing half done in the shared context for a later save to commit.
+            if (moc.hasChanges) [moc rollback];
+        }
     }];
     if (thrown) @throw thrown;
     return result;
@@ -1342,7 +1348,8 @@ static id findFolderByID(NSManagedObjectContext *moc, NSString *ident) {
 
 /// Every attachment row of a note, marked for deletion or not, inline ones included.
 static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m) {
-    NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICBaseAttachment"];
+    // ICBaseAttachment is a class, not an entity in the store's model; ICAttachment is the entity.
+    NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICAttachment"];
     r.predicate = [NSPredicate predicateWithFormat:@"note == %@", note];
     return [m executeFetchRequest:r error:nil] ?: @[];
 }
