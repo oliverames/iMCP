@@ -167,7 +167,7 @@ enum RemindersPrivateTools {
             name: "reminders_subtasks",
             title: "Reminder Subtasks",
             description:
-                "Create subtasks and move reminders between levels. Actions: create (parent_id, title), list (parent_id), and move (id, then parent_id to nest it, or top_level true to make it a top-level reminder). The reminder keeps its identifier; nothing is cloned. Reminders allows one level, so a parent cannot itself be a subtask, a reminder with subtasks cannot be nested, and a parent must be in the same list.",
+                "Create subtasks and move reminders between levels. Actions: create (parent_id, title), list (parent_id), and move (id, then parent_id to nest it, or top_level true to make it a top-level reminder). The reminder keeps its identifier; nothing is cloned. Reminders allows one level of subtasks and has no subtasks of subtasks, so a parent cannot itself be a subtask, a reminder with subtasks cannot be nested, and a parent must be in the same list.",
             properties: [
                 "action": actions(["create", "list", "move"]),
                 "id": .string(description: "Reminder to move"),
@@ -294,10 +294,42 @@ enum RemindersPrivateTools {
             name: "reminders_sharees",
             title: "List Sharees",
             description:
-                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. The identifiers are ReminderKit's own; whether they equal the ones the Reminders engine reports is not established.",
+                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. Each id is ReminderKit's identifier for the person, which reminders_list_sharing takes as sharee_id; the Reminders engine reports the same value as objectUUID (its numeric id is a database row).",
             properties: [
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
+            ],
+            readOnly: true
+        )
+    }
+
+    static var listSharing: Tool {
+        make(
+            name: "reminders_list_sharing",
+            title: "Invite or Remove People on a List",
+            description:
+                "Share a list in an iCloud account with someone, or stop sharing it with them. Actions: invite (list or list_id, and address: their email address or phone number; they may see and change the list's reminders) and remove (list or list_id, and sharee_id from reminders_sharees or their address). The person using iMCP approves each invite and removal on the Mac, where the list and the person are shown; declining or not answering changes nothing. Only the list's owner can do this, and never for the owner. iMCP doesn't send the person a message: the result has the list's shareURL, which they can open to join. Verified by reading the list's share back; the people reminders_sharees lists can take a moment to catch up.",
+            properties: [
+                "action": actions(["invite", "remove"]),
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
+                "address": .string(description: "Email address or phone number of the person to invite or remove"),
+                "sharee_id": .string(description: "For remove: the person's id from reminders_sharees"),
+            ],
+            required: ["action"],
+            destructive: true
+        )
+    }
+
+    static var recentlyDeleted: Tool {
+        make(
+            name: "reminders_recently_deleted",
+            title: "Recently Deleted Reminders",
+            description:
+                "List the reminders in Reminders' Recently Deleted, from the last 30 days, in pages. Each has its id (for reminders_restore), title, completed, parentId for a subtask, the list it came from (listId, listName, and listDeleted when that list is gone too) when ReminderKit still knows it, and lastModified, which for a deleted reminder is usually when it was deleted. A reminder deleted through reminders_delete or another EventKit app often has no list. While some lists aren't shared with iMCP, reminders from them and ones whose list is unknown are left out, and leftOut says how many. Pass limit (1 to 500, 100 by default) and offset; while hasMore is true, call again with offset set to nextOffset.",
+            properties: [
+                "limit": .integer(description: "How many to return, 1 to 500 (100 by default)"),
+                "offset": .integer(description: "How many to skip, from nextOffset"),
             ],
             readOnly: true
         )
@@ -308,7 +340,7 @@ enum RemindersPrivateTools {
             name: "reminders_restore",
             title: "Restore Deleted Reminder",
             description:
-                "Restore a reminder from Recently Deleted by the identifier it had before deletion, into the list you name (ReminderKit no longer records the original list on a deleted reminder). Listing everything in Recently Deleted is not supported; keep the identifier from before the deletion.",
+                "Restore a reminder from Recently Deleted by its id (reminders_recently_deleted lists them). Without list or list_id it goes back to the list it came from, when ReminderKit still knows it; a reminder deleted through EventKit often has no list, and then you name the list to restore into.",
             properties: [
                 "id": .string(description: idHelp),
                 "list": .string(description: "List name to restore into"),

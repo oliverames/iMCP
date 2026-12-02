@@ -1784,9 +1784,11 @@ final class RemindersService: Service {
         RemindersPrivateTools.listAppearance
         RemindersPrivateTools.listPin
         RemindersPrivateTools.sharees
+        RemindersPrivateTools.listSharing
         RemindersPrivateTools.groups
         RemindersPrivateTools.smartLists
         RemindersPrivateTools.templates
+        RemindersPrivateTools.recentlyDeleted
         RemindersPrivateTools.restore
     }
 

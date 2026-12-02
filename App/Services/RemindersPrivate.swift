@@ -28,7 +28,7 @@ enum RemindersPrivate {
         "reminders_tags", "reminders_add_link", "reminders_flag", "reminders_get_private",
         "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
         "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
-        "reminders_sharees",
+        "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -80,6 +80,21 @@ enum RemindersPrivate {
             throw fail("invalid_\(key)", "\(key) must not be empty.")
         }
         return trimmed
+    }
+
+    /// A whole number in `range`, or nil when it isn't passed. A boolean doesn't count as a number.
+    private static func integer(_ args: [String: Any], _ key: String, in range: ClosedRange<Int>) throws -> Int? {
+        guard let raw = args[key], !(raw is NSNull) else { return nil }
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            number.doubleValue.rounded() == number.doubleValue, let value = Int(exactly: number.doubleValue),
+            range.contains(value)
+        else {
+            throw fail(
+                "invalid_\(key)",
+                "\(key) must be a whole number from \(range.lowerBound) to \(range.upperBound)."
+            )
+        }
+        return value
     }
 
     private static func bool(_ args: [String: Any], _ key: String) throws -> Bool? {
@@ -174,6 +189,7 @@ enum RemindersPrivate {
         case "reminders_smart_lists": return try smartLists(args)
         case "reminders_templates": return try templates(args)
         case "reminders_list_pin": return try listPin(args)
+        case "reminders_list_sharing": return try sharing(args)
         case "reminders_sharees":
             try reject(args, allowed: ["list", "list_id"])
             return Request(action: "sharees", args: try listSelector(args))
@@ -189,6 +205,11 @@ enum RemindersPrivate {
             var out: [String: Any] = ["id": try identifier(args, "id")!]
             if args["list"] != nil || args["list_id"] != nil { out.merge(try listSelector(args)) { $1 } }
             return Request(action: "restore", args: out)
+        case "reminders_recently_deleted":
+            try reject(args, allowed: ["limit", "offset"])
+            let limit = try integer(args, "limit", in: 1 ... maxDeletedPage) ?? defaultDeletedPage
+            let offset = try integer(args, "offset", in: 0 ... Int(Int32.max)) ?? 0
+            return Request(action: deletedAction, args: ["limit": limit, "offset": offset])
         default:
             throw fail("unknown_tool", "Unknown private Reminders tool \(tool).")
         }
@@ -568,6 +589,133 @@ enum RemindersPrivate {
         return Request(action: "list.pin", args: out)
     }
 
+    // MARK: - Recently Deleted
+
+    /// The bridge action that lists Recently Deleted, and the size of a page of it.
+    static let deletedAction = "deleted"
+    static let defaultDeletedPage = 100
+    static let maxDeletedPage = 500
+
+    /// One page of the Recently Deleted rows that the list gate kept, with how many there are in all
+    /// and how many the gate left out (their list is hidden, or ReminderKit can't name it while a list is hidden).
+    static func pageOfDeleted(_ result: [String: Any], limit: Int, offset: Int) -> [String: Any] {
+        let rows = (result["deleted"] as? [[String: Any]]) ?? []
+        let page = offset < rows.count ? Array(rows[offset ..< min(offset + limit, rows.count)]) : []
+        let next = offset + page.count
+        var out = result
+        out["deleted"] = page
+        out["count"] = page.count
+        out["total"] = rows.count
+        out["offset"] = offset
+        out["limit"] = limit
+        out["hasMore"] = next < rows.count
+        out["nextOffset"] = next < rows.count ? next as Any : NSNull()
+        if out["leftOut"] == nil { out["leftOut"] = 0 }
+        return out
+    }
+
+    // MARK: - Sharing a list
+
+    /// The bridge action that invites or removes a person, and the one that only checks such a call.
+    static let sharingAction = "sharing"
+    static let sharingPreviewAction = "sharing.preview"
+
+    /// An email address or phone number to invite, trimmed, or a clear error.
+    /// iCloud finds the person by it, so it must look like one or the other.
+    static func shareAddress(_ text: String) throws -> String {
+        var address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if address.lowercased().hasPrefix("mailto:") { address.removeFirst(7) }
+        guard address.count <= 254, address.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) else {
+            throw fail("invalid_address", "address must be an email address or a phone number.")
+        }
+        if address.contains("@") {
+            let parts = address.split(separator: "@", omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."), !parts[1].hasPrefix("."),
+                !parts[1].hasSuffix("."), address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+            else {
+                throw fail("invalid_address", "\"\(address)\" isn't an email address.")
+            }
+            return address
+        }
+        let allowed = CharacterSet(charactersIn: "0123456789+-(). ")
+        let digits = address.filter(\.isNumber).count
+        guard address.unicodeScalars.allSatisfy({ allowed.contains($0) }), (7 ... 15).contains(digits) else {
+            throw fail("invalid_address", "address must be an email address or a phone number.")
+        }
+        return address
+    }
+
+    private static func sharing(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["action", "list", "list_id", "address", "sharee_id"])
+        let action = try oneOf(args, "action", ["invite", "remove"])
+        var out: [String: Any] = ["mode": action]
+        out.merge(try listSelector(args)) { $1 }
+        let address = try string(args, "address").map(shareAddress)
+        if action == "invite" {
+            if args["sharee_id"] != nil {
+                throw fail("invalid_arguments", "invite takes an address, not sharee_id.")
+            }
+            guard let address else { throw fail("missing_address", "Pass the address (email or phone) to invite.") }
+            out["address"] = address
+        } else {
+            let shareeID = try identifier(args, "sharee_id", required: false)
+            if (address == nil) == (shareeID == nil) {
+                throw fail(
+                    "invalid_arguments",
+                    "Pass sharee_id (from reminders_sharees) or the person's address, not both."
+                )
+            }
+            if let address { out["address"] = address }
+            if let shareeID { out["sharee_id"] = shareeID }
+        }
+        return Request(action: sharingAction, args: out)
+    }
+
+    /// What the person sees on the Mac before a list is shared with someone or someone is removed.
+    /// `preview` is the bridge's check of the same call, which names the list and the person.
+    static func sharingConfirmation(
+        _ request: Request,
+        preview: [String: Any],
+        clientName: String?
+    ) -> OutboundConfirmationRequest {
+        let invite = request.args["mode"] as? String == "invite"
+        let list = preview["list"] as? [String: Any]
+        let listName = (list?["name"] as? String) ?? (request.args["list"] as? String) ?? ""
+        let listID = (list?["id"] as? String) ?? (request.args["list_id"] as? String)
+        let address = (preview["address"] as? String) ?? (request.args["address"] as? String) ?? ""
+        var details: [OutboundConfirmationRequest.Detail] = [.init(label: "List", value: listName)]
+        if let listID { details.append(.init(label: "List ID", value: listID, isIdentifier: true)) }
+        if let name = preview["name"] as? String, !name.isEmpty { details.append(.init(label: "Person", value: name)) }
+        details.append(.init(label: invite ? "Invite" : "Remove", value: address))
+        details.append(
+            .init(
+                label: "What happens",
+                value: invite
+                    ? "They are added to the list's iCloud share and can see and change its reminders."
+                    : "They are taken out of the list's iCloud share and lose access to its reminders."
+            )
+        )
+        return OutboundConfirmationRequest(
+            action: invite ? "Invite to List" : "Remove from List",
+            clientName: clientName,
+            details: details
+        )
+    }
+
+    /// Checks a sharing call with the bridge, asks the person on the Mac, and only then makes the change.
+    /// A person who is already in the share is reported without asking, since nothing would change.
+    static func shareWithApproval(
+        _ request: Request,
+        performer: (Request) async throws -> [String: Any],
+        confirmer: any OutboundConfirming,
+        clientName: String?
+    ) async throws -> [String: Any] {
+        let preview = try await performer(Request(action: sharingPreviewAction, args: request.args))
+        if preview["alreadyDone"] as? Bool == true { return preview }
+        let confirmation = sharingConfirmation(request, preview: preview, clientName: clientName)
+        return try await confirmer.approve(confirmation) { try await performer(request) }
+    }
+
     /// The list options that `reminders_lists_create` and `reminders_lists_update` pass on to ReminderKit.
     static let listOptionKeys: Set<String> = [
         "symbol", "emoji", "group", "group_id", "groceries", "standard", "grocery_locale", "ungroup",
@@ -777,6 +925,7 @@ enum RemindersPrivate {
     /// The tools that only read, whatever they are called with.
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
+        "reminders_recently_deleted",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
@@ -844,7 +993,8 @@ enum RemindersPrivate {
             default: return "reminders_lists_update"
             }
         case "reminders_restore": return "reminders_create"
-        case "reminders_list_appearance", "reminders_list_pin": return "reminders_lists_update"
+        case "reminders_list_appearance", "reminders_list_pin", "reminders_list_sharing":
+            return "reminders_lists_update"
         case "reminders_lists_create": return "reminders_lists_create"
         case "reminders_lists_update": return "reminders_lists_update"
         case "reminders_groups":
@@ -867,11 +1017,12 @@ enum RemindersPrivate {
 
     /// Validates a tool call, runs it, and shapes the result. The setting is checked first,
     /// then the arguments, then the per-tool switch, all before any ReminderKit call.
-    /// `performer` is the bridge call; tests replace it.
+    /// `performer` is the bridge call and `confirmer` asks the person at the Mac; tests replace both.
     static func run(
         tool: String,
         arguments: [String: Any],
         defaults: UserDefaults = .standard,
+        confirmer: any OutboundConfirming = MacOutboundConfirmer(),
         performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
         resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
         listGate: ReminderListGate? = nil
@@ -883,7 +1034,26 @@ enum RemindersPrivate {
         // The reminder lists that the person chose not to share stay out of reach here too.
         let gate = listGate ?? .live(defaults: defaults)
         try await gate.check(request, performer: performer)
-        let result = RemindersLists.addingGroupTotals(gate.filter(try await performer(request)))
+        // Inviting someone reaches another person, so it waits for the person at the Mac, every time.
+        let reply: [String: Any]
+        if request.action == sharingAction {
+            reply = try await shareWithApproval(
+                request,
+                performer: performer,
+                confirmer: confirmer,
+                clientName: ToolCallContext.clientName
+            )
+        } else {
+            reply = try await performer(request)
+        }
+        var result = RemindersLists.addingGroupTotals(gate.filter(reply))
+        if request.action == deletedAction {
+            result = pageOfDeleted(
+                result,
+                limit: request.args["limit"] as? Int ?? defaultDeletedPage,
+                offset: request.args["offset"] as? Int ?? 0
+            )
+        }
         return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
     }
 
@@ -1152,6 +1322,20 @@ struct ReminderListGate {
         if let smartList = out["smartList"] as? [String: Any], namesHiddenList(smartList["filter"] ?? NSNull(), in: all)
         {
             out["smartList"] = NSNull()
+        }
+        // Recently Deleted keeps a reminder only when ReminderKit names its list and that list is shared.
+        if let deleted = out["deleted"] as? [[String: Any]] {
+            let kept = deleted.filter { row in
+                guard let listID = row["listId"] as? String else { return false }
+                return isShared(listID: listID, in: all)
+            }
+            out["deleted"] = kept
+            out["leftOut"] = deleted.count - kept.count
+            if kept.count < deleted.count {
+                out["leftOutNote"] =
+                    "Some reminder lists aren't shared with iMCP, so deleted reminders from them, "
+                    + "and ones whose list ReminderKit can't name, were left out."
+            }
         }
         if let templates = out["templates"] as? [[String: Any]] {
             out["templates"] = templates.filter { isShared(template: $0, in: all) }

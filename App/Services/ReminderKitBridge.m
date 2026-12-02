@@ -20,9 +20,9 @@
 //   ReminderKitBridgeInternal.h  selector declarations and the helpers the files share
 //   ReminderKitCore.m            errors, framework loading, the store, lookup helpers
 //   ReminderKitReading.m         reminders, lists, groups, smart lists, templates as dictionaries
-//   ReminderKitReminders.m       tags, links, flags, subtasks, restore
+//   ReminderKitReminders.m       tags, links, flags, subtasks, Recently Deleted, restore
 //   ReminderKitSections.m        list sections
-//   ReminderKitLists.m           list details, appearance, Groceries, pinning, sharees
+//   ReminderKitLists.m           list details, appearance, Groceries, pinning, sharees, sharing
 //   ReminderKitGroups.m          list groups
 //   ReminderKitSmartLists.m      custom smart lists and templates
 //   ReminderKitProbe.m           status and probe
@@ -65,9 +65,12 @@
     if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);
     if ([action isEqualToString:@"list.pin"]) return rkActionListPin(args);
     if ([action isEqualToString:@"sharees"]) return rkActionSharees(args);
+    if ([action isEqualToString:@"sharing.preview"]) return rkActionSharing(args, NO);
+    if ([action isEqualToString:@"sharing"]) return rkActionSharing(args, YES);
     if ([action isEqualToString:@"groups"]) return rkActionGroups(args);
     if ([action isEqualToString:@"smart_lists"]) return rkActionSmartLists(args);
     if ([action isEqualToString:@"templates"]) return rkActionTemplates(args);
+    if ([action isEqualToString:@"deleted"]) return rkActionRecentlyDeleted(args);
     if ([action isEqualToString:@"restore"]) return rkActionRestore(args);
 #if DEBUG
     if ([action hasPrefix:@"debug."]) return rkActionDebug(action, args);

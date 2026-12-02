@@ -73,7 +73,7 @@ void rkCommit(id save) {
 
 #pragma mark - Lookup helpers
 
-static NSArray *accounts(void) {
+NSArray *rkAccounts(void) {
     id store = rkTheStore();
     NEED(store, fetchAccountsWithError:);
     NSError *e = nil;
@@ -140,7 +140,7 @@ id rkFetchReminder(NSString *uuidText) {
 /// Every list and group in every account, groups last.
 NSArray *rkAllListsAndGroups(void) {
     NSMutableArray *out = [NSMutableArray array];
-    for (id account in accounts()) {
+    for (id account in rkAccounts()) {
         NSArray *lists = nil;
         NSError *e = nil;
         if ([account respondsToSelector:@selector(fetchListsAndSublistsWithError:)]) lists = [account fetchListsAndSublistsWithError:&e];
