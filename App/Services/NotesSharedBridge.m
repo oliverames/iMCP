@@ -1386,6 +1386,29 @@ static NSUInteger markedAttachmentCount(id note, NSManagedObjectContext *m) {
     return marked;
 }
 
+/// Drops what the context holds of a note, its folder and its attachments, so a change Notes made
+/// since (a delete into Recently Deleted, marks on attachments) is what the next read sees.
+static void refreshForRecover(NSManagedObject *note, NSManagedObjectContext *m) {
+    NSTimeInterval staleness = m.stalenessInterval;
+    m.stalenessInterval = 0;
+    @try {
+        [m refreshObject:note mergeChanges:NO];
+        id folder = safeValue(note, @"folder");
+        if ([folder isKindOfClass:[NSManagedObject class]]) [m refreshObject:folder mergeChanges:NO];
+        id attachments = safeValue(note, @"attachments");
+        if ([attachments conformsToProtocol:@protocol(NSFastEnumeration)]) {
+            for (id a in attachments) {
+                if (![a isKindOfClass:[NSManagedObject class]]) continue;
+                [m refreshObject:a mergeChanges:NO];
+                id media = safeValue(a, @"media");
+                if ([media isKindOfClass:[NSManagedObject class]]) [m refreshObject:media mergeChanges:NO];
+            }
+        }
+    } @finally {
+        m.stalenessInterval = staleness;
+    }
+}
+
 static BOOL noteIsInTrash(id note) {
     return [note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash));
 }
@@ -1395,6 +1418,9 @@ static NSDictionary *actionRecover(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        // The shared context can still hold the note as it was before Notes deleted it, so read
+        // the note, its folder and its attachments again before deciding anything.
+        refreshForRecover(note, m);
         requireUnchanged(note, args, m);
         if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so it cannot be recovered here. Recover it in the Notes app.");
         if (boolVal(note, @"markedForDeletion")) fail(@"note_deleted", @"That note is deleted for good and cannot be recovered.");
