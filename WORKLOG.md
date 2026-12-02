@@ -928,3 +928,18 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 - `messages_fetch` gains `messageId` and `repliesTo`; `messages_tapback_types` reports the new `canSend`.
 
 **Not verified**: nothing touched Messages. The element roles, action names, menu titles, and tapback button labels the runner looks for are inferred, not read from a live window; `dryRun` reports what it saw (diagnostics) so they can be corrected on the first live run.
+
+## 2026-12-01 - Notes: folder names and full-size images
+
+**What changed** (branch `fix/notes-folders`, cut from `sync/upstream-2026-11-30`, merged with `0be62d3`):
+- `App/Services/NotesFolderResolver.swift`: one rule for naming a folder. A name with no "/" that is a top-level folder (ignoring case) wins, so names that worked before keep working; then the exact name or path (at any depth, paths from the top of the account); then the same ignoring case, diacritics, and leading emoji, symbols, and spaces; then a path that matches the end of a folder's path. Several matches in one rule are refused with their paths. Used by `notes_list_recent`, `notes_show_folder`, `notes_export`, `notes_move`, `notes_batch_move`, `notes_rename_folder`, `notes_delete_folder`, `notes_create` (with `createMissingFolders`, the part that exists is resolved and the rest created) and `notes_create_folder` (parent). A folder that is not found is left to the script, so its own error and creation of missing folders are unchanged.
+- `notes_fetch` (`folder`): every folder with the exact name or id still counts (the same name in two accounts is two folders); when none does, the resolver's path and leading-emoji rules apply and several matches are refused. `notes_folders` gives every folder a `path` (it only gave nested ones one) and its description says so. It already listed nested folders in this source; the build installed earlier today did not show the gap the live session saw, so that part needs a look on the installed build.
+- `NotesSharedBridge.m` `findFolder` (used by the native tags and Markdown-create tools) follows the same rules in Objective-C.
+- `App/Services/ImageDownscale.swift` (ImageIO, in memory): `messages_attachment_read` scales an image to `maxDimension` (default 2048) as JPEG/PNG and reports original and returned sizes; `original: true` keeps the bytes. HEIC/TIFF still follow `convert`.
+- `notes_save_attachment` and the UUID lookup for attachments now say what to do when Notes' scripting cannot list or save an attachment (scans, notes in Recently Deleted, files not downloaded).
+- `notes_show_attachment` only shows a window and returns no bytes; `notes_save_attachment` writes a file and has no size limit. Neither needed the option.
+
+**Engines** (private repo, branch `fix/fetch-image-size`, commits 38803f0 and 8ff89b4): `notesctl_fetch_image` reads originals up to 25 MiB (was refused above 8 MiB) and returns an image scaled to `max_dimension` (default 2048) with original and returned sizes; `original: true` keeps the old route (8 MiB); a scanned PDF returns page `page` as an image, or its PDF as a resource with `original: true`; a missing file is explained and the preview Notes keeps is returned when there is one.
+
+**Tests**: NotesFolderResolverTests, NotesOrganizeTests (nested, emoji, ambiguous), ImageDownscaleTests (12 MP JPEG and HEIC, 5K PNG, generated in the test).
+**Not verified**: nothing was installed, and no live note was read through the new builds. The engine changes for scans and for notes in Recently Deleted were checked only against the assembled engine's code and unit tests, not against the real Notes store. Whether the capability host returns a 25 MiB base64 result was not tested.

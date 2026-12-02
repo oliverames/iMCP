@@ -217,6 +217,34 @@ final class NotesOrganizeTests: XCTestCase {
         )
     }
 
+    func testMovesFindNestedFoldersByPlainNameAndWithoutTheEmoji() async throws {
+        for given in ["Tattoos", "Personal/Tattoos", "📒 Personal/Tattoos"] {
+            let runner = FakeRunner()
+            _ = try await tools(runner: runner)["notes_batch_move"]!([
+                "ids": [.string(noteUUID)], "folder": .string(given),
+            ])
+            XCTAssertEqual(
+                runner.recorded.last?.parameters[2],
+                .strings(["📒 Personal", "Tattoos"]),
+                given
+            )
+        }
+    }
+
+    func testAnAmbiguousFolderNameIsRefusedWithItsCandidates() async throws {
+        let runner = FakeRunner()
+        do {
+            _ = try await tools(runner: runner)["notes_batch_move"]!([
+                "ids": [.string(noteUUID)], "folder": "Backups",
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("Work/Backups") && message.contains("📒 Personal/Backups"), message)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
     func testBatchMoveReportsSuccessAndAcceptsAFolderID() async throws {
         let runner = FakeRunner()
         let result = try await tools(runner: runner)["notes_batch_move"]!([
@@ -410,7 +438,14 @@ final class NotesOrganizeTests: XCTestCase {
                     "x-coredata://ABC/ICNote/p12", "Plan", "Work", "x-coredata://ABC/ICFolder/p3",
                     "2026-11-17T10:00:00",
                 ]
-            case "listFolders": return ["x-coredata://ABC/ICFolder/p3", "Work", "", "iCloud", "2"]
+            case "listFolders":
+                return [
+                    "x-coredata://ABC/ICFolder/p3", "Work", "", "iCloud", "2",
+                    "x-coredata://ABC/ICFolder/p4", "📒 Personal", "", "iCloud", "0",
+                    "x-coredata://ABC/ICFolder/p5", "Tattoos", "x-coredata://ABC/ICFolder/p4", "iCloud", "4",
+                    "x-coredata://ABC/ICFolder/p6", "Backups", "x-coredata://ABC/ICFolder/p3", "iCloud", "1",
+                    "x-coredata://ABC/ICFolder/p7", "Backups", "x-coredata://ABC/ICFolder/p4", "iCloud", "1",
+                ]
             case "defaultLocation": return ["acct", "iCloud", "x-coredata://ABC/ICFolder/p3", "Notes"]
             case "showNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
             case "showAccount": return ["acct", "iCloud"]
@@ -761,7 +796,7 @@ final class NotesOrganizeTests: XCTestCase {
         let runner = FakeRunner(failingIDs: [bad])
         let all = tools(runner: runner)
         let result = try await all["notes_batch_move"]!([
-            "ids": [.string(noteID), .string(bad)], "folder": "Archive",
+            "ids": [.string(noteID), .string(bad)], "folder": "Work",
         ])
         let object = try XCTUnwrap(result.objectValue)
         XCTAssertEqual(object["succeeded"]?.intValue, 1)

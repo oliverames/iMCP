@@ -302,18 +302,65 @@ static NSString *accountName(id folderOrNote) {
     return strVal(account, @"name") ?: @"";
 }
 
+/// A folder name without the emoji, symbols, and spaces it starts with, folded for comparison.
+static NSString *looseFolderName(NSString *name) {
+    NSString *t = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSRange r = [t rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet];
+    NSString *stripped = (r.location == NSNotFound) ? t : [t substringFromIndex:r.location];
+    return [stripped stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch locale:nil];
+}
+
+/// Finds a folder by path ("Personal/Tattoos"), by plain name at any depth ("Tattoos"), or without the emoji the
+/// name starts with ("Links" for "🔖 Links"). The first rule that finds exactly one folder decides, in the same
+/// order as NotesFolderResolver in the Swift tools: a plain name of a top-level folder, the exact name or path, the
+/// loose name or path, then the end of a path. Several matches are refused with their paths.
 static id findFolder(NSManagedObjectContext *moc, NSString *path, NSString *accountNameFilter) {
     NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
     r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
-    NSMutableArray *hits = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
     for (id f in [moc executeFetchRequest:r error:nil] ?: @[]) {
-        if (![folderPath(f) isEqualToString:path]) continue;
         if (accountNameFilter.length && ![[accountName(f) lowercaseString] isEqualToString:[accountNameFilter lowercaseString]]) continue;
-        [hits addObject:f];
+        NSMutableArray *parts = [NSMutableArray array];
+        id g = f;
+        int guard = 0;
+        while (g && guard++ < 12) {
+            NSString *t = strVal(g, @"title");
+            if (t) [parts insertObject:t atIndex:0];
+            g = safeValue(g, @"parent");
+        }
+        [all addObject:@{ @"folder" : f, @"parts" : parts }];
     }
-    if (hits.count == 0) fail(@"folder_not_found", [NSString stringWithFormat:@"No folder named %@%@.", path, accountNameFilter.length ? [@" in account " stringByAppendingString:accountNameFilter] : @""]);
-    if (hits.count > 1) fail(@"folder_ambiguous", [NSString stringWithFormat:@"More than one folder is named %@. Pass account to choose.", path]);
-    return hits[0];
+    NSMutableArray<NSString *> *wanted = [NSMutableArray array];
+    for (NSString *p in [path componentsSeparatedByString:@"/"]) [wanted addObject:[p stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    NSMutableArray<NSString *> *looseWanted = [NSMutableArray array];
+    for (NSString *p in wanted) [looseWanted addObject:looseFolderName(p)];
+    NSUInteger n = wanted.count;
+    NSArray *(^loose)(NSArray *) = ^NSArray *(NSArray *parts) {
+        NSMutableArray *out = [NSMutableArray array];
+        for (NSString *p in parts) [out addObject:looseFolderName(p)];
+        return out;
+    };
+    NSMutableArray<BOOL (^)(NSArray *)> *rules = [NSMutableArray array];
+    if (n == 1) [rules addObject:^BOOL(NSArray *parts) { return parts.count == 1 && [parts[0] caseInsensitiveCompare:wanted[0]] == NSOrderedSame; }];
+    [rules addObject:^BOOL(NSArray *parts) { return [parts isEqual:wanted] || (n == 1 && [parts.lastObject isEqual:wanted[0]]); }];
+    [rules addObject:^BOOL(NSArray *parts) { NSArray *l = loose(parts); return [l isEqual:looseWanted] || (n == 1 && [l.lastObject isEqual:looseWanted[0]]); }];
+    if (n > 1) {
+        [rules addObject:^BOOL(NSArray *parts) { return parts.count > n && [[parts subarrayWithRange:NSMakeRange(parts.count - n, n)] isEqual:wanted]; }];
+        [rules addObject:^BOOL(NSArray *parts) { return parts.count > n && [loose([parts subarrayWithRange:NSMakeRange(parts.count - n, n)]) isEqual:looseWanted]; }];
+    }
+    for (BOOL (^rule)(NSArray *) in rules) {
+        NSMutableArray *hits = [NSMutableArray array];
+        for (NSDictionary *e in all) if (rule(e[@"parts"])) [hits addObject:e];
+        if (hits.count == 1) return hits[0][@"folder"];
+        if (hits.count > 1) {
+            NSMutableArray *paths = [NSMutableArray array];
+            for (NSDictionary *e in hits) [paths addObject:[e[@"parts"] componentsJoinedByString:@"/"]];
+            [paths sortUsingSelector:@selector(compare:)];
+            fail(@"folder_ambiguous", [NSString stringWithFormat:@"\"%@\" matches more than one folder: %@. Write the full path%@.", path, [paths componentsJoinedByString:@", "], accountNameFilter.length ? @"" : @", or pass account"]);
+        }
+    }
+    fail(@"folder_not_found", [NSString stringWithFormat:@"No folder named %@%@.", path, accountNameFilter.length ? [@" in account " stringByAppendingString:accountNameFilter] : @""]);
+    return nil;
 }
 
 #pragma mark - Reading a note's body

@@ -490,6 +490,9 @@ extension NotesIDMapping {
                         return .failure(
                             NotesWriteError.invalid(
                                 "no \(kind.label) has the UUID \(uuid); use a UUID or x-coredata:// id that Notes reported"
+                                    + (kind.label.contains("attachment")
+                                        ? ". Notes' scripting interface does not list every attachment the database does (one in a note in Recently Deleted, or whose file is not downloaded on this Mac). notes_attachments still describes it; to read an image or scan use notesctl_fetch_image, which says when the file is not downloaded and returns the preview Notes keeps"
+                                        : "")
                             )
                         )
                     }

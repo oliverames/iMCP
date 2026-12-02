@@ -56,7 +56,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_folders",
             description:
-                "List the folders in the Notes app, with their accounts and how many notes each holds. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
+                "List every folder in the Notes app, nested ones included, with each folder's path (such as Personal/Tattoos), account, and how many notes it holds. Any tool that takes a folder accepts its plain name when only one folder has it, its path, or its name without leading emoji. Folders that were deleted and are kept in Recently Deleted are left out unless includeRecentlyDeleted is true.",
             inputSchema: .object(
                 properties: [
                     "includeRecentlyDeleted": .boolean(
@@ -109,7 +109,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     ),
                     "folder": .string(
                         description:
-                            "Name or @id of a folder, as returned by notes_folders, or its x-coredata:// scriptIdentifier. Fetches only the notes directly in that folder"
+                            "Name, path (Parent/Child), or @id of a folder, as returned by notes_folders, or its x-coredata:// scriptIdentifier. A name works at any depth and without its leading emoji when only one folder matches. Fetches only the notes directly in that folder"
                     ),
                     "start": .string(
                         description:
@@ -233,13 +233,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     let folders = try snapshot.folders()
                     var request = baseRequest
                     if let folderArgument {
-                        let matches = folders.filter { $0.matches(folderArgument) }
-                        guard !matches.isEmpty else {
-                            throw ArgumentError.invalid(
-                                "no folder is named or identified by \"\(folderArgument)\"; use notes_folders to list them"
-                            )
-                        }
-                        request.folderIDs = Set(matches.map(\.id))
+                        request.folderIDs = try Self.folderIDs(matching: folderArgument, in: folders)
                     }
                     let page = try searchNotes(
                         request,
@@ -1184,6 +1178,34 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
 // MARK: -
 
+extension NotesService {
+    /// The folders `argument` names. Every folder with the identifier or exact name counts, as it always has
+    /// (the same name in two accounts is two folders). When none does, a path such as "Personal/Tattoos" or a
+    /// name without its leading emoji ("Links" for "🔖 Links") is looked for, and several matches are refused.
+    fileprivate static func folderIDs(matching argument: String, in folders: [TopoText.Folder]) throws
+        -> Set<TopoText.Folder.ID>
+    {
+        let exact = folders.filter { $0.matches(argument) }
+        if !exact.isEmpty { return Set(exact.map(\.id)) }
+        let entries = folders.map {
+            NotesFolderResolver.Entry(id: $0.id.description, name: $0.name, parentID: $0.parentID?.description ?? "")
+        }
+        let parts = argument.split(separator: "/", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        do {
+            let found = try NotesFolderResolver.resolve(parts, in: entries)
+            if let folder = folders.first(where: { $0.id.description == found.id }) { return [folder.id] }
+        } catch NotesFolderResolver.Failure.ambiguous(let candidates) {
+            throw ArgumentError.invalid(
+                "\"\(argument)\" matches more than one folder: \(candidates.joined(separator: ", ")); give the full path or the folder's id"
+            )
+        } catch {}
+        throw ArgumentError.invalid(
+            "no folder is named or identified by \"\(argument)\"; use notes_folders to list them"
+        )
+    }
+}
+
 extension TopoText.Folder {
     /// Whether the folder has the given identifier or name (ignoring case and diacritics).
     fileprivate func matches(_ nameOrIdentifier: String) -> Bool {
@@ -1199,13 +1221,12 @@ extension TopoText.Folder {
             "name": .string(name),
             "numberOfItems": .int(noteCount),
         ]
-        if parentID != nil,
-            let path = folderPath(
+        if let path = folderPath(
                 of: id,
                 in: folders.map { FolderNode(id: $0.id, name: $0.name, parentID: $0.parentID) }
             )
         {
-            // The path tells nested folders with the same name apart.
+            // Every folder has a path, which tells nested folders with the same name apart and names a folder to the tools that take one.
             object["path"] = .string(path)
         }
         if let accountName = account?.name {

@@ -256,11 +256,15 @@ enum NotesOrganizeInput {
     }
 
     /// The path or the scripting id that the move script takes for `target`.
-    static func resolvedMove(_ target: MoveTarget, mapper: any NotesIDMapping) async throws
-        -> (path: NotesFolderPath, folderID: String?)
-    {
+    static func resolvedMove(
+        _ target: MoveTarget,
+        account: String?,
+        mapper: any NotesIDMapping,
+        runner: any NotesScriptRunning
+    ) async throws -> (path: NotesFolderPath, folderID: String?) {
         switch target {
-        case .path(let path): return (path, nil)
+        case .path(let path):
+            return (try await NotesFolderResolver.resolvedPath(path, account: account, runner: runner), nil)
         case .folder(let reference):
             let resolved = try await mapper.resolve(reference, kind: .folder)
             return (NotesFolderPath(components: []), resolved.scriptID)
