@@ -207,6 +207,9 @@ struct TerminalToolsSection: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = true
+        // Homebrew's /opt/homebrew/bin entries are links into versioned Cellar folders.
+        // Keeping the link means the tool still works after the program is upgraded.
+        panel.resolvesAliases = false
         panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
         panel.prompt = "Choose"
         panel.message = "Choose a command-line program, such as one in /opt/homebrew/bin."
