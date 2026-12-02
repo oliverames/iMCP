@@ -23,6 +23,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
                     "iCloud",
                 ]
             case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
+            case "moveNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "Archive"]
             default: return []
             }
         }
@@ -64,7 +65,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let backups = FileManager.default.temporaryDirectory.appendingPathComponent("trash-\(UUID().uuidString)")
         return (
             NotesAttachmentTrash(
-                mapper: FakeNotesIDMapper(uuidByScriptID: [scriptID: uuid]),
+                mapper: FakeNotesIDMapper(uuidByScriptID: [scriptID: uuid, "x-coredata://ABC/ICFolder/p3": folder]),
                 runner: runner,
                 attachmentGuard: NotesAttachmentGuard(
                     reader: Reader(states),
@@ -142,7 +143,9 @@ final class NotesAttachmentTrashTests: XCTestCase {
         XCTAssertEqual(envelope["succeeded"]?.boolValue, true)
         let receipt = try XCTUnwrap(envelope["result"]?.objectValue)
         XCTAssertEqual(receipt["status"]?.stringValue, "deleted")
-        XCTAssertEqual(receipt["attachmentsPreserved"]?.boolValue, true)
+        XCTAssertNil(receipt["attachmentsPreserved"])
+        XCTAssertNotNil(receipt["attachmentsCheckedAt"]?.stringValue)
+        XCTAssertTrue(try XCTUnwrap(receipt["attachmentsCheck"]?.stringValue).contains("notes_recover"))
         XCTAssertEqual(receipt["locationVerified"]?.boolValue, true)
         XCTAssertTrue(try XCTUnwrap(receipt["attachmentBackup"]?.stringValue).hasPrefix(backups.path))
         XCTAssertTrue(runner.names.contains("deleteNote"))
@@ -174,7 +177,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         )
         let envelope = try result(answer)
         XCTAssertEqual(envelope["succeeded"]?.boolValue, false)
-        XCTAssertTrue(try XCTUnwrap(envelope["error"]?.stringValue).contains("Preview the trash again"))
+        XCTAssertTrue(try XCTUnwrap(envelope["error"]?.stringValue).contains("Preview the change again"))
         XCTAssertTrue(runner.names.isEmpty)
     }
 
@@ -287,5 +290,189 @@ final class NotesAttachmentTrashTests: XCTestCase {
         )
         XCTAssertEqual(try result(answer)["succeeded"]?.boolValue, false)
         XCTAssertTrue(runner.names.isEmpty)
+    }
+
+    // MARK: Moves and other routes
+
+    func testAMoveOfANoteWithAttachmentsIsPlannedAndAppliedWithNotesMoveCode() async throws {
+        let rows = [row("a")]
+        let (trash, runner, backups) = trash([state(trash: false, rows)])
+        defer { try? FileManager.default.removeItem(at: backups) }
+        let preview = try await trash.intercept(
+            tool: "notesctl_move",
+            arguments: [
+                "note_id": .string(uuid), "folder": .string(folder), "folder_identifier": .string(folder),
+                "dry_run": true,
+            ]
+        )
+        let plan = try XCTUnwrap(try result(preview)["result"]?.objectValue)
+        XCTAssertEqual(plan["status"]?.stringValue, "planned")
+        XCTAssertEqual(plan["route"]?.stringValue, "notes_move")
+        let token = try XCTUnwrap(plan["revisionBefore"]?.stringValue)
+        XCTAssertEqual(token, NotesAttachmentTrash.moveTokenPrefix + NotesContentHash.hash(of: "Plan\nline"))
+        XCTAssertFalse(runner.names.contains("moveNote"))
+
+        let applied = try await trash.intercept(
+            tool: "notesctl_move",
+            arguments: [
+                "note_id": .string(uuid), "folder": .string(folder), "folder_identifier": .string(folder),
+                "revision_before": .string(token),
+            ]
+        )
+        let receipt = try XCTUnwrap(try result(applied)["result"]?.objectValue)
+        XCTAssertEqual(receipt["status"]?.stringValue, "moved")
+        XCTAssertEqual(receipt["attachmentsChecked"]?.intValue, 1)
+        XCTAssertTrue(runner.names.contains("moveNote"))
+    }
+
+    func testAMoveOfANoteWithoutAttachmentsGoesToTheEngine() async throws {
+        let (trash, runner, _) = trash([state(trash: false, [])])
+        let answer = try await trash.intercept(
+            tool: "notesctl_move",
+            arguments: ["note_id": .string(uuid), "folder": .string(folder), "dry_run": true]
+        )
+        XCTAssertNil(answer)
+        XCTAssertTrue(runner.names.isEmpty)
+    }
+
+    func testRoutesAroundTheGuardsAreRefusedForANoteWithAttachments() async throws {
+        let (trash, runner, _) = trash([state(trash: true, [row("a")])])
+        let wrapped = try await trash.intercept(
+            tool: "notesctl_workspace_mutate",
+            arguments: [
+                "operationId": "op-000000000001", "tool": "notesctl_trash",
+                "arguments": ["note_uuid": .string(uuid), "revision_before": "automation-v1:x"],
+            ]
+        )
+        XCTAssertEqual(try result(wrapped)["result"]?.objectValue?["code"]?.stringValue, "attachments_at_risk")
+        let run = try await trash.intercept(tool: "notesctl_run", arguments: ["args": ["move", .string(uuid), "Work"]])
+        XCTAssertEqual(try result(run)["succeeded"]?.boolValue, false)
+        let dryRun = try await trash.intercept(
+            tool: "notesctl_run",
+            arguments: ["args": ["move", .string(uuid), "Work", "--dry-run"]]
+        )
+        XCTAssertNil(dryRun)
+        let folderDelete = try await trash.intercept(tool: "notesctl_cli", arguments: ["args": ["rmfolder", "Old"]])
+        XCTAssertEqual(try result(folderDelete)["succeeded"]?.boolValue, false)
+        let pin = try await trash.intercept(
+            tool: "notesctl_workspace_mutate",
+            arguments: ["operationId": "op-000000000002", "tool": "notesctl_pin", "arguments": [:]]
+        )
+        XCTAssertNil(pin)
+        XCTAssertTrue(runner.names.isEmpty)
+    }
+
+    // MARK: The guard
+
+    /// Answers each result in turn, then the last one again.
+    private final class ResultReader: NotesAttachmentReading {
+        private let results: [Result<NotesAttachmentState, Error>]
+        private let reads = OSAllocatedUnfairLock(initialState: 0)
+        init(_ results: [Result<NotesAttachmentState, Error>]) { self.results = results }
+        func state(ofNote scriptID: String) async throws -> NotesAttachmentState {
+            let index = reads.withLock { value -> Int in
+                defer { value += 1 }
+                return value
+            }
+            return try results[min(index, results.count - 1)].get()
+        }
+    }
+
+    private let unreadable = Result<NotesAttachmentState, Error>.failure(
+        NotesAttachmentGuardError(message: "authorization denied")
+    )
+
+    private func makeGuard(
+        _ results: [Result<NotesAttachmentState, Error>],
+        reads: Int = 1,
+        unmark: NotesAttachmentGuard.Unmark? = nil
+    ) -> (NotesAttachmentGuard, URL) {
+        let backups = FileManager.default.temporaryDirectory.appendingPathComponent("guard-\(UUID().uuidString)")
+        let delays = Array(repeating: Duration.zero, count: reads)
+        return (
+            NotesAttachmentGuard(
+                reader: ResultReader(results),
+                backups: NotesAttachmentBackupStore(root: backups),
+                delays: delays,
+                watchDelays: delays,
+                trashWatchDelays: delays,
+                unmark: unmark
+            ), backups
+        )
+    }
+
+    func testAnUnreadableDatabaseRefusesANoteWithAttachmentsAndPassesOneWithout() async throws {
+        let (guarded, _) = makeGuard([unreadable])
+        for count in [2, nil] as [Int?] {
+            do {
+                _ = try await guarded.snapshot(
+                    scriptID: scriptID,
+                    title: "Plan",
+                    action: "trash",
+                    scriptAttachmentCount: count
+                )
+                XCTFail("expected a refusal")
+            } catch {
+                let message = error.localizedDescription
+                XCTAssertTrue(message.contains("Full Disk Access"), message)
+                XCTAssertTrue(message.contains("nothing was changed"), message)
+            }
+        }
+        let none = try await guarded.snapshot(
+            scriptID: scriptID,
+            title: "Plan",
+            action: "trash",
+            scriptAttachmentCount: 0
+        )
+        XCTAssertNil(none)
+    }
+
+    func testAFinalReadThatFailsIsAWarningNotASuccess() async throws {
+        let rows = [row("a")]
+        let (guarded, backups) = makeGuard([.success(state(trash: false, rows)), unreadable], reads: 2)
+        defer { try? FileManager.default.removeItem(at: backups) }
+        let snapshot = try XCTUnwrap(
+            try await guarded.snapshot(scriptID: scriptID, title: "Plan", action: "move", scriptAttachmentCount: 1)
+        )
+        let warning = try await guarded.verify(snapshot, title: "Plan", action: "Moving")
+        XCTAssertTrue(try XCTUnwrap(warning).contains("unverified"))
+        let settled = try await guarded.settle(snapshot, title: "Plan", action: "Recovering") {}
+        XCTAssertTrue(try XCTUnwrap(settled.warning).contains("was carried out"))
+    }
+
+    func testTheTrashWatchClearsMarksAndStopsWhenTheNoteLeavesRecentlyDeleted() async throws {
+        let cleared = OSAllocatedUnfairLock(initialState: [String]())
+        let (guarded, backups) = makeGuard(
+            [
+                .success(state(trash: true, [row("a", marked: true)])),
+                unreadable,
+                .success(state(trash: true, [row("a")])),
+                .success(state(trash: true, [row("a", marked: true)])),
+                .success(state(trash: false, [row("a")])),
+            ],
+            reads: 8,
+            unmark: { id in cleared.withLock { $0.append(id) } }
+        )
+        defer { try? FileManager.default.removeItem(at: backups) }
+        let snapshot = NotesAttachmentSnapshot(scriptID: scriptID, rows: [row("a")], backup: backups)
+        let report = await guarded.watchTrashed(snapshot)
+        XCTAssertEqual(report.ending, .leftRecentlyDeleted)
+        XCTAssertEqual(report.marksCleared, 2)
+        XCTAssertEqual(report.failedReads, 1)
+        XCTAssertEqual(cleared.withLock { $0 }, [scriptID, scriptID])
+        XCTAssertEqual(guarded.startTrashWatch(snapshot, title: "Plan").watchSeconds, 0)
+    }
+
+    func testTheTrashWatchStopsWhenTheNoteIsGoneOrLosesARow() async {
+        let snapshot = NotesAttachmentSnapshot(scriptID: scriptID, rows: [row("a")], backup: URL(fileURLWithPath: "/"))
+        let (gone, _) = makeGuard([.success(NotesAttachmentState(exists: false, inRecentlyDeleted: false, rows: []))])
+        let ended = await gone.watchTrashed(snapshot)
+        XCTAssertEqual(ended.ending, .gone)
+        let (lost, _) = makeGuard([.success(state(trash: true, []))], reads: 3)
+        let missing = await lost.watchTrashed(snapshot)
+        XCTAssertEqual(missing.ending, .attachmentMissing)
+        XCTAssertEqual(missing.missing, ["a.png is missing"])
+        // Without a way to clear marks, no watch starts.
+        XCTAssertNil(lost.startTrashWatch(snapshot, title: "Plan").watchSeconds)
     }
 }

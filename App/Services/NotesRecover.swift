@@ -82,7 +82,13 @@ enum NotesRecover {
             )
         }
         let title = knownTitle ?? scriptID
-        let snapshot = try await attachmentGuard.snapshot(scriptID: scriptID, title: title, action: "recover")
+        // The database was read just above; if it can't be read again, nothing is recovered.
+        var snapshot = try await attachmentGuard.snapshot(
+            scriptID: scriptID,
+            title: title,
+            action: "recover",
+            scriptAttachmentCount: nil
+        )
 
         var args: [String: Any] = ["id": scriptID]
         if let folderID = destination.folderID {
@@ -97,15 +103,17 @@ enum NotesRecover {
         let recoveredID = result["id"] as? String ?? scriptID
 
         var again = 0
-        if let snapshot {
-            again = try await attachmentGuard.settle(
-                snapshot,
+        if let saved = snapshot {
+            let settled = try await attachmentGuard.settle(
+                saved,
                 scriptID: recoveredID,
                 title: title,
                 action: "Recovering"
             ) {
                 _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": recoveredID]))
             }
+            again = settled.repairs
+            snapshot?.warning = settled.warning
         }
         return Outcome(
             scriptID: recoveredID,
@@ -184,11 +192,18 @@ enum NotesRecover {
             out["attachmentBackup"] = snapshot.backup.path
         }
         out["verified"] = outcome.verified
+        var warnings: [String] = []
         if !outcome.verified {
-            out["warning"] =
+            warnings.append(
                 outcome.verifyDetail
-                ?? "Notes accepted the change, but reading it back did not confirm it. Check the note in Notes before relying on it."
+                    ?? "Notes accepted the change, but reading it back did not confirm it. Check the note in Notes before relying on it."
+            )
         }
+        if let unchecked = outcome.snapshot?.warning {
+            out["attachmentsVerified"] = false
+            warnings.append(unchecked)
+        }
+        if !warnings.isEmpty { out["warning"] = warnings.joined(separator: " ") }
         return out
     }
 }
@@ -250,7 +265,7 @@ struct LiveNotesRecovery: NotesRecovering {
                 runner: runner,
                 attachmentGuard: attachmentGuard
             )
-            NotesUploadNudge.shared.noteWritten()
+            NotesUploadNudge.shared.noteWritten(ids: [outcome.scriptID])
             return outcome
         } catch let failure as NotesPrivate.Failure {
             // The move tool's caller sees the reason in the words of a move.

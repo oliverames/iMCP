@@ -9,8 +9,9 @@ import TopoText
 /// so Notes stores it as it stores anything else that it makes.
 /// `notes_update` and `notes_append` also edit an existing note through scripting, which sets the
 /// whole HTML body and so drops checklist state, native tags, tables, link previews, and attachments
-/// without an error. They refuse a note that has any of these, or is shared (`NotesRewriteGuard`),
-/// and `notes_append_rich` adds text to such a note through Notes' own editor.
+/// without an error. A note that has any of these, or is shared (`NotesRewriteGuard`), goes through
+/// `notes_edit`'s native path instead while Private Notes features are on (`NotesRichRewrite`), and is refused otherwise;
+/// `notes_append_rich` also adds text to such a note through Notes' own editor.
 ///
 /// The two routes name a note differently, so every tool takes either id and returns both
 /// (`NotesIDMapper`).
@@ -19,7 +20,7 @@ import TopoText
 /// (see `ServiceWrites`), which starts off.
 extension NotesService {
     var tools: [Tool] {
-        let attachmentGuard = NotesAttachmentGuard(reader: attachmentReader)
+        let attachmentGuard = NotesAttachmentGuard.live(reader: attachmentReader)
         // `return` turns off the protocol's result builder.
         return readTools
             + NotesWriteTools.tools(
@@ -33,7 +34,8 @@ extension NotesService {
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
-                recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard)
+                recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
+                rich: .live
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools

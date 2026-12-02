@@ -36,7 +36,7 @@ enum NotesOrganizeTools {
     private static let changesNotice =
         "Allowed only while iMCP's Notes settings allow changes."
     private static let lossNotice =
-        "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, and link previews. So a note with a checklist, table, native tag, or link preview, a shared note, and a note with attachments or a password are refused; use notes_edit to change part of those, or notes_append_rich to add to them."
+        "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, link previews, and attachments. So a note that has any of those, links, or inline objects, or is shared, goes through Notes' own editor instead (notes_edit's native path) while Private Notes features are on, and is refused while they are off. That path keeps everything it doesn't replace and refuses a change to a table or an attachment. A note with a password is refused."
 
     static func tools(
         isEnabled: @escaping @Sendable () -> Bool,
@@ -46,7 +46,8 @@ enum NotesOrganizeTools {
         traitLookup: @escaping NotesTraitLookup,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
         attachmentGuard: NotesAttachmentGuard = .unreadable,
-        recovery: any NotesRecovering = NotesRecoveryUnavailable()
+        recovery: any NotesRecovering = NotesRecoveryUnavailable(),
+        rich: NotesRichRewrite? = nil
     ) -> [Tool] {
         readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
             + writeTools(
@@ -56,7 +57,8 @@ enum NotesOrganizeTools {
                 mapper: mapper,
                 traitLookup: traitLookup,
                 attachmentGuard: attachmentGuard,
-                recovery: recovery
+                recovery: recovery,
+                rich: rich
             )
     }
 
@@ -436,7 +438,8 @@ enum NotesOrganizeTools {
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
-        recovery: any NotesRecovering = NotesRecoveryUnavailable()
+        recovery: any NotesRecovering = NotesRecoveryUnavailable(),
+        rich: NotesRichRewrite? = nil
     ) -> [Tool] {
         let formatValue: JSONSchema =
             .string(
@@ -478,20 +481,42 @@ enum NotesOrganizeTools {
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let note = try await fetchNote(id, runner: runner)
-                try await NotesRewriteGuard.requireSafeToRewrite(note, tool: "notes_update", lookup: traitLookup)
-                try NotesContentHash.requireCurrent(
-                    note,
-                    expected: try requiredString("expectedContentHash", in: arguments)
-                )
+                let expected = try requiredString("expectedContentHash", in: arguments)
+                let title = try string("title", in: arguments) ?? note.title
+                let body = try requiredString("body", in: arguments)
+                let contentFormat = try format(in: arguments)
+                let linkify = try bool("linkify", in: arguments) ?? true
                 let request = try NotesNoteRequest(
-                    title: try string("title", in: arguments) ?? note.title,
-                    body: try requiredString("body", in: arguments),
-                    format: try format(in: arguments),
+                    title: title,
+                    body: body,
+                    format: contentFormat,
                     folder: nil,
                     account: nil,
                     createMissingFolders: false,
-                    linkify: try bool("linkify", in: arguments) ?? true
+                    linkify: linkify
                 )
+                let verdict = await NotesRewriteGuard.check(note, lookup: traitLookup)
+                if let refusal = NotesRewriteGuard.refusal(verdict, tool: "notes_update") {
+                    // A note that scripting would damage goes through Notes' own editor while that is on.
+                    guard let rich, rich.isEnabled() else { throw refusal }
+                    try NotesContentHash.requireCurrent(note, expected: expected)
+                    let editArguments = NotesRichRewrite.updateArguments(
+                        id: id,
+                        expectedHash: expected,
+                        title: title,
+                        body: body,
+                        format: contentFormat,
+                        linkify: linkify,
+                        existing: try await rich.paragraphCount(id)
+                    )
+                    return try await richResult(
+                        try await rich.edit(editArguments),
+                        id: id,
+                        known: resolved,
+                        mapper: mapper
+                    )
+                }
+                try NotesContentHash.requireCurrent(note, expected: expected)
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.updateNote(
@@ -533,15 +558,36 @@ enum NotesOrganizeTools {
                 let id = resolved.scriptID
                 let text = try NotesWriteInput.validatedBody(try requiredString("text", in: arguments))
                 let linkify = try bool("linkify", in: arguments) ?? true
+                let contentFormat = try format(in: arguments)
                 let html =
-                    switch try format(in: arguments) {
+                    switch contentFormat {
                     case .plaintext: NotesHTML.html(fromPlainText: text, linkify: linkify)
                     case .markdown: NotesMarkdown.html(from: text, linkify: linkify)
                     }
-                // The note is always read, so a rewrite that would lose structure is refused
+                // The note is always read, so a rewrite that would lose structure is never made
                 // whether or not the caller passed a hash.
                 let note = try await fetchNote(id, runner: runner)
-                try await NotesRewriteGuard.requireSafeToRewrite(note, tool: "notes_append", lookup: traitLookup)
+                let verdict = await NotesRewriteGuard.check(note, lookup: traitLookup)
+                if let refusal = NotesRewriteGuard.refusal(verdict, tool: "notes_append") {
+                    // A note that scripting would damage goes through Notes' own editor while that is on.
+                    guard let rich, rich.isEnabled() else { throw refusal }
+                    // Without a hash from the caller, the edit is held to the text read just now.
+                    let hash = try string("expectedContentHash", in: arguments) ?? note.contentHash
+                    try NotesContentHash.requireCurrent(note, expected: hash)
+                    let editArguments = NotesRichRewrite.appendArguments(
+                        id: id,
+                        expectedHash: hash,
+                        text: text,
+                        format: contentFormat,
+                        linkify: linkify
+                    )
+                    return try await richResult(
+                        try await rich.edit(editArguments),
+                        id: id,
+                        known: resolved,
+                        mapper: mapper
+                    )
+                }
                 var expected: String?
                 if let hash = try string("expectedContentHash", in: arguments) {
                     try NotesContentHash.requireCurrent(note, expected: hash)
@@ -704,6 +750,12 @@ enum NotesOrganizeTools {
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
                 let path = try await NotesFolderResolver.resolvedPath(givenPath, account: account, runner: runner)
                 let contents = try bool("deleteContents", in: arguments) ?? false
+                // Each note with attachments is backed up first, as a single delete does; one that can't be
+                // stops the whole call before anything changes.
+                let saved =
+                    contents
+                    ? try await folderSnapshots(account: account, folder: path, runner: runner, using: attachmentGuard)
+                    : []
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.deleteFolder(account: account, folder: path, deleteContents: contents)
@@ -716,6 +768,19 @@ enum NotesOrganizeTools {
                     "notes": .int(Int(fields[2]) ?? 0), "folders": .int(Int(fields[3]) ?? 0),
                 ]
                 object.merge(await identifiers(fields[0], mapper: mapper)) { $1 }
+                if !saved.isEmpty {
+                    let checked = try await checkFolderNotes(saved, using: attachmentGuard)
+                    object["attachmentsChecked"] = .int(checked.reduce(0) { $0 + $1.rows.count })
+                    object["attachmentBackups"] = .array(checked.map { .string($0.backup.path) })
+                    let warnings = checked.compactMap(\.warning)
+                    if !warnings.isEmpty {
+                        object["attachmentsVerified"] = false
+                        object["warning"] = .string(warnings.joined(separator: " "))
+                    }
+                    if let seconds = checked.compactMap(\.watchSeconds).first {
+                        object["attachmentWatch"] = .string(NotesAttachmentGuard.watchNotice(seconds: seconds))
+                    }
+                }
                 return Value.object(object)
             },
 
@@ -943,7 +1008,8 @@ enum NotesOrganizeTools {
 
     /// Deletes a note only while it still holds the text behind the caller's hash. The note is read
     /// to compare the hash, and the script compares the text again in the run that deletes it.
-    /// A note with attachments has them saved first and read again afterwards.
+    /// A note with attachments has them saved first and read again afterwards, and a background watch
+    /// then clears any mark Notes puts on them while the note sits in Recently Deleted.
     static func deleteReviewedNote(
         _ id: String,
         expected: String?,
@@ -952,21 +1018,30 @@ enum NotesOrganizeTools {
     ) async throws -> ([String], NotesAttachmentSnapshot?) {
         let note = try await fetchNote(id, runner: runner)
         let text = try NotesContentHash.requireCurrentForDelete(note, expected: expected)
-        let snapshot = try await attachmentGuard.snapshot(scriptID: id, title: note.title, action: "trash")
+        let saved = try await attachmentGuard.snapshot(
+            scriptID: id,
+            title: note.title,
+            action: "trash",
+            scriptAttachmentCount: note.attachmentCount
+        )
         let fields = try await runner.run(
             NotesOrganizeScripts.source,
             calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: text)
         )
-        if let snapshot {
-            try await attachmentGuard.verify(snapshot, title: note.title, action: "Moving to Recently Deleted")
-        }
+        guard var snapshot = saved else { return (fields, nil) }
+        snapshot = attachmentGuard.startTrashWatch(snapshot, title: note.title)
+        snapshot.warning = try await attachmentGuard.verify(
+            snapshot,
+            title: note.title,
+            action: "Moving to Recently Deleted"
+        )
         return (fields, snapshot)
     }
 
     /// Moves a note. A note in Recently Deleted that has attachments leaves it through `NotesRecover`, because
     /// Notes marks the attachments of a note that scripting moves out. Any other note with attachments has them
     /// saved first and read again afterwards.
-    private static func guardedMove(
+    static func guardedMove(
         _ note: NotesResolved,
         destination: (path: NotesFolderPath, folderID: String?),
         account: String?,
@@ -993,7 +1068,12 @@ enum NotesOrganizeTools {
             )
             return ([outcome.scriptID, outcome.title, outcome.folder], outcome.snapshot)
         }
-        let snapshot = try await attachmentGuard.snapshot(scriptID: note.scriptID, title: title, action: "move")
+        let saved = try await attachmentGuard.snapshot(
+            scriptID: note.scriptID,
+            title: title,
+            action: "move",
+            scriptAttachmentCount: current?.attachmentCount
+        )
         let fields = try await runner.run(
             NotesOrganizeScripts.source,
             calling: NotesOrganizeScripts.moveNote(
@@ -1003,23 +1083,104 @@ enum NotesOrganizeTools {
                 folderID: destination.folderID
             )
         )
-        if let snapshot {
-            try await attachmentGuard.verify(
-                snapshot,
-                scriptID: fields.first,
-                title: title,
-                action: "Moving"
-            )
-        }
+        guard var snapshot = saved else { return (fields, nil) }
+        snapshot.warning = try await attachmentGuard.verify(
+            snapshot,
+            scriptID: fields.first,
+            title: title,
+            action: "Moving"
+        )
         return (fields, snapshot)
     }
 
-    private static func backupFields(_ object: [String: Value], _ snapshot: NotesAttachmentSnapshot?) -> [String: Value]
-    {
+    /// The result of an update or append that went through `notes_edit`: its own result, the route, and both ids.
+    private static func richResult(
+        _ result: [String: Any],
+        id: String,
+        known: NotesResolved,
+        mapper: any NotesIDMapping
+    ) async throws -> Value {
+        // A change through NotesShared uploads only after a nudge (see NotesUploadNudge).
+        NotesUploadNudge.shared.noteWritten(ids: [id])
+        guard case .object(var object) = try NotesPrivateArguments.value(result) else {
+            throw NotesWriteError.scriptFailed("notes_edit returned an unexpected answer")
+        }
+        object["route"] = "notes_edit"
+        object.merge(await identifiers(id, known: known, mapper: mapper)) { $1 }
+        return .object(object)
+    }
+
+    /// Backs up the attachment rows of every note in a folder and the folders inside it, before the folder is
+    /// deleted. Throws, so that nothing is deleted, when any note's rows can't be backed up.
+    static func folderSnapshots(
+        account: String?,
+        folder: NotesFolderPath,
+        runner: any NotesScriptRunning,
+        using attachmentGuard: NotesAttachmentGuard
+    ) async throws -> [(snapshot: NotesAttachmentSnapshot, title: String)] {
+        let fields = try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.folderNoteTree(account: account, folder: folder)
+        )
+        var saved: [(snapshot: NotesAttachmentSnapshot, title: String)] = []
+        for start in stride(from: 0, to: fields.count - fields.count % 3, by: 3) {
+            let (id, title) = (fields[start], fields[start + 1])
+            do {
+                if let snapshot = try await attachmentGuard.snapshot(
+                    scriptID: id,
+                    title: title,
+                    action: "delete folder",
+                    scriptAttachmentCount: Int(fields[start + 2])
+                ) {
+                    saved.append((snapshot, title))
+                }
+            } catch {
+                throw NotesAttachmentGuardError(
+                    message:
+                        "The folder was not deleted, because a note in it could not be backed up: \(error.localizedDescription)"
+                )
+            }
+        }
+        return saved
+    }
+
+    /// Starts the trash watch for each backed-up note of a deleted folder and checks its rows. Throws one error
+    /// that names every note that lost or had marked attachments.
+    static func checkFolderNotes(
+        _ saved: [(snapshot: NotesAttachmentSnapshot, title: String)],
+        using attachmentGuard: NotesAttachmentGuard
+    ) async throws -> [NotesAttachmentSnapshot] {
+        var checked: [NotesAttachmentSnapshot] = []
+        var losses: [String] = []
+        for (snapshot, title) in saved {
+            var watched = attachmentGuard.startTrashWatch(snapshot, title: title)
+            do {
+                watched.warning = try await attachmentGuard.verify(
+                    watched,
+                    title: title,
+                    action: "Moving to Recently Deleted with its folder"
+                )
+            } catch {
+                losses.append(error.localizedDescription)
+            }
+            checked.append(watched)
+        }
+        guard losses.isEmpty else { throw NotesAttachmentGuardError(message: losses.joined(separator: " ")) }
+        return checked
+    }
+
+    static func backupFields(_ object: [String: Value], _ snapshot: NotesAttachmentSnapshot?) -> [String: Value] {
         guard let snapshot else { return object }
         var copy = object
         copy["attachmentsChecked"] = .int(snapshot.rows.count)
         copy["attachmentBackup"] = .string(snapshot.backup.path)
+        if let warning = snapshot.warning {
+            copy["attachmentsVerified"] = false
+            copy["warning"] = .string(warning)
+        }
+        if let seconds = snapshot.watchSeconds {
+            copy["attachmentWatch"] = .string(NotesAttachmentGuard.watchNotice(seconds: seconds))
+        }
         return copy
     }
 

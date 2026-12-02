@@ -1202,7 +1202,10 @@ The Notes app keeps them in a SQLite database at
 Recent edits sit in its write-ahead log,
 so the Notes service asks you to open the `group.com.apple.notes` folder
 rather than the file alone.
-iMCP reads notes from the database and never writes to it.
+iMCP reads notes from the database through a read-only connection and never changes the file with SQL.
+Its changes go through the Notes app's scripting interface or,
+with **Private Notes features** on, through Notes' own Core Data code in the NotesShared framework,
+which saves to the same database as the Notes app does.
 
 Each note's contents are stored as a gzip-compressed protocol buffer:
 the text, followed by runs that give the formatting of each part of it.
@@ -1251,9 +1254,15 @@ A deleted note goes to Recently Deleted and is never erased for good,
 and a folder that holds anything is deleted only when the client says so.
 `notes_update` replaces a note's text, and scripting rewrites the whole body,
 so it takes the `contentHash` that `notes_get` returned
-and refuses the write if the note changed since;
-a note with attachments or a password is refused,
-and checklist state, tags, and tables aren't carried through the rewrite.
+and refuses the write if the note changed since.
+Scripting would drop links, checklists, tables, tags, inline objects, and attachments,
+so a note that has any of them, or is shared, goes through `notes_edit`'s native path instead
+while **Private Notes features** are on:
+`notes_update` puts the new title and body in as new paragraphs and deletes the old text,
+keeping attachments and tables, and `notes_append` adds paragraphs at the end.
+The same hash and revision checks apply, and Markdown headings, lists, checklists, and code become Notes' own styles.
+With Private Notes features off, such a note is refused and the refusal names the setting.
+A note with a password is refused either way.
 `notes_delete` and `notes_batch_delete` need the same hash, as `expectedContentHash`
 or, for a batch, `expectedContentHashes` keyed by note id,
 and the script compares the text again in the run that deletes.
@@ -1265,6 +1274,14 @@ Recently Deleted that has attachments out through Notes' own recover code instea
 (`notes_recover`, below), which needs **Private Notes features**; without them the move says so and changes nothing.
 Every move or delete of a note with attachments saves their details first
 (`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
+`notes_delete_folder` with `deleteContents` does the same for every note in the folder,
+and deletes nothing if any note's details can't be saved.
+If iMCP can't read the Notes database (it needs Full Disk Access), a note that scripting says has attachments,
+or whose attachments can't be counted, is not moved or deleted, and a check that can't read the rows back
+says the change is unverified.
+Notes' own delete has marked a trashed note's attachments about 45 seconds later,
+so after a delete iMCP watches the note's attachments for about 90 seconds in the background
+and clears any mark, which needs Private Notes features; `notes_recover` clears marks again when the note comes back.
 `notes_attachments` leaves out an attachment that Notes has marked for deletion, and says how many.
 The hash covers a note's plain text, so a change that leaves the text alone,
 such as new bold type, doesn't change it.
@@ -1290,7 +1307,7 @@ and never builds a script from them,
 so nothing in a title or a note can change what the script does.
 
 **Private Notes features** is a second switch in iMCP's Notes settings,
-off by default, for what scripting can't do.
+on by default (turning it off stays off), for what scripting can't do.
 It adds ten tools that go through Apple's unsupported NotesShared framework
 (the code Notes itself uses),
 so they can store what scripting drops:
