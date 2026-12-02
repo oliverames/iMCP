@@ -29,7 +29,8 @@ extension NotesService {
                 isEnabled: { NotesWriteTools.isEnabledInSettings },
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper,
-                traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) }
+                traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
+                linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) }
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing())
             + NotesParagraphLinkTools.tools

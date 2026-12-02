@@ -15,6 +15,13 @@
 **Verified**: imcp-serverTests Notes classes and EngineTests, 296 of 296 (new tests per object kind: image, scan/paper, drawing, gallery, hashtag, mention, note-link chip, URL card, PDF, video, audio, text file, table, checklist state). iMCP Release build with `CODE_SIGNING_ALLOWED=NO`; `swift format lint --strict` clean. **Not verified live**: all of the above in an installed build.
 
 ---
+## 2026-12-01 - Link cards in notes_list_attachments and notes_markdown; bare entities (branch `fix/notes-linkcards`, cut from `0be62d3`; not pushed)
+
+**Found**: the database path already reads a card's address (`ZURLSTRING`), title and summary, and `notes_read` already renders a card with an address as `[title](url)`. The Threads cards from Nov 21-26 in the Links folder return nothing from any read path because their attachment rows are gone: `notesctl_attachments --note-id`, TopoText's `attachmentRows` and Notes' own scripting all find no attachment, while the note text still holds the marker (`public.url`, e.g. E8E6FD2D in note E87190FB). The same cards returned titles and URLs through `notes_attachments` earlier today (scratch `sw_att.json`) while the notes sat in the Notes folder, so the rows were lost after the notes moved to Links (cause not established; check Notes sync before blaming the readers). This change cannot recover an address the database no longer has.
+
+**Changed**: `notes_attachments` adds `description` (the card's summary) for a link card. `notes_list_attachments` fills a missing url, name and description from the database's own row, matched by attachment id. `notes_markdown` appends a `[title](url)` line for each card whose address the converted text lacks. The HTML converter decodes a named entity that lacks its semicolon (`&amp Gear`, `&quot`), which notes_markdown showed for stored `&` and `"`; text that really holds "&amp" arrives as `&amp;amp;` and is unchanged. Tests: NotesTests and NotesOrganizeTests, 68 run, 0 failures.
+
+**Not done**: engine items (link `text` mode in place, `below_title` fallback, blank line before an inserted chip, target revision after a section link) and notesctl_links including cards; nothing was changed in the engines repo.
 
 ## 2026-12-01 - Open and show tools restored (d19526a)
 

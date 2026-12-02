@@ -130,6 +130,26 @@ final class NotesTests: XCTestCase {
         XCTAssertNil(web?["contentSize"])
     }
 
+    func testLinkCardsCarryUrlAndMarkdownAppendsThem() {
+        let cards = linkCards(in: sample)
+        XCTAssertEqual(cards.map(\.url), ["https://example.org/a"])
+        let card = NoteLinkCard(
+            id: "W1",
+            url: "https://www.threads.com/share/x",
+            title: "Ann [x] on Threads",
+            summary: nil
+        )
+        XCTAssertEqual(
+            NotesLinkCardMarkdown.appending([card], to: "# Title\n"),
+            "# Title\n\n[Ann \\[x\\] on Threads](https://www.threads.com/share/x)"
+        )
+        // A card whose address the text already holds is not repeated.
+        XCTAssertEqual(
+            NotesLinkCardMarkdown.appending([card], to: "[a](https://www.threads.com/share/x)"),
+            "[a](https://www.threads.com/share/x)"
+        )
+    }
+
     private func scan(_ id: String, type: String, recognized: String?) -> Run {
         Run(
             text: "\u{FFFC}",

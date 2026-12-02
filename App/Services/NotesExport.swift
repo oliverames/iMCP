@@ -258,10 +258,27 @@ enum NotesHTMLToMarkdown {
                         continue
                     }
                 }
+                // Notes sometimes leaves the semicolon off a named entity ("&amp Gear"). Plain text that
+                // really holds "&amp" arrives as "&amp;amp;", so a bare name ending at a non-letter is an entity.
+                if text[index] == "&", let (name, decoded) = bareEntity(in: text[text.index(after: index)...]) {
+                    output += decoded
+                    index = text.index(index, offsetBy: name.count + 1)
+                    continue
+                }
                 output.append(text[index])
                 index = text.index(after: index)
             }
             return output
+        }
+
+        private static func bareEntity(in rest: Substring) -> (name: String, decoded: String)? {
+            for name in ["quot", "apos", "nbsp", "amp", "lt", "gt"] where rest.hasPrefix(name) {
+                let after = rest.dropFirst(name.count).first
+                if after == nil || !(after!.isLetter || after!.isNumber), let decoded = entity(name) {
+                    return (name, decoded)
+                }
+            }
+            return nil
         }
 
         static func entity(_ name: String) -> String? {
