@@ -1,3 +1,13 @@
+## 2026-12-02 - Tool rename integrated, built and installed
+
+**What changed**: Merged `feat/tool-rename` (a8224b2) onto main after the OAuth access change; engines main b69dbfb. Engines reassembled with `IMCP_REPO` pointing at this checkout (`dist` current at b69dbfb), then a signed Release built from the main clone and installed (previous app in iMCP-backups/iMCP-before-tool-rename-2026-12-02.app).
+
+**Verification**: full `imcp-serverTests` 1774/1774; engines tests pass; `codesign --verify --deep --strict` passes; the installed manifest carries `formerNames` for all three engines (mail 41, notes 55, reminders 29). Live: Settings > Notes lists "Check Notes Setup" and "Get Notes Capabilities"; imcp.dev answers. The public diff adds no NotesCTL or MailCTL names.
+
+**Install lesson**: restart iMCP Helper (`launchctl kickstart -k gui/$UID/com.amesconsulting.imcp.mac.home-helper`) before opening the new iMCP. Quitting iMCP leaves the old helper running, and an iMCP opened first lists tools from it, so Settings showed the old names until Refresh tools.
+
+**Left off at**: Reminders engine text still says RemCTL and `reminders_read` has no title (oliverames/imcp-engines#4). Claude clients need a tool-list refresh to see the new names.
+
 ## 2026-12-02 - Cloud app access: the approval dialog asks, and Settings can change it
 
 **Asked**: Claude Duet said it could only read notes over imcp.dev. Oliver hadn't seen a read-only option and meant to allow read and write.
