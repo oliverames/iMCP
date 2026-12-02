@@ -592,7 +592,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         else { return [] }
         try checkDatabaseAccess()
         return try await withStore { store in
-            try await store.withSnapshot { linkCards(in: try $0.content(for: id)) }
+            try await store.withSnapshot { noteLinkCards(in: try $0.content(for: id)) }
         }
     }
 
@@ -1222,10 +1222,9 @@ extension TopoText.Folder {
             "numberOfItems": .int(noteCount),
         ]
         if let path = folderPath(
-                of: id,
-                in: folders.map { FolderNode(id: $0.id, name: $0.name, parentID: $0.parentID) }
-            )
-        {
+            of: id,
+            in: folders.map { FolderNode(id: $0.id, name: $0.name, parentID: $0.parentID) }
+        ) {
             // Every folder has a path, which tells nested folders with the same name apart and names a folder to the tools that take one.
             object["path"] = .string(path)
         }

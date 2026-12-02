@@ -101,7 +101,9 @@ enum NotesFolderResolver {
             NotesOrganizeScripts.source,
             calling: NotesOrganizeScripts.listFolders(account: account)
         )
-        let entries = try NotesScriptFolder.list(from: fields).map { Entry(id: $0.id, name: $0.name, parentID: $0.parentID) }
+        let entries = try NotesScriptFolder.list(from: fields).map {
+            Entry(id: $0.id, name: $0.name, parentID: $0.parentID)
+        }
         return try resolvedPath(path, in: entries, allowMissingLeaves: allowMissingLeaves)
     }
 

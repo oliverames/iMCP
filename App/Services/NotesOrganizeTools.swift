@@ -611,7 +611,12 @@ enum NotesOrganizeTools {
                 let id = resolved.scriptID
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let destination = try await NotesOrganizeInput.resolvedMove(target, account: account, mapper: mapper, runner: runner)
+                let destination = try await NotesOrganizeInput.resolvedMove(
+                    target,
+                    account: account,
+                    mapper: mapper,
+                    runner: runner
+                )
                 let fields = try await runner.run(
                     NotesOrganizeScripts.source,
                     calling: NotesOrganizeScripts.moveNote(
@@ -784,7 +789,12 @@ enum NotesOrganizeTools {
                 let references = try NotesOrganizeInput.validatedNoteReferences(try strings("ids", in: arguments) ?? [])
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                let destination = try await NotesOrganizeInput.resolvedMove(target, account: account, mapper: mapper, runner: runner)
+                let destination = try await NotesOrganizeInput.resolvedMove(
+                    target,
+                    account: account,
+                    mapper: mapper,
+                    runner: runner
+                )
                 let resolved = await mapper.resolve(references, kind: .note)
                 var results: [Value] = []
                 for (reference, outcome) in zip(references, resolved) {

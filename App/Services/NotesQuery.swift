@@ -744,7 +744,7 @@ struct NoteLinkCard: Equatable, Sendable {
 typealias NotesLinkCardLookup = @Sendable (String) async throws -> [NoteLinkCard]
 
 /// The link cards of a note that have an address, in the order they appear.
-func linkCards(in content: TopoText.Note.Content) -> [NoteLinkCard] {
+func noteLinkCards(in content: TopoText.Note.Content) -> [NoteLinkCard] {
     var seen: Set<TopoText.Note.Attachment.ID> = []
     var cards: [NoteLinkCard] = []
     for paragraph in content.paragraphs {

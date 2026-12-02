@@ -131,7 +131,7 @@ final class NotesTests: XCTestCase {
     }
 
     func testLinkCardsCarryUrlAndMarkdownAppendsThem() {
-        let cards = linkCards(in: sample)
+        let cards = noteLinkCards(in: sample)
         XCTAssertEqual(cards.map(\.url), ["https://example.org/a"])
         let card = NoteLinkCard(
             id: "W1",

@@ -47,8 +47,14 @@ enum ImageDownscale {
             let mime
         {
             return Result(
-                data: data, mimeType: mime, width: width, height: height, originalWidth: width,
-                originalHeight: height, originalBytes: data.count, resized: false
+                data: data,
+                mimeType: mime,
+                width: width,
+                height: height,
+                originalWidth: width,
+                originalHeight: height,
+                originalBytes: data.count,
+                resized: false
             )
         }
         var image = full
@@ -71,8 +77,14 @@ enum ImageDownscale {
         }
         guard let output = encoded ?? encode(image, as: .jpeg, quality: 0.85) else { return nil }
         return Result(
-            data: output, mimeType: outMime, width: image.width, height: image.height, originalWidth: width,
-            originalHeight: height, originalBytes: data.count, resized: image.width != width || image.height != height
+            data: output,
+            mimeType: outMime,
+            width: image.width,
+            height: image.height,
+            originalWidth: width,
+            originalHeight: height,
+            originalBytes: data.count,
+            resized: image.width != width || image.height != height
         )
     }
 

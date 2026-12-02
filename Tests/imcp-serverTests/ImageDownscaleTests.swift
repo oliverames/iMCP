@@ -15,8 +15,12 @@ final class ImageDownscaleTests: XCTestCase {
         let image: CGImage = try pixels.withUnsafeMutableBytes { buffer in
             let context = try XCTUnwrap(
                 CGContext(
-                    data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                    bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    data: buffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
                 )
             )
@@ -24,7 +28,11 @@ final class ImageDownscaleTests: XCTestCase {
         }
         let output = NSMutableData()
         let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        CGImageDestinationAddImage(
+            destination,
+            image,
+            [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary
+        )
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
     }

@@ -1076,7 +1076,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             ?? UTType(filenameExtension: (resolvedName as NSString).pathExtension)?.preferredMIMEType
         var convertedFrom: String?
         var scaleSummary: String?
-        let isImage = (mime?.hasPrefix("image/") ?? false) || MessagesDecoding.needsImageConversion(mimeType: mime, name: name)
+        let isImage =
+            (mime?.hasPrefix("image/") ?? false) || MessagesDecoding.needsImageConversion(mimeType: mime, name: name)
         if !original, isImage,
             let scaled = ImageDownscale.scaled(
                 data,
