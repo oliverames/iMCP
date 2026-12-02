@@ -2579,20 +2579,25 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
 static BOOL isInlineUTI(NSString *u) { return [u hasPrefix:@"com.apple.notes.inlinetextattachment"]; }
 static NSString *const kTableUTI = @"com.apple.notes.table";
 
-/// The range of the one character in `body` that stands for the attachment `identifier`, or NSNotFound when the text
-/// doesn't hold it exactly once.
+/// The range in `body` that stands for the attachment `identifier`, or NSNotFound when the text doesn't hold it in one
+/// place. It is usually one character; an image that Notes scripting added stands on two side by side, which count as
+/// one place and move or go together.
 static NSRange attachmentRangeIn(NSAttributedString *body, NSString *identifier) {
     __block NSRange found = NSMakeRange(NSNotFound, 0);
-    __block NSUInteger count = 0;
+    __block NSUInteger places = 0;
     [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
         (void)stop;
         if (!v) return;
         id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
         if (![ident isKindOfClass:[NSString class]] || ![ident isEqualToString:identifier]) return;
-        count += r.length;
-        found = NSMakeRange(r.location, 1);
+        if (places > 0 && r.location == NSMaxRange(found)) {
+            found.length += r.length;
+        } else {
+            places += 1;
+            found = r;
+        }
     }];
-    return count == 1 ? found : NSMakeRange(NSNotFound, 0);
+    return places == 1 ? found : NSMakeRange(NSNotFound, 0);
 }
 
 /// One of the note's attachments, named by its identifier or its x-coredata:// id. Refuses one that isn't the note's,
@@ -2662,9 +2667,9 @@ static NSRange paragraphTextAt(NSString *s, NSUInteger index) {
 /// (the one after it, or for the last paragraph the one before), so no empty paragraph is left behind.
 static NSRange removalRange(NSString *s, NSRange att) {
     NSRange para = paragraphAround(s, att.location);
-    if (para.length != 1) return att;
-    if (NSMaxRange(para) < s.length) return NSMakeRange(para.location, 2);
-    if (para.location > 0) return NSMakeRange(para.location - 1, 2);
+    if (para.location != att.location || para.length != att.length) return att;
+    if (NSMaxRange(para) < s.length) return NSMakeRange(para.location, att.length + 1);
+    if (para.location > 0) return NSMakeRange(para.location - 1, att.length + 1);
     return att;
 }
 
@@ -2689,10 +2694,11 @@ static id paragraphStyleAt(NSAttributedString *body, NSUInteger at) {
 
 /// An attachment's own paragraph: its character with `attrs`, and a line feed before it (taking the paragraph style that
 /// the paragraph it now ends has) or after it (taking the attachment's paragraph style).
-static NSAttributedString *attachmentParagraph(NSDictionary *attrs, BOOL leading, id leadingStyle) {
+static NSAttributedString *attachmentParagraph(NSDictionary *attrs, BOOL leading, id leadingStyle, NSUInteger marks) {
     NSMutableAttributedString *out = [NSMutableAttributedString new];
     id own = attrs[paragraphStyleKey()];
-    NSAttributedString *mark = [[NSAttributedString alloc] initWithString:@"￼" attributes:attrs];
+    NSString *chars = [@"" stringByPaddingToLength:MAX(marks, (NSUInteger)1) withString:@"￼" startingAtIndex:0];
+    NSAttributedString *mark = [[NSAttributedString alloc] initWithString:chars attributes:attrs];
     if (leading) {
         [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:leadingStyle ? @{ paragraphStyleKey() : leadingStyle } : @{}]];
         [out appendAttributedString:mark];
@@ -2887,7 +2893,7 @@ static NSDictionary *moveNoteAttachment(id note, NSManagedObjectContext *m, NSDi
     NSInteger target = [args[@"paragraph"] integerValue];
     BOOL after = [args[@"after"] boolValue];
     NSUInteger from = paragraphNumberAt(s, at.location);
-    BOOL alone = paragraphAround(s, at.location).length == 1;
+    BOOL alone = paragraphAround(s, at.location).length == at.length;
     if (alone && ((NSUInteger)target == from || (after && (NSUInteger)target + 1 == from) || (!after && (NSUInteger)target == from + 1))) {
         fail(@"nothing_to_move", @"The attachment is already there.");
     }
@@ -2899,7 +2905,7 @@ static NSDictionary *moveNoteAttachment(id note, NSManagedObjectContext *m, NSDi
     [attrs removeObjectForKey:@"TTTimestamp"];
     NSRange targetText = paragraphTextAt(s, (NSUInteger)target);
     id leadingStyle = paragraphStyleAt(before, targetText.length ? targetText.location : NSMaxRange(targetText));
-    NSAttributedString *put = attachmentParagraph(attrs, leading, leadingStyle);
+    NSAttributedString *put = attachmentParagraph(attrs, leading, leadingStyle, at.length);
     NSUInteger shift = point <= gone.location ? put.length : 0;
     NSMutableAttributedString *plan = [before mutableCopy];
     [plan replaceCharactersInRange:NSMakeRange(point, 0) withAttributedString:put];
@@ -2963,7 +2969,7 @@ static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NS
     need(marker, SEL_(setAttachmentUTI:));
     ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
     ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.data");
-    NSAttributedString *put = attachmentParagraph(@{ NSAttachmentAttributeName : marker }, leading, leadingStyle);
+    NSAttributedString *put = attachmentParagraph(@{ NSAttachmentAttributeName : marker }, leading, leadingStyle, 1);
     // At the very end of a note that ends in a line feed, the attachment needs no line feed of its own.
     if (target < 0 && !leading) put = [[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }];
     NSMutableAttributedString *plan = [before mutableCopy];
