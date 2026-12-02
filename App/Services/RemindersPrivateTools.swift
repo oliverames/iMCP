@@ -294,12 +294,30 @@ enum RemindersPrivateTools {
             name: "reminders_sharees",
             title: "List Sharees",
             description:
-                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. The identifiers are ReminderKit's own; whether they equal the ones the Reminders engine reports is not established.",
+                "Read who a list is shared with: each person's identifier, name, address, status, and access level, and which one is the list's owner. Pass list or list_id. An unshared list has none. Each id is ReminderKit's identifier for the person, which reminders_list_sharing takes as sharee_id; the Reminders engine reports the same value as objectUUID (its numeric id is a database row).",
             properties: [
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
             ],
             readOnly: true
+        )
+    }
+
+    static var listSharing: Tool {
+        make(
+            name: "reminders_list_sharing",
+            title: "Invite or Remove People on a List",
+            description:
+                "Share a list in an iCloud account with someone, or stop sharing it with them. Actions: invite (list or list_id, and address: their email address or phone number; they may see and change the list's reminders) and remove (list or list_id, and sharee_id from reminders_sharees or their address). The person using iMCP approves each invite and removal on the Mac, where the list and the person are shown; declining or not answering changes nothing. Only the list's owner can do this, and never for the owner. iMCP doesn't send the person a message: the result has the list's shareURL, which they can open to join. Verified by reading the list's share back; the people reminders_sharees lists can take a moment to catch up.",
+            properties: [
+                "action": actions(["invite", "remove"]),
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
+                "address": .string(description: "Email address or phone number of the person to invite or remove"),
+                "sharee_id": .string(description: "For remove: the person's id from reminders_sharees"),
+            ],
+            required: ["action"],
+            destructive: true
         )
     }
 

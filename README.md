@@ -497,6 +497,12 @@ and each write is read back and reported as `verified`.
   Other names, SF Symbol names included, are refused. It reads nothing and works with the setting off.
 - `reminders_list_pin` pins or unpins a list, or a custom smart list (`pinned` is true by default).
 - `reminders_sharees` reads who a list is shared with and who owns it.
+- `reminders_list_sharing` invites a person to an iCloud list by email address or phone number,
+  or removes one (by `sharee_id` from `reminders_sharees`, or by address). It changes the list's
+  iCloud share, as Reminders' own Share does. Every invite and removal waits for you to approve it on the Mac,
+  in the same window that sending a message uses (Approve automatically applies), and shows the list and the person.
+  iMCP doesn't message the person: the result has the list's `shareURL` to send them.
+  Only the list's owner can do this, the owner can't be removed, and it follows `reminders_lists_update`'s switch.
 - `reminders_groups` adds `get` (one group, always with counts), `counts: true` on `list`
   (the number of active and completed top-level reminders per list and per group), a `position`
   on each child, and `move_list` (`position` first, last, before, or after, with `sibling` or `sibling_id`).

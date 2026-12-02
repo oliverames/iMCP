@@ -263,7 +263,8 @@ static NSString *shareeName(id s) {
 }
 
 /// The people a list is shared with, and its owner, as ReminderKit names them.
-/// The ids are ReminderKit's own. Whether they equal the ids that the Reminders engine reports is not established.
+/// The ids are ReminderKit's. The Reminders engine reports the same UUID as a sharee's objectUUID (its ZCKIDENTIFIER),
+/// since it builds ReminderKit sharee ids from that column when it assigns a reminder; its numeric id is a database row.
 NSDictionary *rkActionSharees(NSDictionary *args) {
     id list = rkFindList(args);
     NEED(list, shareeContext);
@@ -293,4 +294,261 @@ NSDictionary *rkActionSharees(NSDictionary *args) {
         @"sharedOwnerId" : orNull(ownerID),
         @"sharees" : rows,
     };
+}
+
+#pragma mark - Inviting and removing people
+
+// An iCloud list is shared through a CloudKit share that Reminders keeps for it. ReminderKit
+// fetches or creates that share (-[REMStore fetchShareForListWithID:error:] and
+// createShareForListWithID:appIconData:error:), and remindd saves a changed one
+// (updateShare:accountID:queue:completion:), as Reminders' own sharing does when people are added
+// or removed. A list's sharee records can be changed directly only in CalDAV and Exchange accounts
+// (REMAccountCapabilities.supportsListShareesMutation is NO for iCloud on macOS 27.3);
+// iMCP doesn't share lists in those accounts.
+
+/// CKShareParticipantPermissionReadWrite, CKShareParticipantRolePrivateUser and
+/// CKShareParticipantRoleOwner, from CloudKit's public headers.
+static const NSInteger rkReadWritePermission = 3;
+static const NSInteger rkPrivateUserRole = 3;
+static const NSInteger rkOwnerRole = 1;
+
+static BOOL isEmailAddress(NSString *address) {
+    return [address rangeOfString:@"@"].location != NSNotFound;
+}
+
+static NSString *digitsOf(NSString *text) {
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c >= '0' && c <= '9') [out appendFormat:@"%C", c];
+    }
+    return out;
+}
+
+/// Whether two addresses name the same person: email addresses without regard to case,
+/// phone numbers by their digits (the last ten when both have that many, so a country code may be left off).
+static BOOL sameAddress(NSString *a, NSString *b) {
+    if (![a isKindOfClass:[NSString class]] || ![b isKindOfClass:[NSString class]] || !a.length || !b.length) return NO;
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    a = [a stringByTrimmingCharactersInSet:space];
+    b = [b stringByTrimmingCharactersInSet:space];
+    if ([a.lowercaseString hasPrefix:@"mailto:"]) a = [a substringFromIndex:7];
+    if ([b.lowercaseString hasPrefix:@"mailto:"]) b = [b substringFromIndex:7];
+    if (isEmailAddress(a) || isEmailAddress(b)) return [a caseInsensitiveCompare:b] == NSOrderedSame;
+    NSString *da = digitsOf(a), *db = digitsOf(b);
+    if (da.length < 7 || db.length < 7) return NO;
+    if ([da isEqualToString:db]) return YES;
+    if (da.length >= 10 && db.length >= 10) {
+        return [[da substringFromIndex:da.length - 10] isEqualToString:[db substringFromIndex:db.length - 10]];
+    }
+    return NO;
+}
+
+/// The email address or phone number that a share participant was invited by.
+static NSString *participantAddress(id participant) {
+    id lookup = rkSafeValue(rkSafeValue(participant, @"userIdentity"), @"lookupInfo");
+    for (NSString *key in @[ @"emailAddress", @"phoneNumber" ]) {
+        id v = rkSafeValue(lookup, key);
+        if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    }
+    return nil;
+}
+
+static NSString *participantName(id participant) {
+    id components = rkSafeValue(rkSafeValue(participant, @"userIdentity"), @"nameComponents");
+    if (![components isKindOfClass:[NSPersonNameComponents class]]) return nil;
+    NSString *name = [NSPersonNameComponentsFormatter localizedStringFromPersonNameComponents:components
+                                                                                       style:NSPersonNameComponentsFormatterStyleDefault
+                                                                                     options:0];
+    return name.length ? name : nil;
+}
+
+static NSArray *participantsOf(id share) {
+    id all = rkSafeValue(share, @"participants");
+    return [all isKindOfClass:[NSArray class]] ? all : @[];
+}
+
+static NSDictionary *participantSummary(id participant) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"address"] = orNull(participantAddress(participant));
+    d[@"name"] = orNull(participantName(participant));
+    for (NSString *key in @[ @"role", @"permission", @"acceptanceStatus" ]) {
+        id v = rkSafeValue(participant, key);
+        if ([v isKindOfClass:[NSNumber class]]) d[key] = v;
+    }
+    NSNumber *me = flag(participant, @"isCurrentUser");
+    if (me) d[@"isCurrentUser"] = me;
+    return d;
+}
+
+static NSArray *participantSummaries(id share) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (id p in participantsOf(share)) [out addObject:participantSummary(p)];
+    return out;
+}
+
+static NSArray *participantsMatching(id share, NSString *address) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (id p in participantsOf(share)) {
+        if (sameAddress(participantAddress(p), address)) [out addObject:p];
+    }
+    return out;
+}
+
+/// The list to share or unshare: an iCloud list that the person owns.
+static id ownedICloudList(NSDictionary *args) {
+    id list = rkFindList(args);
+    NEED(list, account);
+    id account = [list account];
+    id caps = [account respondsToSelector:@selector(capabilities)] ? [account capabilities] : nil;
+    if (!caps) rkFail(@"reminderkit_changed", @"ReminderKit didn't say what the list's account supports.");
+    if (![flag(caps, @"supportsCloudKitSync") boolValue] || ![flag(caps, @"supportsListSharees") boolValue]) {
+        rkFail(@"unsupported_account", @"Only lists in an iCloud account can be shared from iMCP.");
+    }
+    if ([flag(list, @"isSharedToMe") boolValue]) {
+        rkFail(@"not_owner", @"Someone else shared this list with you. Only its owner can invite or remove people.");
+    }
+    NSNumber *canShare = flag(list, @"canBeShared");
+    if (canShare && ![canShare boolValue]) rkFail(@"cannot_share", @"Reminders says this list can't be shared.");
+    return list;
+}
+
+/// The list's share, or nil when it has none and `create` is NO.
+static id shareOfList(id list, BOOL create) {
+    id store = rkTheStore();
+    NEED(store, fetchShareForListWithID:error:);
+    NSError *e = nil;
+    id share = [store fetchShareForListWithID:[list remObjectID] error:&e];
+    if (share || !create) return share;
+    NEED(store, createShareForListWithID:appIconData:error:);
+    e = nil;
+    share = [store createShareForListWithID:[list remObjectID] appIconData:nil error:&e];
+    if (!share) rkFail(@"share_failed", [@"Reminders couldn't start sharing the list: " stringByAppendingString:rkErrText(e)]);
+    return share;
+}
+
+/// Saves a changed share through remindd and waits up to a minute for it.
+/// The completion's one NSError argument is from the block signature that ReminderKit declares.
+static void saveShare(id share, id list) {
+    id store = rkTheStore();
+    NEED(store, updateShare:accountID:queue:completion:);
+    NSString *accountID = rkIdOf([list account]);
+    if (!accountID) rkFail(@"reminderkit_changed", @"ReminderKit didn't say which account the list is in.");
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSError *failure = nil;
+    [store updateShare:share
+             accountID:accountID
+                 queue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0)
+            completion:^(NSError *error) {
+                failure = [error isKindOfClass:[NSError class]] ? error : nil;
+                dispatch_semaphore_signal(done);
+            }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC))) != 0) {
+        rkFail(@"share_timeout", @"Reminders didn't answer within a minute. The change may still be saved: read the list's sharees before trying again.");
+    }
+    if (failure) rkFail(@"save_failed", [@"Reminders refused the change to the list's sharing: " stringByAppendingString:rkErrText(failure)]);
+}
+
+/// A participant for a person invited by email address or phone number, who may change the list.
+static id newParticipant(NSString *address) {
+    id lookup = [rkCls(@"CKUserIdentityLookupInfo") alloc];
+    if (isEmailAddress(address)) {
+        NEED(lookup, initWithEmailAddress:);
+        lookup = [lookup initWithEmailAddress:address];
+    } else {
+        NEED(lookup, initWithPhoneNumber:);
+        lookup = [lookup initWithPhoneNumber:address];
+    }
+    id identity = [rkCls(@"CKUserIdentity") alloc];
+    NEED(identity, initInternal);
+    identity = [identity initInternal];
+    NEED(identity, setLookupInfo:);
+    [identity setLookupInfo:lookup];
+    id participant = [rkCls(@"CKShareParticipant") alloc];
+    NEED(participant, _initWithUserIdentity:);
+    participant = [participant _initWithUserIdentity:identity];
+    if (!participant) rkFail(@"reminderkit_changed", @"CloudKit didn't create a share participant.");
+    NEED(participant, setPermission:);
+    NEED(participant, setRole:);
+    [participant setPermission:rkReadWritePermission];
+    [participant setRole:rkPrivateUserRole];
+    return participant;
+}
+
+/// The address and name of a person that `reminders_sharees` listed, by their id.
+static NSDictionary *shareeByID(id list, NSString *shareeID) {
+    id ctx = [list respondsToSelector:@selector(shareeContext)] ? [list shareeContext] : nil;
+    NEED(ctx, sharees);
+    for (id s in [ctx sharees] ?: @[]) {
+        NSString *sid = [s respondsToSelector:@selector(remObjectID)] ? rkUuidString([s remObjectID]) : nil;
+        if (!sid || [sid caseInsensitiveCompare:shareeID] != NSOrderedSame) continue;
+        id address = rkSafeValue(s, @"address");
+        if (![address isKindOfClass:[NSString class]] || ![address length]) {
+            rkFail(@"no_address", @"Reminders has no address for that person, so iMCP can't find them in the list's share. Pass their address instead.");
+        }
+        return @{ @"address" : address, @"name" : shareeName(s) };
+    }
+    rkFail(@"not_found", [NSString stringWithFormat:@"No one with id %@ shares this list. reminders_sharees lists the ids.", shareeID]);
+}
+
+/// Invites a person to a list, or removes one, through the list's CloudKit share.
+/// With `apply` NO it changes nothing: it checks the request and says what would happen, for the confirmation.
+NSDictionary *rkActionSharing(NSDictionary *args, BOOL apply) {
+    NSString *mode = args[@"mode"];
+    BOOL invite = [mode isEqual:@"invite"];
+    if (!invite && ![mode isEqual:@"remove"]) rkFail(@"invalid_arguments", @"mode must be invite or remove.");
+    id list = ownedICloudList(args);
+    NSString *address = [args[@"address"] isKindOfClass:[NSString class]] ? args[@"address"] : nil;
+    NSString *personName = nil;
+    if (!invite && [args[@"sharee_id"] isKindOfClass:[NSString class]]) {
+        NSDictionary *sharee = shareeByID(list, args[@"sharee_id"]);
+        address = sharee[@"address"];
+        personName = [sharee[@"name"] length] ? sharee[@"name"] : nil;
+    }
+    if (!address.length) rkFail(@"invalid_arguments", @"An address is required.");
+
+    id share = shareOfList(list, invite && apply);
+    NSArray *matches = share ? participantsMatching(share, address) : @[];
+    NSMutableDictionary *out = [@{
+        @"action" : mode,
+        @"list" : @{ @"id" : rkIdOf(list), @"name" : rkNameOf(list) },
+        @"address" : address,
+        @"listWasShared" : @(share != nil),
+    } mutableCopy];
+    out[@"name"] = orNull(personName ?: (matches.count ? participantName(matches.firstObject) : nil));
+
+    if (invite) {
+        if (matches.count) {
+            out[@"alreadyDone"] = @YES;
+            out[@"changed"] = @NO;
+            out[@"verified"] = @YES;
+            out[@"note"] = @"That person is already in the list's share.";
+            out[@"participants"] = participantSummaries(share);
+            return out;
+        }
+        if (!apply) return out;
+        NEED(share, addParticipant:);
+        [share addParticipant:newParticipant(address)];
+    } else {
+        if (!share) rkFail(@"not_shared", @"The list isn't shared, so there is no one to remove.");
+        if (matches.count == 0) rkFail(@"not_found", [NSString stringWithFormat:@"No one in the list's share has the address %@.", address]);
+        if (matches.count > 1) rkFail(@"ambiguous", @"More than one person in the list's share has that address.");
+        id p = matches.firstObject;
+        if ([rkSafeValue(p, @"role") integerValue] == rkOwnerRole || [flag(p, @"isCurrentUser") boolValue]) {
+            rkFail(@"invalid_target", @"That is the list's owner. Removing the owner would stop sharing the list, which iMCP doesn't do.");
+        }
+        if (!apply) return out;
+        NEED(share, removeParticipant:);
+        [share removeParticipant:p];
+    }
+    saveShare(share, list);
+
+    id after = shareOfList(list, NO);
+    BOOL present = after && participantsMatching(after, address).count > 0;
+    out[@"changed"] = @YES;
+    out[@"verified"] = @(invite ? present : (after != nil && !present));
+    out[@"participants"] = after ? participantSummaries(after) : @[];
+    id url = rkSafeValue(after ?: share, @"URL");
+    if ([url isKindOfClass:[NSURL class]]) out[@"shareURL"] = [url absoluteString];
+    return out;
 }

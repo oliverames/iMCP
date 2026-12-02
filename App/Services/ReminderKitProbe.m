@@ -54,6 +54,15 @@ static NSArray *probeTable(void) {
         @[ @"REMListBadge", @"i", @[] ],
         @[ @"REMTemplateConfiguration", @"i", @[] ],
         @[ @"REMSmartListChangeItem", @"i", @[ @"setIsPinned:" ] ],
+        // Inviting and removing people on a shared list.
+        @[ @"REMStore", @"i", @[ @"fetchShareForListWithID:error:", @"createShareForListWithID:appIconData:error:", @"updateShare:accountID:queue:completion:" ] ],
+        @[ @"REMList", @"i", @[ @"account", @"canBeShared" ] ],
+        @[ @"REMAccount", @"i", @[ @"capabilities" ] ],
+        @[ @"REMAccountCapabilities", @"i", @[ @"supportsCloudKitSync", @"supportsListSharees" ] ],
+        @[ @"CKShare", @"i", @[ @"participants", @"addParticipant:", @"removeParticipant:", @"URL" ] ],
+        @[ @"CKShareParticipant", @"i", @[ @"_initWithUserIdentity:", @"setPermission:", @"setRole:", @"role", @"isCurrentUser", @"userIdentity" ] ],
+        @[ @"CKUserIdentity", @"i", @[ @"initInternal", @"setLookupInfo:", @"lookupInfo", @"nameComponents" ] ],
+        @[ @"CKUserIdentityLookupInfo", @"i", @[ @"initWithEmailAddress:", @"initWithPhoneNumber:", @"emailAddress", @"phoneNumber" ] ],
     ];
 }
 

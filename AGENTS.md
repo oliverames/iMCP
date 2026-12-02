@@ -13,7 +13,7 @@ Apple's private frameworks and private API use belong to this fork only:
 - **ReminderKit**: `reminders_tags`, `reminders_add_link`, `reminders_flag`,
   `reminders_get_private`, `reminders_sections`, `reminders_subtasks`,
   `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,
-  `reminders_templates`, `reminders_restore`.
+  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`.
 
 Never send private API work upstream. Pull requests to `mattt/iMCP` carry only
 public frameworks (EventKit, Notes scripting, AppleScript, and the rest).

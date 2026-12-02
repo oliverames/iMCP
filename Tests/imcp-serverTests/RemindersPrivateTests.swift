@@ -84,6 +84,14 @@ final class RemindersPrivateTests: XCTestCase {
             ("reminders_smart_lists", ["action": "delete", "smart_list": "S"], "reminders_lists_delete"),
             ("reminders_list_pin", ["list": "Inbox"], "reminders_lists_update"),
             (
+                "reminders_list_sharing", ["action": "invite", "list": "Inbox", "address": "a@example.com"],
+                "reminders_lists_update"
+            ),
+            (
+                "reminders_list_sharing", ["action": "remove", "list_id": id2, "sharee_id": id1],
+                "reminders_lists_update"
+            ),
+            (
                 "reminders_groups", ["action": "move_list", "group": "G", "list": "Inbox", "position": "first"],
                 "reminders_lists_update"
             ),
@@ -105,7 +113,12 @@ final class RemindersPrivateTests: XCTestCase {
             let defaults = try defaults(disabling: [call.gate])
             var reachedBridge = false
             do {
-                _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
+                _ = try await RemindersPrivate.run(
+                    tool: call.tool,
+                    arguments: call.args,
+                    defaults: defaults,
+                    confirmer: Confirmations(.approved)
+                ) { _ in
                     reachedBridge = true
                     return ["verified": true]
                 } resolver: { _ in
@@ -127,7 +140,12 @@ final class RemindersPrivateTests: XCTestCase {
             args["action"] = "  \(action.uppercased())\n"
             let defaults = try defaults(disabling: [call.gate])
             var reachedBridge = false
-            _ = try? await RemindersPrivate.run(tool: call.tool, arguments: args, defaults: defaults) { _ in
+            _ = try? await RemindersPrivate.run(
+                tool: call.tool,
+                arguments: args,
+                defaults: defaults,
+                confirmer: Confirmations(.approved)
+            ) { _ in
                 reachedBridge = true
                 return ["verified": true]
             } resolver: { _ in
@@ -142,7 +160,12 @@ final class RemindersPrivateTests: XCTestCase {
             // Disabling an unrelated switch must not block the call.
             let defaults = try defaults(disabling: ["reminders_fetch"])
             var reachedBridge = false
-            _ = try await RemindersPrivate.run(tool: call.tool, arguments: call.args, defaults: defaults) { _ in
+            _ = try await RemindersPrivate.run(
+                tool: call.tool,
+                arguments: call.args,
+                defaults: defaults,
+                confirmer: Confirmations(.approved)
+            ) { _ in
                 reachedBridge = true
                 return ["verified": true]
             } resolver: { _ in
@@ -724,6 +747,7 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.restore,
             RemindersPrivateTools.listPin,
             RemindersPrivateTools.sharees,
+            RemindersPrivateTools.listSharing,
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }
@@ -843,7 +867,8 @@ final class RemindersPrivateTests: XCTestCase {
         _ args: [String: Any],
         gate: ReminderListGate,
         reply: [String: Any] = [:],
-        replies: [String: [String: Any]] = [:]
+        replies: [String: [String: Any]] = [:],
+        confirmer: Confirmations = Confirmations(.declined)
     ) async throws -> (result: [String: Any], bridgeCalls: [String]) {
         let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
         defaults.set(true, forKey: RemindersPrivate.settingKey)
@@ -852,6 +877,7 @@ final class RemindersPrivateTests: XCTestCase {
             tool: tool,
             arguments: args,
             defaults: defaults,
+            confirmer: confirmer,
             performer: { request in
                 calls.append(request.action)
                 return replies[request.action] ?? reply
@@ -1218,6 +1244,208 @@ final class RemindersPrivateTests: XCTestCase {
             reply: groupsReply
         )
         XCTAssertEqual(open.bridgeCalls, ["groups", "groups"])
+    }
+
+    // MARK: - Sharing a list
+
+    func testSharingRequests() throws {
+        let invite = try request(
+            "reminders_list_sharing",
+            ["action": "invite", "list": "Trip", "address": "  Pat@Example.com "]
+        )
+        XCTAssertEqual(invite.action, RemindersPrivate.sharingAction)
+        XCTAssertEqual(invite.args["mode"] as? String, "invite")
+        XCTAssertEqual(invite.args["address"] as? String, "Pat@Example.com")
+        XCTAssertEqual(invite.args["list"] as? String, "Trip")
+        let phone = try request(
+            "reminders_list_sharing",
+            ["action": "invite", "list_id": id1, "address": "+1 (802) 555-0100"]
+        )
+        XCTAssertEqual(phone.args["address"] as? String, "+1 (802) 555-0100")
+        let mailto = try request(
+            "reminders_list_sharing",
+            ["action": "invite", "list": "Trip", "address": "mailto:pat@example.com"]
+        )
+        XCTAssertEqual(mailto.args["address"] as? String, "pat@example.com")
+        let remove = try request("reminders_list_sharing", ["action": "remove", "list": "Trip", "sharee_id": id2])
+        XCTAssertEqual(remove.args["sharee_id"] as? String, id2)
+        XCTAssertNil(remove.args["address"])
+
+        assertFails("reminders_list_sharing", ["action": "invite", "list": "Trip"], code: "missing_address")
+        assertFails("reminders_list_sharing", ["action": "invite", "address": "a@b.co"], code: "missing_list")
+        for bad in ["pat", "pat@", "@example.com", "pat@example", "pat @example.com", "123", "555-0100x"] {
+            assertFails(
+                "reminders_list_sharing",
+                ["action": "invite", "list": "Trip", "address": bad],
+                code: "invalid_address"
+            )
+        }
+        assertFails(
+            "reminders_list_sharing",
+            ["action": "invite", "list": "Trip", "address": "a@b.co", "sharee_id": id2],
+            code: "invalid_arguments"
+        )
+        assertFails("reminders_list_sharing", ["action": "remove", "list": "Trip"], code: "invalid_arguments")
+        assertFails(
+            "reminders_list_sharing",
+            ["action": "remove", "list": "Trip", "sharee_id": id2, "address": "a@b.co"],
+            code: "invalid_arguments"
+        )
+        assertFails("reminders_list_sharing", ["action": "share", "list": "Trip"], code: "invalid_action")
+        XCTAssertTrue(RemindersPrivate.isWrite(tool: "reminders_list_sharing", arguments: ["action": "invite"]))
+        XCTAssertEqual(
+            RemindersPrivate.governingSwitch(tool: "reminders_list_sharing", arguments: ["action": "remove"]),
+            "reminders_lists_update"
+        )
+    }
+
+    private var invitePreview: [String: Any] {
+        [
+            "action": "invite", "list": ["id": lShared, "name": "Shared"], "address": "pat@example.com",
+            "listWasShared": false, "name": NSNull(),
+        ]
+    }
+
+    func testAnInviteIsShownOnTheMacBeforeAnythingChanges() async throws {
+        let confirmer = Confirmations(.approved)
+        let outcome = try await runGated(
+            "reminders_list_sharing",
+            ["action": "invite", "list_id": lShared, "address": "pat@example.com"],
+            gate: gate(hides: false),
+            replies: [
+                RemindersPrivate.sharingPreviewAction: invitePreview,
+                RemindersPrivate.sharingAction: [
+                    "changed": true, "verified": true, "shareURL": "https://www.icloud.com/share/x",
+                ],
+            ],
+            confirmer: confirmer
+        )
+        XCTAssertEqual(outcome.bridgeCalls, [RemindersPrivate.sharingPreviewAction, RemindersPrivate.sharingAction])
+        XCTAssertEqual(outcome.result["verified"] as? Bool, true)
+        XCTAssertEqual(confirmer.requests.count, 1)
+        let asked = try XCTUnwrap(confirmer.requests.first)
+        XCTAssertEqual(asked.action, "Invite to List")
+        let shown = Dictionary(uniqueKeysWithValues: asked.details.map { ($0.label, $0.value) })
+        XCTAssertEqual(shown["List"], "Shared")
+        XCTAssertEqual(shown["List ID"], lShared)
+        XCTAssertEqual(shown["Invite"], "pat@example.com")
+        XCTAssertNotNil(shown["What happens"])
+    }
+
+    func testADeclinedOrUnansweredInviteChangesNothing() async throws {
+        for answer in [OutboundConfirmationAnswer.declined, .timedOut, .busy] {
+            var calls: [String] = []
+            let defaults = try XCTUnwrap(TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)"))
+            do {
+                _ = try await RemindersPrivate.run(
+                    tool: "reminders_list_sharing",
+                    arguments: ["action": "invite", "list": "Shared", "address": "pat@example.com"],
+                    defaults: defaults,
+                    confirmer: Confirmations(answer),
+                    performer: { request in
+                        calls.append(request.action)
+                        return self.invitePreview
+                    },
+                    listGate: gate(hides: false)
+                )
+                XCTFail("\(answer) should stop the invite")
+            } catch {
+                XCTAssertTrue(error is OutboundConfirmationError, "\(error)")
+            }
+            XCTAssertEqual(calls, [RemindersPrivate.sharingPreviewAction], "\(answer)")
+        }
+    }
+
+    func testRemovingSomeoneShowsWhoIsRemoved() async throws {
+        let confirmer = Confirmations(.approved)
+        let outcome = try await runGated(
+            "reminders_list_sharing",
+            ["action": "remove", "list": "Shared", "sharee_id": id2],
+            gate: gate(),
+            replies: [
+                RemindersPrivate.sharingPreviewAction: [
+                    "action": "remove", "list": ["id": lShared, "name": "Shared"], "address": "pat@example.com",
+                    "name": "Pat Doe", "listWasShared": true,
+                ],
+                RemindersPrivate.sharingAction: ["changed": true, "verified": true],
+            ],
+            confirmer: confirmer
+        )
+        XCTAssertEqual(outcome.bridgeCalls, [RemindersPrivate.sharingPreviewAction, RemindersPrivate.sharingAction])
+        let asked = try XCTUnwrap(confirmer.requests.first)
+        XCTAssertEqual(asked.action, "Remove from List")
+        let shown = Dictionary(uniqueKeysWithValues: asked.details.map { ($0.label, $0.value) })
+        XCTAssertEqual(shown["Person"], "Pat Doe")
+        XCTAssertEqual(shown["Remove"], "pat@example.com")
+    }
+
+    func testInvitingSomeoneAlreadyInTheShareAsksNothing() async throws {
+        let confirmer = Confirmations(.declined)
+        var preview = invitePreview
+        preview["alreadyDone"] = true
+        preview["changed"] = false
+        preview["verified"] = true
+        let outcome = try await runGated(
+            "reminders_list_sharing",
+            ["action": "invite", "list": "Shared", "address": "pat@example.com"],
+            gate: gate(),
+            replies: [RemindersPrivate.sharingPreviewAction: preview],
+            confirmer: confirmer
+        )
+        XCTAssertEqual(outcome.bridgeCalls, [RemindersPrivate.sharingPreviewAction])
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        XCTAssertEqual(outcome.result["changed"] as? Bool, false)
+        XCTAssertEqual(outcome.result["verified"] as? Bool, true)
+    }
+
+    func testSharingAHiddenListIsRefusedBeforeAsking() async {
+        await assertRefused(
+            "reminders_list_sharing",
+            ["action": "invite", "list": "Secret", "address": "pat@example.com"],
+            gate: gate()
+        )
+        await assertRefused(
+            "reminders_list_sharing",
+            ["action": "remove", "list_id": lHidden, "address": "pat@example.com"],
+            gate: gate()
+        )
+    }
+
+    func testSharingStopsWhileListChangesAreSwitchedOff() async throws {
+        let defaults = try defaults(disabling: ["reminders_lists_update"])
+        let confirmer = Confirmations(.approved)
+        var reachedBridge = false
+        do {
+            _ = try await RemindersPrivate.run(
+                tool: "reminders_list_sharing",
+                arguments: ["action": "invite", "list": "Shared", "address": "pat@example.com"],
+                defaults: defaults,
+                confirmer: confirmer
+            ) { _ in
+                reachedBridge = true
+                return [:]
+            }
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "tool_disabled")
+        }
+        XCTAssertFalse(reachedBridge)
+        XCTAssertTrue(confirmer.requests.isEmpty)
+    }
+}
+
+/// Answers every confirmation the same way and keeps what it was asked.
+private final class Confirmations: OutboundConfirming, @unchecked Sendable {
+    let answer: OutboundConfirmationAnswer
+    private(set) var requests: [OutboundConfirmationRequest] = []
+
+    init(_ answer: OutboundConfirmationAnswer) {
+        self.answer = answer
+    }
+
+    func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer {
+        requests.append(request)
+        return answer
     }
 }
 

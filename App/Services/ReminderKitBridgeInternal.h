@@ -113,6 +113,22 @@
 - (void)setIsPinned:(BOOL)p;
 - (void)insertListChangeItem:(id)item beforeListChangeItem:(id)sibling;
 - (void)insertListChangeItem:(id)item afterListChangeItem:(id)sibling;
+- (id)account;
+- (NSString *)entityName;
+- (id)fetchShareForListWithID:(id)listID error:(NSError **)error;
+- (id)createShareForListWithID:(id)listID appIconData:(NSData *)data error:(NSError **)error;
+- (void)updateShare:(id)share accountID:(NSString *)accountID queue:(dispatch_queue_t)queue completion:(void (^)(NSError *error))completion;
+- (void)addParticipant:(id)participant;
+- (void)removeParticipant:(id)participant;
+- (instancetype)initInternal;
+- (instancetype)_initWithUserIdentity:(id)identity;
+- (void)setLookupInfo:(id)info;
+- (instancetype)initWithEmailAddress:(NSString *)address;
+- (instancetype)initWithPhoneNumber:(NSString *)number;
+- (void)setPermission:(NSInteger)permission;
+- (void)setRole:(NSInteger)role;
+- (instancetype)initWithFetchResultTokenToDiffAgainst:(id)token;
+- (id)resultFromPerformingSwiftInvocation:(id)invocation parametersData:(NSData *)data storages:(id)storages error:(NSError **)error;
 @end
 
 /// The exception name that `rkFail` raises. The entry point turns it into a JSON error.
@@ -123,6 +139,8 @@ NSDictionary *rkActionListConfigure(NSDictionary *args);
 NSDictionary *rkActionListInfo(NSDictionary *args);
 NSDictionary *rkActionListPin(NSDictionary *args);
 NSDictionary *rkActionSharees(NSDictionary *args);
+NSDictionary *rkActionSharing(NSDictionary *args, BOOL apply);
+NSDictionary *rkActionRecentlyDeleted(NSDictionary *args);
 NSDictionary *rkActionDebug(NSString *action, NSDictionary *args);
 NSDictionary *rkActionFlags(NSDictionary *args);
 NSDictionary *rkActionGroups(NSDictionary *args);
@@ -136,6 +154,7 @@ NSDictionary *rkActionStatus(NSDictionary *args);
 NSDictionary *rkActionSubtasks(NSDictionary *args);
 NSDictionary *rkActionTags(NSDictionary *args);
 NSDictionary *rkActionTemplates(NSDictionary *args);
+NSArray *rkAccounts(void);
 NSArray *rkAllListsAndGroups(void);
 NSDictionary *rkBadgeInfo(id list);
 NSArray *rkChildLists(id group);
@@ -162,6 +181,7 @@ BOOL rkIsGroup(id list);
 BOOL rkIsUrgent(id reminder);
 NSArray *rkLinkURLs(id reminder);
 NSString *rkListIDOfReminder(id reminder);
+NSString *rkDeletedReminderListID(id reminder);
 NSDictionary *rkListSummary(id l);
 BOOL rkLoadFrameworks(void);
 NSString *rkNameOf(id obj);
