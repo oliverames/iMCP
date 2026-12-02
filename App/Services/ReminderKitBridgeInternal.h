@@ -99,12 +99,30 @@
 - (id)parentReminder;
 - (id)list;
 + (id)objectIDWithUUID:(NSUUID *)uuid;
+- (id)groceryContext;
+- (id)groceryContextChangeItem;
+- (BOOL)shouldCategorizeGroceryItems;
+- (BOOL)shouldSuggestConversionToGroceryList;
+- (NSString *)groceryLocaleID;
+- (void)setShouldCategorizeGroceryItems:(BOOL)v;
+- (void)setGroceryLocaleID:(NSString *)v;
+- (id)shareeContext;
+- (id)sharedOwner;
+- (NSArray *)sharees;
+- (NSArray *)shareesExcludingOwner;
+- (void)setIsPinned:(BOOL)p;
+- (void)insertListChangeItem:(id)item beforeListChangeItem:(id)sibling;
+- (void)insertListChangeItem:(id)item afterListChangeItem:(id)sibling;
 @end
 
 /// The exception name that `rkFail` raises. The entry point turns it into a JSON error.
 extern NSString *const rkFailName;
 
 NSDictionary *rkActionAppearance(NSDictionary *args);
+NSDictionary *rkActionListConfigure(NSDictionary *args);
+NSDictionary *rkActionListInfo(NSDictionary *args);
+NSDictionary *rkActionListPin(NSDictionary *args);
+NSDictionary *rkActionSharees(NSDictionary *args);
 NSDictionary *rkActionDebug(NSString *action, NSDictionary *args);
 NSDictionary *rkActionFlags(NSDictionary *args);
 NSDictionary *rkActionGroups(NSDictionary *args);
@@ -120,6 +138,11 @@ NSDictionary *rkActionTemplates(NSDictionary *args);
 NSArray *rkAllListsAndGroups(void);
 NSDictionary *rkBadgeInfo(id list);
 NSArray *rkChildLists(id group);
+NSArray *rkChildListsDetailed(id group, BOOL withCounts);
+NSDictionary *rkListCounts(id list);
+id rkWaitForList(NSDictionary *args);
+void rkQueueMoveIntoGroup(id save, id accountChange, id listChange, id group);
+void rkQueueMoveToTopLevel(id accountChange, id listChange);
 Class rkCls(NSString *name);
 void rkCommit(id save);
 NSArray *rkCustomSmartLists(void);

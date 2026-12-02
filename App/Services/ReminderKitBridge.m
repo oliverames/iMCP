@@ -58,6 +58,10 @@
     if ([action isEqualToString:@"sections"]) return rkActionSections(args);
     if ([action isEqualToString:@"subtasks"]) return rkActionSubtasks(args);
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);
+    if ([action isEqualToString:@"lists.info"]) return rkActionListInfo(args);
+    if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);
+    if ([action isEqualToString:@"list.pin"]) return rkActionListPin(args);
+    if ([action isEqualToString:@"sharees"]) return rkActionSharees(args);
     if ([action isEqualToString:@"groups"]) return rkActionGroups(args);
     if ([action isEqualToString:@"smart_lists"]) return rkActionSmartLists(args);
     if ([action isEqualToString:@"templates"]) return rkActionTemplates(args);

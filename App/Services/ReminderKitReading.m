@@ -143,14 +143,41 @@ NSDictionary *rkListSummary(id l) {
     return d;
 }
 
-NSArray *rkChildLists(id group) {
+/// The reminders in a list by status, counting top-level reminders only, as Reminders' own counts do.
+/// Reminders that ReminderKit can't read count as nothing, so the numbers can be low but never invented.
+NSDictionary *rkListCounts(id list) {
+    NSInteger active = 0, completed = 0;
+    if ([list respondsToSelector:@selector(fetchRemindersWithError:)]) {
+        NSError *e = nil;
+        for (id r in [list fetchRemindersWithError:&e] ?: @[]) {
+            if (rkParentIDOf(r)) continue;
+            id done = rkSafeValue(r, @"completed");
+            if ([done respondsToSelector:@selector(boolValue)] && [done boolValue]) completed++;
+            else active++;
+        }
+    }
+    return @{ @"active" : @(active), @"completed" : @(completed), @"total" : @(active + completed) };
+}
+
+/// The lists inside a group, in the order ReminderKit returns them, each with its position.
+/// That order has not been compared with the order Reminders shows, so callers say so.
+NSArray *rkChildListsDetailed(id group, BOOL withCounts) {
     id sub = [group respondsToSelector:@selector(sublistContext)] ? [group sublistContext] : nil;
     NSMutableArray *out = [NSMutableArray array];
     if (sub && [sub respondsToSelector:@selector(fetchListsWithError:)]) {
         NSError *e = nil;
-        for (id c in [sub fetchListsWithError:&e] ?: @[]) [out addObject:@{ @"id" : rkIdOf(c), @"name" : rkNameOf(c) }];
+        NSInteger position = 0;
+        for (id c in [sub fetchListsWithError:&e] ?: @[]) {
+            NSMutableDictionary *row = [@{ @"id" : rkIdOf(c), @"name" : rkNameOf(c), @"position" : @(position++) } mutableCopy];
+            if (withCounts) row[@"counts"] = rkListCounts(c);
+            [out addObject:row];
+        }
     }
     return out;
+}
+
+NSArray *rkChildLists(id group) {
+    return rkChildListsDetailed(group, NO);
 }
 
 /// The list objects inside a group. Unlike `childLists`, this fails when the selectors are gone or

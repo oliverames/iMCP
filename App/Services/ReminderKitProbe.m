@@ -26,8 +26,14 @@ NSDictionary *rkActionStatus(NSDictionary *args) {
 static NSArray *probeTable(void) {
     return @[
         @[ @"REMStore", @"i", @[ @"fetchAccountsWithError:", @"fetchPrimaryActiveCloudKitAccountWithError:", @"fetchReminderWithObjectID:error:", @"fetchListWithObjectID:error:", @"fetchListSectionsWithListObjectID:error:", @"fetchReminderIncludingMarkedForDeleteWithObjectID:error:", @"fetchCustomSmartListsWithError:" ] ],
-        @[ @"REMSaveRequest", @"i", @[ @"initWithStore:", @"updateList:", @"updateReminder:", @"updateListSection:", @"addListSectionWithDisplayName:toListSectionContextChangeItem:", @"addReminderWithTitle:toListChangeItem:", @"saveSynchronouslyWithError:" ] ],
-        @[ @"REMListChangeItem", @"i", @[ @"sectionsContextChangeItem", @"appearanceContext", @"undeleteReminderWithID:usingUndo:" ] ],
+        @[ @"REMSaveRequest", @"i", @[ @"initWithStore:", @"updateList:", @"updateReminder:", @"updateListSection:", @"addListSectionWithDisplayName:toListSectionContextChangeItem:", @"addReminderWithTitle:toListChangeItem:", @"updateAccount:", @"updateSmartList:", @"saveSynchronouslyWithError:" ] ],
+        @[ @"REMListChangeItem", @"i", @[ @"sectionsContextChangeItem", @"appearanceContext", @"undeleteReminderWithID:usingUndo:", @"setIsPinned:", @"groceryContextChangeItem", @"sublistContext", @"removeFromParentWithAccountChangeItem:" ] ],
+        @[ @"REMListGroceryContextChangeItem", @"i", @[ @"setShouldCategorizeGroceryItems:", @"setGroceryLocaleID:" ] ],
+        @[ @"REMListGroceryContext", @"i", @[ @"shouldCategorizeGroceryItems", @"groceryLocaleID", @"shouldSuggestConversionToGroceryList" ] ],
+        @[ @"REMListShareeContext", @"i", @[ @"sharees", @"sharedOwner", @"shareesExcludingOwner" ] ],
+        @[ @"REMSharee", @"i", @[ @"remObjectID", @"displayName", @"firstName", @"lastName", @"address", @"status", @"accessLevel" ] ],
+        @[ @"REMListSublistContext", @"i", @[ @"fetchListsWithError:" ] ],
+        @[ @"REMListSublistContextChangeItem", @"i", @[ @"addListChangeItem:", @"insertListChangeItem:beforeListChangeItem:", @"insertListChangeItem:afterListChangeItem:" ] ],
         @[ @"REMReminderChangeItem", @"i", @[ @"hashtagContext", @"flaggedContext", @"urgentAlarmContext", @"attachmentContext", @"subtaskContext", @"removeFromList" ] ],
         @[ @"REMListSectionChangeItem", @"i", @[ @"removeFromList" ] ],
         @[ @"REMListSectionContextChangeItem", @"i", @[ @"setUnsavedMembershipsOfRemindersInSections:", @"setShouldUpdateSectionsOrdering:", @"setUnsavedSectionIDsOrdering:" ] ],
@@ -39,15 +45,15 @@ static NSArray *probeTable(void) {
         @[ @"REMListAppearanceContextChangeItem", @"i", @[ @"setBadgeEmblem:", @"setBadge:" ] ],
         @[ @"REMMembership", @"i", @[ @"initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn:" ] ],
         @[ @"REMMemberships", @"i", @[ @"initWithMemberships:" ] ],
-        @[ @"REMAccountChangeItem", @"i", @[ @"groupContext" ] ],
+        @[ @"REMAccountChangeItem", @"i", @[ @"groupContext", @"addListChangeItem:" ] ],
         @[ @"REMAccount", @"i", @[ @"fetchListsAndSublistsWithError:", @"templatesContext", @"remObjectID" ] ],
-        @[ @"REMList", @"i", @[ @"fetchRemindersWithError:", @"remObjectID" ] ],
+        @[ @"REMList", @"i", @[ @"fetchRemindersWithError:", @"remObjectID", @"isPinned", @"isShared", @"isSharedToMe", @"isOwnedByMe", @"shareeContext", @"groceryContext", @"sublistContext" ] ],
         @[ @"REMReminder", @"i", @[ @"remObjectID" ] ],
         @[ @"REMList", @"c", @[ @"objectIDWithUUID:" ] ],
         @[ @"REMReminder", @"c", @[ @"objectIDWithUUID:" ] ],
         @[ @"REMListBadge", @"i", @[] ],
         @[ @"REMTemplateConfiguration", @"i", @[] ],
-        @[ @"REMSmartListChangeItem", @"i", @[] ],
+        @[ @"REMSmartListChangeItem", @"i", @[ @"setIsPinned:" ] ],
     ];
 }
 
