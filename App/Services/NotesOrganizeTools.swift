@@ -579,7 +579,9 @@ enum NotesOrganizeTools {
                         expectedHash: hash,
                         text: text,
                         format: contentFormat,
-                        linkify: linkify
+                        linkify: linkify,
+                        // Where the new paragraphs start, for the format_text edits that keep Markdown's inline marks.
+                        existing: contentFormat == .markdown ? try await rich.paragraphCount(id) : nil
                     )
                     return try await richResult(
                         try await rich.edit(editArguments),

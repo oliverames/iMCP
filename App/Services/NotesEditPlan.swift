@@ -81,8 +81,8 @@ enum NotesEdit {
     /// A change to a paragraph's style or to the formatting of its text, keeping the text itself.
     ///
     /// `set_style` sets `style` (and with `clearBold` removes bold from the paragraph). `format_text` sets or clears
-    /// bold, italic, underline and strikethrough on the paragraph's text or on one match in it. `checked` is the
-    /// native planner's `set_checked`.
+    /// bold, italic, underline, strikethrough and a link on the paragraph's text or on one match in it. `checked` is
+    /// the native planner's `set_checked`.
     struct Format: Equatable {
         var paragraph: NoteEdit.ParagraphAnchor
         var style: String?
@@ -94,7 +94,70 @@ enum NotesEdit {
         var italic: Bool?
         var underline: Bool?
         var strikethrough: Bool?
+        /// For `format_text`: a web or mail address to link the text to, or the removal of its links.
+        var link: LinkChange?
         var checked: Bool?
+    }
+
+    /// What `format_text`'s `link` does: puts a link on the text (Notes' link attribute, as linkify sets it), or takes
+    /// every link off it.
+    enum LinkChange: Equatable {
+        case set(String)
+        case remove
+
+        /// The value the bridge takes: the address, or null to remove.
+        var bridgeValue: Any {
+            switch self {
+            case .set(let url): return url
+            case .remove: return NSNull()
+            }
+        }
+    }
+
+    /// The schemes `format_text` links to. A link to another note is an inline object in Notes, not a link on text,
+    /// so notes:// and applenotes: are refused with a pointer to notes_link.
+    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+    static let maxLinkLength = 2_000
+
+    /// `raw` as the address Notes stores for a link (`NSURL`'s absolute string), or a refusal that says why not.
+    static func linkTarget(_ raw: String) throws -> String {
+        let given = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !given.isEmpty, given.utf16.count <= maxLinkLength else {
+            throw fail(
+                "invalid_link",
+                "link must be an address of 1 to \(maxLinkLength) characters, or null to remove links."
+            )
+        }
+        let clean = given.unicodeScalars.allSatisfy {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && $0.value >= 0x20 && $0.value != 0x7F
+        }
+        guard clean else {
+            throw fail("invalid_link", "link must not contain spaces or control characters. Percent-encode them.")
+        }
+        guard let url = URL(string: given), let scheme = url.scheme?.lowercased() else {
+            throw fail("invalid_link", "link must be a full address that starts with http://, https:// or mailto:.")
+        }
+        if scheme == "notes" || scheme == "applenotes" {
+            throw fail(
+                "invalid_link",
+                "A link to another note is an inline object in Notes, not a link on text. Use notes_link to add one."
+            )
+        }
+        guard linkSchemes.contains(scheme) else {
+            throw fail(
+                "invalid_link",
+                "link must start with http://, https:// or mailto:. Other kinds of address are refused."
+            )
+        }
+        if scheme == "mailto" {
+            let address = given.dropFirst("mailto:".count)
+            guard address.contains("@"), !address.hasPrefix("@") else {
+                throw fail("invalid_link", "A mailto: link needs an address, such as mailto:name@example.com.")
+            }
+        } else if (url.host ?? "").isEmpty {
+            throw fail("invalid_link", "An http or https link needs a host, such as https://example.com.")
+        }
+        return url.absoluteString
     }
 
     private static func fail(_ code: String, _ message: String) -> NotesPrivate.Failure {
@@ -115,7 +178,7 @@ enum NotesEdit {
         "insert_paragraphs": ["paragraphs", "position"],
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
-        "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough"],
+        "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link"],
     ]
 
     static func parse(_ args: [String: Any]) throws -> Parsed {
@@ -216,10 +279,22 @@ enum NotesEdit {
         out.italic = try NotesPrivate.bool(object, "italic")
         out.underline = try NotesPrivate.bool(object, "underline")
         out.strikethrough = try NotesPrivate.bool(object, "strikethrough")
-        guard out.bold != nil || out.italic != nil || out.underline != nil || out.strikethrough != nil else {
+        if let raw = object["link"] {
+            if raw is NSNull {
+                out.link = .remove
+            } else if let given = raw as? String {
+                let url = try linkTarget(given)
+                try budget.spend(url)
+                out.link = .set(url)
+            } else {
+                throw fail("invalid_link", "link must be an address (a string), or null to remove links.")
+            }
+        }
+        let runChange = [out.bold, out.italic, out.underline, out.strikethrough].contains { $0 != nil }
+        guard runChange || out.link != nil else {
             throw fail(
                 "invalid_arguments",
-                "format_text needs at least one of bold, italic, underline, strikethrough (true to set it, false to clear it)."
+                "format_text needs at least one of bold, italic, underline, strikethrough (true to set it, false to clear it), or link (an address, or null to remove links)."
             )
         }
         return out
@@ -1019,12 +1094,6 @@ enum NotesEdit {
                     "That paragraph is a table, which takes neither text nor a style. Change the paragraphs around it."
                 )
             }
-            if shown[index].attachmentTypes.contains(NativeNotesEdit.tableType) {
-                throw fail(
-                    "edit_touches_table_or_attachment",
-                    "That paragraph is a table, which takes neither text nor a style. Change the paragraphs around it."
-                )
-            }
             let units = Array(shown[index].text.utf16)
             guard let find = format.find else {
                 return ResolvedFormat(paragraph: index, format: format, start: 0, length: units.count)
@@ -1065,8 +1134,8 @@ enum NotesEdit {
         }
     }
 
-    /// The preview entry for one format, and whether it changes anything. A bold, italic, underline or strikethrough
-    /// change is counted as a change, because the paragraph's current runs aren't part of the paragraph list.
+    /// The preview entry for one format, and whether it changes anything. A bold, italic, underline, strikethrough or
+    /// link change is counted as a change, because the paragraph's current runs aren't part of the paragraph list.
     private static func describe(_ resolved: ResolvedFormat, in paragraphs: [Paragraph]) -> ([String: Any], Bool) {
         let format = resolved.format, paragraph = counted(paragraphs)[resolved.paragraph]
         var out: [String: Any] = [
@@ -1093,6 +1162,10 @@ enum NotesEdit {
                 changed = true
             }
         }
+        if let link = format.link {
+            out["link"] = link.bridgeValue
+            changed = true
+        }
         out["changed"] = changed
         return (out, changed)
     }
@@ -1110,6 +1183,7 @@ enum NotesEdit {
             ] {
                 if let value { out[name] = value }
             }
+            if let link = format.link { out["link"] = link.bridgeValue }
             return out
         }
     }

@@ -1498,6 +1498,87 @@ final class NotesEditTests: XCTestCase {
         XCTAssertFalse(missing.calls.requests.map(\.action).contains("edit_apply"))
     }
 
+    // MARK: Links on text
+
+    func testFormatTextTakesALinkToSetOrNullToRemove() throws {
+        let formats = try parse([
+            ["op": "format_text", "paragraph": ["index": 0], "find": "site", "link": "https://example.org/a?b=1"],
+            ["op": "format_text", "paragraph": ["index": 1], "link": NSNull()],
+            ["op": "format_text", "paragraph": ["index": 2], "link": "mailto:me@example.com", "bold": true],
+        ]).formats
+        XCTAssertEqual(
+            formats.map(\.link),
+            [.set("https://example.org/a?b=1"), .remove, .set("mailto:me@example.com")]
+        )
+        XCTAssertEqual(formats[2].bold, true)
+        // A link alone is a change.
+        XCTAssertNil(code([["op": "format_text", "paragraph": ["index": 0], "link": "http://example.org"]]))
+        XCTAssertEqual(
+            code([["op": "format_text", "paragraph": ["index": 0], "link": 5]]),
+            "invalid_link"
+        )
+    }
+
+    func testOnlyWebAndMailLinksAreAccepted() throws {
+        XCTAssertEqual(try NotesEdit.linkTarget("  https://example.org/path  "), "https://example.org/path")
+        XCTAssertEqual(try NotesEdit.linkTarget("HTTP://Example.org"), "HTTP://Example.org")
+        XCTAssertEqual(try NotesEdit.linkTarget("mailto:a@b.co"), "mailto:a@b.co")
+        for bad in [
+            "", "example.org", "/relative/path", "ftp://example.org", "javascript:alert(1)", "file:///etc/hosts",
+            "notes://showNote?identifier=X", "applenotes:note/X", "https://", "mailto:", "mailto:nobody",
+            "https://exa mple.org", "https://example.org/\u{7}", String(repeating: "a", count: 2_001),
+            "data:text/html,hi",
+        ] {
+            XCTAssertThrowsError(try NotesEdit.linkTarget(bad), bad) { error in
+                XCTAssertEqual((error as? NotesPrivate.Failure)?.code, "invalid_link", bad)
+            }
+        }
+        // A note link says where to make one instead.
+        do {
+            _ = try NotesEdit.linkTarget("notes://showNote?identifier=X")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("notes_link"), error.localizedDescription) }
+    }
+
+    func testALinkFormatReachesTheBridgeAndTheDryRun() async throws {
+        let rows: [(text: String, types: [String], style: String)] = [
+            ("Read the site now", [], "body"), ("Tail", [], "body"),
+        ]
+        let set = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "find": "site", "link": "https://example.org"]],
+            before: rows
+        )
+        XCTAssertNil(set.error)
+        let format = try XCTUnwrap((set.calls.requests.last?.args["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(format["link"] as? String, "https://example.org")
+        XCTAssertEqual(format["start"] as? Int, 9)
+        XCTAssertEqual(format["length"] as? Int, 4)
+        XCTAssertNil(format["bold"])
+        let removed = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "link": NSNull()]],
+            before: rows
+        )
+        let removal = try XCTUnwrap((removed.calls.requests.last?.args["formats"] as? [[String: Any]])?.first)
+        XCTAssertTrue(removal["link"] is NSNull)
+        XCTAssertEqual(removal["length"] as? Int, 17)
+        let dry = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "find": "site", "link": "https://example.org"]],
+            dryRun: true,
+            writes: false,
+            before: rows
+        )
+        XCTAssertEqual(dry.calls.requests.map(\.action), ["revision", "edit_snapshot"])
+        let shown = try XCTUnwrap((dry.result?["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(shown["link"] as? String, "https://example.org")
+        XCTAssertEqual(shown["changed"] as? Bool, true)
+        XCTAssertEqual(dry.result?["changed"] as? Bool, true)
+    }
+
+    func testTheToolDescribesLinkOnFormatText() {
+        // The schema test checks that every op's properties are in the schema; link is one of format_text's.
+        XCTAssertTrue(NotesEdit.opProperties["format_text"]?.contains("link") == true)
+        XCTAssertTrue(NotesPrivateTools.edit(defaults: suite()).description.contains("or null to remove its links"))
+    }
+
     func testATableParagraphTakesNoStyleAndAMissingOrAmbiguousParagraphIsNamed() async {
         let table = await formatCall(
             edits: [["op": "set_style", "paragraph": ["index": 1], "style": "heading"]],

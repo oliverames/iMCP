@@ -2175,12 +2175,29 @@ static id fontWithHints(id font, unsigned hints) {
     return made;
 }
 
-/// The attributes of one run after a format: the paragraph style (when `style` is given, whatever the run holds) and,
-/// when `inRange`, the run changes. An attachment's run keeps its font, underline and strikethrough as they are.
-static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, id style, BOOL inRange) {
+/// The link a format asks for: an NSURL to set, NSNull to remove links, or nil when the format leaves links alone.
+static id formatLink(NSDictionary *f) {
+    id v = f[@"link"];
+    if ([v isKindOfClass:[NSNull class]]) return v;
+    if (![v isKindOfClass:[NSString class]]) return nil;
+    NSURL *url = [NSURL URLWithString:v];
+    NSString *scheme = url.scheme.lowercaseString;
+    // The Swift side already checked the address; this is the same rule, so a malformed request writes nothing.
+    if (!url || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"mailto"])) fail(@"invalid_link", @"A link must be an http, https or mailto address.");
+    return url;
+}
+
+/// The attributes of one run after a format: the paragraph style (when `style` is given, whatever the run holds),
+/// when `inRange` the run changes, and when `inLink` the link change (Notes' NSLinkAttributeName with an NSURL, as
+/// linkify sets it). An attachment's run keeps its font, underline, strikethrough and link as they are.
+static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, id style, BOOL inRange, BOOL inLink) {
     NSMutableDictionary *out = [attrs mutableCopy];
     if (style) out[paragraphStyleKey()] = style;
-    if (!inRange || out[NSAttachmentAttributeName]) return out;
+    if (out[NSAttachmentAttributeName]) return out;
+    id link = inLink ? formatLink(f) : nil;
+    if ([link isKindOfClass:[NSURL class]]) out[NSLinkAttributeName] = link;
+    else if (link) [out removeObjectForKey:NSLinkAttributeName];
+    if (!inRange) return out;
     unsigned hints = hintsOf(attrs), want = hints;
     if ([f[@"clearBold"] boolValue]) want &= ~1u;
     if (f[@"bold"]) want = [f[@"bold"] boolValue] ? (want | 1u) : (want & ~1u);
@@ -2191,27 +2208,35 @@ static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, i
     return out;
 }
 
-/// The pieces of `range`, each with the attributes it ends with: runs split where a format's own range begins or ends.
-static NSArray *formattedPieces(NSAttributedString *source, NSRange range, NSRange inside, NSDictionary *f, id style) {
+/// Whether `at` is inside `r`.
+static BOOL rangeHolds(NSRange r, NSUInteger at) { return r.length > 0 && at >= r.location && at < NSMaxRange(r); }
+
+/// The pieces of `range`, each with the attributes it ends with: runs split where a format's run range (`inside`) or
+/// link range (`linkInside`) begins or ends.
+static NSArray *formattedPieces(NSAttributedString *source, NSRange range, NSRange inside, NSRange linkInside, NSDictionary *f, id style) {
     NSMutableArray *pieces = [NSMutableArray array];
     [source enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
-        NSRange hit = NSIntersectionRange(r, inside);
-        if (hit.length == 0) {
-            [pieces addObject:@[ [NSValue valueWithRange:r], formattedAttributes(attrs, f, style, NO) ]];
-            return;
+        NSMutableIndexSet *cuts = [NSMutableIndexSet indexSet];
+        for (NSNumber *edge in @[ @(inside.location), @(NSMaxRange(inside)), @(linkInside.location), @(NSMaxRange(linkInside)) ]) {
+            NSUInteger at = edge.unsignedIntegerValue;
+            if (at > r.location && at < NSMaxRange(r)) [cuts addIndex:at];
         }
-        if (hit.location > r.location) [pieces addObject:@[ [NSValue valueWithRange:NSMakeRange(r.location, hit.location - r.location)], formattedAttributes(attrs, f, style, NO) ]];
-        [pieces addObject:@[ [NSValue valueWithRange:hit], formattedAttributes(attrs, f, style, YES) ]];
-        if (NSMaxRange(hit) < NSMaxRange(r)) [pieces addObject:@[ [NSValue valueWithRange:NSMakeRange(NSMaxRange(hit), NSMaxRange(r) - NSMaxRange(hit))], formattedAttributes(attrs, f, style, NO) ]];
+        [cuts addIndex:NSMaxRange(r)];
+        __block NSUInteger from = r.location;
+        [cuts enumerateIndexesUsingBlock:^(NSUInteger to, BOOL *s) {
+            [pieces addObject:@[ [NSValue valueWithRange:NSMakeRange(from, to - from)], formattedAttributes(attrs, f, style, rangeHolds(inside, from), rangeHolds(linkInside, from)) ]];
+            from = to;
+        }];
     }];
     return pieces;
 }
 
 /// Applies one format to a paragraph of the note without changing its text. `source` is the note's text and attributes
-/// as they are now. A paragraph with no attachment goes in through the note's own replace, as set_style always has.
-/// One that holds an attachment (U+FFFC) goes in through the note's text storage, setting attributes only, so that
-/// no character, and so no attachment, is ever removed and put back.
-static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
+/// as they are now, and is kept up to date here, so that the next format on the same paragraph starts from this one's
+/// result instead of putting the paragraph's old runs back. A paragraph with no attachment goes in through the note's
+/// own replace, as set_style always has. One that holds an attachment (U+FFFC) goes in through the note's text storage,
+/// setting attributes only, so that no character, and so no attachment, is ever removed and put back.
+static void applyFormat(id note, NSMutableAttributedString *source, NSDictionary *f) {
     NSUInteger index = [f[@"paragraph"] unsignedIntegerValue];
     NSRange para = paragraphRangeAt(source.string, index);
     if (para.location == NSNotFound) fail(@"paragraph_not_found", @"The note's empty last paragraph has no character to carry a style or a format, so it can't be changed. Add text to it first, or change another paragraph.");
@@ -2229,26 +2254,31 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
         if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
         style = restyledStyle(old, want, f[@"checked"]);
     }
-    NSRange inside = NSMakeRange(para.location, 0);
+    NSRange inside = NSMakeRange(para.location, 0), linkInside = NSMakeRange(para.location, 0);
     BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"];
-    if (runChange && !emptyParagraph) {
-        inside = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
-        if (NSMaxRange(inside) > NSMaxRange(para)) fail(@"invalid_request", @"The text to format is outside the paragraph.");
+    BOOL linkChange = formatLink(f) != nil;
+    if ((runChange || linkChange) && !emptyParagraph) {
+        NSRange asked = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
+        if (NSMaxRange(asked) > NSMaxRange(para)) fail(@"invalid_request", @"The text to format is outside the paragraph.");
+        // A link never goes on the line feed, where it would run into the next paragraph's link.
+        if (linkChange) linkInside = asked;
         // The whole paragraph's text takes its line feed with it.
-        if (inside.location == para.location && inside.length == para.length) inside = full;
+        if (runChange) inside = asked.location == para.location && asked.length == para.length ? full : asked;
     }
     BOOL holdsAttachment = [[source.string substringWithRange:para] rangeOfString:@"￼"].location != NSNotFound;
     if (!holdsAttachment) {
         NSMutableAttributedString *replacement = [[source attributedSubstringFromRange:full] mutableCopy];
         [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
         NSRange local = NSMakeRange(inside.location - para.location, inside.length);
-        for (NSArray *piece in formattedPieces(replacement, NSMakeRange(0, replacement.length), local, f, style)) {
+        NSRange localLink = NSMakeRange(linkInside.location - para.location, linkInside.length);
+        for (NSArray *piece in formattedPieces(replacement, NSMakeRange(0, replacement.length), local, localLink, f, style)) {
             [replacement setAttributes:piece[1] range:[piece[0] rangeValue]];
         }
         SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
         need(note, sel);
         NSError *e = nil;
         if (!((BReplace)objc_msgSend)(note, sel, full, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        [source replaceCharactersInRange:full withAttributedString:replacement];
         return;
     }
     id storage = send0(note, SEL_(textStorage));
@@ -2256,9 +2286,12 @@ static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
     need(storage, SEL_(beginEditing));
     need(storage, SEL_(endEditing));
     if (![storage isKindOfClass:[NSAttributedString class]] || ![[storage string] isEqualToString:source.string]) fail(@"stale", kStaleMessage);
-    NSArray *pieces = formattedPieces(storage, full, inside, f, style);
+    NSArray *pieces = formattedPieces(storage, full, inside, linkInside, f, style);
     sendV0(storage, SEL_(beginEditing));
-    for (NSArray *piece in pieces) ((void (*)(id, SEL, id, NSRange))objc_msgSend)(storage, SEL_(setAttributes:range:), piece[1], [piece[0] rangeValue]);
+    for (NSArray *piece in pieces) {
+        ((void (*)(id, SEL, id, NSRange))objc_msgSend)(storage, SEL_(setAttributes:range:), piece[1], [piece[0] rangeValue]);
+        [source setAttributes:piece[1] range:[piece[0] rangeValue]];
+    }
     sendV0(storage, SEL_(endEditing));
 }
 
@@ -2275,6 +2308,20 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
     if (inside.location == para.location && inside.length == para.length && NSMaxRange(para) < now.length && [now.string characterAtIndex:NSMaxRange(para)] == '\n') inside.length += 1;
     if (NSMaxRange(inside) > NSMaxRange(para) + 1) return @"The formatted text is outside the paragraph.";
     __block NSString *problem = nil;
+    id link = formatLink(f);
+    if (link) {
+        // The link covers the asked text only, never the line feed; an attachment's run keeps its own.
+        NSRange linkRange = NSMakeRange(inside.location, MIN(inside.length, NSMaxRange(para) - inside.location));
+        NSString *want = [link isKindOfClass:[NSURL class]] ? [(NSURL *)link absoluteString] : nil;
+        [now enumerateAttributesInRange:linkRange options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
+            if (attrs[NSAttachmentAttributeName]) return;
+            id v = attrs[NSLinkAttributeName];
+            if (want && ![[v description] isEqualToString:want]) problem = @"The text's link did not read back as asked.";
+            else if (!want && v) problem = @"The text still has a link.";
+            if (problem) *stop = YES;
+        }];
+        if (problem) return problem;
+    }
     [now enumerateAttributesInRange:inside options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
         if (attrs[NSAttachmentAttributeName]) return;
         unsigned hints = hintsOf(attrs);
@@ -2410,7 +2457,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         }
         if (merged.count) {
             NSAttributedString *now = bodyOf(note);
-            NSAttributedString *source = [now.string isEqualToString:after.string] ? now : linkedAfter;
+            NSMutableAttributedString *source = [([now.string isEqualToString:after.string] ? now : linkedAfter) mutableCopy];
             for (NSDictionary *f in merged) applyFormat(note, source, f);
         }
         // Nothing is saved unless the note, as it stands in memory, has the planned text and every attachment and inline
