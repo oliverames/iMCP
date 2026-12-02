@@ -1655,8 +1655,10 @@ final class OAuthTests: XCTestCase {
 
     func testApprovalRequestModelFollowsTheRequestedScope() throws {
         let authority = makeAuthority()
-        func request(_ scope: String) throws -> OAuthApprovalRequest {
-            let client = try register(authority)
+        func request(_ scope: String, redirect: String = "https://agent.example.com/callback") throws
+            -> OAuthApprovalRequest
+        {
+            let client = try authority.register(name: "Agent", redirectURIs: [redirect])
             return try XCTUnwrap(
                 authority.beginPending(
                     client: client,
@@ -1668,8 +1670,9 @@ final class OAuthTests: XCTestCase {
                 )
             )
         }
-        // Today's default: read-only starts on, and full access is allowed.
+        // An unknown app that sends only `mcp` starts on read-only, and full access is allowed.
         let bare = try request("mcp")
+        XCTAssertNil(bare.knownApp)
         XCTAssertTrue(bare.defaultReadOnly)
         XCTAssertTrue(bare.canGrantFullAccess)
         XCTAssertFalse(bare.requestsReadOnlyOnly)
@@ -1686,6 +1689,38 @@ final class OAuthTests: XCTestCase {
         let both = try request("mcp:read mcp:write")
         XCTAssertFalse(both.requestsReadOnlyOnly)
         XCTAssertTrue(both.canGrantFullAccess)
+        // claude.ai sends only `mcp`, which asks for full access, so its choice starts there.
+        let claude = try request("mcp", redirect: redirect)
+        XCTAssertNotNil(claude.knownApp)
+        XCTAssertFalse(claude.defaultReadOnly)
+        // A well-known app that asks for read-only still gets only that.
+        let claudeRead = try request("mcp:read", redirect: redirect)
+        XCTAssertTrue(claudeRead.defaultReadOnly)
+        XCTAssertFalse(claudeRead.canGrantFullAccess)
+    }
+
+    func testTheOwnerCanChangeAGrantsAccessAndItsTokensFollow() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        let client = try register(authority)
+        var tokens = try exchange(authority, code: try issueCode(authority, client: client, readOnly: true), client: client)
+        let id = try XCTUnwrap(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.id)
+        XCTAssertEqual(authority.grant(id: id)?.permissions, .readOnly)
+
+        // Widening applies to the access token already issued, and refresh reports the full scope.
+        clock.advance(1)
+        try authority.setReadOnly(false, id: id)
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .allTools)
+        tokens = try authority.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host, scope: "mcp")
+        XCTAssertEqual(tokens.scope, "mcp mcp:write")
+
+        // Narrowing doesn't sign the app out: a refresh that asks for `mcp` gets a read-only token.
+        clock.advance(1)
+        try authority.setReadOnly(true, id: id)
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        tokens = try authority.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host, scope: "mcp")
+        XCTAssertEqual(tokens.scope, "mcp:read")
+        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
     }
 
     func testAuthorizeAcceptsEachScopeAndRefusesUnknownOnes() async throws {

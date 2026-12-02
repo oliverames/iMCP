@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Asks the owner to let a cloud app use iMCP, in the same alert as ``ConnectionApprovalView``:
 /// the app's icon, a bold question, the site it comes from, the confirmation code,
-/// the read-only choice, and Don't Allow and Allow.
+/// the choice of read and write or read only, and Don't Allow and Allow.
 ///
 /// The app chooses its name freely, so the site that the approval goes back to is the part to check.
 /// A well-known product shows its own name and logo, and no warning about having registered itself.
@@ -89,9 +89,16 @@ struct OAuthApprovalView: View {
             }
 
             VStack(spacing: 4) {
-                Toggle("Read only", isOn: $readOnly)
-                    .toggleStyle(.checkbox)
-                    .disabled(!request.canGrantFullAccess)
+                if request.canGrantFullAccess {
+                    Picker("Access", selection: $readOnly) {
+                        Text("Read and write").tag(false)
+                        Text("Read only").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityLabel("Access")
+                }
                 Text(readOnlyNote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -169,8 +176,8 @@ struct OAuthApprovalView: View {
             return "It asked for read-only access, so that is all it can get."
         }
         return readOnly
-            ? "It can look at your data but can’t change anything. Turn this off to let it make changes."
-            : "It can also make changes, such as adding events or sending messages."
+            ? "It can look at your data but can’t change anything. You can change this later in Settings."
+            : "It can also make changes, such as adding notes or events, where each service allows changes."
     }
 
     private var servicesSummary: String {

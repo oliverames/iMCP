@@ -1299,6 +1299,10 @@ final class ServerController: ObservableObject {
                 guard let self else { return }
                 Task { await self.networkManager.remoteAccess.closeSessions(forToken: id) }
             }
+            self.oauthConnections.didChangeAccess = { [weak self] id in
+                guard let self else { return }
+                Task { await self.networkManager.remoteAccess.notifyToolListChanged(forToken: id) }
+            }
             self.applyRemoteAccessConfiguration()
         }
     }

@@ -32,6 +32,11 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// The scope that the token response reports: `mcp:read` for a read-only grant, `mcp mcp:write` for a full one.
     /// `nil` for a grant saved before scopes existed, which reports `mcp` as it always did.
     var scope: String? = nil
+    /// When the owner last changed the grant's access in Settings, or `nil` if it is as approved.
+    /// The newer change wins when two Macs share grants.
+    var accessChangedAt: Date? = nil
+
+    var isReadOnly: Bool { permissions == .readOnly }
 }
 
 /// A client that registered itself through RFC 7591, as iMCP keeps it beside the grants.

@@ -196,6 +196,7 @@ struct ConnectedOAuthAppsSection: View {
     @ObservedObject var model: OAuthConnectionsModel
     @State private var appToRevoke: OAuthGrant?
     @State private var revokeError: String?
+    @State private var accessError: String?
 
     var body: some View {
         Section {
@@ -204,7 +205,27 @@ struct ConnectedOAuthAppsSection: View {
             }
             ForEach(model.grants) { grant in
                 LabeledContent {
-                    Button("Revoke…", role: .destructive) { appToRevoke = grant }
+                    HStack(spacing: 8) {
+                        Picker(
+                            "Access for \(grant.clientName)",
+                            selection: Binding(
+                                get: { grant.isReadOnly },
+                                set: { readOnly in
+                                    do {
+                                        try model.setReadOnly(readOnly, for: grant.id)
+                                    } catch {
+                                        accessError = error.localizedDescription
+                                    }
+                                }
+                            )
+                        ) {
+                            Text("Read and write").tag(false)
+                            Text("Read only").tag(true)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Button("Revoke…", role: .destructive) { appToRevoke = grant }
+                    }
                 } label: {
                     RowLabel(
                         title: grant.clientName,
@@ -235,6 +256,14 @@ struct ConnectedOAuthAppsSection: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("The app loses access right away.")
+        }
+        .alert(
+            "Couldn't change the app's access",
+            isPresented: Binding(get: { accessError != nil }, set: { if !$0 { accessError = nil } })
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(accessError ?? "")
         }
         .alert(
             "Couldn't revoke the app",

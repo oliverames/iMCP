@@ -119,8 +119,16 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     /// Whether the app asked for read-only access, and nothing more. The owner can't widen that request.
     var requestsReadOnlyOnly: Bool { OAuthScope.isReadOnly(requestedScopes) }
 
-    /// Whether the app asked for `mcp:write`, by name. Without it, the dialog starts on read-only, as it always did.
-    var defaultReadOnly: Bool { !requestedScopes.contains(OAuthScope.write) }
+    /// Where the dialog's access choice starts.
+    ///
+    /// `mcp` asks for full access, as `mcp:write` does, but most apps send only `mcp` (claude.ai does),
+    /// so starting every such request on read-only left owners with read-only grants they never chose.
+    /// The choice starts on full access for a request that asked for `mcp:write`, or that comes from a
+    /// well-known product (judged by its redirect, see ``knownApp``). Other apps start on read-only.
+    var defaultReadOnly: Bool {
+        if requestsReadOnlyOnly { return true }
+        return !(requestedScopes.contains(OAuthScope.write) || knownApp != nil)
+    }
 
     /// Whether the owner may approve full access: not when the app asked for read-only.
     var canGrantFullAccess: Bool { !requestsReadOnlyOnly }
@@ -887,7 +895,9 @@ final class OAuthAuthority: @unchecked Sendable {
             let asked = scope.map { !$0.split(separator: " ").isEmpty } ?? false
             let requested = try OAuthScope.parse(scope)
             let narrowsToReadOnly = asked && OAuthScope.isReadOnly(requested)
-            if grant.permissions == .readOnly, asked, !OAuthScope.isReadOnly(requested) {
+            // A grant that the owner narrowed in Settings keeps refreshing, at its own level, so the app
+            // isn't signed out; its token response reports `mcp:read`. A grant approved read-only can't be widened.
+            if grant.permissions == .readOnly, grant.accessChangedAt == nil, asked, !OAuthScope.isReadOnly(requested) {
                 throw OAuthError.invalidScope("The grant is read-only, so it can't be refreshed with a broader scope.")
             }
 
@@ -986,6 +996,21 @@ final class OAuthAuthority: @unchecked Sendable {
             } catch {
                 return "iMCP couldn't read its connected apps from the Keychain: \(error.localizedDescription)"
             }
+        }
+    }
+
+    /// Changes what a grant allows: read-only, or every tool. Its tokens keep working and follow the change at once.
+    /// The change wins over an older copy of the grant on a peer Mac.
+    func setReadOnly(_ readOnly: Bool, id: UUID) throws {
+        defer { notifyChange() }
+        try lock.withLock {
+            try loadIfNeeded()
+            guard !suspended.contains(id), let index = grants.firstIndex(where: { $0.id == id }) else { return }
+            var changed = grants
+            changed[index].permissions = readOnly ? .readOnly : .allTools
+            changed[index].scope = OAuthScope.granted(readOnly: readOnly)
+            changed[index].accessChangedAt = now()
+            try save(changed)
         }
     }
 
@@ -1103,6 +1128,17 @@ final class OAuthAuthority: @unchecked Sendable {
             case .forked:
                 forked.append(ours.id)
                 result.remove(at: index)
+                continue
+            }
+            // The owner's latest access choice wins, whichever Mac it was made on.
+            if let theirChange = theirs.accessChangedAt, theirChange > (ours.accessChangedAt ?? .distantPast) {
+                result[index].permissions = theirs.permissions
+                result[index].scope = theirs.scope
+                result[index].accessChangedAt = theirChange
+            } else if let ourChange = ours.accessChangedAt, ourChange > (theirs.accessChangedAt ?? .distantPast) {
+                result[index].permissions = ours.permissions
+                result[index].scope = ours.scope
+                result[index].accessChangedAt = ourChange
             }
         }
         return (result, forked)

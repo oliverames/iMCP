@@ -613,6 +613,24 @@ final class OAuthPeerMergeTests: XCTestCase {
         }
     }
 
+    func testTheNewerAccessChoiceWinsOnEitherMac() {
+        let id = UUID()
+        var readOnly = makeGrant(id: id, rotated: 200, hash: 1)
+        readOnly.permissions = .readOnly
+        var widened = readOnly
+        widened.permissions = .allTools
+        widened.scope = "mcp mcp:write"
+        widened.accessChangedAt = Date(timeIntervalSince1970: 500)
+        // The same token on both Macs, and further along the chain on the one that didn't change access.
+        var ahead = makeGrant(id: id, rotated: 300, hash: 2, retired: [1])
+        ahead.permissions = .readOnly
+        for (local, peer) in [(readOnly, widened), (widened, readOnly), (ahead, widened), (widened, ahead)] {
+            let merged = OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: [:])
+            XCTAssertEqual(merged.grants.first?.permissions, .allTools)
+            XCTAssertEqual(merged.grants.first?.accessChangedAt, widened.accessChangedAt)
+        }
+    }
+
     func testGrantThatRotatedOnBothMacsIsForked() {
         // Both Macs rotated from token 1: one of them took a token the other had replaced.
         let id = UUID()

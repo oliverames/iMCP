@@ -1,3 +1,18 @@
+## 2026-12-02 - Cloud app access: the approval dialog asks, and Settings can change it
+
+**Asked**: Claude Duet said it could only read notes over imcp.dev. Oliver hadn't seen a read-only option and meant to allow read and write.
+
+**Cause**: claude.ai asks for the plain `mcp` scope, and the approval dialog started every request without `mcp:write` on a small "Read only" checkbox that was ticked. An iPhone approval is also read-only unless Settings > iPhone allows full access. Settings showed no access level and could only revoke.
+
+**What changed**:
+- The dialog offers Read and write or Read only (segmented), and starts on Read and write for a request that asks for `mcp:write` or comes from a well-known product by its redirect (claude.ai, ChatGPT). Other apps start on Read only; a `mcp:read`-only request still gets only that.
+- Settings > Clients > Connected cloud apps shows each grant's access and changes it (`OAuthAuthority.setReadOnly`). Tokens already issued follow the change at once and sessions get `tools/list_changed`. A grant the owner narrowed keeps refreshing at read-only instead of failing the refresh, so the app isn't signed out.
+- `OAuthGrant.accessChangedAt`: the newer access choice wins when two Macs merge grants, whichever copy is further along the refresh chain.
+
+**Verification**: OAuthTests, OAuthPeerMergeTests and RemoteApprovalTests 111/111, with new tests for the default, the live change plus refresh, and the merge. Signed Release built with the installed engines and installed to /Applications (previous app in iMCP-backups/iMCP-before-oauth-access-2026-12-02.app); helper restarted. Live: Oliver set Claude to Read and write in Settings; claude.ai showed the write tools only after he refreshed the connector on its plugin page (it ignores `tools/list_changed`), then listed 326 tools.
+
+**Left off at**: the engine tool rename (`notesctl_` and friends to service names) is in progress on `feat/tool-rename`.
+
 ## 2026-12-02 - Integrated #26-#30 and checked them live; two fixes the live checks found
 
 **What changed**: Merged `fix/notes-delete-folder`, `feat/files-folders-size`, `feat/reminders-sharing-deleted` and `feat/notes-edit-links-tables` onto main, plus Terminal's brew entry. Fixes from the live checks, each with tests:

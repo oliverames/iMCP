@@ -30,6 +30,18 @@ final class OAuthConnectionsModel: ObservableObject {
         }
     }
 
+    /// Runs after a grant's access changes, so that its sessions list the tools that it may call now.
+    var didChangeAccess: (@MainActor (UUID) -> Void)?
+
+    /// Lets the app read only, or use every tool. Its sessions follow the change at once.
+    func setReadOnly(_ readOnly: Bool, for id: UUID) throws {
+        defer {
+            reload()
+            didChangeAccess?(id)
+        }
+        try authority.setReadOnly(readOnly, id: id)
+    }
+
     /// Ends the grant. Its tokens stop working at once, even if iMCP can't save the change.
     func revoke(_ id: UUID) throws {
         defer {
