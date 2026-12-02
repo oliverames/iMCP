@@ -1,3 +1,11 @@
+## 2026-12-01 - notes_edit: a paragraph inserted ahead of an inline-image line (branch `fix/inline-attachment-text`, cut from `ca281d7`; not pushed)
+
+**Cause** (reproduced by live dry runs on the Henry's Grill note, which wrote nothing): inserting a title at paragraph 0 and removing the text after the inline image in the old line, in one call, was refused with "would delete, add or move an attachment". The edited list has one paragraph more than the note, and the diff paired paragraphs by position, so the new title was paired with the image's line (different keys) and the plan replaced that whole line, including its U+FFFC. A paragraph with attachments is now paired with the paragraph of the same key and attachment count first (`NotesEdit.plan`); the rest pair as before. Removing text beside an inline attachment alone, and restyling that paragraph, already worked in dry runs.
+
+**Verified**: new planner test with a line that starts with U+FFFC (insert plus delete in either order; a line that really loses its attachment is still refused); 301 of 301 across the Notes classes and EngineTests; `swift format lint --strict` clean. **Not verified live**: needs an install; then re-dry-run the insert plus delete on the Henry's Grill note.
+
+---
+
 ## 2026-12-01 - CI: two tests that depended on the runner (chore/ci-worklog)
 
 - `testAddressesInPlainTextBecomeLinks`: the runner's address detector gives `http://www.example.com` for a typed `www.example.com`, and the code used whatever the detector returned. `NotesLinks` and `IMCPNotesRules linkRangesInText:` now open a scheme-less `www.` address over HTTPS. This is inferred from the failing assertion's text and a local run; the runner's `-quiet` log shows only the test names.

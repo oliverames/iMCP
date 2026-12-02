@@ -620,16 +620,24 @@ enum NotesEdit {
             let firstOld = i, firstNew = j
             while i < before.count, removed.contains(i) { i += 1 }
             while j < after.count, inserted.contains(j) { j += 1 }
-            // The note's empty last paragraph, which the edited document fills with paragraphs added at the end of the
-            // note: the edited document has no empty paragraph after them. The tail has no line feed to replace and
-            // nothing after it, so those paragraphs, whatever their number or style, go in where it was.
-            let tailTaken =
-                i == before.count && before.count > 1 && before[i - 1].text.isEmpty
-                && removed.contains(i - 1) && j == after.count && j - firstNew >= i - firstOld
-            let paired = tailTaken ? i - firstOld - 1 : min(i - firstOld, j - firstNew)
-            for k in 0 ..< paired {
-                let (b, a) = (firstOld + k, firstNew + k)
-                guard !identical(before[b], after[a]) else { continue }
+            // When the two sides have different numbers of paragraphs, pairing them by position can pair a paragraph that
+            // holds an attachment with an unrelated one (a paragraph inserted ahead of it), and then plan to replace it.
+            // A paragraph with attachments is instead paired with the paragraph of the same key and attachment count.
+            var anchors: [(Int, Int)] = []
+            if i - firstOld != j - firstNew {
+                var next = firstNew
+                for b in firstOld ..< i where before[b].text.contains("\u{FFFC}") {
+                    let marks = before[b].text.filter { $0 == "\u{FFFC}" }.count
+                    if let a = (next ..< j).first(where: {
+                        after[$0].key == before[b].key && after[$0].text.filter { $0 == "\u{FFFC}" }.count == marks
+                    }) {
+                        anchors.append((b, a))
+                        next = a + 1
+                    }
+                }
+            }
+            func pairUp(_ b: Int, _ a: Int) throws {
+                guard !identical(before[b], after[a]) else { return }
                 hunks.append(
                     contentsOf: try pairHunks(
                         b,
@@ -653,58 +661,76 @@ enum NotesEdit {
                     )
                 )
             }
-            if tailTaken {
-                let a0 = firstNew + paired
-                hunks.append(
-                    Hunk(
-                        location: old.units.count,
-                        length: 0,
-                        afterLocation: new.starts[a0],
-                        afterLength: new.units.count - new.starts[a0]
-                    )
-                )
-                for a in a0 ..< j {
-                    diff.append(
-                        DiffEntry(
-                            op: .insert,
-                            paragraph: a,
-                            before: nil,
-                            after: after[a].text,
-                            style: after[a].style,
-                            checked: after[a].checked
+            func group(_ firstOld: Int, _ i: Int, _ firstNew: Int, _ j: Int) throws {
+                // The note's empty last paragraph, which the edited document fills with paragraphs added at the end of the
+                // note: the edited document has no empty paragraph after them. The tail has no line feed to replace and
+                // nothing after it, so those paragraphs, whatever their number or style, go in where it was.
+                let tailTaken =
+                    i == before.count && before.count > 1 && before[i - 1].text.isEmpty
+                    && removed.contains(i - 1) && j == after.count && j - firstNew >= i - firstOld
+                let paired = tailTaken ? i - firstOld - 1 : min(i - firstOld, j - firstNew)
+                for k in 0 ..< paired {
+                    try pairUp(firstOld + k, firstNew + k)
+                }
+                if tailTaken {
+                    let a0 = firstNew + paired
+                    hunks.append(
+                        Hunk(
+                            location: old.units.count,
+                            length: 0,
+                            afterLocation: new.starts[a0],
+                            afterLength: new.units.count - new.starts[a0]
                         )
                     )
-                }
-            } else if j - firstNew > paired {
-                let (a0, a1) = (firstNew + paired, j)
-                hunks.append(try insertionHunk(at: firstOld + paired, after: a0 ..< a1, old: old, new: new))
-                for a in a0 ..< a1 {
-                    diff.append(
-                        DiffEntry(
-                            op: .insert,
-                            paragraph: a,
-                            before: nil,
-                            after: after[a].text,
-                            style: after[a].style,
-                            checked: after[a].checked
+                    for a in a0 ..< j {
+                        diff.append(
+                            DiffEntry(
+                                op: .insert,
+                                paragraph: a,
+                                before: nil,
+                                after: after[a].text,
+                                style: after[a].style,
+                                checked: after[a].checked
+                            )
                         )
-                    )
-                }
-            } else if i - firstOld > paired {
-                let (b0, b1) = (firstOld + paired, i)
-                hunks.append(deletionHunk(b0 ..< b1, old: old))
-                for b in b0 ..< b1 {
-                    diff.append(
-                        DiffEntry(
-                            op: .delete,
-                            paragraph: min(firstNew + paired, after.count - 1),
-                            before: before[b].text,
-                            after: nil,
-                            style: before[b].style,
-                            checked: before[b].checked
+                    }
+                } else if j - firstNew > paired {
+                    let (a0, a1) = (firstNew + paired, j)
+                    hunks.append(try insertionHunk(at: firstOld + paired, after: a0 ..< a1, old: old, new: new))
+                    for a in a0 ..< a1 {
+                        diff.append(
+                            DiffEntry(
+                                op: .insert,
+                                paragraph: a,
+                                before: nil,
+                                after: after[a].text,
+                                style: after[a].style,
+                                checked: after[a].checked
+                            )
                         )
-                    )
+                    }
+                } else if i - firstOld > paired {
+                    let (b0, b1) = (firstOld + paired, i)
+                    hunks.append(deletionHunk(b0 ..< b1, old: old))
+                    for b in b0 ..< b1 {
+                        diff.append(
+                            DiffEntry(
+                                op: .delete,
+                                paragraph: min(firstNew + paired, after.count - 1),
+                                before: before[b].text,
+                                after: nil,
+                                style: before[b].style,
+                                checked: before[b].checked
+                            )
+                        )
+                    }
                 }
+            }
+            var (o, n) = (firstOld, firstNew)
+            for (b, a) in anchors + [(i, j)] {
+                if o < b || n < a { try group(o, b, n, a) }
+                if b < i { try pairUp(b, a) }
+                (o, n) = (b + 1, a + 1)
             }
         }
 
