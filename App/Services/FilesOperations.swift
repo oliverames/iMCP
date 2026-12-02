@@ -493,7 +493,7 @@ enum FilesOperations {
         overwrite: Bool,
         precondition: Precondition,
         beforeReplace: () -> Void = {},
-        moveToTrash: TrashEntry = FilesOperations.trashEntry
+        moveToTrash: TrashEntry = FilesOperations.replacedFileTrash
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
@@ -643,7 +643,7 @@ enum FilesOperations {
         checked: stat,
         requireUnchanged: Bool,
         displayPath: String,
-        moveToTrash: TrashEntry = FilesOperations.trashEntry
+        moveToTrash: TrashEntry = FilesOperations.replacedFileTrash
     ) throws -> [String: Value] {
         func isChecked(_ other: stat) -> Bool {
             guard other.st_dev == checked.st_dev, other.st_ino == checked.st_ino else { return false }
@@ -1093,6 +1093,10 @@ enum FilesOperations {
     }
 
     /// Moves an entry of a folder to the Trash and returns where it went in the Trash.
+    /// Where `files_write` sends a file that it replaced. Tests point it at a temporary folder,
+    /// so that running them doesn't fill the person's Trash.
+    nonisolated(unsafe) static var replacedFileTrash: TrashEntry = trashEntry
+
     typealias TrashEntry = (_ name: String, _ parent: FilesDirectory, _ displayPath: String, _ expected: stat?) throws
         -> String
 

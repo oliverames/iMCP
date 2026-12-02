@@ -10,18 +10,10 @@ final class FilesTests: XCTestCase {
     /// A folder next to the shared one, whose name starts with the shared folder's name.
     private var sibling: URL!
     private var access: FilesAccess!
-    /// What was in the Trash before the test, so that the replaced files a test sends there can be removed.
-    private var trashBefore: Set<String> = []
-
-    private static var userTrash: URL? {
-        guard let pointer = getpwuid(getuid())?.pointee.pw_dir else { return nil }
-        return URL(fileURLWithPath: String(cString: pointer)).appendingPathComponent(".Trash")
-    }
+    /// Where replaced files go in these tests, instead of the person's Trash.
+    private var replacedFiles: URL!
 
     override func setUpWithError() throws {
-        if let trash = Self.userTrash {
-            trashBefore = Set((try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? [])
-        }
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("imcp-files-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -32,17 +24,21 @@ final class FilesTests: XCTestCase {
         try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
         access = FilesAccess(roots: [FilesRoot(name: "Shared", url: shared)])
+        replacedFiles = temporary.appendingPathComponent("Replaced")
+        try FileManager.default.createDirectory(at: replacedFiles, withIntermediateDirectories: true)
+        let folder = replacedFiles.path
+        FilesOperations.replacedFileTrash = { name, parent, displayPath, _ in
+            let destination = folder + "/" + name
+            guard renameat(parent.fd, name, AT_FDCWD, destination) == 0 else {
+                throw FilesError.trashUnverified(displayPath)
+            }
+            return destination
+        }
     }
 
     override func tearDownWithError() throws {
+        FilesOperations.replacedFileTrash = FilesOperations.trashEntry
         try? FileManager.default.removeItem(at: temporary)
-        // A write that replaces a file sends the old one to the Trash. Remove the ones this test sent.
-        if let trash = Self.userTrash {
-            let now = (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? []
-            for name in now where !trashBefore.contains(name) && name.contains(" (replaced ") {
-                try? FileManager.default.removeItem(at: trash.appendingPathComponent(name))
-            }
-        }
     }
 
     private func write(_ text: String, to name: String, in directory: URL? = nil) throws -> URL {
@@ -1593,6 +1589,20 @@ final class FilesTests: XCTestCase {
     func testAReplacedFileGoesToTheTrash() throws {
         _ = try write("v1", to: "doc.txt")
         let result = try writeFile("Shared/doc.txt", "v2", overwrite: true)
+        // The other tests send replaced files to a temporary folder; this one checks where they go.
+        XCTAssertTrue(result["replacedItemInTrash"]?.stringValue?.hasPrefix(replacedFiles.path) ?? false, "\(result)")
+    }
+
+    func testTheRealTrashTakesAReplacedFile() throws {
+        FilesOperations.replacedFileTrash = FilesOperations.trashEntry
+        _ = try write("v1", to: "doc.txt")
+        let result = try writeFile("Shared/doc.txt", "v2", overwrite: true)
+        defer {
+            // Remove only the file this test sent to the Trash, by the path it reported.
+            if let place = result["replacedItemInTrash"]?.stringValue {
+                try? FileManager.default.removeItem(atPath: (place as NSString).expandingTildeInPath)
+            }
+        }
         let place = try XCTUnwrap(result["replacedItemInTrash"]?.stringValue, "\(result)")
         let trashed = URL(fileURLWithPath: (place as NSString).expandingTildeInPath)
         XCTAssertTrue(trashed.lastPathComponent.hasPrefix("doc (replaced "), trashed.lastPathComponent)
