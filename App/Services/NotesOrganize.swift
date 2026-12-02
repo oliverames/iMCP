@@ -882,22 +882,6 @@ struct NotesRichRewrite: Sendable {
     /// Runs `notes_edit` with these arguments.
     var edit: @Sendable (_ arguments: [String: Any]) async throws -> [String: Any]
 
-    static let live = NotesRichRewrite(
-        isEnabled: { NotesPrivate.isEnabled(defaults: .standard) },
-        paragraphCount: { id in
-            let result = try await NotesPrivate.perform(
-                NotesPrivate.Request(action: "structure", args: ["id": id, "paragraphs": true])
-            )
-            guard let paragraphs = result["paragraphs"] as? [Any] else {
-                throw NotesWriteError.scriptFailed("The NotesShared bridge gave no paragraphs for the note")
-            }
-            return paragraphs.count
-        },
-        edit: { arguments in
-            try await NotesPrivate.run(tool: NotesEdit.toolName, arguments: arguments, editor: NotesTopoEditing())
-        }
-    )
-
     /// The `notes_edit` arguments that add `text` at the end of the note.
     static func appendArguments(
         id: String,
