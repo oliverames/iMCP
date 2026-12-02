@@ -212,14 +212,32 @@ private struct ToolRow: View {
 /// tags, rich links, sections, subtasks, flags, list icons, groups, smart lists, and templates.
 private struct PrivateRemindersSection: View {
     @AppStorage(RemindersPrivate.settingKey) private var isEnabled = false
+    @State private var moved = RemindersMigration.pendingNote()
 
     var body: some View {
         Section {
             Toggle("Private Reminders features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets clients change tags, rich links, sections, subtasks, flags, list icons, groups, smart lists, and templates. These use Apple's unsupported ReminderKit framework, which can change in any macOS update. Changes are saved through Reminders, never by editing its database. Off by default."
+                "Lets clients change tags, rich links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates, and read each list's icon, group, pin, and sharing. These use Apple's unsupported ReminderKit framework, which can change in any macOS update. Changes are saved through Reminders, never by editing its database. Off by default."
             )
+        }
+        if !moved.isEmpty {
+            Section {
+                ForEach(moved, id: \.self) { line in
+                    Text(line)
+                }
+                Button("Dismiss") {
+                    RemindersMigration.dismissNote()
+                    moved = []
+                }
+            } header: {
+                Text("Switches that moved")
+            } footer: {
+                Text(
+                    "A new Reminders tool that takes over from one you had switched off starts off too. Nothing was turned on."
+                )
+            }
         }
     }
 }

@@ -1,0 +1,102 @@
+import Foundation
+import XCTest
+
+/// The move of per-tool switches that goes with each step of replacing the Reminders engine.
+/// It runs against a throwaway `UserDefaults` suite and never touches Reminders.
+final class RemindersMigrationTests: XCTestCase {
+    private func defaults(off: Set<String>) throws -> UserDefaults {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RemindersMigrationTests.\(UUID().uuidString)"))
+        if !off.isEmpty { defaults.set(try JSONEncoder().encode(off), forKey: RemindersMigration.disabledToolsKey) }
+        return defaults
+    }
+
+    private func off(in defaults: UserDefaults) throws -> Set<String> {
+        let data = defaults.data(forKey: RemindersMigration.disabledToolsKey)
+        return try data.map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+    }
+
+    func testANewToolStartsOffWhenTheEngineToolItReplacesWasOff() throws {
+        let defaults = try defaults(off: ["remctl_get_list"])
+        let moved = RemindersMigration.migrate(defaults: defaults)
+        XCTAssertEqual(moved, [.init(tool: "reminders_sharees", because: "remctl_get_list")])
+        XCTAssertEqual(try off(in: defaults), ["remctl_get_list", "reminders_sharees"])
+    }
+
+    func testTheCommandToolsGovernPinningAndTheListIcons() throws {
+        let run = try defaults(off: ["remctl_run"])
+        RemindersMigration.migrate(defaults: run)
+        XCTAssertEqual(try off(in: run), ["remctl_run", "reminders_list_pin"])
+        let read = try defaults(off: ["remctl_read"])
+        RemindersMigration.migrate(defaults: read)
+        XCTAssertEqual(try off(in: read), ["remctl_read", "reminders_sharees", "reminders_list_icons"])
+    }
+
+    func testNothingMovesWhenTheEngineToolsWereOn() throws {
+        let defaults = try defaults(off: ["reminders_delete"])
+        XCTAssertEqual(RemindersMigration.migrate(defaults: defaults), [])
+        XCTAssertEqual(try off(in: defaults), ["reminders_delete"])
+        XCTAssertTrue(RemindersMigration.pendingNote(defaults: defaults).isEmpty)
+    }
+
+    func testItNeverTurnsAnythingOn() throws {
+        let start: Set<String> = [
+            "remctl_run", "remctl_read", "reminders_sharees", "reminders_lists", "reminders_create",
+        ]
+        let defaults = try defaults(off: start)
+        RemindersMigration.migrate(defaults: defaults)
+        XCTAssertTrue(try off(in: defaults).isSuperset(of: start))
+        // Every other tool keeps the state it had.
+        XCTAssertFalse(try off(in: defaults).contains("reminders_update"))
+    }
+
+    func testExistingNativeSwitchesAreLeftAlone() throws {
+        // The engine's list tools were off, but the native list tools already existed: they keep their own switches.
+        let defaults = try defaults(off: ["remctl_lists", "remctl_create_list", "remctl_update_list"])
+        XCTAssertEqual(RemindersMigration.migrate(defaults: defaults), [])
+        XCTAssertEqual(try off(in: defaults), ["remctl_lists", "remctl_create_list", "remctl_update_list"])
+    }
+
+    func testItRunsOnceSoAToolTheUserTurnsBackOnStaysOn() throws {
+        let defaults = try defaults(off: ["remctl_run"])
+        RemindersMigration.migrate(defaults: defaults)
+        XCTAssertEqual(defaults.integer(forKey: RemindersMigration.versionKey), RemindersMigration.latest)
+        // The person turns the new tool on.
+        defaults.set(try JSONEncoder().encode(Set(["remctl_run"])), forKey: RemindersMigration.disabledToolsKey)
+        XCTAssertEqual(RemindersMigration.migrate(defaults: defaults), [])
+        XCTAssertEqual(try off(in: defaults), ["remctl_run"])
+    }
+
+    func testTheNoteListsWhatMovedUntilItIsDismissed() throws {
+        let defaults = try defaults(off: ["remctl_get_list", "remctl_run"])
+        RemindersMigration.migrate(defaults: defaults)
+        let note = RemindersMigration.pendingNote(defaults: defaults)
+        XCTAssertEqual(
+            Set(note),
+            [
+                "reminders_sharees starts off, because remctl_get_list was off.",
+                "reminders_list_pin starts off, because remctl_run was off.",
+            ]
+        )
+        RemindersMigration.dismissNote(defaults: defaults)
+        XCTAssertTrue(RemindersMigration.pendingNote(defaults: defaults).isEmpty)
+    }
+
+    func testAStepThatWasAlreadyDoneIsNotDoneAgain() throws {
+        let moved = RemindersMigration.apply(from: RemindersMigration.latest, to: ["remctl_run"]).moved
+        XCTAssertEqual(moved, [])
+        let outcome = RemindersMigration.apply(from: 0, to: ["remctl_run"])
+        XCTAssertEqual(outcome.disabled, ["remctl_run", "reminders_list_pin"])
+    }
+
+    func testEveryNewToolNamedInAStepIsARealNativeTool() {
+        let native = Set(RemindersService().tools.map(\.name))
+        for (number, steps) in RemindersMigration.steps {
+            for step in steps {
+                XCTAssertTrue(step.engineTool.hasPrefix("remctl_"), "step \(number) \(step.engineTool)")
+                for tool in step.replacements {
+                    XCTAssertTrue(native.contains(tool), "step \(number) names \(tool), which is not a Reminders tool")
+                }
+            }
+        }
+    }
+}
