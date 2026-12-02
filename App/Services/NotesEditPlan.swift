@@ -49,11 +49,23 @@ enum NotesEdit {
         var id: String
         var expectedHash: String
         var dryRun: Bool
+        /// The text edits, in order.
         var edits: [NoteEdit]
-        /// A `set_style` call, which carries no text edits and is done by the bridge itself.
-        var restyle: Restyle?
+        /// For an `insert_paragraphs` edit (by its index in `edits`), the style of each of its paragraphs that
+        /// TopoText has no name for (heading, subheading, monospaced, dashed). Such an edit is planned natively.
+        var paragraphStyles: [Int: [ParagraphSpec]] = [:]
+        /// Whether an edit carries U+FFFC, which stands for an attachment that stays where it is. TopoText refuses that
+        /// text, so such a call is planned natively.
+        var carriesAttachmentMarks = false
+        /// The style and run changes (`set_style`, `format_text`), applied after the text edits, to the note they leave.
+        var formats: [Format] = []
         /// Whether web and mail addresses in the text that the edit adds become links. On unless the call turns it off.
         var linkify = true
+    }
+
+    struct ParagraphSpec: Equatable {
+        var style: String
+        var checked: Bool
     }
 
     /// The styles that `set_style` and new paragraphs take, with the names Notes' own styles are read back by.
@@ -61,11 +73,26 @@ enum NotesEdit {
         "title", "heading", "subheading", "body", "monospaced", "bulleted", "dashed", "numbered", "checklist",
     ]
 
-    /// A call that changes one paragraph's style, and optionally clears its bold, keeping its text.
-    struct Restyle: Equatable {
+    /// The styles a new paragraph can have: all but title, which belongs to the first paragraph of a note.
+    static let newParagraphStyleNames: [String] = paragraphStyleNames.filter { $0 != "title" }
+
+    /// A change to a paragraph's style or to the formatting of its text, keeping the text itself.
+    ///
+    /// `set_style` sets `style` (and with `clearBold` removes bold from the paragraph). `format_text` sets or clears
+    /// bold, italic, underline and strikethrough on the paragraph's text or on one match in it. `checked` is the
+    /// native planner's `set_checked`.
+    struct Format: Equatable {
         var paragraph: NoteEdit.ParagraphAnchor
-        var style: String
-        var clearBold: Bool
+        var style: String?
+        var clearBold = false
+        /// For `format_text`: the text in the paragraph to change, or the whole paragraph's text when nil.
+        var find: String?
+        var occurrence: Int?
+        var bold: Bool?
+        var italic: Bool?
+        var underline: Bool?
+        var strikethrough: Bool?
+        var checked: Bool?
     }
 
     private static func fail(_ code: String, _ message: String) -> NotesPrivate.Failure {
@@ -73,6 +100,7 @@ enum NotesEdit {
     }
 
     static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits", "linkify"]
+    static let formatOps: Set<String> = ["set_style", "format_text"]
 
     /// The properties that each `op` takes, besides `op`.
     static let opProperties: [String: Set<String>] = [
@@ -84,6 +112,7 @@ enum NotesEdit {
         "insert_paragraphs": ["paragraphs", "position"],
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
+        "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough"],
     ]
 
     static func parse(_ args: [String: Any]) throws -> Parsed {
@@ -102,34 +131,44 @@ enum NotesEdit {
         }
         guard raw.count <= maxEdits else { throw fail("invalid_edits", "At most \(maxEdits) edits per call.") }
         var budget = Budget(remaining: NotesPrivate.maxContentLength)
-        let isStyle: (Any) -> Bool = { ($0 as? [String: Any])?["op"] as? String == "set_style" }
-        if raw.contains(where: isStyle) {
-            guard raw.count == 1, let object = raw[0] as? [String: Any] else {
-                throw fail(
-                    "set_style_alone",
-                    "set_style can't be combined with other edits. Make it a call of its own, and make the text edits in another call."
-                )
-            }
-            do {
-                return Parsed(
-                    id: id,
-                    expectedHash: hash,
-                    dryRun: dryRun,
-                    edits: [],
-                    restyle: try restyle(object, budget: &budget),
-                    linkify: linkify
-                )
-            } catch let error as NotesPrivate.Failure { throw fail(error.code, "Edit 0: \(error.message)") }
-        }
-        let edits = try raw.enumerated().map { index, item -> NoteEdit in
+        var parsed = Parsed(id: id, expectedHash: hash, dryRun: dryRun, edits: [], linkify: linkify)
+        for (index, item) in raw.enumerated() {
             guard let object = item as? [String: Any] else {
                 throw fail("invalid_edits", "Edit \(index) must be an object with an op.")
             }
-            do { return try edit(object, budget: &budget) } catch let error as NotesPrivate.Failure {
-                throw fail(error.code, "Edit \(index): \(error.message)")
-            }
+            do {
+                if let op = object["op"] as? String, formatOps.contains(op) {
+                    parsed.formats.append(try format(object, op: op, budget: &budget))
+                    continue
+                }
+                parsed.edits.append(try edit(object, budget: &budget))
+                if let specs = try newParagraphSpecs(object),
+                    specs.contains(where: { !topoTextStyles.contains($0.style) })
+                {
+                    parsed.paragraphStyles[parsed.edits.count - 1] = specs
+                }
+                if ["with", "text"].contains(where: { (object[$0] as? String)?.contains("\u{FFFC}") == true }) {
+                    parsed.carriesAttachmentMarks = true
+                }
+            } catch let error as NotesPrivate.Failure { throw fail(error.code, "Edit \(index): \(error.message)") }
         }
-        return Parsed(id: id, expectedHash: hash, dryRun: dryRun, edits: edits, linkify: linkify)
+        return parsed
+    }
+
+    private static let topoTextStyles: Set<String> = ["body", "bulleted", "numbered", "checklist"]
+
+    /// The styles that an `insert_paragraphs` edit gives its paragraphs, one for each, or nil for other ops.
+    private static func newParagraphSpecs(_ object: [String: Any]) throws -> [ParagraphSpec]? {
+        guard object["op"] as? String == "insert_paragraphs", let raw = object["paragraphs"] as? [Any] else {
+            return nil
+        }
+        return raw.map { item in
+            let value = item as? [String: Any] ?? [:]
+            return ParagraphSpec(
+                style: value["style"] as? String ?? "body",
+                checked: value["checked"] as? Bool ?? false
+            )
+        }
     }
 
     /// The characters that a call may carry in all, so a call stays within what a note can hold.
@@ -146,14 +185,37 @@ enum NotesEdit {
         }
     }
 
-    private static func restyle(_ object: [String: Any], budget: inout Budget) throws -> Restyle {
-        try NotesPrivate.reject(object, allowed: (opProperties["set_style"] ?? []).union(["op"]))
+    private static func format(_ object: [String: Any], op: String, budget: inout Budget) throws -> Format {
+        try NotesPrivate.reject(object, allowed: (opProperties[op] ?? []).union(["op"]))
         let paragraph = try anchor(object, "paragraph", &budget)
-        guard let name = object["style"] as? String, paragraphStyleNames.contains(name) else {
-            throw fail("invalid_style", "style must be one of: \(paragraphStyleNames.joined(separator: ", ")).")
+        if op == "set_style" {
+            guard let name = object["style"] as? String, paragraphStyleNames.contains(name) else {
+                throw fail("invalid_style", "style must be one of: \(paragraphStyleNames.joined(separator: ", ")).")
+            }
+            return Format(
+                paragraph: paragraph,
+                style: name,
+                clearBold: try NotesPrivate.bool(object, "clear_bold") ?? false
+            )
         }
-        let clear = try NotesPrivate.bool(object, "clear_bold") ?? false
-        return Restyle(paragraph: paragraph, style: name, clearBold: clear)
+        var out = Format(paragraph: paragraph)
+        if object["find"] != nil {
+            out.find = try text(object, "find", &budget, limit: maxFindLength)
+        } else if object["occurrence"] != nil {
+            throw fail("invalid_arguments", "occurrence goes with find.")
+        }
+        out.occurrence = object["occurrence"] == nil ? nil : try integer(object, "occurrence", minimum: 1)
+        out.bold = try NotesPrivate.bool(object, "bold")
+        out.italic = try NotesPrivate.bool(object, "italic")
+        out.underline = try NotesPrivate.bool(object, "underline")
+        out.strikethrough = try NotesPrivate.bool(object, "strikethrough")
+        guard out.bold != nil || out.italic != nil || out.underline != nil || out.strikethrough != nil else {
+            throw fail(
+                "invalid_arguments",
+                "format_text needs at least one of bold, italic, underline, strikethrough (true to set it, false to clear it)."
+            )
+        }
+        return out
     }
 
     private static func edit(_ object: [String: Any], budget: inout Budget) throws -> NoteEdit {
@@ -308,14 +370,20 @@ enum NotesEdit {
             try NotesPrivate.reject(value, allowed: ["text", "style", "checked"])
             let words = try text(value, "text", &budget, empty: true)
             var style = NoteEdit.NewParagraph.Style.body
-            if let name = value["style"] {
-                guard let name = name as? String, let found = styles[name] else {
-                    throw fail("invalid_style", "style must be one of: body, bulleted, numbered, checklist.")
+            var name = "body"
+            if let given = value["style"] {
+                guard let given = given as? String, newParagraphStyleNames.contains(given) else {
+                    throw fail(
+                        "invalid_style",
+                        "style must be one of: \(newParagraphStyleNames.joined(separator: ", ")). A title is the first paragraph's style: use set_style on paragraph 0."
+                    )
                 }
-                style = found
+                name = given
+                // The styles TopoText has no name for are written by the native planner, which reads the style from the call.
+                style = styles[given] ?? .body
             }
             let checked = try NotesPrivate.bool(value, "checked") ?? false
-            if checked, style != .checklist {
+            if checked, name != "checklist" {
                 throw fail("invalid_arguments", "checked applies to checklist paragraphs only.")
             }
             return NoteEdit.NewParagraph(words, style: style, isChecked: checked)
@@ -401,18 +469,35 @@ enum NotesEdit {
         /// The text without its line feed. An attachment is U+FFFC.
         var text: String
         /// What else makes two paragraphs the same: the bridge digests the paragraph's style, indent, checklist
-        /// state, links, and attachments. Equal text and equal key mean that Notes needs no change there.
+        /// state, the addresses of its links, and the identifiers of its attachments, in order. It holds no offsets,
+        /// so text that changes ahead of a link or an attachment doesn't make the paragraph a different one.
+        /// Equal text and equal key mean that Notes needs no change there.
         var key: String
+        /// The key with the offsets of links and attachments in it, which the read-back compares. Empty when it
+        /// can't be known (the text of a paragraph that a native edit changed), and then it isn't compared.
+        var fine: String
         var style: String
         var checked: Bool?
         var links: Int
+        /// The type identifier of each attachment in the paragraph, in order.
+        var attachmentTypes: [String]
 
-        init(text: String, key: String, style: String = "body", checked: Bool? = nil, links: Int = 0) {
+        init(
+            text: String,
+            key: String,
+            style: String = "body",
+            checked: Bool? = nil,
+            links: Int = 0,
+            fine: String? = nil,
+            attachmentTypes: [String] = []
+        ) {
             self.text = text
             self.key = key
+            self.fine = fine ?? key
             self.style = style
             self.checked = checked
             self.links = links
+            self.attachmentTypes = attachmentTypes
         }
 
         init?(_ value: Any) {
@@ -424,7 +509,9 @@ enum NotesEdit {
                 key: key,
                 style: object["style"] as? String ?? "body",
                 checked: object["checked"] as? Bool,
-                links: (object["links"] as? NSNumber)?.intValue ?? 0
+                links: (object["links"] as? NSNumber)?.intValue ?? 0,
+                fine: object["fine"] as? String,
+                attachmentTypes: object["uti"] as? [String] ?? []
             )
         }
     }
@@ -625,6 +712,7 @@ enum NotesEdit {
         else { return after }
         var settled = after
         settled[settled.count - 1].key = last.key
+        settled[settled.count - 1].fine = last.fine
         return settled
     }
 
@@ -646,7 +734,7 @@ enum NotesEdit {
                 guard b + 1 < before.count, a + 1 < after.count else {
                     throw fail(
                         "edit_mismatch",
-                        "The edit changes the style of an empty last paragraph, which can't be written in place."
+                        "The edit would change the style of the note's empty last paragraph (the one after a final line feed), which has no character to carry a style. Add text to it first, or insert paragraphs at the end."
                     )
                 }
                 length += 1
@@ -735,7 +823,7 @@ enum NotesEdit {
             if removed.contains(0xFFFC) || added.contains(0xFFFC) {
                 throw fail(
                     "edit_would_touch_attachment",
-                    "The edit would replace text that holds an attachment, a tag, or a link card. Nothing was written. Edit the text around it."
+                    "The edit would delete, add or move an attachment, a tag, or a link card (U+FFFC), which an edit never does. Nothing was written. Change only the text beside it, keeping the U+FFFC marks where they are."
                 )
             }
         }
@@ -822,6 +910,151 @@ enum NotesEdit {
 
     // MARK: - Running a call
 
+    /// What TopoText refuses that the native planner can write, because it knows the paragraph's attachments.
+    private static func nativeCanPlan(_ error: any Error) -> Bool {
+        guard let error = error as? NoteEditError else { return false }
+        switch error {
+        case .untypedAttachmentInParagraph, .attachmentInRange, .attachmentCharacterInText, .insideAttachment:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// A format once its paragraph and text range are known.
+    struct ResolvedFormat: Equatable {
+        var paragraph: Int
+        var format: Format
+        /// The range of the paragraph's text that a run change touches, in UTF-16 units from the paragraph's start.
+        var start: Int
+        var length: Int
+    }
+
+    /// The paragraph and range that each format names, in the note as the text edits leave it.
+    static func resolve(_ formats: [Format], in paragraphs: [Paragraph]) throws -> [ResolvedFormat] {
+        let shown = counted(paragraphs)
+        return try formats.map { format in
+            let index: Int
+            switch format.paragraph {
+            case .index(let given):
+                guard shown.indices.contains(given) else {
+                    throw fail(
+                        "paragraph_not_found",
+                        "The note has \(shown.count) paragraphs after the text edits; paragraph indexes start at 0 and count the note as the text edits leave it."
+                    )
+                }
+                index = given
+            case .containing(let text):
+                let hits = shown.indices.filter { shown[$0].text.contains(text) }
+                guard let first = hits.first else {
+                    throw fail("paragraph_not_found", "No paragraph contains that text.")
+                }
+                guard hits.count == 1 else {
+                    throw fail("ambiguous_paragraph", "More than one paragraph contains that text. Use its index.")
+                }
+                index = first
+            }
+            if shown[index].attachmentTypes.contains(NativeNotesEdit.tableType) {
+                throw fail(
+                    "edit_touches_table_or_attachment",
+                    "That paragraph is a table, which takes neither text nor a style. Change the paragraphs around it."
+                )
+            }
+            if shown[index].attachmentTypes.contains(NativeNotesEdit.tableType) {
+                throw fail(
+                    "edit_touches_table_or_attachment",
+                    "That paragraph is a table, which takes neither text nor a style. Change the paragraphs around it."
+                )
+            }
+            let units = Array(shown[index].text.utf16)
+            guard let find = format.find else {
+                return ResolvedFormat(paragraph: index, format: format, start: 0, length: units.count)
+            }
+            let text = shown[index].text as NSString
+            var found: [NSRange] = []
+            var begin = 0
+            while begin < text.length {
+                let match = text.range(
+                    of: find,
+                    options: [],
+                    range: NSRange(location: begin, length: text.length - begin)
+                )
+                guard match.location != NSNotFound, match.length > 0 else { break }
+                found.append(match)
+                begin = match.location + 1
+            }
+            guard !found.isEmpty else { throw fail("text_not_found", "That text is not in the paragraph.") }
+            let chosen: NSRange
+            if let occurrence = format.occurrence {
+                guard occurrence <= found.count else {
+                    throw fail(
+                        "occurrence_not_found",
+                        "The text matches \(found.count) times in that paragraph, so there is no occurrence \(occurrence)."
+                    )
+                }
+                chosen = found[occurrence - 1]
+            } else {
+                guard found.count == 1 else {
+                    throw fail(
+                        "ambiguous_text",
+                        "The text matches \(found.count) times in that paragraph. Say which with occurrence."
+                    )
+                }
+                chosen = found[0]
+            }
+            return ResolvedFormat(paragraph: index, format: format, start: chosen.location, length: chosen.length)
+        }
+    }
+
+    /// The preview entry for one format, and whether it changes anything. A bold, italic, underline or strikethrough
+    /// change is counted as a change, because the paragraph's current runs aren't part of the paragraph list.
+    private static func describe(_ resolved: ResolvedFormat, in paragraphs: [Paragraph]) -> ([String: Any], Bool) {
+        let format = resolved.format, paragraph = counted(paragraphs)[resolved.paragraph]
+        var out: [String: Any] = [
+            "paragraph": resolved.paragraph, "text": clip(paragraph.text, previewParagraphTextLimit),
+            "styleBefore": paragraph.style,
+        ]
+        var changed = false
+        if let style = format.style {
+            out["styleAfter"] = style
+            out["clearBold"] = format.clearBold
+            changed = changed || paragraph.style != style || format.clearBold
+        }
+        if let checked = format.checked {
+            out["checked"] = checked
+            changed = changed || paragraph.checked != checked
+        }
+        if let find = format.find { out["find"] = clip(find, previewParagraphTextLimit) }
+        for (name, value) in [
+            ("bold", format.bold), ("italic", format.italic), ("underline", format.underline),
+            ("strikethrough", format.strikethrough),
+        ] {
+            if let value {
+                out[name] = value
+                changed = true
+            }
+        }
+        out["changed"] = changed
+        return (out, changed)
+    }
+
+    private static func formatArguments(_ resolved: [ResolvedFormat]) -> [[String: Any]] {
+        resolved.map { item in
+            var out: [String: Any] = ["paragraph": item.paragraph, "start": item.start, "length": item.length]
+            let format = item.format
+            if let style = format.style { out["style"] = style }
+            if format.clearBold { out["clearBold"] = true }
+            if let checked = format.checked { out["checked"] = checked }
+            for (name, value) in [
+                ("bold", format.bold), ("italic", format.italic), ("underline", format.underline),
+                ("strikethrough", format.strikethrough),
+            ] {
+                if let value { out[name] = value }
+            }
+            return out
+        }
+    }
+
     /// Everything a call does, with the bridge and TopoText's editor passed in so that tests can stand in for them.
     ///
     /// A dry run reads and plans only. A write checks the content hash and the note's revision first, plans
@@ -855,31 +1088,42 @@ enum NotesEdit {
             throw fail("bridge_failed", "The NotesShared bridge gave no stored note to plan against.")
         }
         let before = try paragraphs(from: snapshot["paragraphs"])
-        if let restyle = parsed.restyle {
-            return try await runRestyle(
-                restyle,
-                parsed: parsed,
-                scriptID: scriptID,
-                before: before,
-                snapshot: snapshot,
-                dataDigest: dataDigest,
-                held: held,
-                defaults: defaults,
-                bridge: bridge,
-                runner: runner
-            )
-        }
 
-        let edited: Data
-        do { edited = try await editor.edit(data, noteIdentifier: identifier, applying: parsed.edits) } catch {
-            throw failure(error)
+        // The text edits: TopoText plans them on the stored bytes; the native planner on the paragraphs when TopoText
+        // refuses something it can write, or when the call needs something TopoText has no name for.
+        var edited: Data?
+        var native: NativeNotesEdit.Result?
+        let after: [Paragraph]
+        if parsed.edits.isEmpty {
+            after = before
+        } else {
+            let wantsNative = !parsed.paragraphStyles.isEmpty || parsed.carriesAttachmentMarks
+            if !wantsNative {
+                do { edited = try await editor.edit(data, noteIdentifier: identifier, applying: parsed.edits) } catch {
+                    guard nativeCanPlan(error) else { throw failure(error) }
+                }
+            }
+            if let edited {
+                let decoded = try await bridge(
+                    NotesPrivate.Request(action: "edit_decode", args: ["dataBase64": edited.base64EncodedString()])
+                )
+                after = settledTail(before: before, after: try paragraphs(from: decoded["paragraphs"]))
+            } else {
+                let planned = try NativeNotesEdit.apply(
+                    parsed.edits,
+                    paragraphStyles: parsed.paragraphStyles,
+                    to: before
+                )
+                native = planned
+                after = settledTail(before: before, after: planned.after)
+            }
         }
-        let decoded = try await bridge(
-            NotesPrivate.Request(action: "edit_decode", args: ["dataBase64": edited.base64EncodedString()])
-        )
-        let after = settledTail(before: before, after: try paragraphs(from: decoded["paragraphs"]))
         let plan = try plan(before: before, after: after)
-        let shownPreview = preview(
+        let resolved = try resolve(parsed.formats + (native?.formats ?? []), in: after)
+        let described = resolved.map { describe($0, in: after) }
+        let formatsChange = described.contains { $0.1 }
+
+        var shown = preview(
             id: scriptID,
             before: before,
             after: after,
@@ -887,29 +1131,52 @@ enum NotesEdit {
             baseContentHash: parsed.expectedHash,
             dryRun: parsed.dryRun
         )
-        var shown = shownPreview
+        if !resolved.isEmpty {
+            shown["formats"] = described.map(\.0)
+            shown["changed"] = !plan.hunks.isEmpty || formatsChange
+        }
+        if native != nil { shown["planner"] = "native" }
         shown["replicasBefore"] = NotesPrivate.countOrUnknown(snapshot["replicas"])
         if parsed.dryRun { return shown }
-        if plan.hunks.isEmpty {
+        if plan.hunks.isEmpty, !formatsChange {
             return NotesPrivate.shape(shown.merging(["verified": true]) { _, new in new }, isWrite: true)
         }
 
+        var hunkArguments: [[String: Any]] = []
+        for hunk in plan.hunks {
+            var item: [String: Any] = [
+                "location": hunk.location, "length": hunk.length, "afterLocation": hunk.afterLocation,
+                "afterLength": hunk.afterLength,
+            ]
+            if let native {
+                item["segments"] = NativeNotesEdit.segments(
+                    for: hunk,
+                    before: before,
+                    after: native.after,
+                    origins: native.origins
+                ).map { segment -> [String: Any] in
+                    var out: [String: Any] = ["length": segment.length, "source": segment.source ?? -1]
+                    if let style = segment.style { out["style"] = style }
+                    if let checked = segment.checked { out["checked"] = checked }
+                    return out
+                }
+            }
+            hunkArguments.append(item)
+        }
         var args: [String: Any] = [
             "id": parsed.id,
-            "dataBase64": edited.base64EncodedString(),
+            "mode": edited != nil ? "topotext" : native != nil ? "native" : "none",
             "baseDataSHA256": dataDigest,
             "beforeTextSHA256": textHash(before),
             "afterTextSHA256": textHash(after),
-            "hunks": plan.hunks.map {
-                [
-                    "location": $0.location, "length": $0.length, "afterLocation": $0.afterLocation,
-                    "afterLength": $0.afterLength,
-                ]
-            },
-            "after": after.map { ["text": $0.text, "key": $0.key] },
+            "hunks": hunkArguments,
+            "after": after.map { ["text": $0.text, "key": $0.key, "fine": $0.fine] },
+            "formats": formatArguments(resolved),
             "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString,
             "linkify": parsed.linkify,
         ]
+        if let edited { args["dataBase64"] = edited.base64EncodedString() }
+        if native != nil { args["afterText"] = after.map(\.text).joined(separator: "\n") }
         args["expectedRevisions"] = held.args["expectedRevisions"]
         let written = try await bridge(NotesPrivate.Request(action: "edit_apply", args: args))
         var out = shown
@@ -918,103 +1185,6 @@ enum NotesEdit {
         out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
         out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         // The hash to give the next edit, read the way notes_get reads it.
-        if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
-            out["contentHash"] = current.contentHash
-        }
-        return NotesPrivate.shape(out, isWrite: true)
-    }
-}
-
-extension NotesEdit {
-    /// The paragraph a `set_style` names, as an index into `before`, which must hold no attachment.
-    static func restyleTarget(_ restyle: Restyle, in before: [Paragraph]) throws -> Int {
-        let counted = counted(before)
-        let index: Int
-        switch restyle.paragraph {
-        case .index(let given):
-            guard counted.indices.contains(given) else {
-                throw fail(
-                    "paragraph_not_found",
-                    "The note has \(counted.count) paragraphs; paragraph indexes start at 0."
-                )
-            }
-            index = given
-        case .containing(let text):
-            let hits = counted.indices.filter { counted[$0].text.contains(text) }
-            guard let first = hits.first else {
-                throw fail("paragraph_not_found", "No paragraph contains that text.")
-            }
-            guard hits.count == 1 else {
-                throw fail("ambiguous_paragraph", "More than one paragraph contains that text. Use its index.")
-            }
-            index = first
-        }
-        // Notes takes a note's name from its first paragraph, so only that one is given the Title style.
-        // Whether Notes keeps a Title paragraph further down is not something this checked, so it is refused.
-        if restyle.style == "title", index != 0 {
-            throw fail(
-                "title_not_first",
-                "Only the first paragraph of a note can be given the title style, because Notes takes the note's name from it. Use heading or subheading for another paragraph."
-            )
-        }
-        if counted[index].text.contains("\u{FFFC}") {
-            throw fail(
-                "edit_would_touch_attachment",
-                "That paragraph holds an attachment, a tag, or a link card, so its style isn't changed. Nothing was written."
-            )
-        }
-        return index
-    }
-
-    /// A `set_style` call: checks the paragraph, and has the bridge change it, all or nothing.
-    fileprivate static func runRestyle(
-        _ restyle: Restyle,
-        parsed: Parsed,
-        scriptID: String,
-        before: [Paragraph],
-        snapshot: [String: Any],
-        dataDigest: String,
-        held: NotesPrivate.Request,
-        defaults: UserDefaults,
-        bridge: NotesPrivate.Bridge,
-        runner: any NotesScriptRunning
-    ) async throws -> [String: Any] {
-        let index = try restyleTarget(restyle, in: before)
-        let paragraph = before[index]
-        var shown: [String: Any] = [
-            "id": scriptID,
-            "dryRun": parsed.dryRun,
-            "baseContentHash": parsed.expectedHash,
-            "paragraph": index,
-            "text": clip(paragraph.text, previewParagraphTextLimit),
-            "styleBefore": paragraph.style,
-            "styleAfter": restyle.style,
-            "clearBold": restyle.clearBold,
-            "changed": paragraph.style != restyle.style || restyle.clearBold,
-            "replicasBefore": NotesPrivate.countOrUnknown(snapshot["replicas"]),
-        ]
-        if parsed.dryRun { return shown }
-        guard shown["changed"] as? Bool == true else {
-            shown["verified"] = true
-            return NotesPrivate.shape(shown, isWrite: true)
-        }
-        let args: [String: Any] = [
-            "id": parsed.id,
-            "paragraph": index,
-            "expectedText": paragraph.text,
-            "style": restyle.style,
-            "clearBold": restyle.clearBold,
-            "baseDataSHA256": dataDigest,
-            "beforeTextSHA256": textHash(before),
-            "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString,
-            "expectedRevisions": held.args["expectedRevisions"] as Any,
-        ]
-        let written = try await bridge(NotesPrivate.Request(action: "edit_restyle", args: args))
-        var out = shown
-        for (key, value) in written { out[key] = value }
-        out["dryRun"] = false
-        out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
-        out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
             out["contentHash"] = current.contentHash
         }
