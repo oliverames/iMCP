@@ -1,0 +1,80 @@
+// The status and probe actions, which read no reminder data.
+// Part of the ReminderKit bridge (see ReminderKitBridge.m).
+#import "ReminderKitBridgeInternal.h"
+
+#pragma mark - Status
+
+NSDictionary *rkActionStatus(NSDictionary *args) {
+    rkTheStore();
+    NSDictionary *classes = @{
+        @"store" : @"REMStore", @"saveRequest" : @"REMSaveRequest", @"hashtags" : @"REMReminderHashtagContextChangeItem",
+        @"flags" : @"REMReminderFlaggedContextChangeItem", @"urgent" : @"REMReminderUrgentAlarmContextChangeItem",
+        @"links" : @"REMReminderAttachmentContextChangeItem", @"subtasks" : @"REMReminderSubtaskContextChangeItem",
+        @"sections" : @"REMListSectionContextChangeItem", @"appearance" : @"REMListAppearanceContextChangeItem",
+        @"badge" : @"REMListBadge", @"smartLists" : @"REMSmartListChangeItem", @"templates" : @"REMTemplateConfiguration",
+    };
+    NSMutableDictionary *present = [NSMutableDictionary dictionary];
+    for (NSString *k in classes) present[k] = @(NSClassFromString(classes[k]) != nil);
+    return @{ @"loaded" : @YES, @"os" : [NSProcessInfo processInfo].operatingSystemVersionString, @"classes" : present };
+}
+
+#pragma mark - Probe
+
+/// Whether everything the code above calls exists on this Mac, without a store and without reading any data.
+/// Each row is a class, whether its selectors are instance ("i") or class ("c") methods, and the selectors.
+/// The rows name the class that implements each selector today, as found by listing the runtime.
+static NSArray *probeTable(void) {
+    return @[
+        @[ @"REMStore", @"i", @[ @"fetchAccountsWithError:", @"fetchPrimaryActiveCloudKitAccountWithError:", @"fetchReminderWithObjectID:error:", @"fetchListWithObjectID:error:", @"fetchListSectionsWithListObjectID:error:", @"fetchReminderIncludingMarkedForDeleteWithObjectID:error:", @"fetchCustomSmartListsWithError:" ] ],
+        @[ @"REMSaveRequest", @"i", @[ @"initWithStore:", @"updateList:", @"updateReminder:", @"updateListSection:", @"addListSectionWithDisplayName:toListSectionContextChangeItem:", @"addReminderWithTitle:toListChangeItem:", @"saveSynchronouslyWithError:" ] ],
+        @[ @"REMListChangeItem", @"i", @[ @"sectionsContextChangeItem", @"appearanceContext", @"undeleteReminderWithID:usingUndo:" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"hashtagContext", @"flaggedContext", @"urgentAlarmContext", @"attachmentContext", @"subtaskContext", @"removeFromList" ] ],
+        @[ @"REMListSectionChangeItem", @"i", @[ @"removeFromList" ] ],
+        @[ @"REMListSectionContextChangeItem", @"i", @[ @"setUnsavedMembershipsOfRemindersInSections:", @"setShouldUpdateSectionsOrdering:", @"setUnsavedSectionIDsOrdering:" ] ],
+        @[ @"REMReminderHashtagContextChangeItem", @"i", @[ @"addHashtagWithType:name:", @"removeHashtag:", @"removeAllHashtags" ] ],
+        @[ @"REMReminderFlaggedContextChangeItem", @"i", @[ @"setFlagged:" ] ],
+        @[ @"REMReminderUrgentAlarmContextChangeItem", @"i", @[ @"setIsUrgentStateEnabledForCurrentUser:" ] ],
+        @[ @"REMReminderAttachmentContextChangeItem", @"i", @[ @"addURLAttachmentWithURL:" ] ],
+        @[ @"REMReminderSubtaskContextChangeItem", @"i", @[ @"addReminderChangeItem:" ] ],
+        @[ @"REMListAppearanceContextChangeItem", @"i", @[ @"setBadgeEmblem:", @"setBadge:" ] ],
+        @[ @"REMMembership", @"i", @[ @"initWithMemberIdentifier:groupIdentifier:isObsolete:modifiedOn:" ] ],
+        @[ @"REMMemberships", @"i", @[ @"initWithMemberships:" ] ],
+        @[ @"REMAccountChangeItem", @"i", @[ @"groupContext" ] ],
+        @[ @"REMAccount", @"i", @[ @"fetchListsAndSublistsWithError:", @"templatesContext", @"remObjectID" ] ],
+        @[ @"REMList", @"i", @[ @"fetchRemindersWithError:", @"remObjectID" ] ],
+        @[ @"REMReminder", @"i", @[ @"remObjectID" ] ],
+        @[ @"REMList", @"c", @[ @"objectIDWithUUID:" ] ],
+        @[ @"REMReminder", @"c", @[ @"objectIDWithUUID:" ] ],
+        @[ @"REMListBadge", @"i", @[] ],
+        @[ @"REMTemplateConfiguration", @"i", @[] ],
+        @[ @"REMSmartListChangeItem", @"i", @[] ],
+    ];
+}
+
+NSDictionary *rkActionProbe(NSDictionary *args) {
+    NSString *os = [NSProcessInfo processInfo].operatingSystemVersionString;
+    if (!rkLoadFrameworks()) {
+        return @{ @"loaded" : @NO, @"os" : os, @"checked" : @0, @"missingClasses" : @[], @"missingSelectors" : @[], @"ok" : @NO };
+    }
+    NSMutableArray *missingClasses = [NSMutableArray array];
+    NSMutableArray *missingSelectors = [NSMutableArray array];
+    NSInteger checked = 0;
+    for (NSArray *row in probeTable()) {
+        NSString *name = row[0];
+        BOOL classMethods = [row[1] isEqualToString:@"c"];
+        Class c = NSClassFromString(name);
+        if (!c) {
+            if (![missingClasses containsObject:name]) [missingClasses addObject:name];
+            continue;
+        }
+        if (((NSArray *)row[2]).count == 0) checked++;
+        for (NSString *selName in row[2]) {
+            checked++;
+            SEL sel = NSSelectorFromString(selName);
+            Method m = classMethods ? class_getClassMethod(c, sel) : class_getInstanceMethod(c, sel);
+            if (!m) [missingSelectors addObject:[NSString stringWithFormat:@"%@[%@ %@]", classMethods ? @"+" : @"-", name, selName]];
+        }
+    }
+    BOOL ok = missingClasses.count == 0 && missingSelectors.count == 0;
+    return @{ @"loaded" : @YES, @"os" : os, @"checked" : @(checked), @"missingClasses" : missingClasses, @"missingSelectors" : missingSelectors, @"ok" : @(ok) };
+}
