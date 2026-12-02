@@ -145,4 +145,14 @@ final class NotesUploadNudgeTests: XCTestCase {
             XCTAssertFalse(script.contains(word), "The script must not \(word)")
         }
     }
+
+    func testANotesLinkIsPassedOnAsItsIdentifier() {
+        let ids = NotesUploadNudge.noteIDs(
+            in: ["id": "notes://showNote?identifier=14B365B2-1332-427B-8ABF-DD530893CC4E"] as [String: Any],
+            keys: ["id"]
+        )
+        XCTAssertEqual(ids, ["14B365B2-1332-427B-8ABF-DD530893CC4E"])
+        XCTAssertEqual(NotesUploadNudge.normalized("x-coredata://A/ICNote/p1"), "x-coredata://A/ICNote/p1")
+        XCTAssertEqual(NotesUploadNudge.normalized("notes://showNote"), "notes://showNote")
+    }
 }

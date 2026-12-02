@@ -187,7 +187,17 @@ extension NotesUploadNudge {
         }
         if let value { walk(value, named: false) }
         var seen = Set<String>()
-        return found.filter { !$0.isEmpty && seen.insert($0).inserted }
+        return found.map(normalized).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// The UUID of a note named by a Notes link (`notes://showNote?identifier=<UUID>`), which the bridge
+    /// can't match; store URIs and UUIDs are passed on as they are.
+    static func normalized(_ id: String) -> String {
+        guard id.lowercased().hasPrefix("notes:"), let components = URLComponents(string: id),
+            let identifier = components.queryItems?.first(where: { $0.name.lowercased() == "identifier" })?.value,
+            !identifier.isEmpty
+        else { return id }
+        return identifier
     }
 
     private static func plain(_ value: Value) -> Any? {
