@@ -591,6 +591,9 @@ static id readFresh(id note, id (^block)(id freshNote, NSManagedObjectContext *f
     NSManagedObjectID *oid = [note objectID];
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
+        // The coordinator's row cache keeps what this process last read. Another process, such as the Notes app or
+        // a Notes engine, writes the store without telling it, so a context that trusts the cache reads old rows.
+        f.stalenessInterval = 0;
         NSError *e = nil;
         id n = [f existingObjectWithID:oid error:&e];
         if (!n) fail(@"verify_failed", [@"The note could not be read back: " stringByAppendingString:errText(e)]);
@@ -845,29 +848,32 @@ static NSDictionary *actionSyncStatus(NSDictionary *args) {
 static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
-        requireReadable(note);
-        NSArray *objects = bodyObjects(note, m, YES);
-        NSArray *blocks = blocksOf(note, 5000);
-        NSArray *checklist = [IMCPNotesRules checklistItemsFromBlocks:blocks];
-        NSUInteger done = 0;
-        for (NSDictionary *c in checklist) if ([c[@"done"] boolValue]) done++;
-        NSMutableDictionary *out = [noteSummary(note) mutableCopy];
-        out[@"tags"] = tagsOf(objects);
-        out[@"checklist"] = @{ @"total" : @(checklist.count), @"done" : @(done), @"items" : checklist };
-        out[@"objects"] = objects;
-        NSMutableArray *tables = [NSMutableArray array], *links = [NSMutableArray array];
-        for (NSDictionary *o in objects) {
-            if ([o[@"kind"] isEqualToString:@"table"]) [tables addObject:o];
-            if ([o[@"kind"] isEqualToString:@"note_link"]) [links addObject:o];
-        }
-        out[@"tables"] = tables;
-        out[@"links"] = links;
-        if ([args[@"blocks"] boolValue]) out[@"blocks"] = blocks;
-        out[@"blockCount"] = @(blocks.count);
-        // Read through a fresh context, so Notes' own uploads in another process show up.
-        out[@"cloudSync"] = readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return cloudSyncOf(fn); });
-        return out;
+        id found = findNote(args[@"id"]);
+        requireReadable(found);
+        // Everything is read through a fresh context. The shared context keeps the note's text from when it was last
+        // loaded here, so after an edit made by another process it answered with the old paragraphs and sync state.
+        return readFresh(found, ^id(id note, NSManagedObjectContext *f) {
+            NSArray *objects = bodyObjects(note, f, YES);
+            NSArray *blocks = blocksOf(note, 5000);
+            NSArray *checklist = [IMCPNotesRules checklistItemsFromBlocks:blocks];
+            NSUInteger done = 0;
+            for (NSDictionary *c in checklist) if ([c[@"done"] boolValue]) done++;
+            NSMutableDictionary *out = [noteSummary(note) mutableCopy];
+            out[@"tags"] = tagsOf(objects);
+            out[@"checklist"] = @{ @"total" : @(checklist.count), @"done" : @(done), @"items" : checklist };
+            out[@"objects"] = objects;
+            NSMutableArray *tables = [NSMutableArray array], *links = [NSMutableArray array];
+            for (NSDictionary *o in objects) {
+                if ([o[@"kind"] isEqualToString:@"table"]) [tables addObject:o];
+                if ([o[@"kind"] isEqualToString:@"note_link"]) [links addObject:o];
+            }
+            out[@"tables"] = tables;
+            out[@"links"] = links;
+            if ([args[@"blocks"] boolValue]) out[@"blocks"] = blocks;
+            out[@"blockCount"] = @(blocks.count);
+            out[@"cloudSync"] = cloudSyncOf(note);
+            return out;
+        });
     });
 }
 
