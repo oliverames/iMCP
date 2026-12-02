@@ -93,7 +93,7 @@ enum ShortcutsCreate {
     /// Checks an optional glyph number. Shortcuts files store the icon as a number.
     static func validatedGlyph(_ glyph: Int?) throws -> Int? {
         guard let glyph else { return nil }
-        guard (0...65_535).contains(glyph) else {
+        guard (0 ... 65_535).contains(glyph) else {
             throw ShortcutsCreateError.invalid("glyph must be a whole number from 0 to 65535")
         }
         return glyph

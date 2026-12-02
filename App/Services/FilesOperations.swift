@@ -906,7 +906,6 @@ enum FilesOperations {
     }
 }
 
-
 /// Finds the lines that contain a text in a file that arrives in pieces.
 ///
 /// Lines end at `\n`, `\r\n`, or `\r`, as `String.enumerateLines` counts them.

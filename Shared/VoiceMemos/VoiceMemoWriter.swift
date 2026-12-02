@@ -106,8 +106,9 @@ enum VoiceMemoWriter {
                 "This Mac's Voice Memos uses model \(current), and iMCP was checked only against \(supportedModelVersion), so nothing was changed."
             )
         }
-        guard let model = NSManagedObjectModel(contentsOf: directory.appendingPathComponent("\(current).mom"))?
-            .copy() as? NSManagedObjectModel
+        guard
+            let model = NSManagedObjectModel(contentsOf: directory.appendingPathComponent("\(current).mom"))?
+                .copy() as? NSManagedObjectModel
         else { throw Refusal("This Mac's Voice Memos model can't be loaded, so nothing was changed.") }
         for entity in model.entities { entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self) }
         return model
@@ -152,7 +153,12 @@ enum VoiceMemoWriter {
             NSReadOnlyPersistentStoreOption: readOnly,
         ]
         do {
-            try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil, at: url, options: options)
+            try coordinator.addPersistentStore(
+                ofType: NSSQLiteStoreType,
+                configurationName: nil,
+                at: url,
+                options: options
+            )
         } catch {
             throw Refusal("The Voice Memos library can't be opened: \(error.localizedDescription)")
         }

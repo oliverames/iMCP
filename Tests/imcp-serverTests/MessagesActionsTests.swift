@@ -74,7 +74,9 @@ private final class FakeMessages: MessagesUIEnvironment, @unchecked Sendable {
         compose = FakeNode("AXTextArea", frame: CGRect(x: 310, y: 740, width: 680, height: 40), value: "")
         window.add(compose)
         // The conversation list shows the last message of each conversation.
-        window.add(FakeNode("AXStaticText", texts: ["Sounds good"], frame: CGRect(x: 10, y: 120, width: 250, height: 30)))
+        window.add(
+            FakeNode("AXStaticText", texts: ["Sounds good"], frame: CGRect(x: 10, y: 120, width: 250, height: 30))
+        )
     }
 
     /// A bubble that carries a context menu with the given items.
@@ -86,7 +88,12 @@ private final class FakeMessages: MessagesUIEnvironment, @unchecked Sendable {
         actions: [String] = ["AXShowMenu"],
         onChoose: ((String) -> Void)? = nil
     ) -> FakeNode {
-        let node = FakeNode("AXGroup", texts: [text], frame: CGRect(x: 600, y: y, width: 300, height: 40), actions: actions)
+        let node = FakeNode(
+            "AXGroup",
+            texts: [text],
+            frame: CGRect(x: 600, y: y, width: 300, height: 40),
+            actions: actions
+        )
         node.add(FakeNode("AXStaticText", texts: [text], frame: CGRect(x: 610, y: y + 5, width: 200, height: 30)))
         node.onPerform = { node, action in
             guard action == "AXShowMenu", !menu.isEmpty else { return true }
@@ -329,7 +336,9 @@ final class MessagesActionsTests: XCTestCase {
         XCTAssertTrue(MessagesUIMatching.labelMatches("Reply…", wanted: "Reply"))
         XCTAssertTrue(MessagesUIMatching.labelMatches("Reply...", wanted: "reply"))
         XCTAssertTrue(MessagesUIMatching.labelMatches("Tapback…", wanted: "Tapback"))
-        XCTAssertTrue(MessagesUIMatching.labelMatches("Name:Undo Send\nTarget:0x0\nSelector:(null)", wanted: "Undo Send"))
+        XCTAssertTrue(
+            MessagesUIMatching.labelMatches("Name:Undo Send\nTarget:0x0\nSelector:(null)", wanted: "Undo Send")
+        )
         XCTAssertFalse(MessagesUIMatching.labelMatches("Undo", wanted: "Undo Send"))
         XCTAssertFalse(MessagesUIMatching.labelMatches("Edit Message", wanted: "Edit"))
         XCTAssertFalse(MessagesUIMatching.labelMatches("Reply All", wanted: "Reply"))
@@ -463,7 +472,10 @@ final class MessagesActionsTests: XCTestCase {
     }
 
     func testOpenURLUsesTheMessagesSchemeForTheService() {
-        XCTAssertEqual(MessagesActionPlanning.openURL(handle: "+15551234567", service: "iMessage"), "imessage://+15551234567")
+        XCTAssertEqual(
+            MessagesActionPlanning.openURL(handle: "+15551234567", service: "iMessage"),
+            "imessage://+15551234567"
+        )
         XCTAssertEqual(MessagesActionPlanning.openURL(handle: "a@b.com", service: "iMessage"), "imessage://a@b.com")
         XCTAssertEqual(MessagesActionPlanning.openURL(handle: "+15551234567", service: "SMS"), "sms://+15551234567")
         XCTAssertNil(MessagesActionPlanning.openURL(handle: "  ", service: "iMessage"))
@@ -566,7 +578,11 @@ final class MessagesActionsTests: XCTestCase {
 
     func testReplyUsesACustomActionAndTypesIntoAnEmptyBox() async {
         let fake = FakeMessages()
-        let node = fake.bubble("Sounds good", y: 300, actions: ["AXShowMenu", "Name:Reply\nTarget:0x0\nSelector:(null)"])
+        let node = fake.bubble(
+            "Sounds good",
+            y: 300,
+            actions: ["AXShowMenu", "Name:Reply\nTarget:0x0\nSelector:(null)"]
+        )
         let baseAction = node.onPerform
         node.onPerform = { node, action in
             if action.hasPrefix("Name:Reply") { fake.focused = fake.compose }
@@ -598,7 +614,11 @@ final class MessagesActionsTests: XCTestCase {
 
     func testEditTypesOnlyIntoTheFieldHoldingTheOldText() async {
         let fake = FakeMessages()
-        let editor = FakeNode("AXTextField", frame: CGRect(x: 610, y: 300, width: 200, height: 30), value: "Sounds good")
+        let editor = FakeNode(
+            "AXTextField",
+            frame: CGRect(x: 610, y: 300, width: 200, height: 30),
+            value: "Sounds good"
+        )
         let node = fake.bubble("Sounds good", y: 300, actions: ["Name:Edit\nTarget:0x0"])
         node.onPerform = { _, _ in
             fake.focused = editor
@@ -677,8 +697,18 @@ final class MessagesActionsTests: XCTestCase {
     func testIdenticalBubblesArePickedByRankFromTheBottom() async {
         let fake = FakeMessages()
         var chosen: [String] = []
-        let older = fake.bubble("Sounds good", y: 200, menu: [("Undo Send", true)], onChoose: { _ in chosen.append("older") })
-        let newer = fake.bubble("Sounds good", y: 400, menu: [("Undo Send", true)], onChoose: { _ in chosen.append("newer") })
+        let older = fake.bubble(
+            "Sounds good",
+            y: 200,
+            menu: [("Undo Send", true)],
+            onChoose: { _ in chosen.append("older") }
+        )
+        let newer = fake.bubble(
+            "Sounds good",
+            y: 400,
+            menu: [("Undo Send", true)],
+            onChoose: { _ in chosen.append("newer") }
+        )
         _ = await MessagesActionRunner(ui: fake).run(request(.unsend, rank: 1))
         XCTAssertEqual(chosen, ["older"])
         XCTAssertEqual(older.performed, ["AXShowMenu"])
@@ -707,9 +737,15 @@ final class MessagesActionsTests: XCTestCase {
 
     func testRequestAndResponseSurviveAJSONRoundTrip() throws {
         let original = request(.edit, rank: 2, tapback: nil, newText: "Hello")
-        XCTAssertEqual(try JSONDecoder().decode(MessagesActionRequest.self, from: JSONEncoder().encode(original)), original)
+        XCTAssertEqual(
+            try JSONDecoder().decode(MessagesActionRequest.self, from: JSONEncoder().encode(original)),
+            original
+        )
         let response = MessagesActionResponse(ok: false, performed: true, error: "x", diagnostics: ["a"])
-        XCTAssertEqual(try JSONDecoder().decode(MessagesActionResponse.self, from: JSONEncoder().encode(response)), response)
+        XCTAssertEqual(
+            try JSONDecoder().decode(MessagesActionResponse.self, from: JSONEncoder().encode(response)),
+            response
+        )
     }
 
     func testTheXPCInterfaceStillCarriesOnlyData() {
@@ -733,7 +769,10 @@ final class MessagesActionsTests: XCTestCase {
             XCTAssertTrue(encoded.contains("\"messageId\""), encoded)
             XCTAssertTrue(encoded.contains("\"dryRun\""), encoded)
         }
-        XCTAssertEqual(service.listedTools(defaults: try offDefaults()).filter { $0.name.hasPrefix("messages_t") }.map(\.name), ["messages_tapback_types"])
+        XCTAssertEqual(
+            service.listedTools(defaults: try offDefaults()).filter { $0.name.hasPrefix("messages_t") }.map(\.name),
+            ["messages_tapback_types"]
+        )
     }
 
     func testArgumentsAreValidated() throws {

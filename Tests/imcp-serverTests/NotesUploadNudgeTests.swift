@@ -36,8 +36,11 @@ final class NotesUploadNudgeTests: XCTestCase {
 
     private func nudge(_ recorder: Recorder, enabled: Bool = true) -> NotesUploadNudge {
         NotesUploadNudge(
-            environment: recorder.environment(), quietPeriod: .milliseconds(20), recheckPeriod: .milliseconds(5),
-            enabled: enabled)
+            environment: recorder.environment(),
+            quietPeriod: .milliseconds(20),
+            recheckPeriod: .milliseconds(5),
+            enabled: enabled
+        )
     }
 
     func testNothingIsAskedWhileNotesIsNotRunning() {
@@ -47,7 +50,10 @@ final class NotesUploadNudgeTests: XCTestCase {
 
     func testANoteIsAskedAboutAFewTimesAtMost() {
         let limit = NotesUploadNudge.maxAttemptsPerNote
-        XCTAssertEqual(NotesUploadNudge.plan(notesRunning: true, pending: ["a", "b"], attempts: ["a": limit - 1, "b": limit]), ["a"])
+        XCTAssertEqual(
+            NotesUploadNudge.plan(notesRunning: true, pending: ["a", "b"], attempts: ["a": limit - 1, "b": limit]),
+            ["a"]
+        )
     }
 
     func testABurstOfWritesGetsOneRound() async {

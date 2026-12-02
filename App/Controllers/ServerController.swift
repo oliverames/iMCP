@@ -254,7 +254,8 @@ enum ServiceRegistry {
             ),
             ServiceConfig(
                 name: "Shortcuts",
-                summary: "List, run, view, and start creating shortcuts on your Mac. A new shortcut is added only after you confirm it in Shortcuts.",
+                summary:
+                    "List, run, view, and start creating shortcuts on your Mac. A new shortcut is added only after you confirm it in Shortcuts.",
                 iconName: "square.2.layers.3d",
                 color: .indigo,
                 service: ShortcutsService.shared,

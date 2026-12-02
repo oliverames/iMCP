@@ -15,7 +15,9 @@ final class VoiceMemoWriterTests: XCTestCase {
             FileManager.default.fileExists(atPath: VoiceMemoWriter.osModelDirectory.path),
             "This Mac has no Voice Memos model."
         )
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("VoiceMemoWriterTests-\(UUID().uuidString)")
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "VoiceMemoWriterTests-\(UUID().uuidString)"
+        )
         try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
     }
 
@@ -60,7 +62,8 @@ final class VoiceMemoWriterTests: XCTestCase {
         for store in coordinator.persistentStores { try coordinator.remove(store) }
     }
 
-    private func rename(_ id: String, expected: String? = nil, to title: String = "New name") -> VoiceMemoRenameResponse {
+    private func rename(_ id: String, expected: String? = nil, to title: String = "New name") -> VoiceMemoRenameResponse
+    {
         VoiceMemoWriter.perform(
             VoiceMemoRenameRequest(uniqueID: id, expectedTitle: expected, title: title),
             recordingsDirectory: recordings,
@@ -74,7 +77,9 @@ final class VoiceMemoWriterTests: XCTestCase {
 
     /// The titles and history authors in the library, read the way Voice Memos would.
     private func readLibrary() throws -> (titles: [String: String], authors: [String], updated: [String]) {
-        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model(version: VoiceMemoWriter.supportedModelVersion))
+        let coordinator = NSPersistentStoreCoordinator(
+            managedObjectModel: model(version: VoiceMemoWriter.supportedModelVersion)
+        )
         try coordinator.addPersistentStore(
             ofType: NSSQLiteStoreType,
             configurationName: nil,
@@ -88,7 +93,9 @@ final class VoiceMemoWriterTests: XCTestCase {
             for object in try context.fetch(NSFetchRequest<NSManagedObject>(entityName: "CloudRecording")) {
                 titles[object.value(forKey: "uniqueID") as! String] = object.value(forKey: "encryptedTitle") as? String
             }
-            let history = try context.execute(NSPersistentHistoryChangeRequest.fetchHistory(after: nil as NSPersistentHistoryToken?))
+            let history = try context.execute(
+                NSPersistentHistoryChangeRequest.fetchHistory(after: nil as NSPersistentHistoryToken?)
+            )
             let transactions = (history as! NSPersistentHistoryResult).result as! [NSPersistentHistoryTransaction]
             let updated = transactions.filter { $0.author == "imcp" }
                 .flatMap { $0.changes ?? [] }
@@ -129,7 +136,8 @@ final class VoiceMemoWriterTests: XCTestCase {
         let momd = root.appendingPathComponent("Fake.momd")
         try FileManager.default.copyItem(at: VoiceMemoWriter.osModelDirectory, to: momd)
         let plistURL = momd.appendingPathComponent("VersionInfo.plist")
-        var plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as! [String: Any]
+        var plist =
+            try PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as! [String: Any]
         plist["NSManagedObjectModel_CurrentVersionName"] = "VoiceMemos15"
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: plistURL)
         try makeLibrary([("A", "Old A", false)])

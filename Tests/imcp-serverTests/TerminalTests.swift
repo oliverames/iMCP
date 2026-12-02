@@ -405,7 +405,10 @@ final class TerminalCatalogTests: XCTestCase {
     }
 
     func testVersionLineTakesTheFirstLine() {
-        XCTAssertEqual(TerminalDiscovery.versionLine(from: "\nffmpeg version 9.1 Copyright\nbuilt with\n"), "ffmpeg version 9.1 Copyright")
+        XCTAssertEqual(
+            TerminalDiscovery.versionLine(from: "\nffmpeg version 9.1 Copyright\nbuilt with\n"),
+            "ffmpeg version 9.1 Copyright"
+        )
         XCTAssertNil(TerminalDiscovery.versionLine(from: " \n"))
     }
 }

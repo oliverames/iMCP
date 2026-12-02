@@ -409,7 +409,9 @@ struct MessagesActionRunner {
         let (scan, bubble) = try await findBubble(request, trace: trace)
         let chain = ancestry(of: bubble, limit: 5)
         for (depth, node) in chain.enumerated() {
-            trace.note("bubble level \(depth): \(node.role) actions=\(node.actionNames.map(MessagesUIMatching.actionLabel))")
+            trace.note(
+                "bubble level \(depth): \(node.role) actions=\(node.actionNames.map(MessagesUIMatching.actionLabel))"
+            )
         }
         guard request.action != .locate else { return }
 
@@ -598,7 +600,9 @@ struct MessagesActionRunner {
         for _ in 0 ..< 8 {
             await ui.pause(0.25)
             var roots: [any MessagesUINode] = [window]
-            if let app = window.application { roots += app.children.filter { $0.role == "AXMenu" || $0.role == "AXPopover" } }
+            if let app = window.application {
+                roots += app.children.filter { $0.role == "AXMenu" || $0.role == "AXPopover" }
+            }
             let nodes = roots.flatMap { collect(from: $0) }
             labels = nodes.filter { roles.contains($0.role) }.flatMap(\.texts).filter { $0.count < 40 }
             if let button = nodes.first(where: { node in

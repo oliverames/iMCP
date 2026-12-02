@@ -22,7 +22,12 @@ final class ShortcutsCreateTests: XCTestCase {
         try ShortcutsCreate.validatedActions(from: .array(items))
     }
 
-    private func assertInvalid(_ body: () throws -> Void, contains text: String, file: StaticString = #filePath, line: UInt = #line) {
+    private func assertInvalid(
+        _ body: () throws -> Void,
+        contains text: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
         XCTAssertThrowsError(try body(), file: file, line: line) { error in
             XCTAssertTrue("\(error)".contains(text), "\(error)", file: file, line: line)
         }
@@ -47,7 +52,10 @@ final class ShortcutsCreateTests: XCTestCase {
         XCTAssertEqual(try ShortcutsCreate.validatedName("  Morning  "), "Morning")
         assertInvalid({ _ = try ShortcutsCreate.validatedName("   ") }, contains: "empty")
         assertInvalid({ _ = try ShortcutsCreate.validatedName("a\nb") }, contains: "control")
-        assertInvalid({ _ = try ShortcutsCreate.validatedName(String(repeating: "a", count: 101)) }, contains: "at most")
+        assertInvalid(
+            { _ = try ShortcutsCreate.validatedName(String(repeating: "a", count: 101)) },
+            contains: "at most"
+        )
     }
 
     func testColorsAndGlyphs() throws {
@@ -75,7 +83,11 @@ final class ShortcutsCreateTests: XCTestCase {
         assertInvalid({ _ = try self.actions([.string("x")]) }, contains: "actions[0]")
         assertInvalid({ _ = try self.actions([.object(["identifier": .string("nope")])]) }, contains: "identifier")
         assertInvalid(
-            { _ = try self.actions([.object(["identifier": .string("is.workflow.actions.gettext"), "parameters": .string("x")])]) },
+            {
+                _ = try self.actions([
+                    .object(["identifier": .string("is.workflow.actions.gettext"), "parameters": .string("x")])
+                ])
+            },
             contains: "parameters must be an object"
         )
         assertInvalid(
@@ -96,11 +108,13 @@ final class ShortcutsCreateTests: XCTestCase {
         assertInvalid({ _ = try self.actions(many) }, contains: "at most")
 
         var nested: Value = .string("x")
-        for _ in 0..<(ShortcutsCreate.maximumDepth + 1) { nested = .array([nested]) }
+        for _ in 0 ..< (ShortcutsCreate.maximumDepth + 1) { nested = .array([nested]) }
         assertInvalid(
             {
                 _ = try self.actions([
-                    .object(["identifier": .string("is.workflow.actions.gettext"), "parameters": .object(["a": nested])])
+                    .object([
+                        "identifier": .string("is.workflow.actions.gettext"), "parameters": .object(["a": nested]),
+                    ])
                 ])
             },
             contains: "deep"
@@ -121,7 +135,9 @@ final class ShortcutsCreateTests: XCTestCase {
             ]),
             .object(["identifier": .string("is.workflow.actions.getclipboard")]),
         ])
-        let data = try ShortcutsCreate.serialized(ShortcutsCreate.workflow(actions: built, color: 463_140_863, glyph: 59_771))
+        let data = try ShortcutsCreate.serialized(
+            ShortcutsCreate.workflow(actions: built, color: 463_140_863, glyph: 59_771)
+        )
         XCTAssertEqual(Array(data.prefix(6)), Array("bplist".utf8))
 
         let plist = try XCTUnwrap(
@@ -269,7 +285,7 @@ final class ShortcutsCreateTests: XCTestCase {
             Favorites (1FE3CB9E-0EB9-4FF9-B783-F76312C35386)
             Home (Main) (5E73C79A-4B91-4B8F-9C83-A78FEF907749)
             No identifier
-            
+
             """
         let entries = ShortcutsListParsing.entries(from: output)
         XCTAssertEqual(entries.map(\.name), ["Favorites", "Home (Main)", "No identifier"])

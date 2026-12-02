@@ -324,7 +324,9 @@ enum TerminalCatalog {
                     title: "Show a pull request",
                     summary: "Shows a pull request with its description and checks.",
                     command: "gh pr view {number:integer} --repo {repo}",
-                    parameterDescriptions: ["number": "The pull request number.", "repo": "The repository, as owner/name."],
+                    parameterDescriptions: [
+                        "number": "The pull request number.", "repo": "The repository, as owner/name.",
+                    ],
                     isReadOnly: true
                 ),
                 .init(
@@ -437,7 +439,8 @@ enum TerminalCatalog {
                 .init(
                     name: "spotlight_file_info",
                     title: "Show file details",
-                    summary: "Shows what Spotlight knows about a file, such as its kind, size, dates, and where it came from.",
+                    summary:
+                        "Shows what Spotlight knows about a file, such as its kind, size, dates, and where it came from.",
                     command: "/usr/bin/mdls {file}",
                     parameterDescriptions: ["file": "Path to the file."],
                     isReadOnly: true
@@ -453,7 +456,8 @@ enum TerminalCatalog {
                 .init(
                     name: "plist_read",
                     title: "Read a property list",
-                    summary: "Prints a .plist file, such as an app's Info.plist or a preferences file, in readable form.",
+                    summary:
+                        "Prints a .plist file, such as an app's Info.plist or a preferences file, in readable form.",
                     command: "/usr/bin/plutil -p {file}",
                     parameterDescriptions: ["file": "Path to the .plist file."],
                     isReadOnly: true

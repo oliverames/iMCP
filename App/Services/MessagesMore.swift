@@ -445,9 +445,11 @@ extension MessageService {
                     "text", "files", "tapbacks", "threaded replies", "edits", "unsends",
                 ],
                 "conditions": [
-                    "tapbacks": "messages_tapback: the six classic tapbacks, iMessage, one-to-one conversations. Taking one away needs remove.",
+                    "tapbacks":
+                        "messages_tapback: the six classic tapbacks, iMessage, one-to-one conversations. Taking one away needs remove.",
                     "threaded replies": "messages_reply: iMessage, one-to-one conversations.",
-                    "edits": "messages_edit: your own iMessage messages, within 15 minutes of sending, at most 5 edits each.",
+                    "edits":
+                        "messages_edit: your own iMessage messages, within 15 minutes of sending, at most 5 edits each.",
                     "unsends": "messages_unsend: your own iMessage messages, within 2 minutes of sending.",
                 ],
                 "cannotSend": [

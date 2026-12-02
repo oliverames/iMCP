@@ -743,7 +743,12 @@ final class NotesEditTests: XCTestCase {
         for style in styles {
             for count in [1, 4] {
                 let added = (0 ..< count).map {
-                    paragraph("Item \($0)", key: style.key, style: style.name, checked: style.name == "checklist" ? false : nil)
+                    paragraph(
+                        "Item \($0)",
+                        key: style.key,
+                        style: style.name,
+                        checked: style.name == "checklist" ? false : nil
+                    )
                 }
                 // The edited document may end with the added paragraphs, or keep an empty paragraph after them.
                 for tail in [[], [paragraph("", key: "tail")], [paragraph("", key: style.key)]] {

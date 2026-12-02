@@ -941,7 +941,8 @@ final class NotesPrivateTests: XCTestCase {
         }
         XCTAssertEqual(failure("notes_link", ["action": "insert_url", "id": id])?.code, "missing_url")
         XCTAssertEqual(
-            failure("notes_link", ["action": "insert_url", "id": id, "url": "https://example.com", "target": other])?.code,
+            failure("notes_link", ["action": "insert_url", "id": id, "url": "https://example.com", "target": other])?
+                .code,
             "invalid_arguments"
         )
         XCTAssertEqual(
@@ -985,7 +986,12 @@ final class NotesPrivateTests: XCTestCase {
 
     func testALinkCardCarriesThePreviewToTheBridge() async throws {
         let preview = NotesLinkCards.Preview(
-            title: "Page", summary: nil, metadata: Data([1, 2]), image: Data([3]), imageWidth: 640, imageHeight: 360
+            title: "Page",
+            summary: nil,
+            metadata: Data([1, 2]),
+            image: Data([3]),
+            imageWidth: 640,
+            imageHeight: 360
         )
         let ran = try await insertURL(preview: preview)
         let args = try XCTUnwrap(ran.requests.last?.args)
@@ -1025,7 +1031,8 @@ final class NotesPrivateTests: XCTestCase {
 
     // MARK: Link attribute (bridge rules)
 
-    private typealias Linker = @convention(c) (AnyObject, Selector, NSAttributedString, NSRange, UnsafeMutablePointer<UInt>?)
+    private typealias Linker =
+        @convention(c) (AnyObject, Selector, NSAttributedString, NSRange, UnsafeMutablePointer<UInt>?)
         -> NSAttributedString
 
     private func linked(_ text: NSAttributedString, range: NSRange? = nil) throws -> (NSAttributedString, UInt) {
@@ -1041,9 +1048,15 @@ final class NotesPrivateTests: XCTestCase {
     func testAddressesAreFoundAsRangesOfTheText() throws {
         let text = "Map https://www.gtabase.com/gta-6/map/ (zoomable), readme.md, a@b.example"
         let found = try XCTUnwrap(try rules("linkRangesInText:", text) as? [[String: Any]])
-        XCTAssertEqual(found.map { $0["url"] as? String }, ["https://www.gtabase.com/gta-6/map/", "mailto:a@b.example"])
+        XCTAssertEqual(
+            found.map { $0["url"] as? String },
+            ["https://www.gtabase.com/gta-6/map/", "mailto:a@b.example"]
+        )
         let first = try XCTUnwrap(found.first)
-        let range = NSRange(location: try XCTUnwrap(first["location"] as? Int), length: try XCTUnwrap(first["length"] as? Int))
+        let range = NSRange(
+            location: try XCTUnwrap(first["location"] as? Int),
+            length: try XCTUnwrap(first["length"] as? Int)
+        )
         XCTAssertEqual((text as NSString).substring(with: range), "https://www.gtabase.com/gta-6/map/")
     }
 
@@ -1064,10 +1077,17 @@ final class NotesPrivateTests: XCTestCase {
 
     func testAnExistingLinkAndTextOutsideTheRangeAreLeftAlone() throws {
         let existing = NSMutableAttributedString(string: "https://a.example https://b.example")
-        existing.addAttribute(.link, value: URL(string: "https://elsewhere.example")!, range: NSRange(location: 0, length: 17))
+        existing.addAttribute(
+            .link,
+            value: URL(string: "https://elsewhere.example")!,
+            range: NSRange(location: 0, length: 17)
+        )
         let (result, added) = try linked(existing)
         XCTAssertEqual(added, 1)
-        XCTAssertEqual(result.attribute(.link, at: 0, effectiveRange: nil) as? URL, URL(string: "https://elsewhere.example"))
+        XCTAssertEqual(
+            result.attribute(.link, at: 0, effectiveRange: nil) as? URL,
+            URL(string: "https://elsewhere.example")
+        )
         XCTAssertEqual(result.attribute(.link, at: 20, effectiveRange: nil) as? URL, URL(string: "https://b.example"))
 
         let both = NSAttributedString(string: "https://a.example https://b.example")

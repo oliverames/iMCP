@@ -751,14 +751,15 @@ final class FilesTests: XCTestCase {
         try Data(text.utf8).write(to: shared.appendingPathComponent("big.log"))
         XCTAssertGreaterThan(text.utf8.count, 2 * FilesLimits.streamChunkBytes)
 
-        let result = try FilesOperations.search(
-            in: [try access.resolve("Shared")],
-            name: nil,
-            content: "needle",
-            includeHidden: false,
-            limit: count + 10,
-            seconds: 30
-        ).objectValue ?? [:]
+        let result =
+            try FilesOperations.search(
+                in: [try access.resolve("Shared")],
+                name: nil,
+                content: "needle",
+                includeHidden: false,
+                limit: count + 10,
+                seconds: 30
+            ).objectValue ?? [:]
         let hits = result["matches"]?.arrayValue ?? []
         XCTAssertEqual(hits.count, count + 1)
         XCTAssertEqual(hits.last?.objectValue?["line"], .int(count + 1))
@@ -768,26 +769,28 @@ final class FilesTests: XCTestCase {
 
     func testSearchHandlesCarriageReturnsAndStopsAtTheLimitInALargeFile() throws {
         try Data("one\r\ntwo needle\rthree\nfour needle".utf8).write(to: shared.appendingPathComponent("mixed.txt"))
-        let mixed = try FilesOperations.search(
-            in: [try access.resolve("Shared")],
-            name: nil,
-            content: "needle",
-            includeHidden: false,
-            limit: 10,
-            seconds: 5
-        ).objectValue ?? [:]
+        let mixed =
+            try FilesOperations.search(
+                in: [try access.resolve("Shared")],
+                name: nil,
+                content: "needle",
+                includeHidden: false,
+                limit: 10,
+                seconds: 5
+            ).objectValue ?? [:]
         XCTAssertEqual(mixed["matches"]?.arrayValue?.compactMap { $0.objectValue?["line"] }, [.int(2), .int(4)])
 
         let big = String(repeating: "needle\n", count: 400_000)
         try Data(big.utf8).write(to: shared.appendingPathComponent("many.txt"))
-        let limited = try FilesOperations.search(
-            in: [try access.resolve("Shared")],
-            name: "many.txt",
-            content: "needle",
-            includeHidden: false,
-            limit: 5,
-            seconds: 5
-        ).objectValue ?? [:]
+        let limited =
+            try FilesOperations.search(
+                in: [try access.resolve("Shared")],
+                name: "many.txt",
+                content: "needle",
+                includeHidden: false,
+                limit: 5,
+                seconds: 5
+            ).objectValue ?? [:]
         XCTAssertEqual(limited["matches"]?.arrayValue?.count, 5)
         XCTAssertEqual(limited["truncated"], true)
     }
@@ -811,14 +814,15 @@ final class FilesTests: XCTestCase {
         text += "the needle is here\n"
         try Data(text.utf8).write(to: shared.appendingPathComponent("huge.txt"))
         let start = Date()
-        let result = try FilesOperations.search(
-            in: [try access.resolve("Shared")],
-            name: nil,
-            content: "needle",
-            includeHidden: false,
-            limit: 10,
-            seconds: 30
-        ).objectValue ?? [:]
+        let result =
+            try FilesOperations.search(
+                in: [try access.resolve("Shared")],
+                name: nil,
+                content: "needle",
+                includeHidden: false,
+                limit: 10,
+                seconds: 30
+            ).objectValue ?? [:]
         XCTAssertEqual(result["matches"]?.arrayValue?.first?.objectValue?["line"], .int(600_001))
         XCTAssertEqual(result["timedOut"], false)
         XCTAssertLessThan(Date().timeIntervalSince(start), 10)

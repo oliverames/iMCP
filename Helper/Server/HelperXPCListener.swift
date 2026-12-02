@@ -195,7 +195,10 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
             }
             reply(
                 (try? JSONEncoder().encode(response))
-                    ?? Data(#"{"ok":false,"performed":false,"error":"iMCP Helper couldn't encode its response.","diagnostics":[]}"#.utf8)
+                    ?? Data(
+                        #"{"ok":false,"performed":false,"error":"iMCP Helper couldn't encode its response.","diagnostics":[]}"#
+                            .utf8
+                    )
             )
         }
     }

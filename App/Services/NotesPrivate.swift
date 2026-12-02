@@ -413,7 +413,9 @@ enum NotesPrivate {
                     "add takes id, items, and optionally done, linkify, and expectedContentHash."
                 )
             }
-            var out: [String: Any] = ["id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false]
+            var out: [String: Any] = [
+                "id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false,
+            ]
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
             return Request(action: "checklist.add", args: out, expectedHashes: try expectedHash(args, for: id))
         default:
@@ -475,7 +477,10 @@ enum NotesPrivate {
             return Request(action: action == "get" ? "link.get" : "link.list", args: ["id": id])
         case "insert_url":
             if args["target"] != nil {
-                throw fail("invalid_arguments", "insert_url takes id, url, and optionally card, label, and expectedContentHash.")
+                throw fail(
+                    "invalid_arguments",
+                    "insert_url takes id, url, and optionally card, label, and expectedContentHash."
+                )
             }
             guard let address = try string(args, "url", required: true, limit: NotesLinkCards.maxURLLength),
                 let url = NotesLinkCards.validatedURL(address)
@@ -775,10 +780,14 @@ enum NotesLinkCards {
         fetcher: any NotesLinkCardFetching
     ) async -> (NotesPrivate.Request, String?) {
         var args = request.args
-        guard let text = args["url"] as? String, let url = validatedURL(text), let preview = await fetcher.preview(for: url)
+        guard let text = args["url"] as? String, let url = validatedURL(text),
+            let preview = await fetcher.preview(for: url)
         else {
             args["card"] = false
-            return (NotesPrivate.Request(action: request.action, args: args, expectedHashes: request.expectedHashes), fallbackNote)
+            return (
+                NotesPrivate.Request(action: request.action, args: args, expectedHashes: request.expectedHashes),
+                fallbackNote
+            )
         }
         return (
             NotesPrivate.Request(

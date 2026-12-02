@@ -523,7 +523,8 @@ enum NotesEdit {
             // The note's empty last paragraph, which the edited document fills with paragraphs added at the end of the
             // note: the edited document has no empty paragraph after them. The tail has no line feed to replace and
             // nothing after it, so those paragraphs, whatever their number or style, go in where it was.
-            let tailTaken = i == before.count && before.count > 1 && before[i - 1].text.isEmpty
+            let tailTaken =
+                i == before.count && before.count > 1 && before[i - 1].text.isEmpty
                 && removed.contains(i - 1) && j == after.count && j - firstNew >= i - firstOld
             let paired = tailTaken ? i - firstOld - 1 : min(i - firstOld, j - firstNew)
             for k in 0 ..< paired {

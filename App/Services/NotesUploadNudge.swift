@@ -49,7 +49,10 @@ actor NotesUploadNudge {
                 return result["ids"] as? [String]
             },
             touch: { ids in
-                (try? await AppleNotesScriptRunner().run(NotesUploadNudge.script, calling: NSAppleScript.Subroutine("touchNotes", [.strings(ids)]))) ?? []
+                (try? await AppleNotesScriptRunner().run(
+                    NotesUploadNudge.script,
+                    calling: NSAppleScript.Subroutine("touchNotes", [.strings(ids)])
+                )) ?? []
             },
             sleep: { try await Task.sleep(for: $0) }
         )
@@ -80,7 +83,8 @@ actor NotesUploadNudge {
     }
 
     /// Whether this process nudges at all. Tests and a build without the setting on leave it off.
-    nonisolated static let isEnabledByDefault = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    nonisolated static let isEnabledByDefault =
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
 
     private let environment: Environment
     private let quietPeriod: Duration
@@ -134,7 +138,9 @@ actor NotesUploadNudge {
                 let batch = Array(ids[start ..< min(start + Self.batchSize, ids.count)])
                 for id in batch { attempts[id, default: 0] += 1 }
                 let accepted = await environment.touch(batch)
-                log.info("Asked Notes to save \(accepted.count, privacy: .public) of \(batch.count, privacy: .public) notes that wait to upload")
+                log.info(
+                    "Asked Notes to save \(accepted.count, privacy: .public) of \(batch.count, privacy: .public) notes that wait to upload"
+                )
             }
             do { try await environment.sleep(recheckPeriod) } catch { return }
         }
