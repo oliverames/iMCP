@@ -466,15 +466,20 @@ A request that names such a list or one of its reminders returns an error that s
 controls what happens to lists you add later:
 when it's off, iMCP keeps new lists private until you turn them on,
 except a list that a client creates itself.
-The private Reminders tools follow the same choice
-(they refuse a reminder or list that you turned off, and leave it out of a group's lists).
-The bundled Reminders engine's own tools don't follow this choice yet.
+The private Reminders tools follow the same choice:
+they refuse a reminder or list that you turned off, including a deleted reminder
+whose list ReminderKit can't name, a smart list whose filter names such a list,
+and a template saved from one, and they leave all of these out of their replies.
+The bundled Reminders engine can't leave a list out, so while any list is turned off
+iMCP holds the whole engine: its tools aren't listed and refuse calls,
+and its prompts, resources (such as `remctl://reminder/{id}`), resource templates,
+and completions aren't offered. They come back when every list is shared again.
 
 ### Reminder lists, groups, pins, and icons (this fork)
 
 These use Apple's unsupported ReminderKit framework, so they work only while
 "Private Reminders features" is on in Settings under Reminders
-(off by default). Everything is saved through Reminders, never by editing its database,
+(on by default; turning it off keeps it off). Everything is saved through Reminders, never by editing its database,
 and each write is read back and reported as `verified`.
 
 - `reminders_lists` and `reminders_lists_get` add each list's icon (`symbol`) or `emoji`,
@@ -1648,7 +1653,7 @@ turns nothing on, leaves the switches of tools that already existed as they are,
 and Settings under Reminders lists what moved until you dismiss it.
 
 `reminders_status` reports how the Reminders tools stand without reading a reminder:
-access, whether changes are allowed, which Reminders tools are switched off,
+access, whether changes are allowed, which Reminders tools are switched off (the engine's `remctl_` tools included),
 what the engine covers and has retired and, while "Private Reminders features" is on,
 whether this Mac's ReminderKit still has every class and selector iMCP uses.
 The helper still accepts only iMCP, signed by the helper's own team.

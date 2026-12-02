@@ -486,6 +486,7 @@ final class EngineGuardTests: XCTestCase {
         let offered: Set<String> = ["reminders_flag", "reminders_create"]
         let settings = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         // The private tools are always listed, so a client is offered this one with the setting off.
+        settings.set(false, forKey: RemindersPrivate.settingKey)
         let off = RemindersPrivate.coveringTools(among: offered, defaults: settings)
         XCTAssertEqual(catalog.coveredTools(by: off), [])
         settings.set(true, forKey: RemindersPrivate.settingKey)
@@ -510,6 +511,7 @@ final class EngineGuardTests: XCTestCase {
         let catalog = try catalog(covered: covered)
         let settings = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let offered = Set(covered.flatMap(\.by))
+        settings.set(false, forKey: RemindersPrivate.settingKey)
         let hiddenOff = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
         XCTAssertEqual(hiddenOff, [])
         settings.set(true, forKey: RemindersPrivate.settingKey)
@@ -916,6 +918,43 @@ final class EngineGuardTests: XCTestCase {
         // iMCP's own tools, and tools of other engines, are never held.
         XCTAssertNil(catalog.listHoldRefusal(for: "reminders_lists", listsHidden: true))
         XCTAssertNil(catalog.listHoldRefusal(for: "notes_search", listsHidden: true))
+    }
+
+    func testEngineAccessLeavesOutHeldAndRetiredToolsLikeTheToolList() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let tools = ["remctl_today", "remctl_read", "remctl_run"].map {
+            EngineTool(
+                name: $0,
+                description: "",
+                inputSchema: Self.plainSchema,
+                readOnly: true,
+                destructive: false,
+                idempotent: true,
+                openWorld: false
+            )
+        }
+        defaults.set(try JSONEncoder().encode(tools), forKey: "engineTools.reminders")
+        var surface = EngineSurface()
+        surface.retired = [EngineRetirement(tool: "remctl_run", replacement: ["remctl_read"])]
+        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
+        let catalog = EngineCatalog(bundled: ["reminders"], defaults: defaults)
+        let offered: [(engine: String?, name: String)] = [
+            ("reminders", "remctl_today"), ("reminders", "remctl_read"), ("reminders", "remctl_run"),
+            (nil, "reminders_lists"), ("notes", "notesctl_read"),
+        ]
+
+        let open = catalog.access(offered: offered, listsHidden: false)
+        XCTAssertEqual(open["reminders"], ["remctl_today", "remctl_read"])
+        XCTAssertEqual(open["notes"], ["notesctl_read"])
+        XCTAssertEqual(catalog.withheldTools(listsHidden: false), ["remctl_run"])
+
+        // While a list is hidden, the Reminders engine gets no access at all, so its prompts,
+        // resources, templates, and completions are withheld with its tools. Other engines keep theirs.
+        let held = catalog.access(offered: offered, listsHidden: true)
+        XCTAssertNil(held["reminders"])
+        XCTAssertEqual(held["notes"], ["notesctl_read"])
+        XCTAssertEqual(catalog.withheldTools(listsHidden: true), ["remctl_today", "remctl_read", "remctl_run"])
+        XCTAssertFalse(EngineCatalog.allows([], held["reminders"]))
     }
 
     func testReminderListsAreHiddenOnlyWhenTheSelectionHidesOne() throws {

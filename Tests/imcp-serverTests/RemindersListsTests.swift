@@ -441,6 +441,80 @@ final class RemindersListsTests: XCTestCase {
         return defaults
     }
 
+    // MARK: - Two-step list saves
+
+    private struct BridgeFailure: Error {}
+
+    private final class Rollbacks: @unchecked Sendable { var count = 0 }
+
+    func testAFailedPrivateListChangeUndoesTheEventKitStep() async throws {
+        let rollbacks = Rollbacks()
+        do {
+            _ = try await RemindersService.applyPrivateListOptions(
+                listID: id1,
+                done: "The list \"Trip\" was created",
+                run: { throw RemindersInputError(code: "not_found", message: "No group named Travel.") },
+                rollback: {
+                    rollbacks.count += 1
+                    return "The list \"Trip\" that was just created was deleted again"
+                }
+            )
+            XCTFail("expected a failure")
+        } catch let error as RemindersInputError {
+            XCTAssertEqual(error.code, "list_options_not_applied")
+            XCTAssertTrue(error.message.contains("No group named Travel."), error.message)
+            XCTAssertTrue(error.message.contains("was deleted again, so nothing was changed."), error.message)
+            XCTAssertFalse(error.message.contains("was created ("), error.message)
+        }
+        XCTAssertEqual(rollbacks.count, 1)
+    }
+
+    func testAFailedRollbackSaysWhatWasSaved() async throws {
+        do {
+            _ = try await RemindersService.applyPrivateListOptions(
+                listID: id1,
+                done: "The title or color of \"Trip\" was saved",
+                run: { throw BridgeFailure() },
+                rollback: { throw BridgeFailure() }
+            )
+            XCTFail("expected a failure")
+        } catch let error as RemindersInputError {
+            XCTAssertEqual(error.code, "list_options_not_applied")
+            XCTAssertTrue(
+                error.message.hasPrefix("The title or color of \"Trip\" was saved (identifier \(id1)), but"),
+                error.message
+            )
+            XCTAssertTrue(error.message.contains("Use reminders_lists_update with that identifier"), error.message)
+        }
+        // With nothing to undo, the message says so the same way.
+        do {
+            _ = try await RemindersService.applyPrivateListOptions(
+                listID: id1,
+                done: "Nothing else was changed",
+                run: { throw BridgeFailure() },
+                rollback: nil
+            )
+            XCTFail("expected a failure")
+        } catch let error as RemindersInputError {
+            XCTAssertTrue(error.message.hasPrefix("Nothing else was changed (identifier \(id1))"), error.message)
+        }
+    }
+
+    func testASuccessfulPrivateListChangeLeavesTheEventKitStep() async throws {
+        let rollbacks = Rollbacks()
+        let value = try await RemindersService.applyPrivateListOptions(
+            listID: id1,
+            done: "The list \"Trip\" was created",
+            run: { ["verified": true] },
+            rollback: {
+                rollbacks.count += 1
+                return "undone"
+            }
+        )
+        XCTAssertEqual(value.objectValue?["verified"], true)
+        XCTAssertEqual(rollbacks.count, 0)
+    }
+
     func testNewWritesStopWhenTheirSwitchIsDisabled() async throws {
         let calls: [(String, [String: Any], String)] = [
             ("reminders_list_pin", ["list_id": id1], "reminders_lists_update"),

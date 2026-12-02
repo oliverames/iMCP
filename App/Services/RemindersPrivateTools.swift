@@ -4,7 +4,7 @@ import MCP
 import OrderedCollections
 
 /// The private Reminders tools, built on Apple's unsupported ReminderKit framework.
-/// They are off until "Private Reminders features" is turned on in iMCP Settings.
+/// They work while "Private Reminders features" is on in iMCP Settings, which it is unless the person turns it off.
 /// While "Allow tools that make changes" is off, a tool that both reads and changes is offered as a read-only tool
 /// that has only its reading actions (`RemindersPrivate.readActions`).
 /// Identifiers are the ones the other Reminders tools return (`calendarItemIdentifier`

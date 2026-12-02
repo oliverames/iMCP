@@ -182,6 +182,17 @@ NSDictionary *rkActionSubtasks(NSDictionary *args) {
 
 #pragma mark - Restore
 
+/// The list that ReminderKit records for a reminder, deleted or not. It changes nothing.
+/// iMCP uses it to keep reminders in lists that aren't shared out of reach when EventKit can't find them.
+NSDictionary *rkActionReminderList(NSDictionary *args) {
+    id store = rkTheStore();
+    NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
+    NSError *e = nil;
+    id r = [store fetchReminderIncludingMarkedForDeleteWithObjectID:rkObjectIDFor(@"REMReminder", args[@"id"]) error:&e];
+    NSString *lid = r ? rkListIDOfReminder(r) : nil;
+    return @{ @"found" : @(r != nil), @"listId" : lid ?: [NSNull null] };
+}
+
 NSDictionary *rkActionRestore(NSDictionary *args) {
     id store = rkTheStore();
     NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
