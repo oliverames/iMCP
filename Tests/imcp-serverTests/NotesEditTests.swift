@@ -165,7 +165,7 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(
             code([
                 [
-                    "op": "insert_paragraphs", "paragraphs": [["text": "a", "style": "heading"]],
+                    "op": "insert_paragraphs", "paragraphs": [["text": "a", "style": "fancy"]],
                     "position": ["end": true],
                 ]
             ]),
@@ -944,18 +944,30 @@ final class NotesEditTests: XCTestCase {
         }
     }
 
-    // MARK: set_style
+    // MARK: Styles and formats beside text edits
 
-    private func restyleCall(
+    /// A bridge stand-in with paragraphs given as (text, attachment types, style), for calls with formats or native edits.
+    private func formatCall(
         edits: [[String: Any]],
         dryRun: Bool = false,
         writes: Bool = true,
-        before: [String] = ["Trip", "Pack", "\u{FFFC}", "Tail"]
+        before: [(text: String, types: [String], style: String)] = [
+            ("Trip", [], "body"), ("Pack", [], "body"), ("See \u{FFFC} here", ["public.jpeg"], "body"),
+            ("Tail", [], "body"),
+        ],
+        after: [String]? = nil,
+        editor: Result<Data, Error> = .failure(NotesPrivate.Failure(code: "unused", message: "unused"))
     ) async -> (calls: Calls, result: [String: Any]?, error: Error?) {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
         NotesWriteTools.setWritesEnabled(writes, in: defaults)
         let calls = Calls()
+        func row(_ text: String, _ types: [String] = [], _ style: String = "body") -> [String: Any] {
+            [
+                "text": text, "key": "k:\(text.count)", "fine": "f", "style": style, "checked": NSNull(), "links": 0,
+                "uti": types,
+            ]
+        }
         do {
             let result = try await NotesPrivate.run(
                 tool: "notes_edit",
@@ -972,33 +984,54 @@ final class NotesEditTests: XCTestCase {
                         return [
                             "id": "x-coredata://S/ICNote/p9", "identifier": self.identifier, "revision": "r1",
                             "dataBase64": Data("stored".utf8).base64EncodedString(), "dataSHA256": "sha",
-                            "paragraphs": before.map { self.entry($0) },
+                            "paragraphs": before.map { row($0.text, $0.types, $0.style) },
+                        ]
+                    case "edit_decode":
+                        // The edited paragraphs keep the key of the note's paragraph that has the same text.
+                        return [
+                            "paragraphs": (after ?? before.map(\.text)).map { text in
+                                let match = before.first { $0.text == text }
+                                return row(text, match?.types ?? [], match?.style ?? "body")
+                            }
                         ]
                     default: return ["verified": true, "changed": true]
                     }
                 },
                 runner: NoteRunner(),
-                editor: StubEditor(result: .failure(NotesPrivate.Failure(code: "unused", message: "unused")))
+                editor: StubEditor(result: editor)
             )
             return (calls, result, nil)
         } catch { return (calls, nil, error) }
     }
 
-    func testSetStyleParsesAnAnchorAStyleAndClearBold() throws {
+    func testSetStyleAndFormatTextParseWithTheirAnchorsAndMixWithTextEdits() throws {
         let parsed = try parse([
-            ["op": "set_style", "paragraph": ["containing": "Trip"], "style": "heading", "clear_bold": true]
+            ["op": "replace_paragraph", "paragraph": ["index": 1], "with": "x"],
+            ["op": "set_style", "paragraph": ["containing": "Trip"], "style": "heading", "clear_bold": true],
+            [
+                "op": "format_text", "paragraph": ["index": 2], "find": "Pack", "occurrence": 2, "bold": false,
+                "underline": true,
+            ],
         ])
+        XCTAssertEqual(parsed.edits.count, 1)
         XCTAssertEqual(
-            parsed.restyle,
-            NotesEdit.Restyle(paragraph: .containing("Trip"), style: "heading", clearBold: true)
-        )
-        XCTAssertTrue(parsed.edits.isEmpty)
-        XCTAssertEqual(
-            try parse([["op": "set_style", "paragraph": ["index": 2], "style": "dashed"]]).restyle,
-            NotesEdit.Restyle(paragraph: .index(2), style: "dashed", clearBold: false)
+            parsed.formats,
+            [
+                NotesEdit.Format(paragraph: .containing("Trip"), style: "heading", clearBold: true),
+                NotesEdit.Format(
+                    paragraph: .index(2),
+                    find: "Pack",
+                    occurrence: 2,
+                    bold: false,
+                    underline: true
+                ),
+            ]
         )
         for name in NotesEdit.paragraphStyleNames {
-            XCTAssertNotNil(try parse([["op": "set_style", "paragraph": ["index": 0], "style": name]]).restyle, name)
+            XCTAssertEqual(
+                try parse([["op": "set_style", "paragraph": ["index": 0], "style": name]]).formats.first?.style,
+                name
+            )
         }
         XCTAssertEqual(code([["op": "set_style", "paragraph": ["index": 0], "style": "huge"]]), "invalid_style")
         XCTAssertEqual(code([["op": "set_style", "paragraph": ["index": 0]]]), "invalid_style")
@@ -1009,57 +1042,480 @@ final class NotesEditTests: XCTestCase {
         )
     }
 
-    func testSetStyleCannotBeMixedWithOtherEdits() {
-        let style: [String: Any] = ["op": "set_style", "paragraph": ["index": 0], "style": "heading"]
-        let text: [String: Any] = ["op": "replace_paragraph", "paragraph": ["index": 1], "with": "x"]
-        XCTAssertEqual(code([style, text]), "set_style_alone")
-        XCTAssertEqual(code([text, style]), "set_style_alone")
-        XCTAssertEqual(code([style, style]), "set_style_alone")
+    func testFormatTextNeedsAChangeAndOccurrenceGoesWithFind() {
+        XCTAssertEqual(code([["op": "format_text", "paragraph": ["index": 0]]]), "invalid_arguments")
+        XCTAssertEqual(
+            code([["op": "format_text", "paragraph": ["index": 0], "occurrence": 1, "bold": true]]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            code([["op": "format_text", "paragraph": ["index": 0], "bold": "yes"]]),
+            "invalid_bold"
+        )
+        XCTAssertNil(code([["op": "format_text", "paragraph": ["index": 0], "strikethrough": false]]))
     }
 
-    func testARestyleOfAnAttachmentParagraphIsRefusedBeforeAnyWrite() async {
-        let ran = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 2], "style": "heading"]])
-        XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, "edit_would_touch_attachment")
-        XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_restyle"))
+    func testInsertParagraphsTakesEveryStyleButTitleAndPlansTheOnesTopoTextLacksNatively() throws {
+        let heading = try parse([
+            [
+                "op": "insert_paragraphs", "position": ["end": true],
+                "paragraphs": [["text": "A", "style": "heading"], ["text": "B", "style": "bulleted"]],
+            ]
+        ])
+        XCTAssertEqual(
+            heading.paragraphStyles[0],
+            [.init(style: "heading", checked: false), .init(style: "bulleted", checked: false)]
+        )
+        let plain = try parse([
+            [
+                "op": "insert_paragraphs", "position": ["end": true],
+                "paragraphs": [["text": "A", "style": "checklist", "checked": true]],
+            ]
+        ])
+        XCTAssertTrue(plain.paragraphStyles.isEmpty)
+        XCTAssertEqual(
+            code([
+                [
+                    "op": "insert_paragraphs", "position": ["end": true],
+                    "paragraphs": [["text": "A", "style": "title"]],
+                ]
+            ]),
+            "invalid_style"
+        )
+        XCTAssertEqual(
+            code([
+                [
+                    "op": "insert_paragraphs", "position": ["end": true],
+                    "paragraphs": [["text": "A", "style": "heading", "checked": true]],
+                ]
+            ]),
+            "invalid_arguments"
+        )
     }
 
-    func testARestyleNextToAnAttachmentParagraphIsSentToTheBridgeAlone() async throws {
-        let ran = await restyleCall(edits: [
+    func testTextThatCarriesAnAttachmentMarkIsFlaggedForTheNativePlanner() throws {
+        XCTAssertTrue(
+            try parse([["op": "replace_paragraph", "paragraph": ["index": 0], "with": "a \u{FFFC} b"]])
+                .carriesAttachmentMarks
+        )
+        XCTAssertFalse(
+            try parse([["op": "replace_paragraph", "paragraph": ["index": 0], "with": "a b"]]).carriesAttachmentMarks
+        )
+    }
+
+    // MARK: The native planner
+
+    private func nativeBefore(_ rows: [(String, [String])]) -> [NotesEdit.Paragraph] {
+        rows.enumerated().map { index, row in
+            NotesEdit.Paragraph(text: row.0, key: "k\(index)", attachmentTypes: row.1)
+        }
+    }
+
+    private func nativeEdits(
+        _ edits: [NoteEdit],
+        on before: [NotesEdit.Paragraph],
+        styles: [Int: [NotesEdit.ParagraphSpec]] = [:]
+    ) throws -> NativeNotesEdit.Result {
+        try NativeNotesEdit.apply(edits, paragraphStyles: styles, to: before)
+    }
+
+    private func nativeCode(_ edits: [NoteEdit], on before: [NotesEdit.Paragraph]) -> String? {
+        do {
+            _ = try nativeEdits(edits, on: before)
+            return nil
+        } catch { return (error as? NotesPrivate.Failure)?.code }
+    }
+
+    func testAnEmojiNextToAnInlineImageInATitleCanBeRemoved() throws {
+        // "Henry's Grill": an inline image right after the emoji. TopoText refuses added text in such a paragraph.
+        let before = nativeBefore([("🍔\u{FFFC} Henry's Grill", ["public.jpeg"]), ("Menu", [])])
+        let after = try nativeEdits(
+            [.replaceText(.match(try .init("🍔")), with: ""), .insertText(" Best", at: .endOfParagraph(.index(0)))],
+            on: before
+        )
+        XCTAssertEqual(after.after.map(\.text), ["\u{FFFC} Henry's Grill Best", "Menu"])
+        XCTAssertEqual(after.after[0].key, "k0")
+        let plan = try NotesEdit.plan(before: before, after: after.after)
+        // The ranges are on the two sides of the attachment, never on it.
+        let text = Array(before.map(\.text).joined(separator: "\n").utf16)
+        for hunk in plan.hunks { XCTAssertFalse(text[hunk.location ..< hunk.location + hunk.length].contains(0xFFFC)) }
+        XCTAssertEqual(apply(plan, to: before, from: after.after), after.after.map(\.text).joined(separator: "\n"))
+        // The text that goes in takes the attributes of the character it replaces, or the one before it.
+        let insertion = try XCTUnwrap(plan.hunks.first { $0.length == 0 })
+        XCTAssertEqual(
+            NativeNotesEdit.segments(for: insertion, before: before, after: after.after, origins: after.origins),
+            [.init(length: 5, source: insertion.location - 1)]
+        )
+    }
+
+    func testReplacingAParagraphWithAnAttachmentKeepsEachMarkAndRefusesToDropOrAddOne() throws {
+        let before = nativeBefore([("See \u{FFFC} and \u{FFFC} here", ["public.jpeg", "public.png"])])
+        let ok = try nativeEdits(
+            [.replaceText(.paragraphText(.index(0)), with: "Look \u{FFFC} then \u{FFFC} there")],
+            on: before
+        )
+        XCTAssertEqual(ok.after[0].text, "Look \u{FFFC} then \u{FFFC} there")
+        let plan = try NotesEdit.plan(before: before, after: ok.after)
+        XCTAssertEqual(plan.hunks.count, 3)
+        XCTAssertEqual(
+            nativeCode([.replaceText(.paragraphText(.index(0)), with: "Look \u{FFFC} there")], on: before),
+            "edit_would_delete_attachment"
+        )
+        XCTAssertEqual(
+            nativeCode([.replaceText(.paragraphText(.index(0)), with: "a \u{FFFC} b \u{FFFC} c \u{FFFC}")], on: before),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            nativeCode([.deleteText(.range(4 ..< 5))], on: before),
+            "edit_would_delete_attachment"
+        )
+    }
+
+    func testAParagraphThatHoldsAnAttachmentIsNeverDeletedAndATableTakesNoText() throws {
+        let before = nativeBefore([
+            ("a", []), ("\u{FFFC}", ["public.jpeg"]), ("b", []), ("\u{FFFC}", [NativeNotesEdit.tableType]),
+        ])
+        XCTAssertEqual(
+            nativeCode([.deleteParagraphs(.index(1), through: nil)], on: before),
+            "edit_would_delete_attachment"
+        )
+        XCTAssertEqual(
+            nativeCode([.deleteParagraphs(.index(0), through: .index(2))], on: before),
+            "edit_would_delete_attachment"
+        )
+        XCTAssertEqual(
+            nativeCode([.insertText("x", at: .endOfParagraph(.index(3)))], on: before),
+            "edit_touches_table_or_attachment"
+        )
+        XCTAssertNil(nativeCode([.insertText("x", at: .endOfParagraph(.index(1)))], on: before))
+        XCTAssertNil(nativeCode([.deleteParagraphs(.index(2), through: nil)], on: before))
+    }
+
+    func testNativeAnchorsAndPositionsFollowTopoTextsRules() throws {
+        let before = nativeBefore([("banana", []), ("band", []), ("", [])])
+        XCTAssertEqual(nativeCode([.replaceText(.match(try .init("ban")), with: "x")], on: before), "ambiguous_text")
+        XCTAssertEqual(nativeCode([.replaceText(.match(try .init("zzz")), with: "x")], on: before), "text_not_found")
+        XCTAssertEqual(
+            nativeCode([.replaceText(.match(try .init("ban", occurrence: 5)), with: "x")], on: before),
+            "occurrence_not_found"
+        )
+        XCTAssertEqual(
+            nativeCode([.deleteParagraphs(.containing("ban"), through: nil)], on: before),
+            "ambiguous_paragraph"
+        )
+        XCTAssertEqual(nativeCode([.deleteParagraphs(.index(5), through: nil)], on: before), "paragraph_not_found")
+        XCTAssertEqual(nativeCode([.insertText("a\nb", at: .offset(0))], on: before), "use_insert_paragraphs")
+        XCTAssertEqual(nativeCode([.deleteText(.range(3 ..< 8))], on: before), "edit_joins_paragraphs")
+        // Occurrences overlap, as the two "ana" in "banana" do.
+        let second = try nativeEdits(
+            [.replaceText(.match(try .init("ana", in: .index(0), occurrence: 2)), with: "ANA")],
+            on: before
+        )
+        XCTAssertEqual(second.after[0].text, "banANA")
+        // A paragraph emptied by an edit stays, empty.
+        let emptied = try nativeEdits([.deleteText(.paragraphText(.index(1)))], on: before)
+        XCTAssertEqual(emptied.after.map(\.text), ["banana", "", ""])
+    }
+
+    func testNativeParagraphInsertsAndDeletesLeaveTheNoteTheWayTopoTextDoes() throws {
+        let before = nativeBefore([("a", []), ("b", []), ("", [])])  // "a\nb\n": an empty last paragraph
+        let end = try nativeEdits(
+            [.insertParagraphs([.init("c"), .init("d")], at: .end)],
+            on: before
+        )
+        // The new paragraphs go where the empty last paragraph was; the last has no line feed.
+        XCTAssertEqual(end.after.map(\.text), ["a", "b", "c", "d"])
+        XCTAssertEqual(end.origins.suffix(2).map { $0 == .existing }, [false, false])
+        let withEmptyLast = try nativeEdits([.insertParagraphs([.init("c"), .init("")], at: .end)], on: before)
+        XCTAssertEqual(withEmptyLast.after.map(\.text), ["a", "b", "c", "", ""])
+        let middle = try nativeEdits([.insertParagraphs([.init("x")], at: .after(.index(0)))], on: before)
+        XCTAssertEqual(middle.after.map(\.text), ["a", "x", "b", ""])
+        let noTail = nativeBefore([("a", []), ("b", [])])
+        XCTAssertEqual(
+            try nativeEdits([.insertParagraphs([.init("c")], at: .end)], on: noTail).after.map(\.text),
+            ["a", "b", "c"]
+        )
+        // Deleting the last paragraph of a note with no empty last paragraph, after a non-empty one, leaves none.
+        XCTAssertEqual(
+            try nativeEdits([.deleteParagraphs(.index(1), through: nil)], on: noTail).after.map(\.text),
+            ["a"]
+        )
+        // After an empty one, the empty one keeps its line feed, so the note ends in an empty paragraph.
+        let blank = nativeBefore([("a", []), ("", []), ("z", [])])
+        XCTAssertEqual(
+            try nativeEdits([.deleteParagraphs(.index(2), through: nil)], on: blank).after.map(\.text),
+            ["a", "", ""]
+        )
+        XCTAssertEqual(
+            try nativeEdits([.deleteParagraphs(.index(0), through: .index(1))], on: before).after.map(\.text),
+            [""]
+        )
+    }
+
+    func testNewParagraphsOfAnyStyleTakeOnlyTheirParagraphStyle() throws {
+        let before = nativeBefore([("a", []), ("b", []), ("", [])])
+        let result = try nativeEdits(
+            [.insertParagraphs([.init("Head"), .init("item")], at: .after(.index(0)))],
+            on: before,
+            styles: [0: [.init(style: "heading", checked: false), .init(style: "dashed", checked: false)]]
+        )
+        XCTAssertEqual(result.after.map(\.style), ["body", "heading", "dashed", "body", "body"])
+        let plan = try NotesEdit.plan(before: before, after: result.after)
+        XCTAssertEqual(plan.hunks.count, 1)
+        let segments = NativeNotesEdit.segments(
+            for: plan.hunks[0],
+            before: before,
+            after: result.after,
+            origins: result.origins
+        )
+        XCTAssertEqual(
+            segments,
+            [
+                .init(length: 5, source: nil, style: "heading", checked: nil),
+                .init(length: 5, source: nil, style: "dashed", checked: nil),
+            ]
+        )
+        // At the end, the line feed that ends the last paragraph keeps that paragraph's attributes.
+        let noTail = nativeBefore([("a", []), ("b", [])])
+        let tail = try nativeEdits(
+            [.insertParagraphs([.init("c")], at: .end)],
+            on: noTail,
+            styles: [0: [.init(style: "monospaced", checked: false)]]
+        )
+        let endPlan = try NotesEdit.plan(before: noTail, after: tail.after)
+        let endSegments = NativeNotesEdit.segments(
+            for: endPlan.hunks[0],
+            before: noTail,
+            after: tail.after,
+            origins: tail.origins
+        )
+        XCTAssertEqual(
+            endSegments,
+            [.init(length: 1, source: 2), .init(length: 1, source: nil, style: "monospaced", checked: nil)]
+        )
+    }
+
+    func testNativeSetCheckedBecomesAFormatOnTheEditedParagraph() throws {
+        var before = nativeBefore([("x", []), ("Pack", []), ("Mail", [])])
+        before[1].style = "checklist"
+        before[1].checked = false
+        let result = try nativeEdits(
+            [
+                .insertParagraphs([.init("new")], at: .before(.index(0))),
+                .setChecked(true, at: .containing("Pack")),
+            ],
+            on: before
+        )
+        // Index 2 now: the inserted paragraph came first.
+        XCTAssertEqual(result.formats, [NotesEdit.Format(paragraph: .index(2), checked: true)])
+        XCTAssertEqual(result.after[2].key, before[1].key, "a format changes the state, so the compared key stays")
+        XCTAssertEqual(nativeCode([.setChecked(true, at: .index(0))], on: before), "not_checklist_item")
+    }
+
+    // MARK: Native planning and formats in a whole call
+
+    func testTopoTextRefusingTextBesideAnInlineImageFallsBackToTheNativePlanner() async throws {
+        let ran = await formatCall(
+            edits: [["op": "replace_text", "find": "here", "with": "there"]],
+            editor: .failure(NoteEditError.untypedAttachmentInParagraph)
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_apply"])
+        let apply = ran.calls.requests[2]
+        XCTAssertEqual(apply.args["mode"] as? String, "native")
+        XCTAssertEqual(
+            apply.args["afterText"] as? String,
+            "Trip\nPack\nSee \u{FFFC} there\nTail"
+        )
+        let hunks = try XCTUnwrap(apply.args["hunks"] as? [[String: Any]])
+        XCTAssertEqual(hunks.count, 1)
+        let segments = try XCTUnwrap(hunks[0]["segments"] as? [[String: Any]])
+        // "here" to "there" is the insertion of "t" before it: the text takes the character before it, the space.
+        XCTAssertEqual(segments.first?["length"] as? Int, 1)
+        XCTAssertEqual(segments.first?["source"] as? Int, (hunks[0]["location"] as? Int).map { $0 - 1 })
+        XCTAssertNil(apply.args["dataBase64"])
+        XCTAssertEqual(ran.result?["planner"] as? String, "native")
+        XCTAssertEqual(ran.result?["verified"] as? Bool, true)
+    }
+
+    func testRefusalsThatTopoTextHasTheTypeForStayRefusals() async {
+        for error in [NoteEditError.tableInParagraph, .tableInRange, .joinsParagraphs, .lineFeedInText] {
+            let ran = await formatCall(
+                edits: [["op": "replace_text", "find": "Pack", "with": "x"]],
+                editor: .failure(error)
+            )
+            XCTAssertNotNil(ran.error, "\(error)")
+            XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot"], "\(error)")
+        }
+    }
+
+    func testAnAttachmentMarkInReplacementTextGoesStraightToTheNativePlanner() async throws {
+        let ran = await formatCall(
+            edits: [["op": "replace_paragraph", "paragraph": ["index": 2], "with": "Look \u{FFFC} there"]]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_apply"])
+        XCTAssertEqual(ran.calls.requests[2].args["mode"] as? String, "native")
+        let missing = await formatCall(
+            edits: [["op": "replace_paragraph", "paragraph": ["index": 2], "with": "Look there"]],
+            editor: .failure(NoteEditError.attachmentInRange(type: nil))
+        )
+        XCTAssertEqual((missing.error as? NotesPrivate.Failure)?.code, "edit_would_delete_attachment")
+        XCTAssertFalse(missing.calls.requests.map(\.action).contains("edit_apply"))
+    }
+
+    func testNewHeadingParagraphsAreWrittenNatively() async throws {
+        let ran = await formatCall(
+            edits: [
+                [
+                    "op": "insert_paragraphs", "position": ["after": ["index": 0]],
+                    "paragraphs": [["text": "Section", "style": "heading"]],
+                ]
+            ]
+        )
+        XCTAssertNil(ran.error)
+        let apply = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertEqual(apply.args["mode"] as? String, "native")
+        let hunk = try XCTUnwrap((apply.args["hunks"] as? [[String: Any]])?.first)
+        let segments = try XCTUnwrap(hunk["segments"] as? [[String: Any]])
+        XCTAssertEqual(segments.first?["style"] as? String, "heading")
+        XCTAssertEqual(segments.first?["source"] as? Int, -1)
+        XCTAssertEqual(
+            apply.args["afterText"] as? String,
+            "Trip\nSection\nPack\nSee \u{FFFC} here\nTail"
+        )
+    }
+
+    func testAFormatAloneIsSentToTheBridgeWithItsParagraphAndNeverPlansText() async throws {
+        let ran = await formatCall(edits: [
             ["op": "set_style", "paragraph": ["containing": "Pack"], "style": "heading", "clear_bold": true]
         ])
         XCTAssertNil(ran.error)
-        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_restyle"])
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_apply"])
         let request = ran.calls.requests[2]
-        XCTAssertEqual(request.args["paragraph"] as? Int, 1)
-        XCTAssertEqual(request.args["expectedText"] as? String, "Pack")
-        XCTAssertEqual(request.args["style"] as? String, "heading")
-        XCTAssertEqual(request.args["clearBold"] as? Bool, true)
+        XCTAssertEqual(request.args["mode"] as? String, "none")
+        XCTAssertEqual((request.args["hunks"] as? [Any])?.count, 0)
+        let formats = try XCTUnwrap(request.args["formats"] as? [[String: Any]])
+        XCTAssertEqual(formats.count, 1)
+        XCTAssertEqual(formats[0]["paragraph"] as? Int, 1)
+        XCTAssertEqual(formats[0]["style"] as? String, "heading")
+        XCTAssertEqual(formats[0]["clearBold"] as? Bool, true)
+        XCTAssertEqual(formats[0]["start"] as? Int, 0)
+        XCTAssertEqual(formats[0]["length"] as? Int, 4)
         XCTAssertEqual(request.args["baseDataSHA256"] as? String, "sha")
         XCTAssertEqual(request.args["expectedRevisions"] as? [String: String], [id: "r1"])
         XCTAssertEqual(
             request.args["beforeTextSHA256"] as? String,
-            NotesEdit.textHash(["Trip", "Pack", "\u{FFFC}", "Tail"].map { paragraph($0) })
+            request.args["afterTextSHA256"] as? String
         )
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(request.args["replicaID"] as? String)))
-        XCTAssertEqual(ran.result?["styleBefore"] as? String, "body")
-        XCTAssertEqual(ran.result?["styleAfter"] as? String, "heading")
+        let shown = try XCTUnwrap((ran.result?["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(shown["styleBefore"] as? String, "body")
+        XCTAssertEqual(shown["styleAfter"] as? String, "heading")
+        XCTAssertEqual(ran.result?["changed"] as? Bool, true)
     }
 
-    func testTitleIsForTheFirstParagraphOnlyAndClearsBold() async throws {
-        let first = await restyleCall(edits: [
-            ["op": "set_style", "paragraph": ["index": 0], "style": "title", "clear_bold": true]
-        ])
-        XCTAssertNil(first.error)
-        XCTAssertEqual(first.calls.requests.last?.action, "edit_restyle")
-        XCTAssertEqual(first.calls.requests.last?.args["style"] as? String, "title")
-        XCTAssertEqual(first.calls.requests.last?.args["clearBold"] as? Bool, true)
-        let later = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 1], "style": "title"]])
-        XCTAssertEqual((later.error as? NotesPrivate.Failure)?.code, "title_not_first")
-        XCTAssertFalse(later.calls.requests.map(\.action).contains("edit_restyle"))
+    func testStylesApplyToParagraphsWithAttachmentsToTheFirstAndLastAndTitleAnywhere() async throws {
+        // The paragraph with the image, the title style on a later paragraph, the last paragraph and an empty one.
+        let rows: [(text: String, types: [String], style: String)] = [
+            ("Trip", [], "title"), ("See \u{FFFC} here", ["public.jpeg"], "body"), ("", [], "body"),
+            ("Last", [], "body"),
+        ]
+        let ran = await formatCall(
+            edits: [
+                ["op": "set_style", "paragraph": ["index": 1], "style": "heading"],
+                ["op": "set_style", "paragraph": ["index": 2], "style": "subheading"],
+                ["op": "set_style", "paragraph": ["index": 3], "style": "title"],
+                ["op": "set_style", "paragraph": ["index": 0], "style": "body"],
+            ],
+            before: rows
+        )
+        XCTAssertNil(ran.error)
+        let formats = try XCTUnwrap(ran.calls.requests.last?.args["formats"] as? [[String: Any]])
+        XCTAssertEqual(formats.map { $0["paragraph"] as? Int }, [1, 2, 3, 0])
+        XCTAssertEqual(formats.map { $0["style"] as? String }, ["heading", "subheading", "title", "body"])
     }
 
-    func testARestyleDryRunWritesNothingAndNeedsNoWritePermission() async {
-        let ran = await restyleCall(
+    func testFormatsAreAppliedToTheNoteTheTextEditsLeave() async throws {
+        // After the insert, "Pack" is paragraph 2: the format's index counts the edited note.
+        let ran = await formatCall(
+            edits: [
+                ["op": "set_style", "paragraph": ["index": 2], "style": "heading"],
+                [
+                    "op": "insert_paragraphs", "position": ["after": ["index": 0]],
+                    "paragraphs": [["text": "New"]],
+                ],
+            ],
+            after: ["Trip", "New", "Pack", "See \u{FFFC} here", "Tail"],
+            editor: .success(Data([1]))
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(
+            ran.calls.requests.map(\.action),
+            ["revision", "edit_snapshot", "edit_decode", "edit_apply"]
+        )
+        let apply = ran.calls.requests[3]
+        XCTAssertEqual(apply.args["mode"] as? String, "topotext")
+        XCTAssertEqual((apply.args["hunks"] as? [Any])?.count, 1)
+        let format = try XCTUnwrap((apply.args["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(format["paragraph"] as? Int, 2)
+        let shown = try XCTUnwrap((ran.result?["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(shown["text"] as? String, "Pack")
+    }
+
+    func testFormatTextNarrowsToOneMatchAndNamesWhatItCannotFind() async throws {
+        let rows: [(text: String, types: [String], style: String)] = [
+            ("**Label** then Label", [], "body"), ("Tail", [], "body"),
+        ]
+        let one = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "find": "**Label**", "bold": false]],
+            before: rows
+        )
+        XCTAssertNil(one.error)
+        let format = try XCTUnwrap((one.calls.requests.last?.args["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(format["start"] as? Int, 0)
+        XCTAssertEqual(format["length"] as? Int, 9)
+        XCTAssertEqual(format["bold"] as? Bool, false)
+        XCTAssertNil(format["style"])
+        let second = await formatCall(
+            edits: [
+                ["op": "format_text", "paragraph": ["index": 0], "find": "Label", "occurrence": 2, "italic": true]
+            ],
+            before: rows
+        )
+        let range = try XCTUnwrap((second.calls.requests.last?.args["formats"] as? [[String: Any]])?.first)
+        XCTAssertEqual(range["start"] as? Int, 15)
+        let ambiguous = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "find": "Label", "bold": true]],
+            before: rows
+        )
+        XCTAssertEqual((ambiguous.error as? NotesPrivate.Failure)?.code, "ambiguous_text")
+        let missing = await formatCall(
+            edits: [["op": "format_text", "paragraph": ["index": 0], "find": "zzz", "bold": true]],
+            before: rows
+        )
+        XCTAssertEqual((missing.error as? NotesPrivate.Failure)?.code, "text_not_found")
+        XCTAssertFalse(missing.calls.requests.map(\.action).contains("edit_apply"))
+    }
+
+    func testATableParagraphTakesNoStyleAndAMissingOrAmbiguousParagraphIsNamed() async {
+        let table = await formatCall(
+            edits: [["op": "set_style", "paragraph": ["index": 1], "style": "heading"]],
+            before: [("a", [], "body"), ("\u{FFFC}", [NativeNotesEdit.tableType], "body")]
+        )
+        XCTAssertEqual((table.error as? NotesPrivate.Failure)?.code, "edit_touches_table_or_attachment")
+        for (anchor, expected) in [
+            (["index": 9] as [String: Any], "paragraph_not_found"), (["containing": "zzz"], "paragraph_not_found"),
+            (["containing": "a"], "ambiguous_paragraph"),
+        ] {
+            let ran = await formatCall(edits: [["op": "set_style", "paragraph": anchor, "style": "heading"]])
+            XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, expected)
+            XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_apply"))
+        }
+    }
+
+    func testAFormatDryRunWritesNothingAndNeedsNoWritePermission() async {
+        let ran = await formatCall(
             edits: [["op": "set_style", "paragraph": ["index": 0], "style": "title"]],
             dryRun: true,
             writes: false
@@ -1067,28 +1523,17 @@ final class NotesEditTests: XCTestCase {
         XCTAssertNil(ran.error)
         XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot"])
         XCTAssertEqual(ran.result?["changed"] as? Bool, true)
-        XCTAssertEqual(ran.result?["styleAfter"] as? String, "title")
+        XCTAssertEqual((ran.result?["formats"] as? [[String: Any]])?.first?["styleAfter"] as? String, "title")
     }
 
-    func testARestyleToTheSameStyleWritesNothingUnlessBoldIsCleared() async {
-        let same = await restyleCall(edits: [["op": "set_style", "paragraph": ["index": 0], "style": "body"]])
+    func testAStyleToTheSameStyleWritesNothingUnlessBoldIsCleared() async {
+        let same = await formatCall(edits: [["op": "set_style", "paragraph": ["index": 0], "style": "body"]])
         XCTAssertEqual(same.calls.requests.map(\.action), ["revision", "edit_snapshot"])
         XCTAssertEqual(same.result?["changed"] as? Bool, false)
-        let bold = await restyleCall(edits: [
+        let bold = await formatCall(edits: [
             ["op": "set_style", "paragraph": ["index": 0], "style": "body", "clear_bold": true]
         ])
-        XCTAssertEqual(bold.calls.requests.last?.action, "edit_restyle")
-    }
-
-    func testARestyleNamesAMissingOrAmbiguousParagraphWithoutWriting() async {
-        for (anchor, expected) in [
-            (["index": 9] as [String: Any], "paragraph_not_found"), (["containing": "zzz"], "paragraph_not_found"),
-            (["containing": "a"], "ambiguous_paragraph"),
-        ] {
-            let ran = await restyleCall(edits: [["op": "set_style", "paragraph": anchor, "style": "heading"]])
-            XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, expected)
-            XCTAssertFalse(ran.calls.requests.map(\.action).contains("edit_restyle"))
-        }
+        XCTAssertEqual(bold.calls.requests.last?.action, "edit_apply")
     }
 
     func testAnEditAsksTheBridgeToLinkAddressesUnlessTheCallTurnsItOff() async throws {
@@ -1098,5 +1543,11 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(off.calls.requests.last?.args["linkify"] as? Bool, false)
         let bad = await call(dryRun: false, writes: true, extra: ["linkify": "no"])
         XCTAssertEqual((bad.error as? NotesPrivate.Failure)?.code, "invalid_linkify")
+    }
+
+    func testAnEditSendsTheFineKeysSoTheReadBackCanCompareOffsets() async throws {
+        let ran = await call(dryRun: false, writes: true)
+        let after = try XCTUnwrap(ran.calls.requests.last?.args["after"] as? [[String: String]])
+        XCTAssertEqual(after.map { $0["fine"] }, ["k", "k"])
     }
 }

@@ -1637,7 +1637,7 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
 // writes its own merge state, title, snippet and sync marks. Three actions:
 //   edit_snapshot  reads the saved bytes, the revision, and the paragraphs
 //   edit_decode    decodes TopoText's edited bytes into paragraphs
-//   edit_apply     applies the planned hunks, saves, and reads back through a fresh context
+//   edit_apply     applies the planned hunks and formats, saves, and reads back through a fresh context
 
 static NSString *hexOf(const unsigned char *digest) {
     NSMutableString *hex = [NSMutableString stringWithCapacity:2 * CC_SHA256_DIGEST_LENGTH];
@@ -1677,10 +1677,15 @@ static NSData *savedNoteData(id note) {
 }
 
 /// One entry for each line-feed-separated paragraph of a body, as the edit planner compares them: the text
-/// (an attachment is U+FFFC), a digest of what else must match (paragraph style, indent, checklist state, links,
-/// attachments), and the style for display. A body ending in a line feed ends in an empty paragraph.
+/// (an attachment is U+FFFC), two digests, and the style for display. A body ending in a line feed ends in an empty
+/// paragraph.
 ///
-/// With `withComponents`, each entry also has `components`: what the key is built from (style number, indent, block
+/// `key` is what the planner compares paragraphs by: paragraph style, indent, block quote, checklist state, the
+/// addresses of the links and the identifiers and types of the attachments, in order, with no offsets, so text that
+/// changes ahead of a link or an attachment doesn't make the paragraph a different one. `fine` is the same with the
+/// offsets, which the read-back compares. `uti` lists the paragraph's attachment types.
+///
+/// With `withComponents`, each entry also has `components`: what the keys are built from (style number, indent, block
 /// quote, done, the NSLink ranges with their URL descriptions, the attachment offsets with identifiers and UTIs).
 static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
     NSString *s = body.string;
@@ -1700,33 +1705,40 @@ static NSArray *editParagraphs(NSAttributedString *body, BOOL withComponents) {
         BOOL done = NO;
         BOOL quote = style && [style respondsToSelector:SEL_(isBlockQuote)] && sendB0(style, SEL_(isBlockQuote));
         id indentValue = style && [style respondsToSelector:SEL_(indent)] ? (id)@(((UL0)objc_msgSend)(style, SEL_(indent))) : (id)[NSNull null];
-        NSMutableArray *linkList = [NSMutableArray array], *attachmentList = [NSMutableArray array];
+        NSMutableArray *linkList = [NSMutableArray array], *attachmentList = [NSMutableArray array], *utis = [NSMutableArray array];
         if (st == kStyleChecklist) {
             id todo = safeValue(style, @"todo");
             done = todo && [todo respondsToSelector:SEL_(done)] && sendB0(todo, SEL_(done));
             [key appendFormat:@"d%d", done];
         }
+        NSMutableString *fine = [key mutableCopy];
         __block NSUInteger links = 0;
         if (range.length) {
             [body enumerateAttribute:NSLinkAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
                 if (!v) return;
                 links++;
-                [key appendFormat:@"|L%lu+%lu=%@", (unsigned long)(r.location - start), (unsigned long)r.length, [v description]];
+                [key appendFormat:@"|L=%@", [v description]];
+                [fine appendFormat:@"|L%lu+%lu=%@", (unsigned long)(r.location - start), (unsigned long)r.length, [v description]];
                 [linkList addObject:@{ @"offset" : @(r.location - start), @"length" : @(r.length), @"url" : [v description] }];
             }];
             [body enumerateAttribute:NSAttachmentAttributeName inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
                 if (!v) return;
                 id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
-                [key appendFormat:@"|A%lu=%@:%@", (unsigned long)(r.location - start), [ident isKindOfClass:[NSString class]] ? ident : @"", attachmentUTI(v) ?: @""];
-                [attachmentList addObject:@{ @"offset" : @(r.location - start), @"id" : [ident isKindOfClass:[NSString class]] ? ident : @"", @"uti" : attachmentUTI(v) ?: @"" }];
+                NSString *i = [ident isKindOfClass:[NSString class]] ? ident : @"";
+                [key appendFormat:@"|A=%@:%@", i, attachmentUTI(v) ?: @""];
+                [fine appendFormat:@"|A%lu=%@:%@", (unsigned long)(r.location - start), i, attachmentUTI(v) ?: @""];
+                [attachmentList addObject:@{ @"offset" : @(r.location - start), @"id" : i, @"uti" : attachmentUTI(v) ?: @"" }];
+                for (NSUInteger k = 0; k < r.length; k++) [utis addObject:attachmentUTI(v) ?: @""];
             }];
         }
         NSMutableDictionary *entry = [@{
             @"text" : [s substringWithRange:range],
             @"key" : [sha256OfData([key dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:16],
+            @"fine" : [sha256OfData([fine dataUsingEncoding:NSUTF8StringEncoding]) substringToIndex:16],
             @"style" : styleName(st),
             @"checked" : st == kStyleChecklist ? YN(done) : [NSNull null],
             @"links" : @(links),
+            @"uti" : utis,
         } mutableCopy];
         if (withComponents) {
             entry[@"components"] = @{
@@ -1833,109 +1845,6 @@ static void useEditReplica(id note, NSDictionary *args) {
     if ([string respondsToSelector:SEL_(resetLocalReplicaClocksToTimestampValues)]) ((void (*)(id, SEL))objc_msgSend)(string, SEL_(resetLocalReplicaClocksToTimestampValues));
 }
 
-/// Applies planned hunks to a note, only while it is still the note that was planned against, then saves and reads back.
-static NSDictionary *actionEditApply(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
-        if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
-        requireUnchanged(note, args, m);
-        requireEditable(note);
-        useEditReplica(note, args);
-        // TopoText planned against these bytes. The note must still hold them.
-        NSData *saved = savedNoteData(note);
-        if (!saved || ![sha256OfData(saved) isEqualToString:args[@"baseDataSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
-
-        NSString *encoded = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : nil;
-        NSAttributedString *after = decodedBody(encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil);
-        if (![sha256OfText(after.string) isEqualToString:args[@"afterTextSHA256"] ?: @""]) fail(@"edit_decode_failed", @"Notes read the edited document differently than the plan did, so nothing was written.");
-        NSAttributedString *before = bodyOf(note);
-        if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
-        NSArray *attachmentsBefore = attachmentIdentifiers(before);
-
-        NSArray *hunks = [args[@"hunks"] isKindOfClass:[NSArray class]] ? args[@"hunks"] : @[];
-        if (hunks.count == 0) fail(@"invalid_request", @"There is nothing to apply.");
-        NSUInteger edge = NSUIntegerMax;
-        NSMutableArray *ranges = [NSMutableArray array];
-        for (id h in hunks) {
-            if (![h isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
-            NSRange r = NSMakeRange([h[@"location"] unsignedIntegerValue], [h[@"length"] unsignedIntegerValue]);
-            NSRange a = NSMakeRange([h[@"afterLocation"] unsignedIntegerValue], [h[@"afterLength"] unsignedIntegerValue]);
-            if (NSMaxRange(r) > before.length || NSMaxRange(a) > after.length || NSMaxRange(r) > edge) fail(@"edit_mismatch", @"A planned change is outside the note or overlaps another, so nothing was written.");
-            edge = r.location;
-            NSString *gone = [before.string substringWithRange:r], *added = [after.string substringWithRange:a];
-            if ([gone rangeOfString:@"￼"].location != NSNotFound || [added rangeOfString:@"￼"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"The edit would replace text that holds an attachment, a tag, or a link card. Nothing was written.");
-            [ranges addObject:@[ [NSValue valueWithRange:r], [NSValue valueWithRange:a] ]];
-        }
-        // Text that the edit adds gets links on its addresses, as Notes gives text that someone types.
-        // The read-back below then expects those links, which TopoText's plan doesn't have.
-        NSAttributedString *linkedAfter = after;
-        NSUInteger linksAdded = 0;
-        if (wantsLinks(args)) {
-            for (NSArray *pair in ranges) {
-                NSUInteger n = 0;
-                linkedAfter = [IMCPNotesRules linkedAttributedString:linkedAfter inRange:[pair[1] rangeValue] added:&n];
-                linksAdded += n;
-            }
-        }
-        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
-        need(note, sel);
-        // From the end of the note to its start, so each range is still where it was planned.
-        for (NSArray *pair in ranges) {
-            NSMutableAttributedString *replacement = [[linkedAfter attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
-            // The merge timestamps are Notes' to set, not TopoText's replica's.
-            [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
-            NSError *e = nil;
-            if (!((BReplace)objc_msgSend)(note, sel, [pair[0] rangeValue], replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
-        }
-        saveContext(m);
-
-        NSArray *expected = [args[@"after"] isKindOfClass:[NSArray class]] ? args[@"after"] : @[];
-        if (linksAdded > 0) expected = editParagraphs(linkedAfter, NO);
-        NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
-            NSAttributedString *now = bodyOf(fn);
-            NSMutableArray *differing = [NSMutableArray array];
-            NSArray *got = editParagraphs(now, NO);
-            BOOL sameCount = got.count == expected.count;
-            for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
-                if (i >= got.count || i >= expected.count || ![got[i][@"text"] isEqualToString:expected[i][@"text"]] || ![got[i][@"key"] isEqualToString:expected[i][@"key"]]) [differing addObject:@(i)];
-            }
-            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore], textOk = [now.string isEqualToString:after.string];
-            NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
-            if (differing.count) {
-                // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
-                NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(linkedAfter, YES);
-                NSMutableArray *rows = [NSMutableArray array];
-                for (NSNumber *n in differing) {
-                    if (rows.count >= 5) break;
-                    NSUInteger i = n.unsignedIntegerValue;
-                    id g = i < gotFull.count ? gotFull[i] : nil, w = i < wantFull.count ? wantFull[i] : nil;
-                    [rows addObject:@{
-                        @"paragraph" : n,
-                        @"textDiffers" : YN(!g || !w || ![g[@"text"] isEqualToString:w[@"text"]]),
-                        @"expectedKey" : nn(w[@"key"]), @"savedKey" : nn(g[@"key"]),
-                        @"expected" : nn(w[@"components"]), @"saved" : nn(g[@"components"]),
-                    }];
-                }
-                r[@"verifyRows"] = rows;
-            }
-            return r;
-        });
-        BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0;
-        NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
-            : ![check[@"textMatches"] boolValue] ? @"The note's text did not read back as planned."
-            : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
-        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count), @"linksAdded" : @(linksAdded) } mutableCopy];
-        if (!ok) result[@"differingParagraphs"] = check[@"differing"];
-        result[@"replicasAfter"] = check[@"replicasAfter"];
-        result[@"cloudSync"] = check[@"cloudSync"];
-        NSMutableDictionary *written = [writeResult(result, ok, detail) mutableCopy];
-        // The components that build each paragraph's key, for the paragraphs that differ (at most 5).
-        if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"differingTotal" : @([check[@"differing"] count]), @"paragraphs" : check[@"verifyRows"] ?: @[] };
-        return written;
-    });
-}
-
 /// The style number for a name that notes_edit's set_style takes, or NSNotFound.
 /// The numbers are Notes' own: ICTTParagraphStyle reports title 0, heading 1, subheading 2, body 3 (its default
 /// style), monospaced 4, and the lists 100 to 103, as styleName reads them back.
@@ -1962,19 +1871,217 @@ static NSRange paragraphRangeAt(NSString *s, NSUInteger index) {
     }
 }
 
-/// Whether any of the range's text is bold in the attributed string.
-static BOOL hasBold(NSAttributedString *body, NSRange range) {
-    __block BOOL bold = NO;
-    [body enumerateAttribute:@"ICTTFont" inRange:range options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
-        if (v && [v respondsToSelector:SEL_(fontHints)] && (((U0)objc_msgSend)(v, SEL_(fontHints)) & 1)) { bold = YES; *stop = YES; }
-    }];
-    return bold;
+static NSString *attributeKeyNamed(const char *symbol, NSString *fallback) {
+    void *p = dlsym(RTLD_DEFAULT, symbol);
+    return p ? *(NSString *__unsafe_unretained *)p : fallback;
+}
+static NSString *fontKey(void) {
+    static NSString *k; static dispatch_once_t once;
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameFont", @"ICTTFont"); });
+    return k;
+}
+static NSString *underlineKey(void) {
+    static NSString *k; static dispatch_once_t once;
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameUnderline", @"TTUnderline"); });
+    return k;
+}
+static NSString *strikeKey(void) {
+    static NSString *k; static dispatch_once_t once;
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameStrikethrough", @"TTStrikethrough"); });
+    return k;
 }
 
-/// Changes one paragraph's style and optionally its bold, keeping its text, links and the rest of its formatting.
-/// Guarded like edit_apply: the revision, the saved bytes' digest and the text's digest must still be the ones the
-/// caller read. The paragraph must not hold an attachment (U+FFFC). Nothing is written when a guard fails.
-static NSDictionary *actionEditRestyle(NSDictionary *args) {
+/// The font hints of an attribute set's font (1 bold, 2 italic), or 0 when it has none.
+static unsigned hintsOf(NSDictionary *attrs) {
+    id font = attrs[fontKey()];
+    return font && [font respondsToSelector:SEL_(fontHints)] ? ((U0)objc_msgSend)(font, SEL_(fontHints)) : 0;
+}
+
+/// A paragraph style made from the one at a paragraph's start: its style number set, and its checklist item kept,
+/// made or cleared. `checked` is nil to keep the item's state.
+static id restyledStyle(id old, NSUInteger want, NSNumber *checked) {
+    id style = old ? send0(old, SEL_(mutableCopy)) : send0(send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+    need(style, SEL_(setStyle:));
+    need(style, SEL_(setTodo:));
+    if (want == kStyleChecklist) {
+        BOOL wasChecklist = old && [old respondsToSelector:SEL_(style)] && ((U0)objc_msgSend)(old, SEL_(style)) == kStyleChecklist;
+        id oldTodo = wasChecklist ? safeValue(old, @"todo") : nil;
+        BOOL done = checked ? checked.boolValue : (oldTodo && [oldTodo respondsToSelector:SEL_(done)] && sendB0(oldTodo, SEL_(done)));
+        id uuid = [safeValue(oldTodo, @"uuid") isKindOfClass:[NSUUID class]] ? safeValue(oldTodo, @"uuid") : [NSUUID UUID];
+        id todo = send0(cls(@"ICTTTodo"), SEL_(alloc));
+        need(todo, SEL_(initWithIdentifier:done:));
+        todo = ((F1B)objc_msgSend)(todo, SEL_(initWithIdentifier:done:), uuid, done);
+        if (!todo) fail(@"notes_private_changed", @"ICTTTodo could not be created.");
+        ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
+    } else {
+        ((V1)objc_msgSend)(style, SEL_(setTodo:), nil);
+    }
+    ((VU)objc_msgSend)(style, SEL_(setStyle:), want);
+    return style;
+}
+
+/// A new paragraph's style: all that text of a new paragraph takes.
+static id newParagraphStyle(NSString *name, BOOL checked) {
+    NSUInteger want = styleNumberNamed(name);
+    if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
+    return restyledStyle(nil, want, @(checked));
+}
+
+/// A font like `font` (or a new one) with other hints.
+static id fontWithHints(id font, unsigned hints) {
+    id made = send0(cls(@"ICTTFont"), SEL_(alloc));
+    need(made, SEL_(initWithName:size:hints:));
+    id name = font ? send0(font, SEL_(fontName)) : nil;
+    double size = font ? ((double (*)(id, SEL))objc_msgSend)(font, SEL_(pointSize)) : 0;
+    made = ((id (*)(id, SEL, id, double, unsigned))objc_msgSend)(made, SEL_(initWithName:size:hints:), name, size, hints);
+    if (!made) fail(@"notes_private_changed", @"ICTTFont could not be created.");
+    return made;
+}
+
+/// The attributes of one run after a format: the paragraph style (when `style` is given, whatever the run holds) and,
+/// when `inRange`, the run changes. An attachment's run keeps its font, underline and strikethrough as they are.
+static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, id style, BOOL inRange) {
+    NSMutableDictionary *out = [attrs mutableCopy];
+    if (style) out[paragraphStyleKey()] = style;
+    if (!inRange || out[NSAttachmentAttributeName]) return out;
+    unsigned hints = hintsOf(attrs), want = hints;
+    if ([f[@"clearBold"] boolValue]) want &= ~1u;
+    if (f[@"bold"]) want = [f[@"bold"] boolValue] ? (want | 1u) : (want & ~1u);
+    if (f[@"italic"]) want = [f[@"italic"] boolValue] ? (want | 2u) : (want & ~2u);
+    if (want != hints) out[fontKey()] = fontWithHints(attrs[fontKey()], want);
+    if (f[@"underline"]) { if ([f[@"underline"] boolValue]) out[underlineKey()] = @1; else [out removeObjectForKey:underlineKey()]; }
+    if (f[@"strikethrough"]) { if ([f[@"strikethrough"] boolValue]) out[strikeKey()] = @1; else [out removeObjectForKey:strikeKey()]; }
+    return out;
+}
+
+/// The pieces of `range`, each with the attributes it ends with: runs split where a format's own range begins or ends.
+static NSArray *formattedPieces(NSAttributedString *source, NSRange range, NSRange inside, NSDictionary *f, id style) {
+    NSMutableArray *pieces = [NSMutableArray array];
+    [source enumerateAttributesInRange:range options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
+        NSRange hit = NSIntersectionRange(r, inside);
+        if (hit.length == 0) {
+            [pieces addObject:@[ [NSValue valueWithRange:r], formattedAttributes(attrs, f, style, NO) ]];
+            return;
+        }
+        if (hit.location > r.location) [pieces addObject:@[ [NSValue valueWithRange:NSMakeRange(r.location, hit.location - r.location)], formattedAttributes(attrs, f, style, NO) ]];
+        [pieces addObject:@[ [NSValue valueWithRange:hit], formattedAttributes(attrs, f, style, YES) ]];
+        if (NSMaxRange(hit) < NSMaxRange(r)) [pieces addObject:@[ [NSValue valueWithRange:NSMakeRange(NSMaxRange(hit), NSMaxRange(r) - NSMaxRange(hit))], formattedAttributes(attrs, f, style, NO) ]];
+    }];
+    return pieces;
+}
+
+/// Applies one format to a paragraph of the note without changing its text. `source` is the note's text and attributes
+/// as they are now. A paragraph with no attachment goes in through the note's own replace, as set_style always has.
+/// One that holds an attachment (U+FFFC) goes in through the note's text storage, setting attributes only, so that
+/// no character, and so no attachment, is ever removed and put back.
+static void applyFormat(id note, NSAttributedString *source, NSDictionary *f) {
+    NSUInteger index = [f[@"paragraph"] unsignedIntegerValue];
+    NSRange para = paragraphRangeAt(source.string, index);
+    if (para.location == NSNotFound) fail(@"paragraph_not_found", @"The note's empty last paragraph has no character to carry a style or a format, so it can't be changed. Add text to it first, or change another paragraph.");
+    BOOL emptyParagraph = [source.string characterAtIndex:para.location] == '\n';
+    NSString *key = paragraphStyleKey();
+    id style = nil;
+    if (f[@"style"] || f[@"checked"]) {
+        id old = [source attribute:key atIndex:para.location effectiveRange:nil];
+        NSUInteger current = old && [old respondsToSelector:SEL_(style)] ? ((U0)objc_msgSend)(old, SEL_(style)) : kStyleBody;
+        NSUInteger want = f[@"style"] ? styleNumberNamed(f[@"style"]) : current;
+        if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
+        style = restyledStyle(old, want, f[@"checked"]);
+    }
+    NSRange inside = NSMakeRange(para.location, 0);
+    BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"];
+    if (runChange && !emptyParagraph) {
+        inside = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
+        if (NSMaxRange(inside) > NSMaxRange(para)) fail(@"invalid_request", @"The text to format is outside the paragraph.");
+    }
+    BOOL holdsAttachment = [[source.string substringWithRange:para] rangeOfString:@"￼"].location != NSNotFound;
+    if (!holdsAttachment) {
+        NSMutableAttributedString *replacement = [[source attributedSubstringFromRange:para] mutableCopy];
+        [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
+        NSRange local = NSMakeRange(inside.location - para.location, inside.length);
+        for (NSArray *piece in formattedPieces(replacement, NSMakeRange(0, replacement.length), local, f, style)) {
+            [replacement setAttributes:piece[1] range:[piece[0] rangeValue]];
+        }
+        SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+        need(note, sel);
+        NSError *e = nil;
+        if (!((BReplace)objc_msgSend)(note, sel, para, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        return;
+    }
+    id storage = send0(note, SEL_(textStorage));
+    need(storage, SEL_(setAttributes:range:));
+    need(storage, SEL_(beginEditing));
+    need(storage, SEL_(endEditing));
+    if (![storage isKindOfClass:[NSAttributedString class]] || ![[storage string] isEqualToString:source.string]) fail(@"stale", kStaleMessage);
+    NSArray *pieces = formattedPieces(storage, para, inside, f, style);
+    sendV0(storage, SEL_(beginEditing));
+    for (NSArray *piece in pieces) ((void (*)(id, SEL, id, NSRange))objc_msgSend)(storage, SEL_(setAttributes:range:), piece[1], [piece[0] rangeValue]);
+    sendV0(storage, SEL_(endEditing));
+}
+
+/// What a format read back as, for one paragraph of the saved note, or nil when it is as asked.
+static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictionary *f) {
+    NSUInteger index = [f[@"paragraph"] unsignedIntegerValue];
+    NSRange para = paragraphRangeAt(now.string, index);
+    if (para.location == NSNotFound || index >= got.count) return @"The paragraph is missing after the save.";
+    if (f[@"style"] && ![got[index][@"style"] isEqualToString:f[@"style"]]) return [NSString stringWithFormat:@"Paragraph %lu read back as %@, not %@.", (unsigned long)index, got[index][@"style"], f[@"style"]];
+    if (f[@"checked"] && [got[index][@"checked"] boolValue] != [f[@"checked"] boolValue]) return [NSString stringWithFormat:@"Paragraph %lu's checklist state did not read back as asked.", (unsigned long)index];
+    if ([now.string characterAtIndex:para.location] == '\n') return nil;
+    NSRange inside = para;
+    if (f[@"start"]) inside = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
+    if (NSMaxRange(inside) > NSMaxRange(para)) return @"The formatted text is outside the paragraph.";
+    __block NSString *problem = nil;
+    [now enumerateAttributesInRange:inside options:0 usingBlock:^(NSDictionary *attrs, NSRange r, BOOL *stop) {
+        if (attrs[NSAttachmentAttributeName]) return;
+        unsigned hints = hintsOf(attrs);
+        BOOL wantsBoldOff = [f[@"clearBold"] boolValue] || (f[@"bold"] && ![f[@"bold"] boolValue]);
+        if (wantsBoldOff && (hints & 1)) problem = @"The text is still bold.";
+        else if (f[@"bold"] && [f[@"bold"] boolValue] && !(hints & 1)) problem = @"The text did not read back as bold.";
+        else if (f[@"italic"] && ([f[@"italic"] boolValue] != ((hints & 2) != 0))) problem = @"The text's italic did not read back as asked.";
+        else if (f[@"underline"] && ([f[@"underline"] boolValue] != (attrs[underlineKey()] != nil))) problem = @"The text's underline did not read back as asked.";
+        else if (f[@"strikethrough"] && ([f[@"strikethrough"] boolValue] != (attrs[strikeKey()] != nil))) problem = @"The text's strikethrough did not read back as asked.";
+        if (problem) *stop = YES;
+    }];
+    return problem;
+}
+
+/// The text that a native plan's hunk puts in, with the attributes each piece takes: a new paragraph only its
+/// paragraph style, text inside an existing paragraph the attributes of the character the plan names (never its
+/// attachment, and its link only where the text replaces linked text or sits inside one link).
+static NSAttributedString *nativeReplacement(NSString *text, NSArray *segments, NSAttributedString *before, NSRange removed) {
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
+    NSUInteger at = 0;
+    for (id item in segments) {
+        if (![item isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
+        NSUInteger n = [item[@"length"] unsignedIntegerValue];
+        if (at + n > text.length) fail(@"edit_mismatch", @"The planned text pieces are longer than the text, so nothing was written.");
+        NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+        NSString *styleNameValue = [item[@"style"] isKindOfClass:[NSString class]] ? item[@"style"] : nil;
+        NSInteger source = [item[@"source"] integerValue];
+        if (styleNameValue) {
+            attrs[paragraphStyleKey()] = newParagraphStyle(styleNameValue, [item[@"checked"] boolValue]);
+        } else if (source >= 0 && (NSUInteger)source < before.length) {
+            [attrs addEntriesFromDictionary:[before attributesAtIndex:source effectiveRange:nil]];
+            [attrs removeObjectForKey:NSAttachmentAttributeName];
+            [attrs removeObjectForKey:@"TTTimestamp"];
+            id link = attrs[NSLinkAttributeName];
+            if (link && removed.length == 0) {
+                id next = removed.location < before.length ? [before attribute:NSLinkAttributeName atIndex:removed.location effectiveRange:nil] : nil;
+                id prev = removed.location > 0 ? [before attribute:NSLinkAttributeName atIndex:removed.location - 1 effectiveRange:nil] : nil;
+                if (!(next && prev && [next isEqual:prev])) [attrs removeObjectForKey:NSLinkAttributeName];
+            }
+        }
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:[text substringWithRange:NSMakeRange(at, n)] attributes:attrs]];
+        at += n;
+    }
+    if (at != text.length) fail(@"edit_mismatch", @"The planned text pieces do not cover the text, so nothing was written.");
+    return out;
+}
+
+/// Applies planned hunks and formats to a note, only while it is still the note that was planned against, then
+/// saves and reads back. `mode` says where the edited text comes from: "topotext" (TopoText's edited document, decoded
+/// by Notes), "native" (the plan's own text and attribute sources) or "none" (formats only).
+static NSDictionary *actionEditApply(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
@@ -1982,87 +2089,144 @@ static NSDictionary *actionEditRestyle(NSDictionary *args) {
         requireUnchanged(note, args, m);
         requireEditable(note);
         useEditReplica(note, args);
+        // The edit was planned against these bytes. The note must still hold them.
         NSData *saved = savedNoteData(note);
         if (!saved || ![sha256OfData(saved) isEqualToString:args[@"baseDataSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+
+        NSString *mode = [args[@"mode"] isKindOfClass:[NSString class]] ? args[@"mode"] : @"topotext";
         NSAttributedString *before = bodyOf(note);
         if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+        NSArray *attachmentsBefore = attachmentIdentifiers(before);
+        NSArray *hunks = [args[@"hunks"] isKindOfClass:[NSArray class]] ? args[@"hunks"] : @[];
+        NSArray *formats = [args[@"formats"] isKindOfClass:[NSArray class]] ? args[@"formats"] : @[];
+        if (hunks.count == 0 && formats.count == 0) fail(@"invalid_request", @"There is nothing to apply.");
 
-        NSUInteger want = styleNumberNamed([args[@"style"] isKindOfClass:[NSString class]] ? args[@"style"] : @"");
-        if (want == NSNotFound) fail(@"invalid_style", @"The style is not one that Notes has.");
-        BOOL clearBold = [args[@"clearBold"] boolValue];
-        if (![args[@"paragraph"] isKindOfClass:[NSNumber class]]) fail(@"invalid_request", @"A restyle needs the paragraph's index.");
-        NSUInteger index = [args[@"paragraph"] unsignedIntegerValue];
-        NSRange range = paragraphRangeAt(before.string, index);
-        if (range.location == NSNotFound) fail(@"paragraph_not_found", @"The note has no paragraph at that index.");
-        NSString *text = [before.string substringWithRange:range];
-        if ([text rangeOfString:@"\uFFFC"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"That paragraph holds an attachment, a tag, or a link card. Nothing was written.");
-        NSString *current = [text isEqualToString:@"\n"] ? @"" : text;
-        NSString *expectedText = [args[@"expectedText"] isKindOfClass:[NSString class]] ? args[@"expectedText"] : @"";
-        if (![current isEqualToString:expectedText]) fail(@"stale", kStaleMessage);
-
-        NSString *key = paragraphStyleKey();
-        id old = [before attribute:key atIndex:range.location effectiveRange:nil];
-        id style = old ? send0(old, SEL_(mutableCopy)) : send0(send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
-        need(style, SEL_(setStyle:));
-        need(style, SEL_(setTodo:));
-        if (want == kStyleChecklist) {
-            NSString *ignored = nil;
-            id fresh = newTodoStyle(NO, &ignored);
-            id todo = safeValue(fresh, @"todo");
-            ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
+        NSAttributedString *after = nil;
+        if ([mode isEqualToString:@"topotext"]) {
+            NSString *encoded = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : nil;
+            after = decodedBody(encoded ? [[NSData alloc] initWithBase64EncodedString:encoded options:0] : nil);
+        } else if ([mode isEqualToString:@"native"]) {
+            NSString *afterText = [args[@"afterText"] isKindOfClass:[NSString class]] ? args[@"afterText"] : nil;
+            if (!afterText) fail(@"invalid_request", @"A native edit needs the text it plans to write.");
+            NSMutableAttributedString *built = [before mutableCopy];
+            for (id h in hunks) {
+                if (![h isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
+                NSRange r = NSMakeRange([h[@"location"] unsignedIntegerValue], [h[@"length"] unsignedIntegerValue]);
+                NSRange a = NSMakeRange([h[@"afterLocation"] unsignedIntegerValue], [h[@"afterLength"] unsignedIntegerValue]);
+                if (NSMaxRange(r) > built.length || NSMaxRange(a) > afterText.length) fail(@"edit_mismatch", @"A planned change is outside the note, so nothing was written.");
+                NSArray *segments = [h[@"segments"] isKindOfClass:[NSArray class]] ? h[@"segments"] : @[];
+                [built replaceCharactersInRange:r withAttributedString:nativeReplacement([afterText substringWithRange:a], segments, before, r)];
+            }
+            after = built;
         } else {
-            ((V1)objc_msgSend)(style, SEL_(setTodo:), nil);
+            after = before;
         }
-        ((VU)objc_msgSend)(style, SEL_(setStyle:), want);
+        if (![sha256OfText(after.string) isEqualToString:args[@"afterTextSHA256"] ?: @""]) fail(@"edit_decode_failed", @"Notes read the edited document differently than the plan did, so nothing was written.");
 
-        NSMutableAttributedString *replacement = [[before attributedSubstringFromRange:range] mutableCopy];
-        [replacement addAttribute:key value:style range:NSMakeRange(0, replacement.length)];
-        if (clearBold && current.length) {
-            Class fc = cls(@"ICTTFont");
-            NSMutableArray *boldRuns = [NSMutableArray array];
-            [replacement enumerateAttribute:@"ICTTFont" inRange:NSMakeRange(0, replacement.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
-                if (v && (((U0)objc_msgSend)(v, SEL_(fontHints)) & 1)) [boldRuns addObject:@[ [NSValue valueWithRange:r], v ]];
-            }];
-            for (NSArray *run in boldRuns) {
-                id v = run[1];
-                id font = send0(fc, SEL_(alloc));
-                need(font, SEL_(initWithName:size:hints:));
-                font = ((id (*)(id, SEL, id, double, unsigned))objc_msgSend)(font, SEL_(initWithName:size:hints:), send0(v, SEL_(fontName)), ((double (*)(id, SEL))objc_msgSend)(v, SEL_(pointSize)), ((U0)objc_msgSend)(v, SEL_(fontHints)) & ~1u);
-                if (!font) fail(@"notes_private_changed", @"ICTTFont could not be created.");
-                [replacement addAttribute:@"ICTTFont" value:font range:[run[0] rangeValue]];
+        NSUInteger edge = NSUIntegerMax;
+        NSMutableArray *ranges = [NSMutableArray array];
+        for (id h in hunks) {
+            if (![h isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A planned change is malformed.");
+            NSRange r = NSMakeRange([h[@"location"] unsignedIntegerValue], [h[@"length"] unsignedIntegerValue]);
+            NSRange a = NSMakeRange([h[@"afterLocation"] unsignedIntegerValue], [h[@"afterLength"] unsignedIntegerValue]);
+            if (NSMaxRange(r) > before.length || NSMaxRange(a) > after.length || NSMaxRange(r) > edge) fail(@"edit_mismatch", @"A planned change is outside the note or overlaps another, so nothing was written.");
+            edge = r.location;
+            NSString *gone = [before.string substringWithRange:r], *added = [after.string substringWithRange:a];
+            if ([gone rangeOfString:@"￼"].location != NSNotFound || [added rangeOfString:@"￼"].location != NSNotFound) fail(@"edit_would_touch_attachment", @"The edit would delete, add or move an attachment, a tag, or a link card. Nothing was written.");
+            [ranges addObject:@[ [NSValue valueWithRange:r], [NSValue valueWithRange:a] ]];
+        }
+        // Text that the edit adds gets links on its addresses, as Notes gives text that someone types.
+        // The read-back below then expects those links, which the plan doesn't have.
+        NSAttributedString *linkedAfter = after;
+        NSUInteger linksAdded = 0;
+        if (wantsLinks(args)) {
+            for (NSArray *pair in ranges) {
+                NSUInteger n = 0;
+                linkedAfter = [IMCPNotesRules linkedAttributedString:linkedAfter inRange:[pair[1] rangeValue] added:&n];
+                linksAdded += n;
             }
         }
         SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
         need(note, sel);
-        NSError *e = nil;
-        if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        // From the end of the note to its start, so each range is still where it was planned.
+        for (NSArray *pair in ranges) {
+            NSMutableAttributedString *replacement = [[linkedAfter attributedSubstringFromRange:[pair[1] rangeValue]] mutableCopy];
+            // The merge timestamps are Notes' to set, not TopoText's replica's.
+            [replacement removeAttribute:@"TTTimestamp" range:NSMakeRange(0, replacement.length)];
+            NSError *e = nil;
+            if (!((BReplace)objc_msgSend)(note, sel, [pair[0] rangeValue], replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        }
+        // Formats go on the note as the text edits left it, one paragraph at a time, a paragraph's formats together.
+        NSMutableArray *merged = [NSMutableArray array];
+        for (id f in formats) {
+            if (![f isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"A format is malformed.");
+            NSMutableDictionary *into = nil;
+            for (NSMutableDictionary *e in merged) if ([e[@"paragraph"] isEqual:f[@"paragraph"]] && [e[@"start"] isEqual:f[@"start"]] && [e[@"length"] isEqual:f[@"length"]]) into = e;
+            if (into) [into addEntriesFromDictionary:f]; else [merged addObject:[f mutableCopy]];
+        }
+        if (merged.count) {
+            NSAttributedString *now = bodyOf(note);
+            NSAttributedString *source = [now.string isEqualToString:after.string] ? now : linkedAfter;
+            for (NSDictionary *f in merged) applyFormat(note, source, f);
+        }
         saveContext(m);
 
-        NSArray *attachmentsBefore = attachmentIdentifiers(before), *paragraphsBefore = editParagraphs(before, NO);
+        NSArray *expected = [args[@"after"] isKindOfClass:[NSArray class]] ? args[@"after"] : @[];
+        if (linksAdded > 0) {
+            NSMutableArray *rebuilt = [NSMutableArray array];
+            NSArray *entries = editParagraphs(linkedAfter, NO);
+            for (NSDictionary *e in entries) [rebuilt addObject:@{ @"text" : e[@"text"], @"key" : e[@"key"], @"fine" : e[@"fine"] }];
+            expected = rebuilt;
+        }
+        NSMutableSet *formatted = [NSMutableSet set];
+        for (NSDictionary *f in merged) [formatted addObject:f[@"paragraph"]];
         NSDictionary *check = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSAttributedString *now = bodyOf(fn);
+            NSMutableArray *differing = [NSMutableArray array];
             NSArray *got = editParagraphs(now, NO);
-            BOOL textOk = [now.string isEqualToString:before.string], count = got.count == paragraphsBefore.count;
-            BOOL styleOk = count && index < got.count && [got[index][@"style"] isEqualToString:styleName(want)];
-            BOOL othersOk = count;
-            for (NSUInteger i = 0; othersOk && i < got.count; i++) {
-                if (i != index && ![got[i][@"key"] isEqualToString:paragraphsBefore[i][@"key"]]) othersOk = NO;
+            BOOL sameCount = got.count == expected.count;
+            for (NSUInteger i = 0; i < MAX(got.count, expected.count) && differing.count < 20; i++) {
+                if (i >= got.count || i >= expected.count || ![got[i][@"text"] isEqualToString:expected[i][@"text"]]) { [differing addObject:@(i)]; continue; }
+                if ([formatted containsObject:@(i)]) continue;
+                NSString *fine = [expected[i][@"fine"] isKindOfClass:[NSString class]] ? expected[i][@"fine"] : @"";
+                if (![got[i][@"key"] isEqualToString:expected[i][@"key"]] || (fine.length && ![got[i][@"fine"] isEqualToString:fine])) [differing addObject:@(i)];
             }
-            BOOL boldOk = !clearBold || !hasBold(now, range);
-            return @{ @"textOk" : YN(textOk), @"styleOk" : YN(styleOk), @"othersOk" : YN(othersOk), @"boldOk" : YN(boldOk),
-                      @"attachmentsKept" : YN([attachmentsBefore isEqualToArray:attachmentIdentifiers(now)]),
-                      @"styleNow" : count && index < got.count ? got[index][@"style"] : @"unknown",
-                      @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) };
+            BOOL kept = [attachmentIdentifiers(now) isEqualToArray:attachmentsBefore], textOk = [now.string isEqualToString:after.string];
+            NSString *formatIssue = nil;
+            for (NSDictionary *fm in merged) { formatIssue = formatProblem(now, got, fm); if (formatIssue) break; }
+            NSMutableDictionary *r = [@{ @"attachmentsKept" : YN(kept), @"textMatches" : YN(textOk), @"differing" : differing, @"sameCount" : YN(sameCount), @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn) } mutableCopy];
+            if (formatIssue) r[@"formatProblem"] = formatIssue;
+            if (differing.count) {
+                // What each side's key is built from, for the first few differing paragraphs, so a false difference can be told from a real one.
+                NSArray *gotFull = editParagraphs(now, YES), *wantFull = editParagraphs(linkedAfter, YES);
+                NSMutableArray *rows = [NSMutableArray array];
+                for (NSNumber *n in differing) {
+                    if (rows.count >= 5) break;
+                    NSUInteger i = n.unsignedIntegerValue;
+                    id g = i < gotFull.count ? gotFull[i] : nil, w = i < wantFull.count ? wantFull[i] : nil;
+                    [rows addObject:@{
+                        @"paragraph" : n,
+                        @"textDiffers" : YN(!g || !w || ![g[@"text"] isEqualToString:w[@"text"]]),
+                        @"expectedKey" : nn(w[@"key"]), @"savedKey" : nn(g[@"key"]),
+                        @"expected" : nn(w[@"components"]), @"saved" : nn(g[@"components"]),
+                    }];
+                }
+                r[@"verifyRows"] = rows;
+            }
+            return r;
         });
-        BOOL ok = [check[@"textOk"] boolValue] && [check[@"styleOk"] boolValue] && [check[@"othersOk"] boolValue] && [check[@"boldOk"] boolValue] && [check[@"attachmentsKept"] boolValue];
-        NSString *detail = ![check[@"textOk"] boolValue] ? @"The note's text did not read back as it was."
-            : ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
-            : ![check[@"styleOk"] boolValue] ? [NSString stringWithFormat:@"The paragraph read back as %@, not %@.", check[@"styleNow"], styleName(want)]
-            : ![check[@"othersOk"] boolValue] ? @"Another paragraph's style changed."
-            : @"The paragraph is still bold.";
-        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"paragraph" : @(index), @"style" : check[@"styleNow"], @"replicasAfter" : check[@"replicasAfter"], @"cloudSync" : check[@"cloudSync"] } mutableCopy];
+        BOOL ok = [check[@"textMatches"] boolValue] && [check[@"sameCount"] boolValue] && [check[@"attachmentsKept"] boolValue] && [check[@"differing"] count] == 0 && !check[@"formatProblem"];
+        NSString *detail = ![check[@"attachmentsKept"] boolValue] ? @"The note's attachments did not read back as they were."
+            : ![check[@"textMatches"] boolValue] ? @"The note's text did not read back as planned."
+            : check[@"formatProblem"] ? check[@"formatProblem"]
+            : [NSString stringWithFormat:@"These paragraphs did not read back as planned: %@.", [check[@"differing"] componentsJoinedByString:@", "]];
+        NSMutableDictionary *result = [@{ @"id" : nn(noteURI(note)), @"changed" : @YES, @"hunks" : @(hunks.count), @"formatsApplied" : @(merged.count), @"linksAdded" : @(linksAdded) } mutableCopy];
+        if (!ok) result[@"differingParagraphs"] = check[@"differing"];
+        result[@"replicasAfter"] = check[@"replicasAfter"];
+        result[@"cloudSync"] = check[@"cloudSync"];
         NSMutableDictionary *written = [writeResult(result, ok, detail) mutableCopy];
-        if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"textOk" : check[@"textOk"], @"styleOk" : check[@"styleOk"], @"othersOk" : check[@"othersOk"], @"boldOk" : check[@"boldOk"], @"attachmentsKept" : check[@"attachmentsKept"] };
+        // The components that build each paragraph's key, for the paragraphs that differ (at most 5).
+        if (!ok) written[@"verifyDetail"] = @{ @"message" : detail, @"differingTotal" : @([check[@"differing"] count]), @"paragraphs" : check[@"verifyRows"] ?: @[] };
         return written;
     });
 }
@@ -2165,7 +2329,6 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);
     if ([action isEqualToString:@"edit_decode"]) return actionEditDecode(args);
     if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
-    if ([action isEqualToString:@"edit_restyle"]) return actionEditRestyle(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
 #if DEBUG
