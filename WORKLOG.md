@@ -1,3 +1,13 @@
+## 2026-12-02 - Integrated: Terminal one tool per program, and the #25 review fixes for Notes, Reminders and Files
+
+Merged on `feat/terminal-one-tool-per-program`: the Terminal change and `fix/notes-review-gaps` (a50c76c), `fix/reminders-review-gaps` (823fd56), `fix/files-review-gaps` (52197ac), whose entries follow. Integration fixes: the live rich-rewrite editor moved to NotesWrite.swift (NotesTopoEditing is app-only, so the test target couldn't see it); a test had `await` inside `XCTUnwrap`; Files tests send replaced files to a temporary folder instead of the person's Trash (`FilesOperations.replacedFileTrash`), with one test checking the real Trash and removing only what it put there.
+
+Oliver's decisions (2026-12-02): risky Files shares (home, `~/Library`, volume roots) warn before saving; remote Files writes stay as they are; after a trash, a 90 s background watch clears Notes' attachment marks; all of Reminders stays available (covered engine tools callable, Private Reminders features on by default, Reminders writes on in bootstrap builds); Private Notes features on by default; rich `notes_update` and `notes_append` go through `notes_edit`; Files stays Trash-only and a replaced file goes to the Trash. Next: #26-#29.
+
+**Verified**: `imcp-serverTests` 1710 of 1710 pass. Signed Release (EMBED_HOME_HELPER=YES, engines from engines-worktrees/integ/dist at 1462399) builds and passes `codesign --verify --deep --strict`. Installed to /Applications (previous app in iMCP-backups/iMCP-before-review-gaps-2026-12-02.app), helper restarted, all three engines run from /Applications. Live: `terminal_discover` answers in the new shape, and Settings > Terminal shows `terminal_xcodebuild`, `terminal_ffmpeg`, `terminal_pandoc` and `terminal_yt-dlp` once each with "Read-only forms run without asking"; the narrow tools are gone.
+
+**Not verified live**: the Notes trash watch, unreadable-database refusal, rich update and append routing and engine move interception on real notes; the Reminders hidden-list hold on prompts and resources and the restore gate; the Files swap, Trash check, replaced-file Trash and risky-folder alert. These need throwaway data and Oliver's go-ahead for the Notes and Reminders writes.
+
 ## 2026-12-02 - Terminal: one tool per program (branch `feat/terminal-one-tool-per-program`, cut from `9f592af`)
 
 **Asked**: Oliver's Terminal settings listed `terminal_xcodebuild` and `terminal_ffmpeg` (any arguments) next to seven narrower tools for the same two programs. He wants each program listed once, with everything it can do.
