@@ -8,7 +8,8 @@
 - Settings: the "Allow tools that make changes" switch is in the Tools header (it used to sit at the bottom of the page, under the found list); rows show the program, the number of read-only commands, and "Other commands off" while the setting is off; the edit sheet shows the program, the read-only commands, Advanced and Delete; Add Tool… opens a file panel at /opt/homebrew/bin.
 - README's Terminal section is rewritten for this.
 
-**Verified**: Terminal tests 49 of 49. Full suite, Release build and install below.
+**Verified**: Terminal tests 49 of 49; full `imcp-serverTests` 1711 of 1711. Signed Release built, `codesign --verify --deep --strict` passes, installed to /Applications with the helper restarted and engines running. Seen on screen: the switch in the Tools header, one row per program with its read-only command count, and the edit sheet (program, Always runs, Advanced, Delete).
+**Not verified**: Add Tool…'s file panel and a run that asks, by a real client.
 
 ## 2026-12-02 - Integrated: Terminal one tool per program, and the #25 review fixes for Notes, Reminders and Files
 
