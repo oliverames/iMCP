@@ -937,27 +937,53 @@ enum FilesOperations {
     /// On APFS the copy is a clone: it is instant and takes no space until one of the two changes.
     /// Where a clone isn't possible, the content is copied in pieces by the system.
     /// The destination is created exclusively, so nothing is ever replaced, and a copy that fails is removed.
-    /// Only files are copied. A link at the source is followed, and its target must be inside a shared folder.
+    /// A link at the source is followed, and its target must be inside a shared folder.
+    /// A folder is copied with everything in it: see ``copyFolder(_:named:in:to:named:in:roots:allowClone:maximumEntries:space:beforeCopying:)``.
     ///
     /// A full copy (not a clone) is refused unless the destination volume keeps a margin free after it:
     /// see ``spaceMargin(total:)``.
     /// - Parameters:
+    ///   - roots: The shared folders, which a link inside a copied folder must point into. Nil means the source's
+    ///     and the destination's.
     ///   - allowClone: False skips the clone. Tests use it to reach the full copy on APFS.
+    ///   - maximumEntries: The most items that a folder copy takes. Tests lower it.
     ///   - space: Reads the free and total space of the destination's volume. Tests replace it.
+    ///   - beforeCopying: Called with an item's name after a folder copy checked what it is, just before it is copied.
+    ///     Tests use it to swap items.
     static func copy(
         _ source: FilesAccess.Resolved,
         to destination: FilesAccess.Resolved,
+        roots: [FilesRoot]? = nil,
         allowClone: Bool = true,
-        space: (FilesDirectory) -> VolumeSpace? = FilesOperations.volumeSpace(of:)
+        maximumEntries: Int = FilesLimits.maximumCopyEntries,
+        space: (FilesDirectory) -> VolumeSpace? = FilesOperations.volumeSpace(of:),
+        beforeCopying: (String) -> Void = { _ in }
     ) throws -> Value {
         guard !source.isRoot, let sourceName = source.canonicalComponents.last else {
-            throw FilesError.notAFile(source.displayPath)
+            throw FilesError.invalidPath(
+                "\"\(source.displayPath)\" is a shared folder, which can't be copied as a whole. Copy a folder inside it."
+            )
         }
         guard !destination.isRoot, let destinationName = destination.canonicalComponents.last else {
             throw FilesError.alreadyExists(destination.displayPath)
         }
         let sourceParent = try FilesDirectory.openParent(of: source)
         let destinationParent = try FilesDirectory.openParent(of: destination)
+        if let found = try sourceParent.status(of: sourceName, displayPath: source.displayPath), found.isDirectory {
+            return try copyFolder(
+                source,
+                named: sourceName,
+                in: sourceParent,
+                to: destination,
+                named: destinationName,
+                in: destinationParent,
+                roots: roots ?? (source.root == destination.root ? [source.root] : [source.root, destination.root]),
+                allowClone: allowClone,
+                maximumEntries: maximumEntries,
+                space: space,
+                beforeCopying: beforeCopying
+            )
+        }
         let input = try sourceParent.openFile(sourceName, flags: O_RDONLY, displayPath: source.displayPath)
         defer { close(input) }
         var info = Darwin.stat()
@@ -1028,6 +1054,417 @@ enum FilesOperations {
                 "cloned": .bool(cloned),
             ]
         )
+    }
+
+    // MARK: - Copying folders
+
+    /// What a look through a folder found, before anything is copied.
+    struct FolderSurvey: Equatable {
+        var files = 0
+        var folders = 0
+        var bytes: Int64 = 0
+        /// Symbolic links and items that are neither files nor folders. A tree with any can't be cloned whole.
+        var others = 0
+    }
+
+    /// What a folder copy did.
+    private struct FolderCopyState {
+        var files = 0
+        var folders = 0
+        var links = 0
+        var bytes: Int64 = 0
+        var entries = 0
+        var skipped: [(path: String, reason: String)] = []
+        /// What the copy created, below the destination's parent, in the order it was created.
+        var created: [(components: [String], device: dev_t, inode: ino_t, isDirectory: Bool)] = []
+    }
+
+    /// Copies a folder and everything in it, never replacing anything: the destination must not exist.
+    ///
+    /// First the folder is read through descriptors, without following links, to count its items and bytes.
+    /// It is refused if it holds a Photos library or more than `maximumEntries` items.
+    /// If it holds only files and folders, it is cloned whole (`clonefileat` with `CLONE_NOFOLLOW`, from the
+    /// pinned folders) where the volume can, and the clone is read again: anything that differs from the first look
+    /// (a link, a Photos library, other counts) means the folder changed while it was cloned, so the clone is
+    /// removed and the copy refused.
+    ///
+    /// Otherwise the folder is copied item by item. Each folder is opened with `O_NOFOLLOW` from its parent's
+    /// descriptor, each file is opened the same way and must be a regular file, and each new item is created
+    /// exclusively. A symbolic link is copied as a link only if, from its place in the copy, it points into a shared
+    /// folder. Other links, and items that are neither files, folders nor links (pipes, sockets, devices), are
+    /// skipped and listed in the result. The full copy needs its bytes plus the margin of ``spaceMargin(total:)``
+    /// free. If anything fails, the items the copy created are removed, newest first, and only if they are still
+    /// the ones it created; nothing else is touched.
+    static func copyFolder(
+        _ source: FilesAccess.Resolved,
+        named sourceName: String,
+        in sourceParent: FilesDirectory,
+        to destination: FilesAccess.Resolved,
+        named destinationName: String,
+        in destinationParent: FilesDirectory,
+        roots: [FilesRoot],
+        allowClone: Bool,
+        maximumEntries: Int,
+        space: (FilesDirectory) -> VolumeSpace?,
+        beforeCopying: (String) -> Void
+    ) throws -> Value {
+        let folder = try sourceParent.child(sourceName, displayPath: source.displayPath)
+        var pinned = Darwin.stat()
+        guard fstat(folder.fd, &pinned) == 0 else { throw FilesError.posix(errno, source.displayPath) }
+        // Where the folder and the destination are on disk, as the file system spells them.
+        guard let sourcePath = descriptorPath(folder.fd),
+            let destinationParentPath = descriptorPath(destinationParent.fd)
+        else { throw FilesError.changedWhileWorking(source.displayPath) }
+        guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: sourcePath)) else {
+            throw FilesError.photosLibrary(source.displayPath)
+        }
+        if isSameOrInside(destinationParentPath, sourcePath) {
+            throw FilesError.invalidPath("\"\(source.displayPath)\" can't be copied into itself")
+        }
+        guard try destinationParent.status(of: destinationName, displayPath: destination.displayPath) == nil else {
+            throw FilesError.alreadyExists(destination.displayPath)
+        }
+
+        var survey = FolderSurvey()
+        var entries = 0
+        try surveyFolder(
+            folder,
+            displayPath: source.displayPath,
+            maximumEntries: maximumEntries,
+            entries: &entries,
+            survey: &survey
+        )
+
+        func result(cloned: Bool, state: FolderCopyState?) throws -> Value {
+            var extra: [String: Value] = [
+                "from": .string(source.displayPath),
+                "to": .string(destination.displayPath),
+                "type": "directory",
+                "cloned": .bool(cloned),
+                "files": .int(state?.files ?? survey.files),
+                "folders": .int(state?.folders ?? survey.folders),
+                "links": .int(state?.links ?? 0),
+                "bytes": .int(Int(state?.bytes ?? survey.bytes)),
+            ]
+            let skipped = state?.skipped ?? []
+            extra["skippedCount"] = .int(skipped.count)
+            extra["skipped"] = .array(
+                skipped.prefix(FilesLimits.maximumReportedSkips).map {
+                    ["path": .string($0.path), "reason": .string($0.reason)]
+                }
+            )
+            // A folder's size on disk says nothing useful about what it holds: `bytes` does.
+            guard case .object(var value) = try changeResult(destination, in: destinationParent, extra: extra) else {
+                return .object(extra)
+            }
+            value["size"] = nil
+            return .object(value)
+        }
+
+        // A clone of the whole tree, when it holds only files and folders.
+        if allowClone && survey.others == 0 {
+            let cloned = clonefileat(
+                sourceParent.fd,
+                sourceName,
+                destinationParent.fd,
+                destinationName,
+                UInt32(CLONE_NOFOLLOW)
+            )
+            if cloned == 0 {
+                do {
+                    // The source must still be the folder that was looked at, and the clone what that folder held.
+                    guard let now = try sourceParent.status(of: sourceName, displayPath: source.displayPath),
+                        now.st_dev == pinned.st_dev, now.st_ino == pinned.st_ino
+                    else { throw FilesError.changedWhileWorking(source.displayPath) }
+                    let copy = try destinationParent.child(destinationName, displayPath: destination.displayPath)
+                    var check = FolderSurvey()
+                    var checkEntries = 0
+                    try surveyFolder(
+                        copy,
+                        displayPath: destination.displayPath,
+                        maximumEntries: maximumEntries,
+                        entries: &checkEntries,
+                        survey: &check
+                    )
+                    guard check == survey else { throw FilesError.changedWhileWorking(source.displayPath) }
+                } catch {
+                    removeTree(destinationName, in: destinationParent)
+                    throw error
+                }
+                return try result(cloned: true, state: nil)
+            }
+            let code = errno
+            if code == EEXIST { throw FilesError.alreadyExists(destination.displayPath) }
+            // Another volume, or a file system without clones, falls back to a copy item by item.
+            guard code == ENOTSUP || code == EXDEV || code == EINVAL || code == ENOTTY else {
+                throw FilesError.posix(code, destination.displayPath)
+            }
+        }
+
+        // A clone takes no space, so only a full copy is checked. Space that can't be read isn't a reason to refuse.
+        if let space = space(destinationParent) {
+            let needed = survey.bytes + spaceMargin(total: space.total)
+            guard space.available >= needed else {
+                throw FilesError.notEnoughSpace(
+                    path: destination.displayPath,
+                    needed: needed,
+                    available: space.available
+                )
+            }
+        }
+
+        var state = FolderCopyState()
+        // Made private to iMCP while it fills, and given the source's permissions at the end.
+        guard mkdirat(destinationParent.fd, destinationName, 0o700) == 0 else {
+            throw FilesError.posix(errno, destination.displayPath)
+        }
+        do {
+            let target = try destinationParent.child(destinationName, displayPath: destination.displayPath)
+            var made = Darwin.stat()
+            guard fstat(target.fd, &made) == 0 else { throw FilesError.posix(errno, destination.displayPath) }
+            state.created.append(([destinationName], made.st_dev, made.st_ino, true))
+            try copyContents(
+                of: folder,
+                into: target,
+                components: [destinationName],
+                sourceDisplayPath: source.displayPath,
+                destinationDisplayPath: destination.displayPath,
+                roots: roots,
+                maximumEntries: maximumEntries,
+                beforeCopying: beforeCopying,
+                state: &state
+            )
+            finishFolder(from: folder, to: target, mode: pinned.st_mode)
+        } catch {
+            removeCreated(state.created, from: destinationParent)
+            // A folder that the copy couldn't record is still its own, and still empty if nothing else wrote to it.
+            if state.created.isEmpty { unlinkat(destinationParent.fd, destinationName, AT_REMOVEDIR) }
+            throw error
+        }
+        return try result(cloned: false, state: state)
+    }
+
+    /// Counts the items below `folder` without following links, and refuses a Photos library or too many items.
+    private static func surveyFolder(
+        _ folder: FilesDirectory,
+        displayPath: String,
+        maximumEntries: Int,
+        entries: inout Int,
+        survey: inout FolderSurvey
+    ) throws {
+        for name in try folder.entryNames(displayPath: displayPath).sorted() {
+            if Task.isCancelled { throw CancellationError() }
+            let itemPath = displayPath + "/" + name
+            entries += 1
+            guard entries <= maximumEntries else { throw tooManyEntries(maximumEntries) }
+            if FilesAccess.isPhotosLibraryName(name) { throw FilesError.photosLibrary(itemPath) }
+            // An item removed since the folder was read is not counted.
+            guard let info = try folder.status(of: name, displayPath: itemPath) else { continue }
+            if info.isDirectory {
+                survey.folders += 1
+                let child = try folder.child(name, displayPath: itemPath)
+                try surveyFolder(
+                    child,
+                    displayPath: itemPath,
+                    maximumEntries: maximumEntries,
+                    entries: &entries,
+                    survey: &survey
+                )
+            } else if info.isRegularFile {
+                survey.files += 1
+                survey.bytes += Int64(info.st_size)
+            } else {
+                survey.others += 1
+            }
+        }
+    }
+
+    private static func tooManyEntries(_ limit: Int) -> FilesError {
+        .tooLarge(
+            "The folder holds more than \(limit) items, the most that one files_copy takes. Nothing was copied. Copy its subfolders one at a time."
+        )
+    }
+
+    /// Copies what is in `source` into the empty folder `destination`, one item at a time.
+    private static func copyContents(
+        of source: FilesDirectory,
+        into destination: FilesDirectory,
+        components: [String],
+        sourceDisplayPath: String,
+        destinationDisplayPath: String,
+        roots: [FilesRoot],
+        maximumEntries: Int,
+        beforeCopying: (String) -> Void,
+        state: inout FolderCopyState
+    ) throws {
+        // Where links in this folder of the copy start from, as the file system spells it.
+        guard let destinationPath = descriptorPath(destination.fd) else {
+            throw FilesError.changedWhileWorking(destinationDisplayPath)
+        }
+        for name in try source.entryNames(displayPath: sourceDisplayPath).sorted() {
+            if Task.isCancelled { throw CancellationError() }
+            let itemPath = sourceDisplayPath + "/" + name
+            let copyPath = destinationDisplayPath + "/" + name
+            state.entries += 1
+            guard state.entries <= maximumEntries else { throw tooManyEntries(maximumEntries) }
+            if FilesAccess.isPhotosLibraryName(name) { throw FilesError.photosLibrary(itemPath) }
+            guard let info = try source.status(of: name, displayPath: itemPath) else { continue }
+            beforeCopying(name)
+            func record() throws {
+                var made = Darwin.stat()
+                guard fstatat(destination.fd, name, &made, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    throw FilesError.posix(errno, copyPath)
+                }
+                state.created.append((components + [name], made.st_dev, made.st_ino, made.isDirectory))
+            }
+
+            if info.isDirectory {
+                // A folder swapped for a link since it was read fails to open here, and the copy stops.
+                let child = try source.child(name, displayPath: itemPath)
+                guard mkdirat(destination.fd, name, 0o700) == 0 else { throw FilesError.posix(errno, copyPath) }
+                try record()
+                let target = try destination.child(name, displayPath: copyPath)
+                try copyContents(
+                    of: child,
+                    into: target,
+                    components: components + [name],
+                    sourceDisplayPath: itemPath,
+                    destinationDisplayPath: copyPath,
+                    roots: roots,
+                    maximumEntries: maximumEntries,
+                    beforeCopying: beforeCopying,
+                    state: &state
+                )
+                var opened = Darwin.stat()
+                guard fstat(child.fd, &opened) == 0 else { throw FilesError.posix(errno, itemPath) }
+                finishFolder(from: child, to: target, mode: opened.st_mode)
+                state.folders += 1
+            } else if info.isRegularFile {
+                // Opened without following a link, and refused unless it is still a regular file.
+                let input = try source.openFile(name, flags: O_RDONLY, displayPath: itemPath)
+                defer { close(input) }
+                var opened = Darwin.stat()
+                guard fstat(input, &opened) == 0 else { throw FilesError.posix(errno, itemPath) }
+                let output = try destination.openFile(
+                    name,
+                    flags: O_WRONLY | O_CREAT | O_EXCL,
+                    mode: 0o600,
+                    displayPath: copyPath
+                )
+                defer { close(output) }
+                try record()
+                guard
+                    fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR | COPYFILE_ACL)) == 0
+                else { throw FilesError.posix(errno, copyPath) }
+                fchmod(output, opened.st_mode & 0o7777)
+                state.files += 1
+                state.bytes += Int64(opened.st_size)
+            } else if info.isSymbolicLink {
+                guard let target = linkText(name, in: source) else {
+                    state.skipped.append((itemPath, "the link couldn't be read"))
+                    continue
+                }
+                guard linkPointsIntoSharedFolder(target, from: destinationPath, roots: roots) else {
+                    state.skipped.append((itemPath, "a symbolic link that would point outside the shared folders"))
+                    continue
+                }
+                guard symlinkat(target, destination.fd, name) == 0 else { throw FilesError.posix(errno, copyPath) }
+                try record()
+                state.links += 1
+            } else {
+                state.skipped.append((itemPath, "not a file, folder or symbolic link"))
+            }
+        }
+    }
+
+    /// Gives a copied folder its source's extended attributes and permissions, once its contents are in.
+    private static func finishFolder(from source: FilesDirectory, to destination: FilesDirectory, mode: mode_t) {
+        _ = fcopyfile(source.fd, destination.fd, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL))
+        fchmod(destination.fd, mode & 0o7777)
+    }
+
+    /// The text of the link `name` in `folder`, or nil if it can't be read.
+    private static func linkText(_ name: String, in folder: FilesDirectory) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
+        let length = readlinkat(folder.fd, name, &buffer, Int(MAXPATHLEN))
+        guard length > 0 else { return nil }
+        return String(decoding: buffer.prefix(length).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Whether a link with this text, in the folder at `folderPath`, points into one of the shared folders.
+    ///
+    /// The part of the target that exists is resolved by the system, so links and `..` in it count as they will
+    /// when the link is followed. A part that doesn't exist yet may not contain `..`, since what it would climb out of
+    /// is unknown.
+    static func linkPointsIntoSharedFolder(_ text: String, from folderPath: String, roots: [FilesRoot]) -> Bool {
+        guard !text.isEmpty else { return false }
+        var existing = text.hasPrefix("/") ? text : folderPath + "/" + text
+        var missing: [String] = []
+        while !FilesAccess.lexists(existing) {
+            // NSString keeps a trailing ".." as a name, where URL would add another.
+            let last = (existing as NSString).lastPathComponent
+            guard !last.isEmpty, last != "/" else { return false }
+            missing.insert(last, at: 0)
+            existing = (existing as NSString).deletingLastPathComponent
+        }
+        guard !missing.contains(".."), let resolved = FilesAccess.realPath(existing) else { return false }
+        var target = URL(fileURLWithPath: resolved)
+        for component in missing where component != "." { target.appendPathComponent(component) }
+        guard !FilesAccess.isInsidePhotosLibrary(target) else { return false }
+        return roots.contains { isSameOrInside(target.path, $0.url.path) }
+    }
+
+    /// Whether `path` is `folder` or inside it, comparing names without case, as APFS does by default.
+    private static func isSameOrInside(_ path: String, _ folder: String) -> Bool {
+        let components = URL(fileURLWithPath: path).pathComponents
+        let prefix = URL(fileURLWithPath: folder).pathComponents
+        return components.count >= prefix.count
+            && zip(components, prefix).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+    }
+
+    /// Where a descriptor points, as the file system spells it.
+    private static func descriptorPath(_ descriptor: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    /// Removes what a failed folder copy created, newest first. Each item is reached from `parent` one folder at a
+    /// time without following links, and removed only if it is still the item that was created (device and inode).
+    /// A folder is removed only if it is empty, so nothing that another process put in it is lost.
+    private static func removeCreated(
+        _ created: [(components: [String], device: dev_t, inode: ino_t, isDirectory: Bool)],
+        from parent: FilesDirectory
+    ) {
+        for item in created.reversed() {
+            guard let name = item.components.last else { continue }
+            var folder = parent
+            var reachable = true
+            for component in item.components.dropLast() {
+                guard let next = try? folder.child(component, displayPath: component) else {
+                    reachable = false
+                    break
+                }
+                folder = next
+            }
+            guard reachable else { continue }
+            var info = Darwin.stat()
+            guard fstatat(folder.fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                info.st_dev == item.device, info.st_ino == item.inode
+            else { continue }
+            unlinkat(folder.fd, name, item.isDirectory ? AT_REMOVEDIR : 0)
+        }
+    }
+
+    /// Removes a clone that iMCP just made and found wrong, without following links.
+    private static func removeTree(_ name: String, in parent: FilesDirectory) {
+        guard let info = try? parent.status(of: name, displayPath: name) else { return }
+        if info.isDirectory, let folder = try? parent.child(name, displayPath: name) {
+            for entry in (try? folder.entryNames(displayPath: name)) ?? [] { removeTree(entry, in: folder) }
+            unlinkat(parent.fd, name, AT_REMOVEDIR)
+        } else {
+            unlinkat(parent.fd, name, 0)
+        }
     }
 
     /// The free and total bytes of a volume.
