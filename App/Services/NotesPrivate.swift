@@ -702,9 +702,19 @@ enum NotesPrivate {
         bridge: Bridge = NotesPrivate.perform,
         runner: any NotesScriptRunning = AppleNotesScriptRunner(),
         editor: any NotesEditing = NotesEditingUnavailable(),
-        cards: any NotesLinkCardFetching = LiveNotesLinkCardFetcher()
+        cards: any NotesLinkCardFetching = LiveNotesLinkCardFetcher(),
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
+        if tool == NotesRecover.toolName {
+            return try await NotesRecover.run(
+                arguments: arguments,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner,
+                attachmentGuard: attachmentGuard
+            )
+        }
         if tool == NotesEdit.toolName {
             return try await NotesEdit.run(
                 arguments: arguments,

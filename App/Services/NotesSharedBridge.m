@@ -1319,6 +1319,132 @@ static NSDictionary *actionPin(NSDictionary *args) {
     });
 }
 
+#pragma mark - Recovering a note from Recently Deleted
+// Notes marks a note's attachments for deletion (ZMARKEDFORDELETION) when another program takes the note out of
+// Recently Deleted with the scripting `move`, and removes the marked rows for good when Notes quits. The Notes app's
+// own Recover keeps them. NotesShared has no single "recover" call (the one it has, +[ICNote recoverNote:intoLocalFolder:],
+// copies a note into a local folder), so a recover here is made of what Notes' own code uses: set the note's folder
+// (-[ICNote setFolder:]), then undelete every attachment that is marked, with +[ICAttachment undeleteAttachment:],
+// -[ICAttachment unmarkForDeletion] and +[ICMedia undeleteMedia:]. The Swift side reads the rows again for a while
+// afterwards and calls `attachments.unmark` if Notes marks them again.
+
+/// Finds a folder by the Notes-app id (`x-coredata://…/ICFolder/pN`).
+static id findFolderByID(NSManagedObjectContext *moc, NSString *ident) {
+    id found = nil;
+    NSURL *u = [ident isKindOfClass:[NSString class]] && [ident hasPrefix:@"x-coredata://"] ? [NSURL URLWithString:ident] : nil;
+    NSManagedObjectID *oid = u ? [moc.persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+    if (oid) {
+        @try { found = [moc existingObjectWithID:oid error:nil]; } @catch (NSException *ex) { found = nil; }
+    }
+    if (!found || ![entityName(found) isEqualToString:@"ICFolder"]) fail(@"folder_not_found", [NSString stringWithFormat:@"No folder with id %@.", ident]);
+    return found;
+}
+
+/// Every attachment row of a note, marked for deletion or not, inline ones included.
+static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m) {
+    NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICBaseAttachment"];
+    r.predicate = [NSPredicate predicateWithFormat:@"note == %@", note];
+    return [m executeFetchRequest:r error:nil] ?: @[];
+}
+
+/// Undeletes one object that Notes marked: through its class's undelete method when it has one, then
+/// through `unmarkForDeletion`, then by clearing the flag.
+static void undeleteObject(id object, Class owner, SEL classUndelete) {
+    if (owner && [object isKindOfClass:owner] && [owner respondsToSelector:classUndelete]) ((V1)objc_msgSend)(owner, classUndelete, object);
+    if (!boolVal(object, @"markedForDeletion")) return;
+    if ([object respondsToSelector:SEL_(unmarkForDeletion)]) sendV0(object, SEL_(unmarkForDeletion));
+    if (!boolVal(object, @"markedForDeletion") || ![object respondsToSelector:SEL_(setMarkedForDeletion:)]) return;
+    ((VB)objc_msgSend)(object, SEL_(setMarkedForDeletion:), NO);
+}
+
+/// Clears the mark on each of the note's attachments (and their media) that has one. Returns how many it cleared.
+static NSUInteger unmarkAttachments(id note, NSManagedObjectContext *m) {
+    NSUInteger cleared = 0;
+    Class attachmentClass = NSClassFromString(@"ICAttachment");
+    Class mediaClass = NSClassFromString(@"ICMedia");
+    for (id attachment in allAttachmentsOf(note, m)) {
+        id media = safeValue(attachment, @"media");
+        BOOL attachmentMarked = boolVal(attachment, @"markedForDeletion");
+        BOOL mediaMarked = media && boolVal(media, @"markedForDeletion");
+        if (!attachmentMarked && !mediaMarked) continue;
+        if (attachmentMarked) {
+            undeleteObject(attachment, attachmentClass, SEL_(undeleteAttachment:));
+            if ([attachment respondsToSelector:SEL_(undeleteAttachmentPreviewImages)]) sendV0(attachment, SEL_(undeleteAttachmentPreviewImages));
+        }
+        if (mediaMarked) undeleteObject(media, mediaClass, SEL_(undeleteMedia:));
+        cleared++;
+    }
+    return cleared;
+}
+
+static NSUInteger markedAttachmentCount(id note, NSManagedObjectContext *m) {
+    NSUInteger marked = 0;
+    for (id attachment in allAttachmentsOf(note, m)) {
+        id media = safeValue(attachment, @"media");
+        if (boolVal(attachment, @"markedForDeletion") || (media && boolVal(media, @"markedForDeletion"))) marked++;
+    }
+    return marked;
+}
+
+static BOOL noteIsInTrash(id note) {
+    return [note respondsToSelector:SEL_(isDeletedOrInTrash)] && sendB0(note, SEL_(isDeletedOrInTrash));
+}
+
+/// Takes a note out of Recently Deleted into a folder of the same account, and clears any mark on its attachments.
+static NSDictionary *actionRecover(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
+        if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so it cannot be recovered here. Recover it in the Notes app.");
+        if (boolVal(note, @"markedForDeletion")) fail(@"note_deleted", @"That note is deleted for good and cannot be recovered.");
+        if (!noteIsInTrash(note)) fail(@"not_in_recently_deleted", @"That note is not in Recently Deleted. Use notes_move to move it.");
+        NSString *account = accountName(note);
+        id folder = nil;
+        if ([args[@"folderID"] isKindOfClass:[NSString class]]) {
+            folder = findFolderByID(m, args[@"folderID"]);
+        } else if ([args[@"folder"] isKindOfClass:[NSString class]]) {
+            folder = findFolder(m, args[@"folder"], args[@"account"] ?: account);
+        } else {
+            folder = send0(safeValue(note, @"account"), SEL_(defaultFolder));
+            if (!folder) fail(@"folder_not_found", @"The note's account has no default folder. Pass folder.");
+        }
+        if (([folder respondsToSelector:SEL_(isTrashFolder)] && sendB0(folder, SEL_(isTrashFolder))) || boolVal(folder, @"markedForDeletion")) {
+            fail(@"invalid_folder", @"Choose a folder that is not Recently Deleted.");
+        }
+        if (![[accountName(folder) lowercaseString] isEqualToString:[account lowercaseString]]) {
+            fail(@"cross_account", [NSString stringWithFormat:@"The note is in the %@ account and that folder is in %@. Recover it into a folder of its own account, then move it.", account, accountName(folder)]);
+        }
+        NSString *title = strVal(note, @"title") ?: @"";
+        NSManagedObjectID *folderID = [folder objectID];
+        need(note, SEL_(setFolder:));
+        ((V1)objc_msgSend)(note, SEL_(setFolder:), folder);
+        NSUInteger cleared = unmarkAttachments(note, m);
+        saveContext(m);
+        NSDictionary *back = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+            id now = safeValue(fn, @"folder");
+            return @{ @"inTrash" : YN(noteIsInTrash(fn)), @"inFolder" : YN([[now objectID] isEqual:folderID]), @"folder" : nn(folderPath(now)), @"marked" : @(markedAttachmentCount(fn, f)) };
+        });
+        BOOL ok = ![back[@"inTrash"] boolValue] && [back[@"inFolder"] boolValue] && [back[@"marked"] unsignedIntegerValue] == 0;
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"title" : title, @"folder" : back[@"folder"], @"account" : account, @"attachmentMarksCleared" : @(cleared) }, ok, @"The note did not read back in the folder with its attachments unmarked.");
+    });
+}
+
+/// Clears the mark on a note's attachments again, for a note that was recovered a moment ago.
+static NSDictionary *actionUnmarkAttachments(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        // Notes may have marked rows in its own process since this context last read them.
+        m.stalenessInterval = 0;
+        for (id attachment in allAttachmentsOf(note, m)) [m refreshObject:attachment mergeChanges:NO];
+        NSUInteger cleared = unmarkAttachments(note, m);
+        if (cleared > 0) saveContext(m);
+        NSUInteger left = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(markedAttachmentCount(fn, f)); }) unsignedIntegerValue];
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"attachmentMarksCleared" : @(cleared) }, left == 0, @"An attachment is still marked for deletion.");
+    });
+}
+
 static id newTodoStyle(BOOL done, NSString **uuidOut) {
     Class sc = cls(@"ICTTParagraphStyle");
     id style = send0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
@@ -2419,6 +2545,8 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"tags.list"]) return actionTagsList(args);
     if ([action isEqualToString:@"tags.change"]) return actionTagsChange(args);
     if ([action isEqualToString:@"pin"]) return actionPin(args);
+    if ([action isEqualToString:@"recover"]) return actionRecover(args);
+    if ([action isEqualToString:@"attachments.unmark"]) return actionUnmarkAttachments(args);
     if ([action isEqualToString:@"checklist.get"]) return actionChecklistGet(args);
     if ([action isEqualToString:@"checklist.add"]) return actionChecklistAdd(args);
     if ([action isEqualToString:@"checklist.set"]) return actionChecklistSet(args);
