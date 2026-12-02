@@ -547,12 +547,12 @@ enum NotesParagraphLinkTools {
         return Tool(
             name: "notes_paragraph_link",
             description:
-                "Links to one paragraph of a note that keep working after the note is edited. Actions: create (id and text name the paragraph; returns a link that a person can click to open it from anywhere on this Mac; the tool never opens Notes itself), repair (point the link at its paragraph again), and delete (forget the link; the note is untouched). create and repair may give the paragraph a new hidden identifier, never new text. When two paragraphs fit a link equally well, none is chosen. Needs Private Notes features and Allow tools that make changes.",
+                "Links to one paragraph of a note that keep working after the note is edited. Actions: create (id and text name the paragraph; returns a link that opens it from anywhere on this Mac), open (show the paragraph in Notes), repair (point the link at its paragraph again), and delete (forget the link; the note is untouched). create, open, and repair may give the paragraph a new hidden identifier, never new text. When two paragraphs fit a link equally well, none is chosen. Needs Private Notes features and Allow tools that make changes.",
             inputSchema: .object(
                 properties: [
                     "action": .string(
                         description: "What to do",
-                        enum: [.string("create"), .string("repair"), .string("delete")]
+                        enum: [.string("create"), .string("open"), .string("repair"), .string("delete")]
                     ),
                     "id": .string(description: "The note, for create: its id or UUID"),
                     "text": .string(description: "The paragraph's text, or part of it, for create"),
@@ -560,7 +560,7 @@ enum NotesParagraphLinkTools {
                         description: "Which of several matching paragraphs, counted from 0, for create"
                     ),
                     "label": .string(description: "A name to keep with the link, for create"),
-                    "link": .string(description: "The paragraph link, for repair and delete"),
+                    "link": .string(description: "The paragraph link, for open, repair, and delete"),
                 ],
                 required: ["action"],
                 additionalProperties: false
@@ -600,12 +600,13 @@ enum NotesParagraphLinkTools {
                         label: try Self.text(arguments, "label")
                     )
                 )
+            case "open": return Self.value(try await service.open(try required("link")))
             case "repair": return Self.value(try await service.repair(try required("link")))
             case "delete": return Self.value(try await service.delete(try required("link")))
             default:
                 throw NotesParagraphLinks.failure(
                     "invalid_action",
-                    "action must be create, repair, or delete."
+                    "action must be create, open, repair, or delete."
                 )
             }
         }

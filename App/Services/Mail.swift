@@ -37,7 +37,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// Asks for the Mail folder when the index is not readable yet.
     ///
     /// Activation reports failures in an alert and never throws.
-    /// A canceled or denied grant leaves the service on, because the engine's tools don't need the folder.
+    /// `mail_compose` needs no folder access,
+    /// so a canceled or denied grant must leave the service on.
     func activate() async throws {
         guard !Task.isCancelled else { return }
         if canAccessDatabase {
@@ -62,13 +63,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             log.error("Mail folder access failed: \(error.localizedDescription)")
             await showAlert(
                 title: "Mail reading is unavailable",
-                message: MailToolError(underlying: error).localizedDescription
+                message: MailToolError(underlying: error).localizedDescription + " Composition is still available."
             )
         }
     }
 
     /// The engine's write tools are new, so they start off.
-    var writesEnabledByDefault: Bool { false }
+    /// A build without the engine keeps `mail_compose` on, as it was.
+    var writesEnabledByDefault: Bool {
+        !EngineCatalog.shared.isBundled(EngineCatalog.mailEngine)
+    }
 
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
@@ -219,6 +223,52 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             }
             return content.value(for: identifier)
         }
+
+        Tool(
+            name: "mail_compose",
+            description: "Open a compose URL in the default email app. Does not save or send a message.",
+            inputSchema: .object(
+                properties: [
+                    "to": .string(
+                        description: "Comma-separated recipient addresses"
+                    ),
+                    "cc": .string(
+                        description: "Comma-separated CC addresses"
+                    ),
+                    "bcc": .string(
+                        description: "Comma-separated BCC addresses"
+                    ),
+                    "subject": .string(),
+                    "body": .string(
+                        description: "Plain-text body"
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Compose Mail",
+                readOnlyHint: false,
+                destructiveHint: false,
+                openWorldHint: true
+            )
+        ) { arguments in
+            let composition = MailComposition(
+                to: try self.argument("to", in: arguments, as: \.stringValue),
+                cc: try self.argument("cc", in: arguments, as: \.stringValue),
+                bcc: try self.argument("bcc", in: arguments, as: \.stringValue),
+                subject: try self.argument("subject", in: arguments, as: \.stringValue),
+                body: try self.argument("body", in: arguments, as: \.stringValue)
+            )
+
+            log.debug("Opening a compose URL in the default email app")
+            try composition.open(using: NSWorkspace.shared.open)
+
+            return [
+                "@context": "https://schema.org",
+                "@type": "CommunicateAction",
+                "description": "Opened the compose URL in the default email app. No message was saved or sent by iMCP.",
+            ]
+        }
     }
 
     /// Returns an optional argument, or throws if it is present with the wrong type.
@@ -367,7 +417,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         guard isMailDirectory(url) else {
             showAlert(
                 title: "Select ~/Library/Mail to enable reading",
-                message: "Other folders and exported mail are unsupported."
+                message: "Other folders and exported mail are unsupported. Composition remains available."
             )
             return nil
         }
@@ -402,6 +452,7 @@ enum MailError: LocalizedError, CustomStringConvertible, Equatable {
     case invalidArgument(String)
     case accessExpired
     case folderNotReadable
+    case composeFailed
 
     var description: String { localizedDescription }
 
@@ -413,7 +464,9 @@ enum MailError: LocalizedError, CustomStringConvertible, Equatable {
             return "Mail folder access has expired. Switch Mail off and on to select the folder again."
         case .folderNotReadable:
             return
-                "Mail folder access is unavailable. Switch Mail off and on to select ~/Library/Mail."
+                "Mail folder access is unavailable. Switch Mail off and on to select ~/Library/Mail. Composition remains available."
+        case .composeFailed:
+            return "The default email app could not open the compose URL."
         }
     }
 }
@@ -552,5 +605,62 @@ extension Envelope.Store.SearchResult {
                 "description": .string(description),
             ],
         ]
+    }
+}
+
+/// A draft that the default email app opens from a `mailto` URL.
+struct MailComposition {
+    /// Comma-separated recipient addresses.
+    var to: String?
+    var cc: String?
+    var bcc: String?
+    var subject: String?
+    /// Plain-text body. Line breaks of any kind become CRLF in the URL.
+    var body: String?
+
+    var url: URL {
+        get throws {
+            let forbidden = CharacterSet.controlCharacters.union(.newlines)
+            for field in [to, cc, bcc, subject].compactMap({ $0 }) {
+                guard !field.unicodeScalars.contains(where: forbidden.contains) else {
+                    throw MailError.invalidArgument(
+                        "recipients and subject must not contain line breaks or control characters"
+                    )
+                }
+            }
+
+            let body = body?
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .replacingOccurrences(of: "\n", with: "\r\n")
+            let fields = [("cc", cc), ("bcc", bcc), ("subject", subject), ("body", body)]
+                .compactMap { name, value in value.map { name + "=" + Self.encode($0) } }
+            let recipients = (to ?? "")
+                .split(separator: ",", omittingEmptySubsequences: false)
+                .map { Self.encode(String($0)) }
+                .joined(separator: ",")
+
+            let query = fields.isEmpty ? "" : "?" + fields.joined(separator: "&")
+            guard let url = URL(string: "mailto:" + recipients + query) else {
+                throw MailError.composeFailed
+            }
+            return url
+        }
+    }
+
+    /// Opens the draft. The opener returns whether an app accepted the URL.
+    func open(using opener: (URL) -> Bool) throws {
+        guard opener(try url) else {
+            throw MailError.composeFailed
+        }
+    }
+
+    /// Encodes everything but RFC 3986 unreserved characters,
+    /// so no part of a field can act as a `mailto` delimiter.
+    private static func encode(_ text: String) -> String {
+        let unreserved = CharacterSet(
+            charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+        )
+        return text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
     }
 }

@@ -76,13 +76,14 @@ final class ServiceWritesTests: XCTestCase {
             MusicService.shared.writeToolNames,
             MusicPlaylistWrites.toolNames.union(["music_control"])
         )
-        XCTAssertTrue(MailService.shared.writeToolNames.isEmpty)
+        XCTAssertEqual(MailService.shared.writeToolNames, ["mail_compose"])
     }
 
     // MARK: - Defaults
 
     func testServicesThatAlreadyHadWritesStartWithThemOn() {
         XCTAssertTrue(MusicService.shared.writesEnabledByDefault)
+        XCTAssertTrue(MailService.shared.writesEnabledByDefault)
         XCTAssertTrue(MusicService.shared.areWritesEnabled(defaults: defaults))
     }
 

@@ -138,7 +138,9 @@ final class NotesOrganizeTests: XCTestCase {
             NotesOrganizeScripts.getNote("x"), NotesOrganizeScripts.selectedNotes, NotesOrganizeScripts.defaultLocation,
             NotesOrganizeScripts.listFolders(account: nil),
             NotesOrganizeScripts.deleteNote("x", expectedPlainText: nil),
-            NotesOrganizeScripts.listAttachments("x"),
+            NotesOrganizeScripts.showAccount(nil),
+            NotesOrganizeScripts.showAttachment(id: "x", attachmentID: "y"),
+            NotesOrganizeScripts.showNote("x"), NotesOrganizeScripts.listAttachments("x"),
             NotesOrganizeScripts.addAttachment(id: "x", path: "/a"),
             NotesOrganizeScripts.saveAttachment(id: "x", attachmentID: "y", path: "/a"),
             NotesOrganizeScripts.updateNote(id: "x", expectedPlainText: "", bodyHTML: ""),
@@ -146,6 +148,7 @@ final class NotesOrganizeTests: XCTestCase {
             NotesOrganizeScripts.listNotes(account: nil, folder: NotesFolderPath(components: [])),
             NotesOrganizeScripts.moveNote(id: "x", account: nil, folder: NotesFolderPath(components: ["A"])),
             NotesOrganizeScripts.renameFolder(account: nil, folder: NotesFolderPath(components: ["A"]), newName: "B"),
+            NotesOrganizeScripts.showFolder(account: nil, folder: NotesFolderPath(components: ["A"])),
         ]
         for call in calls {
             XCTAssertTrue(NotesOrganizeScripts.source.contains("on \(call.name)("), call.name)
@@ -171,8 +174,9 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(move.contains("return {newID, theName, folderName}"))
     }
 
-    func testNoHandlerActivatesOrShowsNotes() throws {
+    func testOnlyTheShowHandlersActivateOrRevealNotes() throws {
         let source = NotesOrganizeScripts.source
+        let showing: Set<String> = ["showNote", "showFolder", "showAccount", "showAttachment"]
         let names = source.components(separatedBy: "\n").compactMap { line -> String? in
             guard line.hasPrefix("on "), let paren = line.firstIndex(of: "(") else { return nil }
             return String(line[line.index(line.startIndex, offsetBy: 3) ..< paren])
@@ -181,7 +185,7 @@ final class NotesOrganizeTests: XCTestCase {
         for name in names {
             let text = try handler(name)
             let raises = text.contains("activate") || text.contains("reveal") || text.contains("show ")
-            XCTAssertFalse(raises, name)
+            XCTAssertEqual(raises, showing.contains(name), name)
         }
     }
 
@@ -245,7 +249,7 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(script.contains("set theID to (id of theAttachment) as text"))
     }
 
-    func testSaveAttachmentAcceptsTheDatabaseUUIDOrTheScriptingID() async throws {
+    func testSaveAndShowAttachmentAcceptTheDatabaseUUIDOrTheScriptingID() async throws {
         let attachmentUUID = "E1A5F3B7-0C28-4D96-B4E2-6A9D1C7F3085"
         let attachmentScript = "x-coredata://ABC/ICAttachment/p9"
         let mapper = FakeNotesIDMapper(
@@ -262,6 +266,16 @@ final class NotesOrganizeTests: XCTestCase {
                 "path": .string(folder.path + "/a\(index).png"),
             ])
             XCTAssertEqual(runner.recorded.last?.parameters[1], .string(attachmentScript), given)
+            _ = try await all["notes_show_attachment"]!(["id": .string(noteUUID), "attachmentId": .string(given)])
+            XCTAssertEqual(runner.recorded.last?.parameters[1], .string(attachmentScript), given)
+        }
+        do {
+            _ = try await all["notes_show_attachment"]!([
+                "id": .string(noteUUID), "attachmentId": "11111111-2222-3333-4444-555555555555",
+            ])
+            XCTFail("an unknown UUID was passed on")
+        } catch {
+            XCTAssertNotNil(error as? NotesWriteError)
         }
     }
 
@@ -391,6 +405,9 @@ final class NotesOrganizeTests: XCTestCase {
                 ]
             case "listFolders": return ["x-coredata://ABC/ICFolder/p3", "Work", "", "iCloud", "2"]
             case "defaultLocation": return ["acct", "iCloud", "x-coredata://ABC/ICFolder/p3", "Notes"]
+            case "showNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
+            case "showAccount": return ["acct", "iCloud"]
+            case "showAttachment": return ["att", "photo.jpg"]
             default: return []
             }
         }
@@ -531,6 +548,17 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(rows[1].objectValue?["error"]?.stringValue).contains("changed"))
         XCTAssertTrue(try XCTUnwrap(rows[2].objectValue?["error"]?.stringValue).contains("expectedContentHash"))
         XCTAssertEqual(runner.recorded.filter { $0.name == "deleteNote" }.map(\.parameters.first), [.string(noteID)])
+    }
+
+    func testShowingAnAccountOrAttachmentPassesItToTheScript() async throws {
+        let runner = FakeRunner()
+        let all = tools(runner: runner)
+        _ = try await all["notes_show_account"]!(["account": "iCloud"])
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string("iCloud")])
+        let shown = try await all["notes_show_attachment"]!(["id": .string(noteUUID), "attachmentId": "att"])
+        XCTAssertEqual(runner.recorded.last?.name, "showAttachment")
+        XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string("att")])
+        XCTAssertEqual(shown.objectValue?["name"]?.stringValue, "photo.jpg")
     }
 
     // MARK: - Rewrite guard
@@ -750,7 +778,7 @@ final class NotesOrganizeTests: XCTestCase {
     func testEveryToolThatTakesANoteTakesEitherIDAndScriptsTheNotesAppsID() async throws {
         let hash = NotesContentHash.hash(of: "Plan\nline")
         let calls: [(String, [String: Value])] = [
-            ("notes_get", [:]), ("notes_list_attachments", [:]), ("notes_markdown", [:]),
+            ("notes_get", [:]), ("notes_show", [:]), ("notes_list_attachments", [:]), ("notes_markdown", [:]),
             ("notes_delete", ["expectedContentHash": .string(hash)]), ("notes_move", ["folder": "Archive"]),
             ("notes_append", ["text": "x"]),
             ("notes_update", ["expectedContentHash": .string(hash), "body": "x"]),
@@ -818,6 +846,7 @@ final class NotesOrganizeTests: XCTestCase {
                 "delete",
                 try await all["notes_delete"]!(["id": .string(noteID), "expectedContentHash": .string(hash)])
             ),
+            ("show", try await all["notes_show"]!(["id": .string(noteID)])),
         ]
         for (label, value) in results {
             XCTAssertEqual(value.objectValue?["identifier"]?.stringValue, noteUUID, label)

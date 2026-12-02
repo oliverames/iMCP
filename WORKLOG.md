@@ -899,25 +899,3 @@ Merged upstream main into the parked #387 (`4ef746d`), #389 (`a76dc56`) and, thr
 - `messages_fetch` gains `messageId` and `repliesTo`; `messages_tapback_types` reports the new `canSend`.
 
 **Not verified**: nothing touched Messages. The element roles, action names, menu titles, and tapback button labels the runner looks for are inferred, not read from a live window; `dryRun` reports what it saw (diagnostics) so they can be corrected on the first live run.
-
----
-
-## 2026-12-01 - iMCP never drives another app's user interface
-
-**Decision (Oliver)**: The Macs that run iMCP are usually in use by a person, so iMCP must not use Accessibility clicks, synthesized keystrokes or mouse events, or bring other apps to the front. Everything goes through APIs, databases, and scripting that doesn't take over the screen. Branch `fix/no-ui-automation`, cut from `sync/upstream-2026-11-30` and merged with it at `f532bd2`.
-
-**Messages route re-check on macOS 27.3 (before removing 6253ece's tools)**:
-- `sdef /System/Applications/Messages.app`: commands are `send`, `login`, `logout` only. No tapback, reply, edit, or unsend (searching the sdef for tapback, reply, and edit finds nothing).
-- App Intents: the only metadata in the Messages bundle is `MessagesActionExtension.appex/.../Metadata.appintents`, which holds one action (`ConversationListFocusFilterAction`, a Focus filter) and no entities. Nothing sends a tapback, reply, edit, or unsend. Shortcuts has no such action either, and the brief excluded Shortcuts.
-- IMCore: `imagent` carries private entitlements (`com.apple.private.imcore.*`) that a third-party process can't hold. Calling IMCore without them, with SIP on (`csrutil status`: enabled), isn't possible; the remaining route is injecting into Messages or imagent (BlueBubbles), which needs SIP off. Inference from the entitlements; I did not try to connect.
-- Conclusion: no non-UI route exists. Messages can only send text and files.
-
-**Removed**:
-- `messages_tapback`, `messages_reply`, `messages_edit`, `messages_unsend`; `App/Services/MessagesActionTools.swift`, `Helper/Services/MessagesAccessibility.swift`, `Shared/Messages/MessagesActions.swift`, `Tests/imcp-serverTests/MessagesActionsTests.swift`; the `messagesAction` XPC method (helper protocol 11 -> 12; the assertion moved to `HomeXPCTests`). Kept `messages_fetch` `messageId` and `repliesTo`. `messages_tapback_types` reports `canSend: ["text", "files"]`; its description, `messages_send`'s, and the README say plainly that tapbacks, threaded replies, edits, and unsends aren't available.
-- Other tools whose whole job is to open or front another app's window: `notes_show`, `notes_show_folder`, `notes_show_account`, `notes_show_attachment` (AppleScript `activate` plus `show`), `mail_compose` (opens a `mailto:` compose window), `phone_call` (opens a `tel:` URL, which fronts Phone or FaceTime), `reminders_show` (opens a reminder URL), `shortcuts_view` (`shortcuts view` fronts the Shortcuts editor), and the `open` action of `notes_paragraph_link` (a click on a paragraph link by a person still opens Notes).
-- Changed: `shortcuts_create` opens the signed file in Shortcuts with `activates = false`, so the Add Shortcut sheet waits in the Shortcuts window until the person goes to Shortcuts. Mail's writes now default to off (only the engine's write tools remain).
-- No Accessibility usage description, entitlement, or `AXIsProcessTrusted` call remained outside the removed files (searched App, Helper, Shared, Scripts, plists, and entitlements).
-
-**Not covered here**: tools that come from the external engines (NotesCTL, remctl, MailCTL), such as `notesctl_show`, `notesctl_open_link`, and `remctl_show_list`, live in those engines' repositories; iMCP's own windows (approval, settings, onboarding) still activate iMCP, which is its own UI. `shortcuts_run` runs a shortcut headless, but a shortcut can show its own UI.
-
-**Not verified live**: nothing was run against Shortcuts, Notes, or Messages; with `activates = false`, whether Shortcuts shows the sheet when it is launched by this open and stays in the background needs one manual check.

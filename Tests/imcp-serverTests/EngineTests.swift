@@ -488,6 +488,16 @@ final class EngineGuardTests: XCTestCase {
         }
     }
 
+    func testRemindersShowIsRegisteredWithoutTheEngine() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        XCTAssertFalse(catalog.isBundled(EngineCatalog.remindersEngine))
+        XCTAssertTrue(catalog.tools(for: EngineCatalog.remindersEngine).isEmpty)
+        EngineCompanions.registerReminderTools(in: catalog) { _ in true }
+        XCTAssertEqual(catalog.tools(for: EngineCatalog.remindersEngine).map(\.name), ["reminders_show"])
+        XCTAssertTrue(catalog.toolNames(for: EngineCatalog.remindersEngine).isEmpty)
+    }
+
     func testARetiredToolIsHiddenAndRefusedWithItsReplacement() throws {
         let catalog = try catalog(retired: [
             EngineRetirement(tool: "remctl_doctor", replacement: ["reminders_status"]),
@@ -852,4 +862,41 @@ final class EngineGuardTests: XCTestCase {
         store.selection = selection
         XCTAssertTrue(store.selection.hidesAnything)
     }
+
+    func testShowReminderRefusesWhileAListIsHiddenAndOpensOtherwise() async throws {
+        let suite = "EngineTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let link: Value = ["link": "x-apple-reminderkit://REMCDReminder/11111111-1111-4111-8111-111111111111"]
+
+        let opened = OpenedLinks()
+        let tool = EngineCompanions.showReminder(defaults: defaults) { url in
+            await opened.add(url)
+            return true
+        }
+        _ = try await tool.callAsFunction(link.objectValue ?? [:])
+        let afterShared = await opened.count
+        XCTAssertEqual(afterShared, 1)
+
+        var store = CalendarSelectionStore.reminderLists
+        store.defaults = defaults
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: "L1")
+        store.selection = selection
+        // Lists can't be checked without Reminders access, so the link stays closed.
+        do {
+            _ = try await tool.callAsFunction(link.objectValue ?? [:])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "lists_unchecked")
+        }
+        let afterHidden = await opened.count
+        XCTAssertEqual(afterHidden, 1)
+    }
+}
+
+private actor OpenedLinks {
+    private var urls: [URL] = []
+    var count: Int { urls.count }
+    func add(_ url: URL) { urls.append(url) }
 }

@@ -60,6 +60,57 @@ enum EngineCompanions {
             ])
         }
     }
+
+    /// Adds the Reminders companions to the catalog, with or without the Reminders engine.
+    static func registerReminderTools(in catalog: EngineCatalog, open: @escaping @Sendable (URL) async -> Bool) {
+        catalog.setCompanions([showReminder(open: open)], for: EngineCatalog.remindersEngine)
+    }
+
+    /// Shows a reminder in the Reminders app.
+    static func showReminder(
+        defaults: UserDefaults = .standard,
+        open: @escaping @Sendable (URL) async -> Bool
+    ) -> Tool {
+        // `UserDefaults` is thread safe, so the tool may keep the one it was made with.
+        struct Settings: @unchecked Sendable { let defaults: UserDefaults }
+        let settings = Settings(defaults: defaults)
+        return Tool(
+            name: "reminders_show",
+            description:
+                "Show one reminder in the Reminders app on this Mac, given the deepLink that a reminder result carries. It changes nothing.",
+            inputSchema: .object(
+                properties: [
+                    "link": .string(
+                        description: "The reminder's deepLink, such as x-apple-reminderkit://REMCDReminder/<UUID>"
+                    )
+                ],
+                required: ["link"],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "Show Reminder", readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            guard case .string(let text) = arguments["link"], let url = reminderURL(text) else {
+                throw EngineError(
+                    "link must be a reminder's deepLink: x-apple-reminderkit://REMCDReminder/ and its UUID."
+                )
+            }
+            // A reminder in a list that isn't shared stays closed too.
+            let gate = ReminderListGate.live(defaults: settings.defaults)
+            try await gate.check(
+                RemindersPrivate.Request(action: "show", args: ["id": url.lastPathComponent]),
+                performer: { _ in [:] }
+            )
+            guard await open(url) else { throw EngineError("Reminders didn't open the link.") }
+            return ["shown": .string(text)] as Value
+        }
+    }
+
+    /// The link as a URL, only if it names one reminder.
+    static func reminderURL(_ text: String) -> URL? {
+        let pattern = #"^x-apple-reminderkit://REMCDReminder/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$"#
+        guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return URL(string: text)
+    }
 }
 
 /// A file or image taken from the clipboard.

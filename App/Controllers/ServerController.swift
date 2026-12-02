@@ -633,6 +633,10 @@ final class ServerController: ObservableObject {
             ],
             for: EngineCatalog.notesEngine
         )
+        // Registered with or without the engine, so that removing the engine doesn't remove it.
+        EngineCompanions.registerReminderTools(in: EngineCatalog.shared) { url in
+            await MainActor.run { NSWorkspace.shared.open(url) }
+        }
     }
 
     // MARK: - Remote Access Management

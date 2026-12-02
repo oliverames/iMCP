@@ -35,14 +35,13 @@ final class ShortcutsCreateTests: XCTestCase {
 
     // MARK: - Tools
 
-    func testCreateIsAWriteAndTheListAndFolderToolsAreReads() {
+    func testCreateIsAWriteAndTheViewAndFolderToolsAreReads() {
         let service = ShortcutsService.shared
         XCTAssertEqual(service.tools.first { $0.name == "shortcuts_create" }?.isWrite, true)
-        for name in ["shortcuts_list", "shortcuts_folders"] {
+        for name in ["shortcuts_list", "shortcuts_folders", "shortcuts_view"] {
             XCTAssertEqual(service.tools.first { $0.name == name }?.isWrite, false, name)
         }
         XCTAssertEqual(service.tools.first { $0.name == "shortcuts_run" }?.isWrite, true)
-        XCTAssertNil(service.tools.first { $0.name == "shortcuts_view" })
         let description = service.tools.first { $0.name == "shortcuts_create" }?.description ?? ""
         XCTAssertFalse(description.contains("\u{2014}"))
     }
@@ -263,11 +262,7 @@ final class ShortcutsCreateTests: XCTestCase {
         let response = ShortcutSigning.perform(ShortcutSignRequest(unsigned: data), workDirectory: directory)
         XCTAssertNil(response.error)
         XCTAssertGreaterThan(response.signed?.count ?? 0, 1000)
-        XCTAssertEqual(
-            try FileManager.default.contentsOfDirectory(atPath: directory.path),
-            [],
-            "the work folder is removed"
-        )
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [], "the work folder is removed")
     }
 
     func testSigningRefusesEmptyAndMalformedFilesAndReportsTheToolsMessage() throws {
@@ -288,10 +283,7 @@ final class ShortcutsCreateTests: XCTestCase {
         let request = ShortcutSignRequest(unsigned: Data([1, 2, 3]))
         XCTAssertEqual(try JSONDecoder().decode(ShortcutSignRequest.self, from: JSONEncoder().encode(request)), request)
         let response = ShortcutSignResponse(signed: Data([4]), error: nil)
-        XCTAssertEqual(
-            try JSONDecoder().decode(ShortcutSignResponse.self, from: JSONEncoder().encode(response)),
-            response
-        )
+        XCTAssertEqual(try JSONDecoder().decode(ShortcutSignResponse.self, from: JSONEncoder().encode(response)), response)
     }
 
     // MARK: - Reading the list output
