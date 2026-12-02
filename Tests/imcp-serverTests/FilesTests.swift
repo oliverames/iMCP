@@ -1775,6 +1775,14 @@ final class FilesTests: XCTestCase {
         XCTAssertFalse(FilesOperations.isInside(shared.path + "/.Trash/a.txt", anyOf: trashes))
         XCTAssertFalse(FilesOperations.isInside(shared.path + "/.Trashes/501/a.txt", anyOf: trashes))
         XCTAssertFalse(FilesOperations.isInside(userTrash + "-other/a.txt", anyOf: trashes))
+        let iCloudTrash = home + "/Library/Mobile Documents/.Trash"
+        XCTAssertTrue(
+            FilesOperations.isInside((FilesAccess.realPath(iCloudTrash) ?? iCloudTrash) + "/a.txt", anyOf: trashes),
+            "iCloud Drive's Trash, where Desktop and Documents items go when they sync"
+        )
+        XCTAssertFalse(FilesOperations.isInside(home + "/Library/Mobile Documents/x/.Trash/a.txt", anyOf: trashes))
+        XCTAssertTrue(FilesOperations.samePath(userTrash + "/A.txt", userTrash + "/./a.txt"))
+        XCTAssertFalse(FilesOperations.samePath(userTrash + "/a.txt", userTrash + "/a.txt/b"))
     }
 
     func testAFullCopyKeepsASpaceMargin() throws {

@@ -1502,10 +1502,11 @@ enum FilesOperations {
     /// `~/.Trash` is outside the app's container and outside every folder that the person shared.
     /// So the item is pinned instead. A descriptor to the item is opened from its folder's descriptor,
     /// the path is built from where that folder points, and the item at the path must be the pinned one
-    /// just before the move. After the move the item at the URL that `trashItem` returns must be the pinned one
-    /// (same device and inode). If it isn't, something else was swapped in and trashed: iMCP puts it back
-    /// where it was and reports it. The pinned descriptor must then say (`F_GETPATH` follows the file) that
-    /// the item is inside the real Trash for its volume, not merely under some folder named `.Trash`.
+    /// just before the move. After the move the pinned descriptor says where the item now is (`F_GETPATH` follows
+    /// the file), and that must be the URL that `trashItem` returns; nothing in the Trash is examined by path, since
+    /// the sandbox can't see it. If it isn't, something else was swapped in and trashed: iMCP puts it back where it
+    /// was and reports it. The item must then be inside the real Trash for its volume, not merely under some folder
+    /// named `.Trash`.
     /// - Parameters:
     ///   - beforeMove: Called before the second pin check. Tests use it to swap the item before trashing.
     ///   - afterCheck: Called after the pin check and just before `trashItem`. Tests use it to exercise post-trash recovery.
@@ -1593,11 +1594,11 @@ enum FilesOperations {
             // report success: the pinned item may or may not be in the Trash.
             throw FilesError.trashUnverified(displayPath)
         }
-        // What the Trash API moved must be the pinned item. A folder named `.Trash` in the item's path proves
-        // nothing, so the item is compared by device and inode, not by where it is.
-        var atTrashed = Darwin.stat()
-        guard lstat(trashedURL.path, &atTrashed) == 0 else { throw FilesError.trashUnverified(displayPath) }
-        if !isPinned(atTrashed) {
+        // Where the pinned item is now, read from its descriptor. The sandbox gives iMCP no access to the Trash, so
+        // nothing there is opened or examined by path: the pinned item must be the one the Trash API reports moving,
+        // which it is exactly when it now sits at that path.
+        let inTrash = String(cString: buffer)
+        if !samePath(inTrash, trashedURL.path) {
             // Another item was trashed in its place. Put it back, and leave the pinned one where it is.
             if !FilesAccess.lexists(url.path) {
                 do {
@@ -1609,32 +1610,36 @@ enum FilesOperations {
             throw FilesError.changedWhileWorking(displayPath)
         }
         // And it must now be inside the real Trash for its volume.
-        let inTrash = String(cString: buffer)
         guard isInside(inTrash, anyOf: trashes) else { throw FilesError.trashUnverified(displayPath) }
         return inTrash
     }
 
-    /// The Trash folders that an item in `folder` can go to, with links resolved: the user's `~/.Trash`
-    /// (from the account's real home, since a sandboxed app's home is its container), what FileManager names
-    /// for the item's volume, and the volume's `.Trashes/<uid>`. Ones that don't exist are left out.
+    /// Whether two absolute paths name the same place, ignoring case as APFS and HFS+ volumes do by default.
+    static func samePath(_ first: String, _ second: String) -> Bool {
+        let a = URL(fileURLWithPath: first).standardizedFileURL.pathComponents
+        let b = URL(fileURLWithPath: second).standardizedFileURL.pathComponents
+        return a.count == b.count && zip(a, b).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+    }
+
+    /// The Trash folders that an item in `folder` can go to: the user's `~/.Trash` (from the account's real home,
+    /// since a sandboxed app's home is its container), iCloud Drive's `~/Library/Mobile Documents/.Trash` (where an
+    /// item in iCloud Drive, Desktop and Documents included when they sync, goes), and the volume's
+    /// `.Trashes/<uid>`. FileManager's own answer isn't used: in the sandbox it can name a `.Trash` inside the
+    /// shared folder itself. The sandbox can't resolve these folders, so one that won't resolve is kept as written;
+    /// the item's place is compared with them as its descriptor reports it, links resolved, so a Trash that is a
+    /// link elsewhere still won't match.
     static func trashDirectories(forItemIn folder: URL) -> [String] {
         var candidates: [String] = []
         if let home = getpwuid(getuid())?.pointee.pw_dir {
-            candidates.append(String(cString: home) + "/.Trash")
-        }
-        if let trash = try? FileManager.default.url(
-            for: .trashDirectory,
-            in: .userDomainMask,
-            appropriateFor: folder,
-            create: false
-        ) {
-            candidates.append(trash.path)
+            let home = String(cString: home)
+            candidates += [home + "/.Trash", home + "/Library/Mobile Documents/.Trash"]
         }
         if let volume = try? folder.resourceValues(forKeys: [.volumeURLKey]).volume {
             candidates.append(volume.appendingPathComponent(".Trashes/\(getuid())").path)
         }
         var seen = Set<String>()
-        return candidates.compactMap { FilesAccess.realPath($0) }.filter { seen.insert($0).inserted }
+        return candidates.map { FilesAccess.realPath($0) ?? URL(fileURLWithPath: $0).standardizedFileURL.path }
+            .filter { seen.insert($0).inserted }
     }
 
     /// Whether `path` is strictly inside one of `directories`. Both are canonical paths.
