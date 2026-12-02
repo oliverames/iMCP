@@ -613,6 +613,13 @@ enum NotesEdit {
         let afterLocation = new.starts[a], afterLength = new.lengths[a]
         guard before[b].key == after[a].key else {
             var length = length, afterLength = afterLength
+            // An empty last paragraph that the edited document fills, as when it holds an added paragraph at the end
+            // of the note: the tail has no line feed to replace and nothing after it, so the text goes in as it is.
+            if length == 0, b + 1 == before.count, a + 1 == after.count {
+                return afterLength == 0
+                    ? []
+                    : [Hunk(location: location, length: 0, afterLocation: afterLocation, afterLength: afterLength)]
+            }
             if length == 0 || afterLength == 0 {
                 // A style change has to replace characters. An empty paragraph's only one is its line feed.
                 guard b + 1 < before.count, a + 1 < after.count else {

@@ -723,6 +723,17 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(made.diff.map(\.op), [.replace])
     }
 
+    func testAParagraphAddedAtTheEndTakesTheEmptyLastParagraphsPlace() throws {
+        // TopoText's edited document has no trailing empty paragraph: the added paragraph ends it. The note's
+        // tail has nothing to replace, so the text is inserted where the tail was.
+        let before = [paragraph("Head"), paragraph("Last"), paragraph("", key: "tail")]
+        let after = [paragraph("Head"), paragraph("Last"), paragraph("New", key: "other")]
+        let made = try NotesEdit.plan(before: before, after: after)
+        XCTAssertEqual(made.hunks, [NotesEdit.Hunk(location: 10, length: 0, afterLocation: 10, afterLength: 3)])
+        XCTAssertEqual(apply(made, to: before, from: after), "Head\nLast\nNew")
+        XCTAssertEqual(made.diff.map(\.after), ["New"])
+    }
+
     func testAWriteNextToAnEmptyLastParagraphIsPlannedAndExpectsTheSavedKeyThere() async throws {
         let ran = await call(
             dryRun: false,
