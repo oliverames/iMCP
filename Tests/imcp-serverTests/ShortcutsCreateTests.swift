@@ -253,29 +253,37 @@ final class ShortcutsCreateTests: XCTestCase {
 
     // MARK: - The real signing tool
 
-    /// Signs a file with `/usr/bin/shortcuts`, which adds nothing to the library.
-    func testTheSigningToolAcceptsTheFileThatIsBuilt() async throws {
-        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: SystemShortcutsImportSteps.shortcutsPath))
-        let importer = ShortcutsImporter(steps: SigningOnly(), directory: directory)
-        _ = try await importer.importShortcut(
-            name: "Signing check",
-            actions: oneAction,
-            color: ShortcutsCreate.colors["blue"],
-            glyph: nil
+    /// Signs the bytes of a built file, as iMCP Helper does, and adds nothing to the library.
+    func testTheSigningToolAcceptsTheFileThatIsBuilt() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ShortcutSigning.toolPath))
+        let data = try ShortcutsCreate.serialized(
+            ShortcutsCreate.workflow(actions: oneAction, color: ShortcutsCreate.colors["blue"], glyph: nil)
         )
-        let produced = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        let folder = directory.appendingPathComponent(try XCTUnwrap(produced.first))
-        let file = folder.appendingPathComponent("Signing check.shortcut")
-        let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-        XCTAssertGreaterThan(size, 1000)
+        let response = ShortcutSigning.perform(ShortcutSignRequest(unsigned: data), workDirectory: directory)
+        XCTAssertNil(response.error)
+        XCTAssertGreaterThan(response.signed?.count ?? 0, 1000)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [], "the work folder is removed")
     }
 
-    /// Signs for real and opens nothing.
-    private struct SigningOnly: ShortcutsImportSteps {
-        func sign(input: URL, output: URL) async throws {
-            try await SystemShortcutsImportSteps().sign(input: input, output: output)
-        }
-        func open(_ signedFile: URL) async throws {}
+    func testSigningRefusesEmptyAndMalformedFilesAndReportsTheToolsMessage() throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ShortcutSigning.toolPath))
+        XCTAssertNotNil(ShortcutSigning.perform(ShortcutSignRequest(unsigned: Data()), workDirectory: directory).error)
+        let bad = ShortcutSigning.perform(ShortcutSignRequest(unsigned: Data("nope".utf8)), workDirectory: directory)
+        XCTAssertNil(bad.signed)
+        XCTAssertFalse(bad.error?.isEmpty ?? true)
+        let missingTool = ShortcutSigning.perform(
+            ShortcutSignRequest(unsigned: Data("x".utf8)),
+            workDirectory: directory,
+            toolPath: "/nonexistent/shortcuts"
+        )
+        XCTAssertNotNil(missingTool.error)
+    }
+
+    func testSigningMessagesRoundTripThroughJSON() throws {
+        let request = ShortcutSignRequest(unsigned: Data([1, 2, 3]))
+        XCTAssertEqual(try JSONDecoder().decode(ShortcutSignRequest.self, from: JSONEncoder().encode(request)), request)
+        let response = ShortcutSignResponse(signed: Data([4]), error: nil)
+        XCTAssertEqual(try JSONDecoder().decode(ShortcutSignResponse.self, from: JSONEncoder().encode(response)), response)
     }
 
     // MARK: - Reading the list output

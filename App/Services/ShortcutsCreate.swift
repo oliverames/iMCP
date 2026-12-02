@@ -290,36 +290,24 @@ struct ShortcutsImporter: Sendable {
     }
 }
 
-/// The real calls: `/usr/bin/shortcuts sign` and the Shortcuts app.
+/// The real calls: signing through iMCP Helper, and the Shortcuts app.
 struct SystemShortcutsImportSteps: ShortcutsImportSteps {
-    static let shortcutsPath = "/usr/bin/shortcuts"
     static let shortcutsBundleID = "com.apple.shortcuts"
 
+    /// Sends the file to iMCP Helper, which signs it: `shortcuts sign` fails inside the sandboxed app.
     func sign(input: URL, output: URL) async throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.shortcutsPath)
-        process.arguments = ["sign", "--mode", "anyone", "--input", input.path, "--output", output.path]
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
-        process.standardOutput = FileHandle.nullDevice
-        let errorHandle = errorPipe.fileHandleForReading
-        defer { errorHandle.closeFile() }
-
+        let response: ShortcutSignResponse
         do {
-            try process.run()
+            response = try await HomeService.shared.signShortcut(
+                ShortcutSignRequest(unsigned: try Data(contentsOf: input))
+            )
         } catch {
             throw ShortcutsCreateError.signingFailed(error.localizedDescription)
         }
-        // Reading to the end waits for the tool to close its output, which it does when it exits.
-        let errorData = (try? errorHandle.readToEnd()) ?? Data()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0, FileManager.default.fileExists(atPath: output.path) else {
-            let message = String(data: errorData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ShortcutsCreateError.signingFailed(
-                message?.isEmpty == false ? message! : "exit status \(process.terminationStatus)"
-            )
+        guard let signed = response.signed, response.error == nil else {
+            throw ShortcutsCreateError.signingFailed(response.error ?? "iMCP Helper returned no file")
         }
+        try signed.write(to: output, options: .atomic)
     }
 
     func open(_ signedFile: URL) async throws {

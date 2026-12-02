@@ -66,10 +66,10 @@ final class HomeXPCProtocolTests: XCTestCase {
 }
 
 final class HomeHelperIdentityTests: XCTestCase {
-    /// 11: the `messagesAction` method was removed, so a helper from protocol 10 is refused.
+    /// 12: the `messagesAction` method was removed, so a helper from protocol 11 is refused.
     func testTheXPCProtocolVersionCoversTheRemovedMessagesActionMethod() {
         _ = NSXPCInterface(with: HomeHelperXPC.self)
-        XCTAssertEqual(HomeHelperIdentity.protocolVersion, 11)
+        XCTAssertEqual(HomeHelperIdentity.protocolVersion, 12)
     }
 
     func testNamesDeriveFromTheAppBundleIdentifier() {
