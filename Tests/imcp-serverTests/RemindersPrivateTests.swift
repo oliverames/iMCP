@@ -748,6 +748,7 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.listPin,
             RemindersPrivateTools.sharees,
             RemindersPrivateTools.listSharing,
+            RemindersPrivateTools.recentlyDeleted,
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }
@@ -1431,6 +1432,98 @@ final class RemindersPrivateTests: XCTestCase {
         }
         XCTAssertFalse(reachedBridge)
         XCTAssertTrue(confirmer.requests.isEmpty)
+    }
+
+    // MARK: - Recently Deleted
+
+    func testRecentlyDeletedRequests() throws {
+        let plain = try request("reminders_recently_deleted", [:])
+        XCTAssertEqual(plain.action, RemindersPrivate.deletedAction)
+        XCTAssertEqual(plain.args["limit"] as? Int, RemindersPrivate.defaultDeletedPage)
+        XCTAssertEqual(plain.args["offset"] as? Int, 0)
+        let paged = try request("reminders_recently_deleted", ["limit": 500, "offset": 20])
+        XCTAssertEqual(paged.args["limit"] as? Int, 500)
+        XCTAssertEqual(paged.args["offset"] as? Int, 20)
+        assertFails("reminders_recently_deleted", ["limit": 0], code: "invalid_limit")
+        assertFails("reminders_recently_deleted", ["limit": 501], code: "invalid_limit")
+        assertFails("reminders_recently_deleted", ["limit": 2.5], code: "invalid_limit")
+        assertFails("reminders_recently_deleted", ["limit": true], code: "invalid_limit")
+        assertFails("reminders_recently_deleted", ["offset": -1], code: "invalid_offset")
+        assertFails("reminders_recently_deleted", ["list": "Inbox"], code: "unknown_property")
+        XCTAssertFalse(RemindersPrivate.isWrite(tool: "reminders_recently_deleted", arguments: [:]))
+        XCTAssertNil(RemindersPrivate.governingSwitch(tool: "reminders_recently_deleted", arguments: [:]))
+    }
+
+    private func deletedRow(_ n: Int, list: Any) -> [String: Any] {
+        ["id": "00000000-0000-4000-8000-00000000000\(n)", "title": "Deleted \(n)", "listId": list]
+    }
+
+    func testRecentlyDeletedComesInPages() async throws {
+        let rows = (1 ... 5).map { deletedRow($0, list: lShared) }
+        let outcome = try await runGated(
+            "reminders_recently_deleted",
+            ["limit": 2, "offset": 2],
+            gate: gate(hides: false),
+            reply: ["deleted": rows, "accountsRead": 1, "truncated": false]
+        )
+        XCTAssertEqual(outcome.bridgeCalls, [RemindersPrivate.deletedAction])
+        let page = try XCTUnwrap(outcome.result["deleted"] as? [[String: Any]])
+        XCTAssertEqual(page.compactMap { $0["title"] as? String }, ["Deleted 3", "Deleted 4"])
+        XCTAssertEqual(outcome.result["total"] as? Int, 5)
+        XCTAssertEqual(outcome.result["count"] as? Int, 2)
+        XCTAssertEqual(outcome.result["hasMore"] as? Bool, true)
+        XCTAssertEqual(outcome.result["nextOffset"] as? Int, 4)
+        XCTAssertEqual(outcome.result["leftOut"] as? Int, 0)
+        XCTAssertNil(outcome.result["verified"], "a read gets no verified flag")
+
+        let last = RemindersPrivate.pageOfDeleted(["deleted": rows], limit: 2, offset: 4)
+        XCTAssertEqual((last["deleted"] as? [[String: Any]])?.count, 1)
+        XCTAssertEqual(last["hasMore"] as? Bool, false)
+        XCTAssertTrue(last["nextOffset"] is NSNull)
+        let past = RemindersPrivate.pageOfDeleted(["deleted": rows], limit: 2, offset: 9)
+        XCTAssertEqual((past["deleted"] as? [[String: Any]])?.count, 0)
+        XCTAssertEqual(past["total"] as? Int, 5)
+    }
+
+    func testRecentlyDeletedLeavesOutHiddenAndUnknownListsAndSaysHowMany() async throws {
+        let rows = [
+            deletedRow(1, list: lShared),
+            deletedRow(2, list: lHidden),
+            deletedRow(3, list: NSNull()),
+            // A list EventKit doesn't know, such as one deleted too, follows the selection: it wasn't turned off.
+            deletedRow(4, list: lTwin),
+        ]
+        let outcome = try await runGated(
+            "reminders_recently_deleted",
+            [:],
+            gate: gate(),
+            reply: ["deleted": rows, "accountsRead": 1, "truncated": false]
+        )
+        let kept = try XCTUnwrap(outcome.result["deleted"] as? [[String: Any]])
+        XCTAssertEqual(kept.compactMap { $0["title"] as? String }, ["Deleted 1", "Deleted 4"])
+        XCTAssertEqual(outcome.result["total"] as? Int, 2)
+        XCTAssertEqual(outcome.result["leftOut"] as? Int, 2)
+        XCTAssertNotNil(outcome.result["leftOutNote"] as? String)
+        XCTAssertFalse(String(describing: outcome.result).contains("Deleted 2"))
+
+        // With every list shared, nothing is left out, a reminder without a list included.
+        let open = try await runGated(
+            "reminders_recently_deleted",
+            [:],
+            gate: gate(hides: false),
+            reply: ["deleted": rows, "accountsRead": 1, "truncated": false]
+        )
+        XCTAssertEqual(open.result["total"] as? Int, 4)
+        XCTAssertEqual(open.result["leftOut"] as? Int, 0)
+    }
+
+    func testRecentlyDeletedIsRefusedWhenListsCannotBeChecked() async {
+        await assertRefused(
+            "reminders_recently_deleted",
+            [:],
+            gate: gate(canCheck: false),
+            code: "lists_unchecked"
+        )
     }
 }
 

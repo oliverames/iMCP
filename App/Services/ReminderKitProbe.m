@@ -63,6 +63,12 @@ static NSArray *probeTable(void) {
         @[ @"CKShareParticipant", @"i", @[ @"_initWithUserIdentity:", @"setPermission:", @"setRole:", @"role", @"isCurrentUser", @"userIdentity" ] ],
         @[ @"CKUserIdentity", @"i", @[ @"initInternal", @"setLookupInfo:", @"lookupInfo", @"nameComponents" ] ],
         @[ @"CKUserIdentityLookupInfo", @"i", @[ @"initWithEmailAddress:", @"initWithPhoneNumber:", @"emailAddress", @"phoneNumber" ] ],
+        // Listing Recently Deleted.
+        @[ @"REMStore", @"i", @[ @"resultFromPerformingSwiftInvocation:parametersData:storages:error:", @"fetchListIncludingMarkedForDeleteWithObjectID:error:" ] ],
+        @[ @"REMRemindersListDataView_RecentlyDeletedInvocation", @"i", @[ @"initWithFetchResultTokenToDiffAgainst:" ] ],
+        @[ @"REMStoreSwiftInvocationResult", @"i", @[ @"resultData" ] ],
+        @[ @"REMAccountCapabilities", @"i", @[ @"supportsRecentlyDeletedList" ] ],
+        @[ @"REMObjectID", @"i", @[ @"entityName", @"uuid" ] ],
     ];
 }
 

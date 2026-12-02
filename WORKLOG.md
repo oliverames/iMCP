@@ -1,3 +1,29 @@
+## 2026-12-02 - Reminders: Recently Deleted listed natively, restore without a list, subtask depth (#28; branch `feat/reminders-sharing-deleted`; not pushed, not built)
+
+**What ReminderKit offers** (ObjC runtime and Swift symbols in a scratch harness that creates no store; macOS 27.3)
+- Recently Deleted is a Swift query, `REMRemindersListDataView_RecentlyDeletedInvocation`, run with `-[REMStore resultFromPerformingSwiftInvocation:parametersData:storages:error:]`. Its parameters are `accountID`, `deletedAfterDate`, `countCompleted` and `remindersPrefetch`; its answer (`REMStoreSwiftInvocationResult.resultData`, a property list) is `model.reminders`, each a `ReminderLite` with `objectID`, `isCompleted`, `subtaskCount` and `subtasks`. There is no deletion date on it or on `REMReminder`; `lastModifiedDate` is the closest. The parameter values (binary property list; the account's `uuid` and `entityName`; 30 days back; `remindersPrefetch` `{base: none}`; `countCompleted` true) were read from the RemCTL private helper's binary, since its source isn't here; `ReminderKitReminders.m` carries the RemCTL header for that.
+- The deleted reminder's list: `REMReminder` and `REMReminderStorage` have only `listID` (and `list`), which today's live check found empty after an EventKit delete. Nothing else ReminderKit exposes names the list (`ReminderLite` has no list). The one other source is the parent: a subtask is in its parent's list.
+- Subtask depth: Reminders has one level. `REMAccountCapabilities` has only a yes/no `supportsSubtasks`, RemCTL's helper refuses with "The parent must be a top-level reminder; Reminders allows one level of subtasks", and the bridge already refuses a deeper move. `ReminderLite.subtasks` is recursive in type only. So no change to the subtask tools beyond saying it plainly in `reminders_subtasks`' description.
+
+**What changed**
+- New read-only tool `reminders_recently_deleted` (`limit` 1 to 500, default 100; `offset`): rows with `id`, `title`, `completed`, `parentId`, `listId`, `listName`, `listDeleted`, `lastModified` (ISO 8601), plus `total`, `count`, `hasMore`, `nextOffset`, `leftOut`, `accountsRead`, `truncated` (the bridge stops at 2,000). Only accounts whose capabilities say `supportsRecentlyDeletedList` are read. A subtask without its own list takes its parent's row's list.
+- Hidden lists: `ReminderListGate.filter` keeps a deleted reminder only when its list is known and shared; while any list is hidden, ones from hidden lists and ones with no list are left out, and `leftOut` and `leftOutNote` say how many. With every list shared nothing is left out. Paging happens after the filter, so totals count only what the client may see.
+- `rkDeletedReminderListID`: the reminder's own list, else its parent's (fetched including deleted). Used by `reminder.list` (so the gate can place more deleted subtasks), by `restore` without a list, and by the listing. Restore without a list into a list that was deleted too now says so instead of "could not be fetched".
+- `reminders_restore` description: points to `reminders_recently_deleted` and says when a list is needed.
+- Probe: 7 more selectors (116 in all), none missing in the scratch harness.
+
+**Tests added** (`RemindersPrivateTests`, fakes only): request validation (limit bounds, fractions, booleans, negative offset, unknown property; read-only, no switch); paging (middle page, last page, past the end); hidden and unknown lists left out with the count, nothing left out while every list is shared; refused when lists can't be checked. `RemindersListsTests`: the sharing samples and both new tools in the every-action test (this also completes Part 1's commit, where that test's tool list lacked `reminders_list_sharing`). `swift format lint --strict` clean; bridge files pass `clang -fsyntax-only -fobjc-arc -Wall -Wextra` with no new warnings.
+
+**Not verified**: not built, not run, no live call. Unknowns: whether the sandboxed app may run this Swift invocation (RemCTL runs it from an unsandboxed helper); whether the property-list parameters decode as given; whether a reminder removed through EventKit lands in Recently Deleted at all (#28's own question); how often `lastModified` equals the deletion time. Restore without a list still fails for a top-level reminder deleted through EventKit; only a known list or a parent's list helps. `remctl_recently_deleted` is not marked covered: its numeric `restoreId` feeds the engine's own restore.
+
+**Live test for the integrator** (throwaway list "iMCP test deleted", Oliver's approval)
+1. `reminders_status`: `checked` 116, nothing missing.
+2. Make reminders A and B in the list, and subtask A1 under A. Delete B in Reminders.app, and delete A (with A1) with `reminders_delete`.
+3. `reminders_recently_deleted`: B with `listName` "iMCP test deleted"; A and A1 present (does an EventKit delete land here?), A1's `parentId` is A, and see whether A has a list. Compare `lastModified` with the time of each delete.
+4. `reminders_restore` B with no list: back in its list. A with no list: either restored (list known) or `list_required`; then with `list`.
+5. Hide the list in Settings: `reminders_recently_deleted` leaves its rows out and `leftOut` counts them. Turn it back on.
+6. Paging: `limit: 1` then `offset` from `nextOffset` until `hasMore` is false.
+7. Delete the throwaway list afterwards.
 ## 2026-12-02 - Reminders: invite and remove people on a shared list (#27; branch `feat/reminders-sharing-deleted`, cut from `b84a6f0`; not pushed, not built)
 
 **What ReminderKit offers** (listed with the ObjC runtime in a scratch harness that creates no store; macOS 27.3, 26C5047e)

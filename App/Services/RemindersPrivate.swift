@@ -28,7 +28,7 @@ enum RemindersPrivate {
         "reminders_tags", "reminders_add_link", "reminders_flag", "reminders_get_private",
         "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
         "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
-        "reminders_sharees", "reminders_list_sharing",
+        "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -80,6 +80,21 @@ enum RemindersPrivate {
             throw fail("invalid_\(key)", "\(key) must not be empty.")
         }
         return trimmed
+    }
+
+    /// A whole number in `range`, or nil when it isn't passed. A boolean doesn't count as a number.
+    private static func integer(_ args: [String: Any], _ key: String, in range: ClosedRange<Int>) throws -> Int? {
+        guard let raw = args[key], !(raw is NSNull) else { return nil }
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            number.doubleValue.rounded() == number.doubleValue, let value = Int(exactly: number.doubleValue),
+            range.contains(value)
+        else {
+            throw fail(
+                "invalid_\(key)",
+                "\(key) must be a whole number from \(range.lowerBound) to \(range.upperBound)."
+            )
+        }
+        return value
     }
 
     private static func bool(_ args: [String: Any], _ key: String) throws -> Bool? {
@@ -190,6 +205,11 @@ enum RemindersPrivate {
             var out: [String: Any] = ["id": try identifier(args, "id")!]
             if args["list"] != nil || args["list_id"] != nil { out.merge(try listSelector(args)) { $1 } }
             return Request(action: "restore", args: out)
+        case "reminders_recently_deleted":
+            try reject(args, allowed: ["limit", "offset"])
+            let limit = try integer(args, "limit", in: 1 ... maxDeletedPage) ?? defaultDeletedPage
+            let offset = try integer(args, "offset", in: 0 ... Int(Int32.max)) ?? 0
+            return Request(action: deletedAction, args: ["limit": limit, "offset": offset])
         default:
             throw fail("unknown_tool", "Unknown private Reminders tool \(tool).")
         }
@@ -569,6 +589,31 @@ enum RemindersPrivate {
         return Request(action: "list.pin", args: out)
     }
 
+    // MARK: - Recently Deleted
+
+    /// The bridge action that lists Recently Deleted, and the size of a page of it.
+    static let deletedAction = "deleted"
+    static let defaultDeletedPage = 100
+    static let maxDeletedPage = 500
+
+    /// One page of the Recently Deleted rows that the list gate kept, with how many there are in all
+    /// and how many the gate left out (their list is hidden, or ReminderKit can't name it while a list is hidden).
+    static func pageOfDeleted(_ result: [String: Any], limit: Int, offset: Int) -> [String: Any] {
+        let rows = (result["deleted"] as? [[String: Any]]) ?? []
+        let page = offset < rows.count ? Array(rows[offset ..< min(offset + limit, rows.count)]) : []
+        let next = offset + page.count
+        var out = result
+        out["deleted"] = page
+        out["count"] = page.count
+        out["total"] = rows.count
+        out["offset"] = offset
+        out["limit"] = limit
+        out["hasMore"] = next < rows.count
+        out["nextOffset"] = next < rows.count ? next as Any : NSNull()
+        if out["leftOut"] == nil { out["leftOut"] = 0 }
+        return out
+    }
+
     // MARK: - Sharing a list
 
     /// The bridge action that invites or removes a person, and the one that only checks such a call.
@@ -880,6 +925,7 @@ enum RemindersPrivate {
     /// The tools that only read, whatever they are called with.
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
+        "reminders_recently_deleted",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
@@ -1000,7 +1046,14 @@ enum RemindersPrivate {
         } else {
             reply = try await performer(request)
         }
-        let result = RemindersLists.addingGroupTotals(gate.filter(reply))
+        var result = RemindersLists.addingGroupTotals(gate.filter(reply))
+        if request.action == deletedAction {
+            result = pageOfDeleted(
+                result,
+                limit: request.args["limit"] as? Int ?? defaultDeletedPage,
+                offset: request.args["offset"] as? Int ?? 0
+            )
+        }
         return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
     }
 
@@ -1269,6 +1322,20 @@ struct ReminderListGate {
         if let smartList = out["smartList"] as? [String: Any], namesHiddenList(smartList["filter"] ?? NSNull(), in: all)
         {
             out["smartList"] = NSNull()
+        }
+        // Recently Deleted keeps a reminder only when ReminderKit names its list and that list is shared.
+        if let deleted = out["deleted"] as? [[String: Any]] {
+            let kept = deleted.filter { row in
+                guard let listID = row["listId"] as? String else { return false }
+                return isShared(listID: listID, in: all)
+            }
+            out["deleted"] = kept
+            out["leftOut"] = deleted.count - kept.count
+            if kept.count < deleted.count {
+                out["leftOutNote"] =
+                    "Some reminder lists aren't shared with iMCP, so deleted reminders from them, "
+                    + "and ones whose list ReminderKit can't name, were left out."
+            }
         }
         if let templates = out["templates"] as? [[String: Any]] {
             out["templates"] = templates.filter { isShared(template: $0, in: all) }

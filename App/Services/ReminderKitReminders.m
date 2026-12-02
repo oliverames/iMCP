@@ -1,5 +1,9 @@
-// Reminder actions: tags, links, flags, subtasks, and restore.
+// Reminder actions: tags, links, flags, subtasks, Recently Deleted, and restore.
 // Part of the ReminderKit bridge (see ReminderKitBridge.m).
+//
+// Portions ported from viticci/remctl (MIT), Copyright (c) 2026 RemCTL contributors, commit 7361bbec.
+// See THIRD-PARTY-NOTICES.md. They are the parameters of Reminders' Recently Deleted query
+// (the account, 30 days, no prefetch, completed reminders counted) and the shape of its answer.
 #import "ReminderKitBridgeInternal.h"
 
 #pragma mark - Reminder metadata actions
@@ -180,17 +184,149 @@ NSDictionary *rkActionSubtasks(NSDictionary *args) {
     return @{ @"id" : args[@"id"], @"parentId" : p ?: [NSNull null], @"verified" : @(verified) };
 }
 
-#pragma mark - Restore
+#pragma mark - Recently Deleted and restore
+
+static id fetchIncludingDeleted(NSString *uuidText) {
+    id store = rkTheStore();
+    NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
+    NSError *e = nil;
+    return [store fetchReminderIncludingMarkedForDeleteWithObjectID:rkObjectIDFor(@"REMReminder", uuidText) error:&e];
+}
+
+/// The list a reminder is in, or came from, as far as ReminderKit can say: its own list, or else
+/// its parent's (a subtask is always in its parent's list). A reminder deleted through EventKit no
+/// longer records its list (seen live 2026-12-02), so this is nil for it unless its parent still knows.
+NSString *rkDeletedReminderListID(id reminder) {
+    if (!reminder) return nil;
+    NSString *lid = rkListIDOfReminder(reminder);
+    if (lid) return lid;
+    NSString *parentID = rkParentIDOf(reminder);
+    id parent = parentID ? fetchIncludingDeleted(parentID) : nil;
+    return parent ? rkListIDOfReminder(parent) : nil;
+}
 
 /// The list that ReminderKit records for a reminder, deleted or not. It changes nothing.
 /// iMCP uses it to keep reminders in lists that aren't shared out of reach when EventKit can't find them.
 NSDictionary *rkActionReminderList(NSDictionary *args) {
-    id store = rkTheStore();
-    NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
-    NSError *e = nil;
-    id r = [store fetchReminderIncludingMarkedForDeleteWithObjectID:rkObjectIDFor(@"REMReminder", args[@"id"]) error:&e];
-    NSString *lid = r ? rkListIDOfReminder(r) : nil;
+    id r = fetchIncludingDeleted(args[@"id"]);
+    NSString *lid = rkDeletedReminderListID(r);
     return @{ @"found" : @(r != nil), @"listId" : lid ?: [NSNull null] };
+}
+
+/// What one Recently Deleted query collects as it walks the subtask tree.
+@interface IMCPDeletedWalk : NSObject
+@property (nonatomic, strong) NSMutableArray *rows;
+@property (nonatomic, strong) NSMutableDictionary *listNames;
+@property (nonatomic, strong) NSMutableSet *liveLists;
+@property (nonatomic, strong) NSISO8601DateFormatter *iso;
+@property (nonatomic) BOOL truncated;
+@end
+
+@implementation IMCPDeletedWalk
+@end
+
+static const NSUInteger rkMaxDeletedRows = 2000;
+
+/// Adds a row for each reminder at this level of the query's answer, then for its subtasks.
+/// A subtask whose own list ReminderKit doesn't record takes its parent's.
+static void walkDeleted(IMCPDeletedWalk *walk, NSArray *level, NSString *parentID, NSString *parentListID, NSInteger depth) {
+    if (depth > 32) rkFail(@"reminderkit_changed", @"Recently Deleted came back nested deeper than Reminders allows.");
+    id store = rkTheStore();
+    for (id item in level) {
+        if (walk.rows.count >= rkMaxDeletedRows) {
+            walk.truncated = YES;
+            return;
+        }
+        id objectID = [item isKindOfClass:[NSDictionary class]] ? item[@"objectID"] : nil;
+        id uuid = [objectID isKindOfClass:[NSDictionary class]] ? objectID[@"uuid"] : nil;
+        NSUUID *parsed = [uuid isKindOfClass:[NSString class]] ? [[NSUUID alloc] initWithUUIDString:uuid] : nil;
+        if (!parsed) rkFail(@"reminderkit_changed", @"Recently Deleted came back without a reminder id. Apple may have changed the private API.");
+        NSString *rid = parsed.UUIDString;
+        id r = fetchIncludingDeleted(rid);
+        NSString *listID = (r ? rkDeletedReminderListID(r) : nil) ?: parentListID;
+        NSMutableDictionary *row = [NSMutableDictionary dictionary];
+        row[@"id"] = rid;
+        row[@"title"] = r ? rkNameOf(r) : @"";
+        row[@"parentId"] = parentID ?: (r ? rkParentIDOf(r) : nil) ?: [NSNull null];
+        row[@"listId"] = listID ?: [NSNull null];
+        id done = item[@"isCompleted"];
+        if ([done respondsToSelector:@selector(boolValue)]) row[@"completed"] = @([done boolValue]);
+        id modified = r ? rkSafeValue(r, @"lastModifiedDate") : nil;
+        row[@"lastModified"] = [modified isKindOfClass:[NSDate class]] ? [walk.iso stringFromDate:modified] : [NSNull null];
+        row[@"listName"] = [NSNull null];
+        if (listID) {
+            if (!walk.listNames[listID]) {
+                id listOID = rkObjectIDFor(@"REMList", listID);
+                id list = [store respondsToSelector:@selector(fetchListIncludingMarkedForDeleteWithObjectID:error:)]
+                    ? [store fetchListIncludingMarkedForDeleteWithObjectID:listOID error:nil]
+                    : nil;
+                walk.listNames[listID] = list ? rkNameOf(list) : @"";
+                if ([store fetchListWithObjectID:listOID error:nil]) [walk.liveLists addObject:listID];
+            }
+            if ([walk.listNames[listID] length]) row[@"listName"] = walk.listNames[listID];
+            row[@"listDeleted"] = @(![walk.liveLists containsObject:listID]);
+        }
+        if (!r) row[@"note"] = @"ReminderKit listed this reminder but could not read it.";
+        [walk.rows addObject:row];
+        id subtasks = item[@"subtasks"];
+        if ([subtasks isKindOfClass:[NSArray class]] && [subtasks count]) walkDeleted(walk, subtasks, rid, listID, depth + 1);
+    }
+}
+
+/// Reminders in Recently Deleted, in every account that has it, deleted within the last 30 days.
+/// Each row has the reminder's id, title, whether it was completed, its parent (for a subtask), the list it
+/// came from when ReminderKit still knows it, and when it was last changed, which for a deleted reminder is
+/// usually when it was deleted (ReminderKit keeps no separate deletion date).
+///
+/// It runs Reminders' own Recently Deleted query (REMRemindersListDataView_RecentlyDeletedInvocation through
+/// -[REMStore resultFromPerformingSwiftInvocation:parametersData:storages:error:]), which answers with object ids
+/// and the subtask tree, then reads each reminder with fetchReminderIncludingMarkedForDeleteWithObjectID:.
+/// The query's parameters (account, 30 days, no prefetch, completed counted) follow RemCTL's.
+NSDictionary *rkActionRecentlyDeleted(NSDictionary *args) {
+    (void)args;
+    id store = rkTheStore();
+    NEED(store, resultFromPerformingSwiftInvocation:parametersData:storages:error:);
+    NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
+    Class invocationClass = rkCls(@"REMRemindersListDataView_RecentlyDeletedInvocation");
+    IMCPDeletedWalk *walk = [IMCPDeletedWalk new];
+    walk.rows = [NSMutableArray array];
+    walk.listNames = [NSMutableDictionary dictionary];
+    walk.liveLists = [NSMutableSet set];
+    walk.iso = [NSISO8601DateFormatter new];
+    NSInteger accountsRead = 0;
+
+    for (id account in rkAccounts()) {
+        id caps = [account respondsToSelector:@selector(capabilities)] ? [account capabilities] : nil;
+        id supports = rkSafeValue(caps, @"supportsRecentlyDeletedList");
+        if (![supports respondsToSelector:@selector(boolValue)] || ![supports boolValue]) continue;
+        id oid = [account remObjectID];
+        NEED(oid, entityName);
+        NSDictionary *params = @{
+            @"accountID" : @{ @"uuid" : [[oid uuid] UUIDString], @"entityName" : [oid entityName] },
+            @"deletedAfterDate" : [NSDate dateWithTimeIntervalSinceNow:-30 * 24 * 60 * 60],
+            @"remindersPrefetch" : @{ @"base" : @"none" },
+            @"countCompleted" : @YES,
+        };
+        NSError *e = nil;
+        NSData *data = [NSPropertyListSerialization dataWithPropertyList:params format:NSPropertyListBinaryFormat_v1_0 options:0 error:&e];
+        if (!data) rkFail(@"read_failed", [@"The Recently Deleted query could not be built: " stringByAppendingString:rkErrText(e)]);
+        id invocation = [invocationClass alloc];
+        NEED(invocation, initWithFetchResultTokenToDiffAgainst:);
+        invocation = [invocation initWithFetchResultTokenToDiffAgainst:nil];
+        e = nil;
+        id result = [store resultFromPerformingSwiftInvocation:invocation parametersData:data storages:nil error:&e];
+        if (!result) rkFail(@"read_failed", [@"Reminders didn't answer the Recently Deleted query: " stringByAppendingString:rkErrText(e)]);
+        id resultData = rkSafeValue(result, @"resultData");
+        id plist = [resultData isKindOfClass:[NSData class]] ? [NSPropertyListSerialization propertyListWithData:resultData options:0 format:NULL error:nil] : nil;
+        id model = [plist isKindOfClass:[NSDictionary class]] ? plist[@"model"] : nil;
+        id items = [model isKindOfClass:[NSDictionary class]] ? model[@"reminders"] : nil;
+        if (![items isKindOfClass:[NSArray class]]) {
+            rkFail(@"reminderkit_changed", @"Recently Deleted came back in a shape iMCP doesn't know. Apple may have changed the private API.");
+        }
+        accountsRead++;
+        walkDeleted(walk, items, nil, nil, 0);
+    }
+    return @{ @"deleted" : walk.rows, @"accountsRead" : @(accountsRead), @"truncated" : @(walk.truncated) };
 }
 
 NSDictionary *rkActionRestore(NSDictionary *args) {
@@ -200,14 +336,14 @@ NSDictionary *rkActionRestore(NSDictionary *args) {
     id oid = rkObjectIDFor(@"REMReminder", args[@"id"]);
     id r = [store fetchReminderIncludingMarkedForDeleteWithObjectID:oid error:&e];
     if (!r) rkFail(@"not_found", @"No deleted reminder with that id is still recoverable.");
-    // A deleted reminder no longer says which list it came from, so the caller names the list
-    // unless ReminderKit still knows it.
+    // The caller may name the list. Otherwise it goes back to the list ReminderKit still records for it or its parent.
     id list = nil;
     if (args[@"list"] || args[@"list_id"]) list = rkFindList(args);
     else {
-        NSString *lid = rkListIDOfReminder(r);
+        NSString *lid = rkDeletedReminderListID(r);
         if (!lid) rkFail(@"list_required", @"ReminderKit no longer records which list that reminder came from. Pass list or list_id to say where to restore it.");
         list = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", lid) error:nil];
+        if (!list) rkFail(@"list_required", @"The list that reminder came from was deleted too. Pass list or list_id to say where to restore it.");
     }
     if (!list) rkFail(@"not_found", @"The list to restore into could not be fetched.");
     id save = rkNewSave();

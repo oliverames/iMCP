@@ -503,6 +503,11 @@ and each write is read back and reported as `verified`.
   in the same window that sending a message uses (Approve automatically applies), and shows the list and the person.
   iMCP doesn't message the person: the result has the list's `shareURL` to send them.
   Only the list's owner can do this, the owner can't be removed, and it follows `reminders_lists_update`'s switch.
+- `reminders_recently_deleted` lists what is in Recently Deleted (the last 30 days, in pages): each reminder's id,
+  title, parent, the list it came from when ReminderKit still knows it, and when it was last changed.
+  A reminder deleted through EventKit (such as `reminders_delete`) often has no list. While a list is turned off,
+  reminders from it and ones with no list are left out, and `leftOut` says how many.
+  `reminders_restore` takes the id and, when the list is known, needs no `list`.
 - `reminders_groups` adds `get` (one group, always with counts), `counts: true` on `list`
   (the number of active and completed top-level reminders per list and per group), a `position`
   on each child, and `move_list` (`position` first, last, before, or after, with `sibling` or `sibling_id`).

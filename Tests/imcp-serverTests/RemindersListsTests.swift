@@ -372,6 +372,8 @@ final class RemindersListsTests: XCTestCase {
             ("reminders_subtasks", ["action": "move", "id": id1, "top_level": true]),
             ("reminders_list_appearance", ["list": "L", "emoji": "🎯"]),
             ("reminders_list_pin", ["list": "L"]),
+            ("reminders_list_sharing", ["action": "invite", "list": "L", "address": "a@example.com"]),
+            ("reminders_list_sharing", ["action": "remove", "list": "L", "address": "a@example.com"]),
             ("reminders_groups", ["action": "create", "name": "G"]),
             ("reminders_groups", ["action": "rename", "group": "G", "name": "H"]),
             ("reminders_groups", ["action": "delete", "group": "G"]),
@@ -410,6 +412,7 @@ final class RemindersListsTests: XCTestCase {
             RemindersPrivateTools.groupsTool(defaults: defaults),
             RemindersPrivateTools.smartListsTool(defaults: defaults),
             RemindersPrivateTools.templatesTool(defaults: defaults), RemindersPrivateTools.restore,
+            RemindersPrivateTools.listSharing, RemindersPrivateTools.recentlyDeleted,
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
         let samples = writeSamples()

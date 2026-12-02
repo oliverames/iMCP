@@ -70,6 +70,7 @@
     if ([action isEqualToString:@"groups"]) return rkActionGroups(args);
     if ([action isEqualToString:@"smart_lists"]) return rkActionSmartLists(args);
     if ([action isEqualToString:@"templates"]) return rkActionTemplates(args);
+    if ([action isEqualToString:@"deleted"]) return rkActionRecentlyDeleted(args);
     if ([action isEqualToString:@"restore"]) return rkActionRestore(args);
 #if DEBUG
     if ([action hasPrefix:@"debug."]) return rkActionDebug(action, args);
