@@ -1,3 +1,14 @@
+## 2026-12-01 - Notes attachments: refuse a restore from Recently Deleted, check every move and trash (branch `fix/notes-attachment-guard`, cut from `sync/upstream-2026-11-30`; not pushed)
+
+**Found** (throwaway notes, Notes left running, copies of NoteStore.sqlite opened with `sqlite3 -readonly`): moving a note out of Recently Deleted with the scripting `move` command that `notes_move` and `notes_batch_move` run makes Notes set `ZMARKEDFORDELETION = 1` on every attachment row of the note, link cards and images alike. It does so for a note that Notes itself deleted (checked on two notes: rows 0 before the move, 1 right after), and for one the private engine trashed (those rows were already marked about nine seconds after the engine's own trash, with no move at all). Notes removes marked rows when it quits. A note trashed by Notes' own delete (`notes_delete`) is not marked until it is moved out.
+
+**Changed**: `NotesAttachmentGuard.swift`. `notes_move` and `notes_batch_move` refuse a note in Recently Deleted (or in a folder inside it) that has attachments, and say to use Recover in the Notes app; they also refuse when the note is in Recently Deleted and its attachments can't be read. Tags, mentions and note links don't count. Any other move, and `notes_delete` and `notes_batch_delete`, save the note's attachment rows (id, type, name, URL, summary, media file names) under `Application Support/iMCP/NotesAttachmentBackups/<timestamp>/` first (the change doesn't go ahead if that fails), read them again after 0.5, 1 and 2 seconds, and return an error naming the backup when one is missing or marked. A success carries `attachmentsChecked` and `attachmentBackup`. The rows come from the Notes database through the existing read-only grant.
+
+**Verified**: `xcodebuild test` (scheme imcp-serverTests, derived data /tmp/claude-501/dd-attachment-guard) on NotesEditTests, NotesFolderResolverTests, NotesIDMapperTests, NotesInlineTests, NotesOrganizeTests, NotesPrivateTests, NotesTests, NotesUploadNudgeTests and NotesWriteTests: 308 of 308 pass, 10 of them new (refusal out of Recently Deleted by `notes_move` and `notes_batch_move`, the unreadable-database refusal, backup then re-read, a loss reported with the backup path for move and delete, an unwritable backup, cross-account matching, inline objects, and the database reader on a fixture store). `swift format lint --strict` clean on the changed files.
+
+**Not verified**: the guard against the live Notes app: the installed build was not replaced. The private engine's matching change is in the engines repository, not here.
+
+---
 ## 2026-12-01 - notes_edit anywhere: live findings, range delete, paragraph list (branch `feat/notes-edit-anywhere`; not pushed)
 
 **Live run 1** (installed 83a981f, throwaway note, 53 of 62 steps passed). Causes:

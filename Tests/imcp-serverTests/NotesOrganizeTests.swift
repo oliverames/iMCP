@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import SQLite3
 import TopoText
 import XCTest
 import os
@@ -402,14 +403,20 @@ final class NotesOrganizeTests: XCTestCase {
         let shared: Bool
         let locked: Bool
         let failingIDs: Set<String>
+        let folder: String
+        let attachmentCount: Int
 
         init(
             plain: String = "Plan\nline",
             html: String = "<div><h1>Plan</h1></div>",
             shared: Bool = false,
             locked: Bool = false,
-            failingIDs: Set<String> = []
+            failingIDs: Set<String> = [],
+            folder: String = "Work",
+            attachmentCount: Int = 0
         ) {
+            self.folder = folder
+            self.attachmentCount = attachmentCount
             self.plain = plain
             self.html = html
             self.shared = shared
@@ -425,10 +432,10 @@ final class NotesOrganizeTests: XCTestCase {
             switch subroutine.name {
             case "getNote":
                 return [
-                    "x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", "Work",
+                    "x-coredata://ABC/ICNote/p12", "Plan", "x-coredata://ABC/ICFolder/p3", folder,
                     "2026-11-16T09:30:00", "2026-11-17T10:00:00",
                     locked ? "" : plain, locked ? "" : html, locked ? "true" : "false", shared ? "true" : "false",
-                    "0", "iCloud",
+                    String(attachmentCount), "iCloud",
                 ]
             case "updateNote", "appendToNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "2026-11-17T11:00:00"]
             case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
@@ -459,7 +466,8 @@ final class NotesOrganizeTests: XCTestCase {
         enabled: Bool = true,
         runner: FakeRunner = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
-        mapper: FakeNotesIDMapper? = nil
+        mapper: FakeNotesIDMapper? = nil,
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> [String: Tool] {
         Dictionary(
             uniqueKeysWithValues: NotesOrganizeTools.tools(
@@ -467,7 +475,8 @@ final class NotesOrganizeTests: XCTestCase {
                 runner: runner,
                 attachmentFolder: attachmentFolder,
                 mapper: mapper ?? knownIDs,
-                traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) }
+                traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
+                attachmentGuard: attachmentGuard
             ).map { ($0.name, $0) }
         )
     }
@@ -992,5 +1001,262 @@ final class NotesOrganizeTests: XCTestCase {
             XCTAssertTrue(description.contains("x-coredata://"), tool.name)
         }
         XCTAssertFalse(tools().values.contains { $0.description.contains("as returned by notes_create") })
+    }
+
+    // MARK: - Attachments
+
+    /// Returns each state in turn, then the last one again.
+    private final class FakeAttachmentReader: NotesAttachmentReading {
+        private let states = OSAllocatedUnfairLock(initialState: [Result<NotesAttachmentState, Error>]())
+        private let reads = OSAllocatedUnfairLock(initialState: 0)
+        var readCount: Int { reads.withLock { $0 } }
+        init(_ states: [Result<NotesAttachmentState, Error>]) { self.states.withLock { $0 = states } }
+        func state(ofNote scriptID: String) async throws -> NotesAttachmentState {
+            let index = reads.withLock { value -> Int in
+                defer { value += 1 }; return value
+            }
+            let all = states.withLock { $0 }
+            return try all[min(index, all.count - 1)].get()
+        }
+    }
+
+    private func row(_ id: String, marked: Bool = false) -> NotesAttachmentRow {
+        NotesAttachmentRow(
+            id: id,
+            type: "public.png",
+            name: "\(id).png",
+            url: nil,
+            summary: nil,
+            mediaFiles: ["\(id).png"],
+            markedForDeletion: marked
+        )
+    }
+
+    private func attachmentGuard(
+        _ states: [Result<NotesAttachmentState, Error>],
+        backups: URL? = nil
+    ) -> (NotesAttachmentGuard, FakeAttachmentReader, URL) {
+        let reader = FakeAttachmentReader(states)
+        let folder =
+            backups
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent(
+                "attachment-guard-\(UUID().uuidString)"
+            )
+        return (
+            NotesAttachmentGuard(
+                reader: reader,
+                backups: NotesAttachmentBackupStore(root: folder),
+                delays: [.zero, .zero]
+            ), reader, folder
+        )
+    }
+
+    private func state(trash: Bool, _ rows: [NotesAttachmentRow]) -> Result<NotesAttachmentState, Error> {
+        .success(NotesAttachmentState(exists: true, inRecentlyDeleted: trash, rows: rows))
+    }
+
+    func testMovingANoteWithAttachmentsOutOfRecentlyDeletedIsRefusedBeforeAnyScriptMoves() async throws {
+        let (guarded, _, _) = attachmentGuard([state(trash: true, [row("a"), row("b")])])
+        let runner = FakeRunner(folder: "Recently Deleted", attachmentCount: 2)
+        let all = tools(runner: runner, attachmentGuard: guarded)
+        let calls: [(String, () async throws -> Value)] = [
+            ("notes_move", { try await all["notes_move"]!(["id": .string(self.noteID), "folder": "Work"]) }),
+            (
+                "notes_batch_move",
+                {
+                    let result = try await all["notes_batch_move"]!(["ids": [.string(self.noteID)], "folder": "Work"])
+                    let message = result.objectValue?["results"]?.arrayValue?.first?.objectValue?["error"]?.stringValue
+                    throw NotesAttachmentGuardError(message: message ?? "no error")
+                }
+            ),
+        ]
+        for (name, call) in calls {
+            do {
+                _ = try await call()
+                XCTFail("\(name) moved a note with attachments out of Recently Deleted")
+            } catch {
+                let message = error.localizedDescription
+                XCTAssertTrue(message.contains("2 attachments"), "\(name): \(message)")
+                XCTAssertTrue(message.contains("Recover"), "\(name): \(message)")
+            }
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testANoteInRecentlyDeletedThatCannotBeCheckedIsNotMoved() async throws {
+        let (guarded, _, _) = attachmentGuard([.failure(NotesAttachmentGuardError(message: "no access"))])
+        let runner = FakeRunner(folder: "Recently Deleted")
+        do {
+            _ = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+                "id": .string(noteID), "folder": "Work",
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("could not check"), error.localizedDescription)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testANoteInRecentlyDeletedWithoutAttachmentsStillMoves() async throws {
+        let (guarded, _, _) = attachmentGuard([state(trash: true, [])])
+        let runner = FakeRunner(folder: "Recently Deleted")
+        let result = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+            "id": .string(noteID), "folder": "Work",
+        ])
+        XCTAssertEqual(result.objectValue?["folder"]?.stringValue, "Archive")
+        XCTAssertTrue(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testAMoveOfANoteWithAttachmentsSavesThemFirstAndChecksThemAfterwards() async throws {
+        let rows = [row("a"), row("b")]
+        let (guarded, reader, folder) = attachmentGuard([state(trash: false, rows)])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = FakeRunner(attachmentCount: 2)
+        let result = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+            "id": .string(noteID), "folder": "Work",
+        ])
+        let object = try XCTUnwrap(result.objectValue)
+        XCTAssertEqual(object["attachmentsChecked"]?.intValue, 2)
+        let backup = try XCTUnwrap(object["attachmentBackup"]?.stringValue)
+        XCTAssertTrue(backup.hasPrefix(folder.path), backup)
+        let saved = try String(contentsOfFile: backup, encoding: .utf8)
+        XCTAssertTrue(saved.contains("a.png") && saved.contains("b.png"), saved)
+        // One read to check where the note is, one to save, then one per delay after the move.
+        XCTAssertEqual(reader.readCount, 4)
+    }
+
+    func testAMoveThatLeavesAnAttachmentMarkedForDeletionIsAnErrorThatNamesTheBackup() async throws {
+        let rows = [row("a"), row("b")]
+        let (guarded, _, folder) = attachmentGuard([
+            state(trash: false, rows), state(trash: false, rows),
+            state(trash: false, [row("a"), row("b", marked: true)]),
+        ])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runner = FakeRunner(attachmentCount: 2)
+        do {
+            _ = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+                "id": .string(noteID), "folder": "Work",
+            ])
+            XCTFail("expected the loss to be reported")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("b.png is marked for deletion"), message)
+            XCTAssertTrue(message.contains(folder.path), message)
+            XCTAssertTrue(message.contains("don't quit Notes"), message)
+        }
+        XCTAssertTrue(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testADeleteThatLosesAnAttachmentIsAnErrorAndOneThatKeepsThemReportsTheBackup() async throws {
+        let rows = [row("a")]
+        let hash = NotesContentHash.hash(of: "Plan\nline")
+        let (lost, _, lostFolder) = attachmentGuard([state(trash: false, rows), state(trash: true, [])])
+        defer { try? FileManager.default.removeItem(at: lostFolder) }
+        do {
+            _ = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: lost)["notes_delete"]!([
+                "id": .string(noteID), "expectedContentHash": .string(hash),
+            ])
+            XCTFail("expected the loss to be reported")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("a.png is missing"), error.localizedDescription)
+        }
+        let (kept, _, keptFolder) = attachmentGuard([state(trash: false, rows), state(trash: true, rows)])
+        defer { try? FileManager.default.removeItem(at: keptFolder) }
+        let result = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)["notes_delete"]!([
+            "id": .string(noteID), "expectedContentHash": .string(hash),
+        ])
+        XCTAssertEqual(result.objectValue?["attachmentsChecked"]?.intValue, 1)
+        XCTAssertNotNil(result.objectValue?["attachmentBackup"]?.stringValue)
+        let batch = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)[
+            "notes_batch_delete"
+        ]!([
+            "ids": [.string(noteID)], "expectedContentHashes": [noteID: .string(hash)],
+        ])
+        XCTAssertEqual(batch.objectValue?["succeeded"]?.intValue, 1)
+    }
+
+    func testNoBackupIsWrittenWhenTheBackupCannotBeSavedAndNothingMoves() async throws {
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("blocker-\(UUID().uuidString)")
+        try Data().write(to: blocker)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        let (guarded, _, _) = attachmentGuard([state(trash: false, [row("a")])], backups: blocker)
+        let runner = FakeRunner(attachmentCount: 1)
+        do {
+            _ = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+                "id": .string(noteID), "folder": "Work",
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("could not save a backup"), error.localizedDescription)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testTheVerifierMatchesByContentWhenAMoveToAnotherAccountMakesNewRows() {
+        let before = [row("a"), row("b")]
+        let renumbered = before.enumerated().map { index, row -> NotesAttachmentRow in
+            var copy = row
+            copy.id = "x\(index)"
+            return copy
+        }
+        let moved = NotesAttachmentState(exists: true, inRecentlyDeleted: false, rows: renumbered)
+        XCTAssertTrue(NotesAttachmentGuard.problems(before: before, after: moved).isEmpty)
+        var renamed = row("x1")
+        renamed.name = "other.png"
+        let lost = NotesAttachmentState(exists: true, inRecentlyDeleted: false, rows: [renamed])
+        XCTAssertEqual(NotesAttachmentGuard.problems(before: before, after: lost).count, 2)
+        // A row that was marked before the change is not blamed on it.
+        let already = NotesAttachmentState(exists: true, inRecentlyDeleted: false, rows: [row("a", marked: true)])
+        XCTAssertTrue(NotesAttachmentGuard.problems(before: [row("a", marked: true)], after: already).isEmpty)
+    }
+
+    func testInlineAttachmentsDoNotStopARestore() async throws {
+        var tag = row("t")
+        tag.type = "com.apple.notes.inlinetextattachment.hashtag"
+        let (guarded, _, _) = attachmentGuard([state(trash: true, [tag])])
+        let runner = FakeRunner(folder: "Recently Deleted")
+        _ = try await tools(runner: runner, attachmentGuard: guarded)["notes_move"]!([
+            "id": .string(noteID), "folder": "Work",
+        ])
+        XCTAssertTrue(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testTheDatabaseReaderFindsTheRowsFolderAndMarks() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("noteStore-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let database = folder.appendingPathComponent("NoteStore.sqlite")
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &connection), SQLITE_OK)
+        let script = """
+            CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER, Z_NAME TEXT);
+            INSERT INTO Z_PRIMARYKEY VALUES (5, 'ICAttachment'), (12, 'ICNote'), (15, 'ICFolder');
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZFOLDERTYPE INTEGER,
+                ZPARENT INTEGER, ZFOLDER INTEGER, ZNOTE INTEGER, ZMEDIA INTEGER, ZIDENTIFIER TEXT, ZTYPEUTI TEXT,
+                ZTITLE TEXT, ZURLSTRING TEXT, ZSUMMARY TEXT, ZFILENAME TEXT, ZMARKEDFORDELETION INTEGER);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE) VALUES (1, 15, 1);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE, ZPARENT) VALUES (2, 15, 0, 1);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE) VALUES (3, 15, 0);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDER) VALUES (10, 12, 1), (11, 12, 2), (12, 12, 3);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFILENAME) VALUES (20, 11, 'pic.png');
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZMEDIA, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZMARKEDFORDELETION)
+                VALUES (30, 5, 10, 20, 'ATT-1', 'public.png', 'pic', 1);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZURLSTRING, ZMARKEDFORDELETION)
+                VALUES (31, 5, 10, 'ATT-2', 'public.url', 'Example', 'https://example.com/', 0);
+            """
+        XCTAssertEqual(sqlite3_exec(connection, script, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(connection)
+
+        let direct = try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 10)
+        XCTAssertTrue(direct.exists && direct.inRecentlyDeleted)
+        XCTAssertEqual(direct.rows.map(\.id), ["ATT-1", "ATT-2"])
+        XCTAssertEqual(direct.rows[0].mediaFiles, ["pic.png"])
+        XCTAssertEqual(direct.rows.map(\.markedForDeletion), [true, false])
+        XCTAssertEqual(direct.rows[1].url, "https://example.com/")
+        // A note in a folder that sits inside Recently Deleted is in Recently Deleted too.
+        XCTAssertTrue(try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 11).inRecentlyDeleted)
+        let ordinary = try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 12)
+        XCTAssertTrue(ordinary.exists && !ordinary.inRecentlyDeleted && ordinary.rows.isEmpty)
+        XCTAssertFalse(try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 99).exists)
     }
 }

@@ -697,6 +697,17 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Reads a note's attachment rows from the database, for the guard on moves and deletes.
+    var attachmentReader: NotesDatabaseAttachmentReader {
+        let box = UncheckedServiceBox(service: self)
+        return NotesDatabaseAttachmentReader { read in
+            try await box.service.withNotesFolder { folder in
+                try box.service.checkDatabaseAccess()
+                return try read(folder)
+            }
+        }
+    }
+
     /// The database, and the NotesShared bridge when the database can't be read.
     var idMapper: any NotesIDMapping {
         FallbackNotesIDMapper(primary: databaseIDMapper, fallback: NotesBridgeIDMapper.live)

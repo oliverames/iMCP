@@ -30,7 +30,8 @@ extension NotesService {
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper,
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
-                linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) }
+                linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
+                attachmentGuard: NotesAttachmentGuard(reader: attachmentReader)
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing())
             + NotesParagraphLinkTools.tools

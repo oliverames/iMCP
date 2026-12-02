@@ -44,7 +44,8 @@ enum NotesOrganizeTools {
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
-        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] }
+        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> [Tool] {
         readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
             + writeTools(
@@ -52,7 +53,8 @@ enum NotesOrganizeTools {
                 runner: runner,
                 attachmentFolder: attachmentFolder,
                 mapper: mapper,
-                traitLookup: traitLookup
+                traitLookup: traitLookup,
+                attachmentGuard: attachmentGuard
             )
     }
 
@@ -430,7 +432,8 @@ enum NotesOrganizeTools {
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: any NotesIDMapping,
-        traitLookup: @escaping NotesTraitLookup
+        traitLookup: @escaping NotesTraitLookup,
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> [Tool] {
         let formatValue: JSONSchema =
             .string(
@@ -573,20 +576,21 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
-                let fields = try await deleteReviewedNote(
+                let (fields, snapshot) = try await deleteReviewedNote(
                     id,
                     expected: try string("expectedContentHash", in: arguments),
-                    runner: runner
+                    runner: runner,
+                    attachmentGuard: attachmentGuard
                 )
                 var object: [String: Value] = ["deleted": .string(id), "name": .string(fields.dropFirst().first ?? "")]
                 object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
-                return Value.object(object)
+                return Value.object(backupFields(object, snapshot))
             },
 
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. \(changesNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is refused (Notes loses its attachments when another program moves it out; restore it in the Notes app with Recover). For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -608,7 +612,6 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
-                let id = resolved.scriptID
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
                 let destination = try await NotesOrganizeInput.resolvedMove(
@@ -617,21 +620,19 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
-                let fields = try await runner.run(
-                    NotesOrganizeScripts.source,
-                    calling: NotesOrganizeScripts.moveNote(
-                        id: id,
-                        account: account,
-                        folder: destination.path,
-                        folderID: destination.folderID
-                    )
+                let (fields, snapshot) = try await guardedMove(
+                    resolved,
+                    destination: destination,
+                    account: account,
+                    runner: runner,
+                    attachmentGuard: attachmentGuard
                 )
                 guard fields.count >= 3 else {
                     throw NotesWriteError.scriptFailed("Notes returned an unexpected answer")
                 }
                 var object: [String: Value] = ["name": .string(fields[1]), "folder": .string(fields[2])]
                 object.merge(await identifiers(fields[0], known: resolved, mapper: mapper)) { $1 }
-                return Value.object(object)
+                return Value.object(backupFields(object, snapshot))
             },
 
             Tool(
@@ -745,14 +746,15 @@ enum NotesOrganizeTools {
                 for (reference, outcome) in zip(references, resolved) {
                     do {
                         let note = try outcome.get()
-                        _ = try await deleteReviewedNote(
+                        let (_, snapshot) = try await deleteReviewedNote(
                             note.scriptID,
                             expected: hashes[reference.text],
-                            runner: runner
+                            runner: runner,
+                            attachmentGuard: attachmentGuard
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(note.scriptID, known: note, mapper: mapper)) { $1 }
-                        results.append(.object(object))
+                        results.append(.object(backupFields(object, snapshot)))
                     } catch {
                         results.append(
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
@@ -765,7 +767,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. \(changesNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is refused, because Notes loses its attachments when another program moves it out; restore it in the Notes app with Recover. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -800,20 +802,18 @@ enum NotesOrganizeTools {
                 for (reference, outcome) in zip(references, resolved) {
                     do {
                         let note = try outcome.get()
-                        let fields = try await runner.run(
-                            NotesOrganizeScripts.source,
-                            calling: NotesOrganizeScripts.moveNote(
-                                id: note.scriptID,
-                                account: account,
-                                folder: destination.path,
-                                folderID: destination.folderID
-                            )
+                        let (fields, snapshot) = try await guardedMove(
+                            note,
+                            destination: destination,
+                            account: account,
+                            runner: runner,
+                            attachmentGuard: attachmentGuard
                         )
                         var object: [String: Value] = ["id": .string(reference.text), "ok": true]
                         object.merge(await identifiers(fields.first ?? note.scriptID, known: note, mapper: mapper)) {
                             $1
                         }
-                        results.append(.object(object))
+                        results.append(.object(backupFields(object, snapshot)))
                     } catch {
                         results.append(
                             ["id": .string(reference.text), "ok": false, "error": .string(error.localizedDescription)]
@@ -938,17 +938,72 @@ enum NotesOrganizeTools {
 
     /// Deletes a note only while it still holds the text behind the caller's hash. The note is read
     /// to compare the hash, and the script compares the text again in the run that deletes it.
+    /// A note with attachments has them saved first and read again afterwards.
     private static func deleteReviewedNote(
         _ id: String,
         expected: String?,
-        runner: any NotesScriptRunning
-    ) async throws -> [String] {
+        runner: any NotesScriptRunning,
+        attachmentGuard: NotesAttachmentGuard
+    ) async throws -> ([String], NotesAttachmentSnapshot?) {
         let note = try await fetchNote(id, runner: runner)
         let text = try NotesContentHash.requireCurrentForDelete(note, expected: expected)
-        return try await runner.run(
+        let snapshot = try await attachmentGuard.snapshot(scriptID: id, title: note.title, action: "trash")
+        let fields = try await runner.run(
             NotesOrganizeScripts.source,
             calling: NotesOrganizeScripts.deleteNote(id, expectedPlainText: text)
         )
+        if let snapshot {
+            try await attachmentGuard.verify(snapshot, title: note.title, action: "Moving to Recently Deleted")
+        }
+        return (fields, snapshot)
+    }
+
+    /// Moves a note. A note in Recently Deleted that has attachments is refused, because Notes marks
+    /// its attachments for deletion when it is moved out. Any other note with attachments has them
+    /// saved first and read again afterwards.
+    private static func guardedMove(
+        _ note: NotesResolved,
+        destination: (path: NotesFolderPath, folderID: String?),
+        account: String?,
+        runner: any NotesScriptRunning,
+        attachmentGuard: NotesAttachmentGuard
+    ) async throws -> ([String], NotesAttachmentSnapshot?) {
+        let current = try? await fetchNote(note.scriptID, runner: runner)
+        let title = current?.title ?? note.scriptID
+        try await attachmentGuard.requireMovable(
+            scriptID: note.scriptID,
+            title: title,
+            folderName: current?.folder,
+            scriptAttachmentCount: current?.attachmentCount ?? 0
+        )
+        let snapshot = try await attachmentGuard.snapshot(scriptID: note.scriptID, title: title, action: "move")
+        let fields = try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.moveNote(
+                id: note.scriptID,
+                account: account,
+                folder: destination.path,
+                folderID: destination.folderID
+            )
+        )
+        if let snapshot {
+            try await attachmentGuard.verify(
+                snapshot,
+                scriptID: fields.first,
+                title: title,
+                action: "Moving"
+            )
+        }
+        return (fields, snapshot)
+    }
+
+    private static func backupFields(_ object: [String: Value], _ snapshot: NotesAttachmentSnapshot?) -> [String: Value]
+    {
+        guard let snapshot else { return object }
+        var copy = object
+        copy["attachmentsChecked"] = .int(snapshot.rows.count)
+        copy["attachmentBackup"] = .string(snapshot.backup.path)
+        return copy
     }
 
     static func noteValue(_ note: NotesScriptNote, uuids: [String: String]) -> [String: Value] {
