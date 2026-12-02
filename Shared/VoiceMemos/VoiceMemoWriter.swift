@@ -111,7 +111,22 @@ enum VoiceMemoWriter {
                 .copy() as? NSManagedObjectModel
         else { throw Refusal("This Mac's Voice Memos model can't be loaded, so nothing was changed.") }
         for entity in model.entities { entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self) }
+        applyRuntimeAdjustments(to: model)
         return model
+    }
+
+    /// The model file is not quite the model that Voice Memos opens its library with.
+    /// Compared with the library's stored entity hashes (checked on a copy of a real library,
+    /// macOS 27.3, Voice Memos 1454.2), every entity matches `VoiceMemos14` except `CloudRecording`,
+    /// and `CloudRecording` matches once its `audioFuture` attribute is stored externally,
+    /// which is what CloudKit mirroring wants of a binary attribute. Voice Memos therefore changes the model
+    /// in code before it opens the library. This applies the same change, and nothing else;
+    /// `openStore` still demands that every entity hash and the model checksum equal the library's,
+    /// so a library or OS that differs in any other way is refused.
+    /// The write never touches `audioFuture`.
+    static func applyRuntimeAdjustments(to model: NSManagedObjectModel) {
+        let audioFuture = model.entitiesByName["CloudRecording"]?.propertiesByName["audioFuture"] as? NSAttributeDescription
+        audioFuture?.allowsExternalBinaryDataStorage = true
     }
 
     // MARK: - Store
@@ -141,7 +156,7 @@ enum VoiceMemoWriter {
         }
         guard model.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata) else {
             throw Refusal(
-                "The Voice Memos library wasn't made with model \(supportedModelVersion), so nothing was changed."
+                "The Voice Memos library wasn't made with model \(supportedModelVersion), as Voice Memos opens it, so nothing was changed."
             )
         }
         let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
@@ -201,10 +216,8 @@ enum VoiceMemoWriter {
         return nil
     }
 
-    /// The text that Voice Memos sorts a title by.
-    static func sortingLabel(for title: String) -> String {
-        title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-    }
+    /// The text that Voice Memos sorts a title by. In a real library it equals the title exactly.
+    static func sortingLabel(for title: String) -> String { title }
 
     // MARK: - Backup
 
@@ -270,7 +283,7 @@ enum VoiceMemoWriter {
             // The same guards again, now that the store is open for writing.
             let object = try recording(uniqueID: request.uniqueID, expectedTitle: request.expectedTitle, in: context)
             object.setValue(newTitle, forKey: "encryptedTitle")
-            object.setValue(newTitle, forKey: "customLabel")
+            // `customLabel` is left alone: in a real library it holds the recording's creation time, not its title.
             object.setValue(sortingLabel(for: newTitle), forKey: "customLabelForSorting")
             try context.save()
             return title(of: object)

@@ -26,19 +26,22 @@ final class VoiceMemoWriterTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    private func model(version: String) -> NSManagedObjectModel {
+    /// The OS model as a Voice Memos library is made with it: `adjusted` applies what Voice Memos changes in code.
+    private func model(version: String, adjusted: Bool = true) -> NSManagedObjectModel {
         let url = VoiceMemoWriter.osModelDirectory.appendingPathComponent("\(version).mom")
         let model = NSManagedObjectModel(contentsOf: url)!.copy() as! NSManagedObjectModel
         for entity in model.entities { entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self) }
+        if adjusted && version == VoiceMemoWriter.supportedModelVersion { VoiceMemoWriter.applyRuntimeAdjustments(to: model) }
         return model
     }
 
     /// Makes a library with the given recordings: (uniqueID, title, deleted).
     private func makeLibrary(
         version: String = VoiceMemoWriter.supportedModelVersion,
+        adjusted: Bool = true,
         _ rows: [(id: String, title: String, deleted: Bool)]
     ) throws {
-        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model(version: version))
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model(version: version, adjusted: adjusted))
         try coordinator.addPersistentStore(
             ofType: NSSQLiteStoreType,
             configurationName: nil,
@@ -53,7 +56,8 @@ final class VoiceMemoWriterTests: XCTestCase {
                 let object = NSEntityDescription.insertNewObject(forEntityName: "CloudRecording", into: context)
                 object.setValue(row.id, forKey: "uniqueID")
                 object.setValue(row.title, forKey: "encryptedTitle")
-                object.setValue(row.title, forKey: "customLabel")
+                object.setValue("2026-12-02T01:52:28Z", forKey: "customLabel")
+                object.setValue(row.title, forKey: "customLabelForSorting")
                 object.setValue(Date(), forKey: "date")
                 object.setValue(row.deleted ? Date() : nil, forKey: "evictionDate")
             }
@@ -128,7 +132,7 @@ final class VoiceMemoWriterTests: XCTestCase {
         XCTAssertEqual(library.titles["A"], "Shiny new title")
         XCTAssertEqual(library.titles["B"], "Old B")
         XCTAssertEqual(library.authors, ["VoiceMemos", "imcp"])
-        XCTAssertEqual(library.updated, ["customLabel", "customLabelForSorting", "encryptedTitle"])
+        XCTAssertEqual(library.updated, ["customLabelForSorting", "encryptedTitle"])
     }
 
     func testRefusesAnotherModelVersionBeforeAnyCopyOrWrite() throws {
@@ -161,6 +165,15 @@ final class VoiceMemoWriterTests: XCTestCase {
         XCTAssertTrue(response.error?.contains("wasn't made with model") == true, response.error ?? "")
         XCTAssertTrue(backupFolders.isEmpty)
         XCTAssertEqual(try Data(contentsOf: databaseURL), before)
+    }
+
+    /// A library whose `CloudRecording` entity is the file's, unadjusted, is not the one Voice Memos makes: refuse it.
+    func testRefusesALibraryThatMatchesTheModelFileButNotWhatVoiceMemosOpens() throws {
+        try makeLibrary(adjusted: false, [("A", "Old A", false)])
+        let response = rename("A")
+        XCTAssertFalse(response.ok)
+        XCTAssertTrue(response.error?.contains("as Voice Memos opens it") == true, response.error ?? "")
+        XCTAssertTrue(backupFolders.isEmpty)
     }
 
     func testRefusesNoMatchManyMatchesStaleTitleAndRecentlyDeleted() throws {
