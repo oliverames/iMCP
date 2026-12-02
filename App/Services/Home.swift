@@ -240,12 +240,21 @@ actor HomeService: Service, HomeBackend {
     }
 
     /// Calls the helper and returns its reply, or throws `ConnectionLost` if XPC fails first.
+    /// Sends one message. With a `timeout`, no answer in time counts as a lost connection:
+    /// when launchd can't start the helper, a message can go unanswered with no error at all.
     private static func ask(
         _ connection: NSXPCConnection,
+        timeout: Duration? = nil,
         _ call: (any HomeHelperXPC, @escaping @Sendable (Data) -> Void) -> Void
     ) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let once = ResumeOnce(continuation)
+            if let timeout {
+                let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                    once.resume(throwing: ConnectionLost())
+                }
+            }
             let lost: @Sendable (Error) -> Void = { _ in once.resume(throwing: ConnectionLost()) }
             guard let proxy = connection.remoteObjectProxyWithErrorHandler(lost) as? any HomeHelperXPC
             else {
@@ -353,7 +362,9 @@ actor HomeService: Service, HomeBackend {
         let deadline = clock.now + timeout
         while true {
             do {
-                let reply = try await Self.ask(connection) { proxy, reply in proxy.status(reply: reply) }
+                let reply = try await Self.ask(connection, timeout: .seconds(3)) { proxy, reply in
+                    proxy.status(reply: reply)
+                }
                 let status = try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
                 guard status.protocolVersion == HomeHelperIdentity.protocolVersion else {
                     throw SetupError.outdatedHelper
@@ -514,7 +525,9 @@ actor HomeService: Service, HomeBackend {
         var detail = "it didn't answer."
         while true {
             do {
-                let reply = try await Self.ask(connection) { proxy, reply in proxy.status(reply: reply) }
+                let reply = try await Self.ask(connection, timeout: .seconds(3)) { proxy, reply in
+                    proxy.status(reply: reply)
+                }
                 let status = try JSONDecoder().decode(HomeXPCStatus.self, from: reply)
                 guard status.protocolVersion == HomeHelperIdentity.protocolVersion else {
                     throw SetupError.outdatedHelper
