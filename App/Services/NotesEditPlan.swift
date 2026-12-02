@@ -1668,16 +1668,19 @@ extension NotesEdit {
             let removing: Set<String> = deletes ? Set([deletedIdentifier].compactMap { $0 }) : []
             // A mark on an attachment the edit kept is cleared. After a delete nothing is cleared, since clearing
             // works on every attachment of the note and would bring back the deleted one.
-            let unmark: @Sendable () async throws -> Void = {
-                _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
+            // The repair runs only while `confirm` waits, so the bridge never outlives this call.
+            let settled = try await withoutActuallyEscaping(bridge) { bridge in
+                let unmark: @Sendable () async throws -> Void = {
+                    _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
+                }
+                return try await attachmentGuard.confirm(
+                    saved,
+                    removing: removing,
+                    title: title,
+                    action: action,
+                    repair: deletes ? nil : unmark
+                )
             }
-            let settled = try await attachmentGuard.confirm(
-                saved,
-                removing: removing,
-                title: title,
-                action: action,
-                repair: deletes ? nil : unmark
-            )
             out["attachmentsVerified"] = settled.warning == nil
             if let warning = settled.warning { out["warning"] = warning }
             if settled.repairs > 0 { out["marksCleared"] = settled.repairs }
