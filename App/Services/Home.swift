@@ -42,6 +42,8 @@ actor HomeService: Service, HomeBackend {
         case needsApproval
         case unsignedBuild
         case outdatedHelper
+        /// The helper didn't answer at all: launchd didn't start it, or its signature failed the requirement.
+        case notAnswering
         case notReady(String)
         case registrationFailed(String)
         case accessNotRequested
@@ -49,6 +51,9 @@ actor HomeService: Service, HomeBackend {
 
         /// Whether the person has to give Home access before Home can be turned on.
         var needsHomeAccess: Bool { self == .accessNotRequested || self == .accessDenied }
+
+        /// Whether registering the launch agent again can fix it: launchd bound the helper to another copy of iMCP.
+        var isFixedByRegisteringAgain: Bool { self == .outdatedHelper || self == .notAnswering }
 
         var errorDescription: String? {
             switch self {
@@ -59,7 +64,9 @@ actor HomeService: Service, HomeBackend {
             case .unsignedBuild:
                 "This build of iMCP isn't signed with a developer team, so it can't verify iMCP Helper. Sign it with your team, then turn Home on again."
             case .outdatedHelper:
-                "iMCP Helper doesn't match this version of iMCP. Unregister it in Settings > Home, then register it again."
+                "iMCP Helper doesn't match this version of iMCP, even after iMCP registered it again. Reinstall iMCP."
+            case .notAnswering:
+                "iMCP Helper didn't answer, even after iMCP registered it again. Check that it is signed with the same team as iMCP."
             case .notReady(let detail):
                 "HomeKit isn't ready in iMCP Helper: \(detail) If macOS asks to allow Home access for iMCP, allow it, then turn Home on again."
             case .registrationFailed(let message):
@@ -275,6 +282,35 @@ actor HomeService: Service, HomeBackend {
     }
 
     private func makeLink() async throws {
+        do {
+            try await makeLinkOnce(timeout: Self.firstAnswerTimeout)
+        } catch let error as SetupError where error.isFixedByRegisteringAgain {
+            // launchd keeps the helper bound to the iMCP copy that registered it. After an install,
+            // or a copy that went missing, it can start an old helper or fail to start one at all
+            // (EX_CONFIG), until the helper is registered again. That used to be done by hand with
+            // Unregister and Register in Home settings; doing it here makes it automatic.
+            log.notice(
+                "iMCP Helper didn't answer (\(error.localizedDescription, privacy: .public)); registering it again"
+            )
+            try await registerAgain()
+            try await makeLinkOnce(timeout: .seconds(30))
+        }
+    }
+
+    /// How long iMCP waits for the helper before it registers the helper again.
+    /// A helper that starts normally answers within a few seconds.
+    static let firstAnswerTimeout: Duration = .seconds(12)
+
+    /// Unregisters the launch agent and registers it again, so that launchd binds the helper inside this copy of iMCP.
+    private func registerAgain() async throws {
+        drop(connection)
+        do { try await agent.unregister() } catch {
+            log.error("Unregistering iMCP Helper failed: \(error.localizedDescription, privacy: .public)")
+        }
+        try register()
+    }
+
+    private func makeLinkOnce(timeout: Duration) async throws {
         try register()
         let helperURL = HomeHelperLocator.embeddedHelperURL(in: bundleURL)
         guard let helperIdentifier = HomeHelperLocator.helperBundleIdentifier(at: helperURL),
@@ -300,7 +336,7 @@ actor HomeService: Service, HomeBackend {
         }
         newConnection.resume()
         do {
-            try await waitUntilAnswering(over: newConnection)
+            try await waitUntilAnswering(over: newConnection, timeout: timeout)
         } catch {
             newConnection.invalidate()
             throw error
@@ -311,10 +347,10 @@ actor HomeService: Service, HomeBackend {
         hasConnected = true
     }
 
-    /// Reads the helper's status until it answers with this protocol version, for at most 30 seconds.
-    private func waitUntilAnswering(over connection: NSXPCConnection) async throws {
+    /// Reads the helper's status until it answers with this protocol version, for at most `timeout`.
+    private func waitUntilAnswering(over connection: NSXPCConnection, timeout: Duration) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(30)
+        let deadline = clock.now + timeout
         while true {
             do {
                 let reply = try await Self.ask(connection) { proxy, reply in proxy.status(reply: reply) }
@@ -327,7 +363,7 @@ actor HomeService: Service, HomeBackend {
                 // The helper may still be starting, or its signature failed the requirement.
             }
             guard clock.now < deadline else {
-                throw SetupError.notReady("it didn't answer. Check that it is signed with the same team as iMCP.")
+                throw SetupError.notAnswering
             }
             try await Task.sleep(for: .milliseconds(500))
         }

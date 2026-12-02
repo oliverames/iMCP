@@ -1171,11 +1171,10 @@ final class ServerController: ObservableObject {
 
         EngineCatalog.shared.connect { try await HomeService.shared.engine($0) }
         // A restarted helper may carry other engines (after an install, for example), so list their tools again.
-        Task {
-            await HomeService.shared.setHelperRestartHandler { [weak self] in
-                Task { @MainActor in self?.refreshEngineTools() }
-            }
+        let onHelperRestart: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refreshEngineTools() }
         }
+        Task { await HomeService.shared.setHelperRestartHandler(onHelperRestart) }
         Self.addEngineCompanions()
 
         let isHomeOn = UserDefaults.standard.bool(forKey: "homeEnabled")

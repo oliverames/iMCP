@@ -249,8 +249,9 @@ final class HelperAccessModel {
     /// The error in words that fit any service's pane. Some of Home's messages are about HomeKit.
     static func message(for error: Error) -> String {
         switch error as? HomeService.SetupError {
-        case .notReady: "iMCP Helper isn't answering."
-        case .outdatedHelper: "iMCP Helper is from another version of iMCP. Restart it."
+        case .notReady, .notAnswering: "iMCP Helper isn't answering."
+        case .outdatedHelper:
+            "iMCP Helper is from another version of iMCP, even after iMCP registered it again. Reinstall iMCP."
         case .unsignedBuild: "This build of iMCP isn't signed with a developer team, so it can't use iMCP Helper."
         default: error.localizedDescription
         }
