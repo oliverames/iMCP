@@ -340,6 +340,9 @@ final class FilesDirectory {
             throw FilesError.posix(code, displayPath)
         }
         defer { closedir(directory) }
+        // A duplicate shares the descriptor's offset, which an earlier read left at the end. Start from the top,
+        // so the same folder can be read twice (a folder copy reads it to count, then to copy).
+        rewinddir(directory)
         var names: [String] = []
         while var entry = readdir(directory)?.pointee {
             let name = withUnsafePointer(to: &entry.d_name) {
