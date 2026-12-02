@@ -1,6 +1,47 @@
 {
   "id": "reminders",
-  "prefix": "remctl_",
+  "prefix": "reminders_",
+  "names": {
+    "export_remctl_file": "reminders_export_file",
+    "lists": "reminders_lists_numbered",
+    "overdue": "reminders_overdue_numbered",
+    "recently_deleted": "reminders_recently_deleted_numbered",
+    "resolve_location": "reminders_geocode_address",
+    "search": "reminders_search_numbered",
+    "today": "reminders_today_numbered",
+    "upcoming": "reminders_upcoming_numbered"
+  },
+  "formerNames": {
+    "remctl_create_list": "reminders_create_list",
+    "remctl_create_reminder": "reminders_create_reminder",
+    "remctl_delete_reminder": "reminders_delete_reminder",
+    "remctl_doctor": "reminders_doctor",
+    "remctl_export_attachment": "reminders_export_attachment",
+    "remctl_export_remctl_file": "reminders_export_file",
+    "remctl_flagged": "reminders_flagged",
+    "remctl_get_list": "reminders_get_list",
+    "remctl_get_reminder": "reminders_get_reminder",
+    "remctl_lists": "reminders_lists_numbered",
+    "remctl_overdue": "reminders_overdue_numbered",
+    "remctl_preview_smart_filter": "reminders_preview_smart_filter",
+    "remctl_read": "reminders_read",
+    "remctl_recently_deleted": "reminders_recently_deleted_numbered",
+    "remctl_resolve_location": "reminders_geocode_address",
+    "remctl_restore_reminder": "reminders_restore_reminder",
+    "remctl_run": "reminders_run",
+    "remctl_search": "reminders_search_numbered",
+    "remctl_set_completion": "reminders_set_completion",
+    "remctl_set_flagged": "reminders_set_flagged",
+    "remctl_show_list": "reminders_show_list",
+    "remctl_today": "reminders_today_numbered",
+    "remctl_upcoming": "reminders_upcoming_numbered",
+    "remctl_update_list": "reminders_update_list",
+    "remctl_update_reminder": "reminders_update_reminder",
+    "remctl_workspace_attach_image": "reminders_workspace_attach_image",
+    "remctl_workspace_detail": "reminders_workspace_detail",
+    "remctl_workspace_mutate": "reminders_workspace_mutate",
+    "remctl_workspace_query": "reminders_workspace_query"
+  },
   "remoteTools": [],
   "executable": "${ENGINES}/python/bin/python3",
   "arguments": [
@@ -18,8 +59,8 @@
     "REMCTL_PRIVATE_PATH": "${ENGINES}/reminders/bin/remctl-private"
   },
   "readOnlyCommandLine": {
-    "name": "remctl_read",
-    "description": "Run a RemCTL command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
+    "name": "reminders_read",
+    "description": "Run a Reminders command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
     "arguments": [
       "-B",
       "-s",
@@ -373,7 +414,7 @@
         },
         {
           "name": "workspace_mutate",
-          "description": "Make one Reminders change at most once. operationId is a new identifier of 12 to 128 letters, digits, - or _ for each change. Repeating a call with the same identifier returns the first result instead of changing anything again, and the same identifier with a different change is refused; a change that started without a recorded result is reported as uncertain. tool names the change: create_reminder, update_reminder, set_completion, set_flagged, restore_reminder, delete_reminder, create_list, update_list, _attach_image. arguments are that change's arguments, as the tool of the same name takes them (_attach_image takes reminderId, mimeType, data, and private set to true). expectedRevision, the revision that remctl_workspace_detail reported, refuses a change to a reminder that changed since; it is checked only for a change that names one reminder_id. Each change needs the same permissions as the tool that it equals."
+          "description": "Make one Reminders change at most once. operationId is a new identifier of 12 to 128 letters, digits, - or _ for each change. Repeating a call with the same identifier returns the first result instead of changing anything again, and the same identifier with a different change is refused; a change that started without a recorded result is reported as uncertain. tool names the change: create_reminder, update_reminder, set_completion, set_flagged, restore_reminder, delete_reminder, create_list, update_list, _attach_image. arguments are that change's arguments, as the tool of the same name takes them (_attach_image takes reminderId, mimeType, data, and private set to true). expectedRevision, the revision that reminders_workspace_detail reported, refuses a change to a reminder that changed since; it is checked only for a change that names one reminder_id. Each change needs the same permissions as the tool that it equals."
         }
       ]
     }
@@ -381,23 +422,23 @@
   "offers": {
     "prompts": {
       "daily_review": [
-        "remctl_today"
+        "reminders_today_numbered"
       ],
       "plan_week": [
-        "remctl_upcoming"
+        "reminders_upcoming_numbered"
       ]
     },
     "resources": [
       {
         "uri": "remctl://reminder/",
-        "tool": "remctl_workspace_detail",
+        "tool": "reminders_workspace_detail",
         "variant": "plugin",
         "template": "remctl://reminder/{identifier}",
         "name": "reminder"
       },
       {
         "uri": "remctl://list/",
-        "tool": "remctl_workspace_query",
+        "tool": "reminders_workspace_query",
         "variant": "plugin",
         "template": "remctl://list/{identifier}",
         "name": "reminder-list"
@@ -406,21 +447,21 @@
   },
   "covered": [
     {
-      "tool": "remctl_lists",
+      "tool": "reminders_lists_numbered",
       "by": [
         "reminders_lists",
         "reminders_groups"
       ]
     },
     {
-      "tool": "remctl_create_list",
+      "tool": "reminders_create_list",
       "by": [
         "reminders_lists_create",
         "reminders_list_appearance"
       ]
     },
     {
-      "tool": "remctl_update_list",
+      "tool": "reminders_update_list",
       "by": [
         "reminders_lists_update",
         "reminders_list_appearance"
@@ -429,9 +470,9 @@
   ],
   "retired": [
     {
-      "tool": "remctl_run",
+      "tool": "reminders_run",
       "replacement": [
-        "remctl_read",
+        "reminders_read",
         "reminders_groups",
         "reminders_sections",
         "reminders_smart_lists",
@@ -441,67 +482,67 @@
   ],
   "relays": [
     {
-      "tool": "remctl_workspace_mutate",
+      "tool": "reminders_workspace_mutate",
       "selector": "tool",
       "payload": "arguments",
       "changes": {
         "create_reminder": [
-          "remctl_create_reminder"
+          "reminders_create_reminder"
         ],
         "update_reminder": [
-          "remctl_update_reminder"
+          "reminders_update_reminder"
         ],
         "set_completion": [
-          "remctl_set_completion"
+          "reminders_set_completion"
         ],
         "set_flagged": [
-          "remctl_set_flagged"
+          "reminders_set_flagged"
         ],
         "restore_reminder": [
-          "remctl_restore_reminder"
+          "reminders_restore_reminder"
         ],
         "delete_reminder": [
-          "remctl_delete_reminder"
+          "reminders_delete_reminder"
         ],
         "create_list": [
-          "remctl_create_list"
+          "reminders_create_list"
         ],
         "update_list": [
-          "remctl_update_list"
+          "reminders_update_list"
         ],
         "_attach_image": [
-          "remctl_workspace_attach_image"
+          "reminders_workspace_attach_image"
         ]
       }
     }
   ],
   "needsApp": {
-    "remctl_today": false,
-    "remctl_upcoming": false,
-    "remctl_overdue": false,
-    "remctl_flagged": false,
-    "remctl_search": false,
-    "remctl_show_list": false,
-    "remctl_lists": false,
-    "remctl_get_list": false,
-    "remctl_get_reminder": false,
-    "remctl_resolve_location": false,
-    "remctl_recently_deleted": false,
-    "remctl_doctor": false,
-    "remctl_workspace_query": false,
-    "remctl_workspace_detail": false,
-    "remctl_preview_smart_filter": false,
-    "remctl_export_remctl_file": false,
-    "remctl_export_attachment": false,
-    "remctl_create_reminder": true,
-    "remctl_update_reminder": true,
-    "remctl_set_completion": true,
-    "remctl_set_flagged": true,
-    "remctl_restore_reminder": true,
-    "remctl_delete_reminder": true,
-    "remctl_create_list": true,
-    "remctl_update_list": true,
-    "remctl_workspace_attach_image": true,
-    "remctl_workspace_mutate": true
+    "reminders_today_numbered": false,
+    "reminders_upcoming_numbered": false,
+    "reminders_overdue_numbered": false,
+    "reminders_flagged": false,
+    "reminders_search_numbered": false,
+    "reminders_show_list": false,
+    "reminders_lists_numbered": false,
+    "reminders_get_list": false,
+    "reminders_get_reminder": false,
+    "reminders_geocode_address": false,
+    "reminders_recently_deleted_numbered": false,
+    "reminders_doctor": false,
+    "reminders_workspace_query": false,
+    "reminders_workspace_detail": false,
+    "reminders_preview_smart_filter": false,
+    "reminders_export_file": false,
+    "reminders_export_attachment": false,
+    "reminders_create_reminder": true,
+    "reminders_update_reminder": true,
+    "reminders_set_completion": true,
+    "reminders_set_flagged": true,
+    "reminders_restore_reminder": true,
+    "reminders_delete_reminder": true,
+    "reminders_create_list": true,
+    "reminders_update_list": true,
+    "reminders_workspace_attach_image": true,
+    "reminders_workspace_mutate": true
   }
 }

@@ -132,15 +132,28 @@ enum ToolPermissions: Codable, Hashable, Sendable {
     case readOnly
     /// Every tool, including tools that later versions add.
     case allTools
-    /// Only the tools with these names.
+    /// Only the tools with these names. A name that an engine tool had before stands for the tool's name now
+    /// (see `EngineCatalog.renames`), so a token saved before a rename keeps its tools.
     case custom(Set<String>)
 
     func allows(_ tool: Tool) -> Bool {
+        allows(tool, renames: EngineCatalog.shared.renames)
+    }
+
+    func allows(_ tool: Tool, renames: [String: String]) -> Bool {
         switch self {
         case .readOnly: tool.annotations.readOnlyHint == true
         case .allTools: true
-        case .custom(let names): names.contains(tool.name)
+        case .custom(let names):
+            names.contains(tool.name)
+                || names.contains { EngineToolRenames.currentName(for: $0, renames: renames) == tool.name }
         }
+    }
+
+    /// These permissions with each tool under the name that iMCP offers now.
+    func renamingTools(_ renames: [String: String]) -> ToolPermissions {
+        guard case .custom(let names) = self else { return self }
+        return .custom(EngineToolRenames.renaming(names, renames: renames))
     }
 
     /// The tool names that these permissions allow, out of the given tools.

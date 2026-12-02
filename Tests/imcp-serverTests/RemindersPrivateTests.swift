@@ -763,7 +763,7 @@ final class RemindersPrivateTests: XCTestCase {
             switchedOff: ["reminders_update", "reminders_delete"],
             engineBundled: true,
             engineTools: 29,
-            covered: [EngineCoverage(tool: "remctl_doctor", by: ["reminders_status"])],
+            covered: [EngineCoverage(tool: "reminders_doctor", by: ["reminders_status"])],
             retired: []
         )
     }
@@ -785,7 +785,7 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertEqual(check["checked"], 60)
         let engine = try XCTUnwrap(object["engine"]?.objectValue)
         XCTAssertEqual(engine["tools"], 29)
-        XCTAssertEqual(engine["covered"], [["tool": "remctl_doctor", "by": ["reminders_status"]]])
+        XCTAssertEqual(engine["covered"], [["tool": "reminders_doctor", "by": ["reminders_status"]]])
     }
 
     func testStatusNamesWhatAppleTookAway() throws {
@@ -1165,11 +1165,11 @@ final class RemindersPrivateTests: XCTestCase {
     }
 
     func testStatusCountsTheEnginesSwitchesToo() {
-        let off: Set<String> = ["reminders_update", "remctl_today", "notes_search"]
-        let names = ["reminders_update", "reminders_create", "remctl_today", "remctl_read", "notes_search"]
+        let off: Set<String> = ["reminders_update", "reminders_today_numbered", "notes_search"]
+        let names = ["reminders_update", "reminders_create", "reminders_today_numbered", "reminders_read", "notes_search"]
         XCTAssertEqual(
             RemindersStatus.switchedOff(among: names, isDisabled: { off.contains($0) }),
-            ["reminders_update", "remctl_today"]
+            ["reminders_update", "reminders_today_numbered"]
         )
     }
 

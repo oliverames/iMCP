@@ -1146,6 +1146,9 @@ final class ServerController: ObservableObject {
         // Before anything reads the per-tool switches: a Reminders tool that takes over from an engine tool
         // that was off starts off too. Nothing is ever turned on. Settings says what moved.
         RemindersMigration.migrate()
+        // Then the switches of engine tools that took new names follow them (after the step above, whose steps name
+        // the tools as they were called then).
+        EngineToolRenames.migrate(renames: EngineCatalog.shared.renames)
         cloudflareTunnel.onActiveHostnameChanged = { [weak self] _ in
             self?.applyRemoteAccessConfiguration()
         }

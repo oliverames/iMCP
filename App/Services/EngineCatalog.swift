@@ -27,6 +27,8 @@ final class EngineCatalog: @unchecked Sendable {
 
     private let bundled: Set<String>
     private let specs: [EngineSpec]
+    /// For each name that iMCP offered for an engine tool before, the name that it offers now.
+    let renames: [String: String]
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var cache: [String: [EngineTool]] = [:]
@@ -50,6 +52,7 @@ final class EngineCatalog: @unchecked Sendable {
     ) {
         self.bundled = bundled
         self.specs = specs
+        self.renames = EngineToolRenames.renames(in: specs)
         self.defaults = defaults
         self.launcher = launcher
         self.transport = transport
@@ -57,6 +60,9 @@ final class EngineCatalog: @unchecked Sendable {
             if let data = defaults.data(forKey: Self.cacheKey(engine)),
                 let tools = try? JSONDecoder().decode([EngineTool].self, from: data)
             {
+                // A list saved under names that the engine no longer uses would offer tools whose switches
+                // moved to the new names, so it waits for the helper's list, with what went with it.
+                if tools.contains(where: { renames[$0.name] != nil }) { continue }
                 cache[engine] = tools
             }
             if let data = defaults.data(forKey: Self.surfaceKey(engine)),
@@ -84,6 +90,11 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     func isBundled(_ engine: String) -> Bool { bundled.contains(engine) }
+
+    /// The name that iMCP offers now for a tool that may have had another name before.
+    func currentName(for tool: String) -> String {
+        EngineToolRenames.currentName(for: tool, renames: renames)
+    }
 
     /// The app that an engine sends Apple events to when it changes something.
     ///
@@ -562,5 +573,62 @@ final class EngineCatalog: @unchecked Sendable {
             return .array(result.content)
         }
         return .string(text)
+    }
+}
+
+
+/// Carries the person's per-tool switches over when an engine's tools take new names.
+///
+/// Each engine's description lists the names that iMCP offered for its tools before (`formerNames`).
+/// A tool that was switched off under its old name stays off under the new one. The move runs at every launch
+/// and changes nothing once no old name is left, so it also picks up a description that a later build brings.
+/// It never switches a tool on.
+enum EngineToolRenames {
+    /// The per-tool switches, as `ServerController` stores them: a JSON set of the names that are off.
+    static let disabledToolsKey = RemindersMigration.disabledToolsKey
+    /// More renames than this in a chain means the descriptions loop, so the name is left as it is.
+    private static let maximumChain = 8
+
+    /// The current name for each former name that the engines' descriptions list.
+    static func renames(in specs: [EngineSpec]) -> [String: String] {
+        var renames: [String: String] = [:]
+        for spec in specs {
+            for (old, new) in spec.formerNames ?? [:] where old != new { renames[old] = new }
+        }
+        return renames
+    }
+
+    /// The name that iMCP offers now for a tool that may have had another name before.
+    static func currentName(for name: String, renames: [String: String]) -> String {
+        var current = name
+        for _ in 0 ..< maximumChain {
+            guard let next = renames[current] else { return current }
+            current = next
+        }
+        return name
+    }
+
+    /// The switched-off tools under the names that iMCP offers now. Pure.
+    static func renaming(_ disabled: Set<String>, renames: [String: String]) -> Set<String> {
+        Set(disabled.map { currentName(for: $0, renames: renames) })
+    }
+
+    /// Renames the stored switches. Returns each old name that it replaced, with its new name.
+    @discardableResult
+    static func migrate(renames: [String: String], defaults: UserDefaults = .standard) -> [String: String] {
+        guard !renames.isEmpty,
+            let data = defaults.data(forKey: disabledToolsKey),
+            let stored = try? JSONDecoder().decode(Set<String>.self, from: data)
+        else { return [:] }
+        var moved: [String: String] = [:]
+        for name in stored {
+            let current = currentName(for: name, renames: renames)
+            if current != name { moved[name] = current }
+        }
+        guard !moved.isEmpty, let encoded = try? JSONEncoder().encode(renaming(stored, renames: renames)) else {
+            return [:]
+        }
+        defaults.set(encoded, forKey: disabledToolsKey)
+        return moved
     }
 }
