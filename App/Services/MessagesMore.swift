@@ -192,7 +192,10 @@ extension MessageService {
                 """
                 List the tapbacks (reactions) each service supports, as Apple documents them, \
                 with how many of each this Mac's Messages history holds per service, \
-                and what iMCP can and can't send.
+                and what iMCP can send: text and files. \
+                iMCP can't send tapbacks, threaded replies, edits, or unsends, \
+                because Messages offers no scripting or programmatic way to do them \
+                and iMCP never drives the Messages window.
                 """,
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(
@@ -441,24 +444,13 @@ extension MessageService {
             "@context": "https://schema.org",
             "@graph": .array(services),
             "sending": [
-                "canSend": [
-                    "text", "files", "tapbacks", "threaded replies", "edits", "unsends",
-                ],
-                "conditions": [
-                    "tapbacks":
-                        "messages_tapback: the six classic tapbacks, iMessage, one-to-one conversations. Taking one away needs remove.",
-                    "threaded replies": "messages_reply: iMessage, one-to-one conversations.",
-                    "edits":
-                        "messages_edit: your own iMessage messages, within 15 minutes of sending, at most 5 edits each.",
-                    "unsends": "messages_unsend: your own iMessage messages, within 2 minutes of sending.",
-                ],
+                "canSend": ["text", "files"],
                 "cannotSend": [
-                    "emoji tapbacks", "sticker tapbacks", "tapbacks and replies on SMS or RCS",
-                    "actions in group chats", "read receipts (mark as read)",
+                    "tapbacks", "threaded replies", "edits", "unsends", "read receipts (mark as read)",
                     "group renames", "adding or removing people", "leaving a group", "Send Later",
                 ],
                 "description":
-                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation. Tapbacks, replies, edits, and unsends have no scripting or App Intents route, and the private route (BlueBubbles injects a helper into Messages) needs System Integrity Protection turned off. iMCP Helper does them as a person would in the Messages window, through Accessibility, and needs that permission in System Settings > Privacy & Security > Accessibility. Each action is confirmed in iMCP, and iMCP checks the Messages database before and after.",
+                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation, and no other scripting, App Intents, or supported programmatic route covers the rest. The private route (BlueBubbles injects a helper into Messages) needs System Integrity Protection turned off, and the only other way is driving the Messages window, which iMCP never does because the Mac is usually in use. So tapbacks, threaded replies, edits, and unsends are not available.",
             ],
         ]
         return result

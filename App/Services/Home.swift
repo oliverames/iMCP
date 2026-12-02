@@ -418,24 +418,6 @@ actor HomeService: Service, HomeBackend {
         }
     }
 
-    /// Asks the helper to do one thing to one message in Messages, through Accessibility.
-    func messagesAction(_ request: MessagesActionRequest) async throws -> MessagesActionResponse {
-        let link = try await openLink()
-        let data = try JSONEncoder().encode(request)
-        let reply: Data
-        do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.messagesAction(data, reply: reply) }
-        } catch is ConnectionLost {
-            drop(link)
-            throw EngineError(
-                "The iMCP Helper connection was lost. Check Messages with messages_fetch before trying again."
-            )
-        }
-        do { return try JSONDecoder().decode(MessagesActionResponse.self, from: reply) } catch {
-            throw EngineError("iMCP Helper returned an unreadable response.")
-        }
-    }
-
     /// Asks the helper to rename one voice memo, which the sandboxed app can't write to.
     func voiceMemoRename(_ request: VoiceMemoRenameRequest) async throws -> VoiceMemoRenameResponse {
         let link = try await openLink()

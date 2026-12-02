@@ -66,6 +66,12 @@ final class HomeXPCProtocolTests: XCTestCase {
 }
 
 final class HomeHelperIdentityTests: XCTestCase {
+    /// 12: the `messagesAction` method was removed, so a helper from protocol 11 is refused.
+    func testTheXPCProtocolVersionCoversTheRemovedMessagesActionMethod() {
+        _ = NSXPCInterface(with: HomeHelperXPC.self)
+        XCTAssertEqual(HomeHelperIdentity.protocolVersion, 12)
+    }
+
     func testNamesDeriveFromTheAppBundleIdentifier() {
         for app in ["com.amesconsulting.imcp.mac", "co.dododo.iMCP"] {
             XCTAssertEqual(HomeHelperIdentity.machServiceName(appBundleIdentifier: app), app + ".home-xpc")

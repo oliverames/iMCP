@@ -563,52 +563,6 @@ enum NotesOrganizeScripts {
         	end tell
         end deleteFolder
 
-        -- Shows a note in the Notes window.
-        on showNote(noteID)
-        	set theNote to my findNote(noteID)
-        	tell application "Notes"
-        		activate
-        		show theNote
-        		return {id of theNote, name of theNote}
-        	end tell
-        end showNote
-
-        -- Shows a folder in the Notes window.
-        on showFolder(accountName, folderPath)
-        	if (count of folderPath) is 0 then error "A folder path is required" number 4008
-        	set theFolder to my resolveFolder(accountName, folderPath, false)
-        	tell application "Notes"
-        		activate
-        		show theFolder
-        		return {id of theFolder, name of theFolder}
-        	end tell
-        end showFolder
-
-        -- Shows an account in the Notes window.
-        on showAccount(accountName)
-        	set theAccount to my resolveAccount(accountName)
-        	tell application "Notes"
-        		activate
-        		show theAccount
-        		return {id of theAccount, name of theAccount}
-        	end tell
-        end showAccount
-
-        -- Shows one of a note's attachments in the Notes window.
-        on showAttachment(noteID, attachmentID)
-        	set theNote to my findNote(noteID)
-        	tell application "Notes"
-        		set found to missing value
-        		repeat with theAttachment in (attachments of theNote)
-        			if (id of theAttachment) is attachmentID then set found to contents of theAttachment
-        		end repeat
-        		if found is missing value then error "The note has no attachment with the id: " & attachmentID number 4004
-        		activate
-        		show found
-        		return {attachmentID, name of found}
-        	end tell
-        end showAttachment
-
         -- A note's attachments, as id, name, content identifier, URL, and created date for each.
         -- Some attachments, tables among them, have no name or no id, which scripting reports as missing value,
         -- so each field is read in a try and left empty when it has no value. A field is never missing from the list.
@@ -725,20 +679,6 @@ enum NotesOrganizeScripts {
         -> NSAppleScript.Subroutine
     {
         call("deleteFolder", [.string(account ?? ""), .strings(folder.components), .boolean(deleteContents)])
-    }
-
-    static func showNote(_ id: String) -> NSAppleScript.Subroutine { call("showNote", [.string(id)]) }
-
-    static func showFolder(account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
-        call("showFolder", [.string(account ?? ""), .strings(folder.components)])
-    }
-
-    static func showAccount(_ account: String?) -> NSAppleScript.Subroutine {
-        call("showAccount", [.string(account ?? "")])
-    }
-
-    static func showAttachment(id: String, attachmentID: String) -> NSAppleScript.Subroutine {
-        call("showAttachment", [.string(id), .string(attachmentID)])
     }
 
     static func listAttachments(_ id: String) -> NSAppleScript.Subroutine { call("listAttachments", [.string(id)]) }

@@ -35,13 +35,14 @@ final class ShortcutsCreateTests: XCTestCase {
 
     // MARK: - Tools
 
-    func testCreateIsAWriteAndTheViewAndFolderToolsAreReads() {
+    func testCreateIsAWriteAndTheListAndFolderToolsAreReads() {
         let service = ShortcutsService.shared
         XCTAssertEqual(service.tools.first { $0.name == "shortcuts_create" }?.isWrite, true)
-        for name in ["shortcuts_list", "shortcuts_folders", "shortcuts_view"] {
+        for name in ["shortcuts_list", "shortcuts_folders"] {
             XCTAssertEqual(service.tools.first { $0.name == name }?.isWrite, false, name)
         }
         XCTAssertEqual(service.tools.first { $0.name == "shortcuts_run" }?.isWrite, true)
+        XCTAssertNil(service.tools.first { $0.name == "shortcuts_view" })
         let description = service.tools.first { $0.name == "shortcuts_create" }?.description ?? ""
         XCTAssertFalse(description.contains("\u{2014}"))
     }

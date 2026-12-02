@@ -50,28 +50,6 @@ final class ShortcutsService: Service {
         }
 
         Tool(
-            name: "shortcuts_view",
-            description: "Open a shortcut in the Shortcuts editor and bring Shortcuts to the front",
-            inputSchema: .object(
-                properties: [
-                    "name": .string(description: "The name of the shortcut to open")
-                ],
-                required: ["name"],
-                additionalProperties: false
-            ),
-            annotations: .init(
-                title: "View Shortcut",
-                readOnlyHint: true,
-                openWorldHint: false
-            )
-        ) { arguments in
-            guard let name = arguments["name"]?.stringValue, !name.isEmpty else {
-                throw ShortcutsCreateError.invalid("name is required")
-            }
-            return try await self.viewShortcut(name: name)
-        }
-
-        Tool(
             name: ShortcutsCreate.toolName,
             description: Self.createDescription,
             inputSchema: .object(
@@ -177,7 +155,7 @@ final class ShortcutsService: Service {
     }
 
     private static let createDescription =
-        "Start creating a shortcut. iMCP builds it, signs it, and opens it in Shortcuts, which shows its Add Shortcut sheet. The shortcut is not added until the person clicks Add Shortcut there, so tell them to confirm it. Each action is an identifier plus parameters in Shortcuts' file format, which Apple doesn't document, so keep a first shortcut simple and open it with shortcuts_view to check it. Common identifiers and parameters: is.workflow.actions.gettext (WFTextActionText), is.workflow.actions.showresult (Text), is.workflow.actions.alert (WFAlertActionTitle, WFAlertActionMessage), is.workflow.actions.notification (WFNotificationActionTitle, WFNotificationActionBody), is.workflow.actions.url (WFURLActionURL), is.workflow.actions.openurl, is.workflow.actions.openapp (WFAppIdentifier), is.workflow.actions.speaktext (WFText), is.workflow.actions.wait (WFDelayTime), is.workflow.actions.ask (WFAskActionPrompt), is.workflow.actions.getclipboard, is.workflow.actions.setclipboard, is.workflow.actions.comment (WFCommentActionText). Each action receives the previous action's output."
+        "Start creating a shortcut. iMCP builds it, signs it, and hands it to Shortcuts without bringing Shortcuts to the front, so the Add Shortcut sheet waits in the Shortcuts window until the person switches to Shortcuts. The shortcut is not added until the person clicks Add Shortcut there, so tell them to confirm it. Each action is an identifier plus parameters in Shortcuts' file format, which Apple doesn't document, so keep a first shortcut simple. Common identifiers and parameters: is.workflow.actions.gettext (WFTextActionText), is.workflow.actions.showresult (Text), is.workflow.actions.alert (WFAlertActionTitle, WFAlertActionMessage), is.workflow.actions.notification (WFNotificationActionTitle, WFNotificationActionBody), is.workflow.actions.url (WFURLActionURL), is.workflow.actions.openurl, is.workflow.actions.openapp (WFAppIdentifier), is.workflow.actions.speaktext (WFText), is.workflow.actions.wait (WFDelayTime), is.workflow.actions.ask (WFAskActionPrompt), is.workflow.actions.getclipboard, is.workflow.actions.setclipboard, is.workflow.actions.comment (WFCommentActionText). Each action receives the previous action's output."
 
     private func runCLI(_ arguments: [String]) async throws -> String {
         let process = Process()
@@ -252,11 +230,6 @@ final class ShortcutsService: Service {
                 return .object(object)
             }
         )
-    }
-
-    private func viewShortcut(name: String) async throws -> Value {
-        _ = try await runCLI(["view", name])
-        return .object(["opened": .bool(true), "shortcut": .string(name)])
     }
 
     private func createShortcut(
