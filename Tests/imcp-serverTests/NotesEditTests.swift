@@ -404,9 +404,9 @@ final class NotesEditTests: XCTestCase {
         let after = [paragraph("a"), paragraph("", key: "s103d1", style: "checklist", checked: true), paragraph("b")]
         let made = try NotesEdit.plan(before: before, after: after)
         XCTAssertEqual(made.hunks, [.init(location: 2, length: 1, afterLocation: 2, afterLength: 1)])
-        // The last paragraph has no line feed to stand in for its characters.
-        let last = try? NotesEdit.plan(before: [paragraph("a"), before[1]], after: [paragraph("a"), after[1]])
-        XCTAssertNil(last)
+        // The last paragraph has no character to carry a style, so a difference in its key is not a change.
+        let last = try NotesEdit.plan(before: [paragraph("a"), before[1]], after: [paragraph("a"), after[1]])
+        XCTAssertTrue(last.hunks.isEmpty)
     }
 
     func testParagraphsWithAnAttachmentThatAreNotEditedNeverEnterAHunk() throws {
@@ -603,6 +603,7 @@ final class NotesEditTests: XCTestCase {
         hash: String = "Plan",
         apply: [String: Any] = ["verified": true, "changed": true],
         replicas: Any? = nil,
+        tailKeys: (before: String, after: String)? = nil,
         extra: [String: Any] = [:]
     ) async -> (calls: Calls, result: [String: Any]?, error: Error?) {
         let defaults = suite()
@@ -626,11 +627,18 @@ final class NotesEditTests: XCTestCase {
                         var snapshot: [String: Any] = [
                             "id": "x-coredata://S/ICNote/p9", "identifier": self.identifier, "revision": "r1",
                             "dataBase64": bytes.base64EncodedString(), "dataSHA256": "sha",
-                            "paragraphs": before.map { self.entry($0) },
+                            "paragraphs": before.enumerated().map {
+                                self.entry($1, key: $0 == before.count - 1 ? tailKeys?.before ?? "k" : "k")
+                            },
                         ]
                         if let replicas { snapshot["replicas"] = replicas }
                         return snapshot
-                    case "edit_decode": return ["paragraphs": after.map { self.entry($0) }]
+                    case "edit_decode":
+                        return [
+                            "paragraphs": after.enumerated().map {
+                                self.entry($1, key: $0 == after.count - 1 ? tailKeys?.after ?? "k" : "k")
+                            }
+                        ]
                     default: return apply
                     }
                 },
@@ -681,6 +689,53 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.result?["verified"] as? Bool, true)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, false)
         XCTAssertEqual(ran.result?["contentHash"] as? String, NotesContentHash.hash(of: "Plan"))
+    }
+
+    func testAnEmptyLastParagraphNeverPairsWithAnEmptyParagraphInTheMiddle() throws {
+        // Blank paragraphs in the middle that the edited document keys differently, and a tail that shares the key the
+        // note's blanks have: the diff may match a blank of the note with the edited tail.
+        let before = [
+            paragraph("Head"), paragraph("", key: "s"), paragraph("Pack"), paragraph("", key: "s"),
+        ]
+        let sameText = [
+            paragraph("Head"), paragraph("", key: "t"), paragraph("Pack"), paragraph("", key: "s"),
+        ]
+        let replaced = [
+            paragraph("Head"), paragraph("", key: "t"), paragraph("Pack light"), paragraph("", key: "s"),
+        ]
+        let inserted = [
+            paragraph("Head"), paragraph("", key: "t"), paragraph("Pack"), paragraph("Book"), paragraph("", key: "s"),
+        ]
+        for after in [sameText, replaced, inserted] {
+            let made = try NotesEdit.plan(before: before, after: after)
+            XCTAssertEqual(
+                apply(made, to: before, from: after),
+                after.map(\.text).joined(separator: "\n"),
+                "\(after.map(\.text))"
+            )
+            // Nothing is written at the line feed that ends the last real paragraph's tail.
+            let end = before.map(\.text).joined(separator: "\n").utf16.count
+            XCTAssertTrue(made.hunks.allSatisfy { $0.location + $0.length <= end }, "\(made.hunks)")
+        }
+        // A differing key on the tail itself is not a change either.
+        let tail = [paragraph("Pack"), paragraph("", key: "a")]
+        let made = try NotesEdit.plan(before: tail, after: [paragraph("Pack light"), paragraph("", key: "b")])
+        XCTAssertEqual(made.diff.map(\.op), [.replace])
+    }
+
+    func testAWriteNextToAnEmptyLastParagraphIsPlannedAndExpectsTheSavedKeyThere() async throws {
+        let ran = await call(
+            dryRun: false,
+            writes: true,
+            before: ["Trip", "Pack", ""],
+            after: ["Trip", "Pack light", ""],
+            tailKeys: (before: "tail-a", after: "tail-b")
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_decode", "edit_apply"])
+        let args = try XCTUnwrap(ran.calls.requests.last?.args["after"] as? [[String: String]])
+        XCTAssertEqual(args.map { $0["key"] }, ["k", "k", "tail-a"])
+        XCTAssertEqual(ran.result?["verified"] as? Bool, true)
     }
 
     func testTheReplicaIdentityIsCreatedOnceAndKept() {

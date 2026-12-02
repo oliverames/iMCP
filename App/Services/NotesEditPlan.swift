@@ -495,8 +495,9 @@ enum NotesEdit {
     /// are kept, at the boundaries of whole Unicode scalars. A hunk never covers an attachment (U+FFFC); the plan
     /// is refused instead. The plan is checked by applying it to the text, so a plan that can't give the edited text is
     /// refused with `edit_mismatch` rather than written.
-    static func plan(before: [Paragraph], after: [Paragraph]) throws -> Plan {
-        guard !before.isEmpty, !after.isEmpty else { throw fail("edit_mismatch", "The note has no paragraphs.") }
+    static func plan(before given: [Paragraph], after edited: [Paragraph]) throws -> Plan {
+        guard !given.isEmpty, !edited.isEmpty else { throw fail("edit_mismatch", "The note has no paragraphs.") }
+        let before = markedTail(given), after = markedTail(edited)
         let old = Layout(before), new = Layout(after)
         let difference = after.difference(from: before, by: identical)
         var removed = Set<Int>(), inserted = Set<Int>()
@@ -572,6 +573,31 @@ enum NotesEdit {
         let ordered = hunks.sorted { ($0.location + $0.length, $0.location) > ($1.location + $1.length, $1.location) }
         try check(ordered, old: old, new: new)
         return Plan(hunks: ordered, diff: diff.sorted { $0.paragraph < $1.paragraph })
+    }
+
+    /// The paragraphs with an empty last paragraph, the one after a final line feed, marked as the tail.
+    ///
+    /// That paragraph has no character to carry a style, so its key says nothing an edit can change. Left as it
+    /// was, its key can equal the key of an empty paragraph in the middle of the note, and the diff may then pair
+    /// the tail with that one instead of with the other note's tail. The pair differs in key, the tail has no line
+    /// feed to restyle, and the edit was refused as "the style of an empty last paragraph". Marked, a tail only
+    /// ever matches a tail.
+    private static func markedTail(_ paragraphs: [Paragraph]) -> [Paragraph] {
+        guard paragraphs.count > 1, paragraphs[paragraphs.count - 1].text.isEmpty else { return paragraphs }
+        var marked = paragraphs
+        marked[marked.count - 1].key = "tail"
+        return marked
+    }
+
+    /// The edited paragraphs with an empty last paragraph given the note's own key when the note also ends in one,
+    /// which is the key that the saved note still has there after the edit, and so the one the read-back expects.
+    static func settledTail(before: [Paragraph], after: [Paragraph]) -> [Paragraph] {
+        guard let last = before.last, let edited = after.last, before.count > 1, after.count > 1,
+            last.text.isEmpty, edited.text.isEmpty, last.key != edited.key
+        else { return after }
+        var settled = after
+        settled[settled.count - 1].key = last.key
+        return settled
     }
 
     /// The ranges that turn paragraph `b` of the note into paragraph `a` of the edited note.
@@ -823,7 +849,7 @@ enum NotesEdit {
         let decoded = try await bridge(
             NotesPrivate.Request(action: "edit_decode", args: ["dataBase64": edited.base64EncodedString()])
         )
-        let after = try paragraphs(from: decoded["paragraphs"])
+        let after = settledTail(before: before, after: try paragraphs(from: decoded["paragraphs"]))
         let plan = try plan(before: before, after: after)
         let shownPreview = preview(
             id: scriptID,
