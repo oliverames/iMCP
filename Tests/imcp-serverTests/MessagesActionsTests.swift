@@ -750,7 +750,7 @@ final class MessagesActionsTests: XCTestCase {
 
     func testTheXPCInterfaceStillCarriesOnlyData() {
         _ = NSXPCInterface(with: HomeHelperXPC.self)
-        XCTAssertEqual(HomeHelperIdentity.protocolVersion, 10)
+        XCTAssertEqual(HomeHelperIdentity.protocolVersion, 11)
     }
 
     func testActionToolsAreWriteToolsWithShortSettingsText() throws {
