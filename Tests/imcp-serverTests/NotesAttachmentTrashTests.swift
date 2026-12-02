@@ -431,9 +431,13 @@ final class NotesAttachmentTrashTests: XCTestCase {
         let rows = [row("a")]
         let (guarded, backups) = makeGuard([.success(state(trash: false, rows)), unreadable], reads: 2)
         defer { try? FileManager.default.removeItem(at: backups) }
-        let snapshot = try XCTUnwrap(
-            try await guarded.snapshot(scriptID: scriptID, title: "Plan", action: "move", scriptAttachmentCount: 1)
+        let taken = try await guarded.snapshot(
+            scriptID: scriptID,
+            title: "Plan",
+            action: "move",
+            scriptAttachmentCount: 1
         )
+        let snapshot = try XCTUnwrap(taken)
         let warning = try await guarded.verify(snapshot, title: "Plan", action: "Moving")
         XCTAssertTrue(try XCTUnwrap(warning).contains("unverified"))
         let settled = try await guarded.settle(snapshot, title: "Plan", action: "Recovering") {}
