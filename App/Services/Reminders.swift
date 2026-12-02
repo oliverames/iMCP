@@ -898,7 +898,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_create",
             description:
-                "Create a new reminder list. symbol, emoji, group or group_id, and groceries with grocery_locale also set the list's icon, emoji badge, group, and Groceries mode; they need Private Reminders features, and are checked before the list is made.",
+                "Create a new reminder list. symbol, emoji, group or group_id, and groceries with grocery_locale also set the list's icon, emoji badge, group, and Groceries mode; they need Private Reminders features, and are checked before the list is made. If they fail after the list is made, the list is deleted again.",
             inputSchema: .object(
                 properties: [
                     "title": .string(description: "Title of the new reminder list"),
@@ -995,7 +995,11 @@ final class RemindersService: Service {
                     options,
                     tool: "reminders_lists_create",
                     list: list,
-                    done: "The list \"\(list.title)\" was created"
+                    done: "The list \"\(list.title)\" was created",
+                    rollback: {
+                        try self.eventStore.removeCalendar(list, commit: true)
+                        return "The list \"\(list.title)\" that was just created was deleted again"
+                    }
                 )
             }
             return Value.object(created)
@@ -1610,7 +1614,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_update",
             description:
-                "Change a reminder list's title or color, and with Private Reminders features on its icon (symbol), emoji badge, Groceries mode (groceries, standard, grocery_locale), or group (group, group_id, or ungroup true). Either identifier or name selects the list; pass at least one change. Everything is checked before anything is saved; title and color are saved first, then the private changes in one save that is read back.",
+                "Change a reminder list's title or color, and with Private Reminders features on its icon (symbol), emoji badge, Groceries mode (groceries, standard, grocery_locale), or group (group, group_id, or ungroup true). Either identifier or name selects the list; pass at least one change. Everything is checked before anything is saved; title and color are saved first, then the private changes in one save that is read back; if the private changes fail, the title and color are put back.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
@@ -1687,6 +1691,8 @@ final class RemindersService: Service {
                 )
             }
             let newColor = try Self.colorChange(arguments["color"])
+            let previousTitle = list.title
+            let previousColor = list.cgColor
             if newTitle != nil || newColor != nil {
                 if let newTitle { list.title = newTitle }
                 if let newColor { list.cgColor = newColor }
@@ -1705,12 +1711,28 @@ final class RemindersService: Service {
                 "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
             ]
             if let options {
+                // A failed private change puts the title and color back, so the call changes all or nothing.
+                var rollback: (() throws -> String)?
+                if newTitle != nil || newColor != nil {
+                    rollback = {
+                        list.title = previousTitle
+                        list.cgColor = previousColor
+                        do {
+                            try self.eventStore.saveCalendar(list, commit: true)
+                        } catch {
+                            list.rollback()
+                            throw error
+                        }
+                        return "The title and color of \"\(previousTitle)\" were put back"
+                    }
+                }
                 updated["options"] = try await Self.applyPrivateListOptions(
                     options,
                     tool: "reminders_lists_update",
                     list: list,
                     done: newTitle != nil || newColor != nil
-                        ? "The title or color of \"\(list.title)\" was saved" : "Nothing else was changed"
+                        ? "The title or color of \"\(list.title)\" was saved" : "Nothing else was changed",
+                    rollback: rollback
                 )
             }
             return Value.object(updated)
@@ -1719,7 +1741,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_status",
             description:
-                "Report how the Reminders tools stand, without reading any reminder: whether iMCP may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP uses, which Reminders tools are switched off, and what the Reminders engine covers and has retired.",
+                "Report how the Reminders tools stand, without reading any reminder: whether iMCP may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1739,8 +1761,10 @@ final class RemindersService: Service {
                 changesAllowed: RemindersPrivate.writesEnabled(in: .standard),
                 privateEnabled: RemindersPrivate.isEnabled(),
                 probe: await RemindersStatus.probe(),
-                switchedOff: Self.shared.tools.map(\.name)
-                    .filter { $0.hasPrefix("reminders_") && RemindersQuery.isToolDisabled($0) },
+                switchedOff: RemindersStatus.switchedOff(
+                    among: Self.shared.tools.map(\.name),
+                    isDisabled: { RemindersQuery.isToolDisabled($0) }
+                ),
                 engineBundled: catalog.isBundled(engine),
                 engineTools: engineTools.count,
                 covered: catalog.declaredCoverage().filter { engineTools.contains($0.tool) },
@@ -1749,7 +1773,7 @@ final class RemindersService: Service {
             return RemindersStatus.report(inputs)
         }
 
-        // MARK: Private metadata (ReminderKit, off until "Private Reminders features" is on)
+        // MARK: Private metadata (ReminderKit, on unless "Private Reminders features" is turned off)
 
         RemindersPrivateTools.tags
         RemindersPrivateTools.addLink
@@ -1848,23 +1872,48 @@ final class RemindersService: Service {
     }
 
     /// Carries out the private list options on a list that exists, and says what happened.
-    /// A failure here comes after the part of the call that already changed something, so the message says which part.
+    /// A failure here comes after the part of the call that EventKit already saved, so that part is undone
+    /// with `rollback`, which returns what it undid. When there is nothing to undo, or undoing fails,
+    /// the message says which part was saved.
     private static func applyPrivateListOptions(
         _ options: [String: Any],
         tool: String,
         list: EKCalendar,
-        done: String
+        done: String,
+        rollback: (() throws -> String)?
     ) async throws -> Value {
         var options = options
         options["list_id"] = list.calendarIdentifier
+        return try await applyPrivateListOptions(
+            listID: list.calendarIdentifier,
+            done: done,
+            run: { try await RemindersPrivate.run(tool: tool, arguments: options) },
+            rollback: rollback
+        )
+    }
+
+    /// The testable half of ``applyPrivateListOptions(_:tool:list:done:rollback:)``.
+    static func applyPrivateListOptions(
+        listID: String,
+        done: String,
+        run: () async throws -> [String: Any],
+        rollback: (() throws -> String)?
+    ) async throws -> Value {
         do {
-            return try Value(jsonObject: try await RemindersPrivate.run(tool: tool, arguments: options))
+            return try Value(jsonObject: try await run())
         } catch {
             let reason = (error as? RemindersInputError)?.message ?? "\(error)"
+            if let rollback, let undone = try? rollback() {
+                throw RemindersInputError(
+                    code: "list_options_not_applied",
+                    message:
+                        "The icon, group, or Groceries change was not applied: \(reason) \(undone), so nothing was changed."
+                )
+            }
             throw RemindersInputError(
                 code: "list_options_not_applied",
                 message:
-                    "\(done) (identifier \(list.calendarIdentifier)), but the icon, group, or Groceries change was not applied: \(reason) Use reminders_lists_update with that identifier to try again."
+                    "\(done) (identifier \(listID)), but the icon, group, or Groceries change was not applied: \(reason) Use reminders_lists_update with that identifier to try again."
             )
         }
     }

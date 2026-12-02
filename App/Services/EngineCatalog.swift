@@ -195,6 +195,27 @@ final class EngineCatalog: @unchecked Sendable {
         listsHidden ? toolNames(for: Self.remindersEngine) : []
     }
 
+    /// The engine tools that no client gets now: the retired ones, and the Reminders engine's while a list is hidden.
+    ///
+    /// ListTools leaves them out, CallTool refuses them (see ``retirementRefusal(for:)`` and
+    /// ``listHoldRefusal(for:listsHidden:)``), and ``access(offered:listsHidden:)`` leaves them out of the
+    /// engines' prompts, resources, and completions, so the three can't disagree.
+    func withheldTools(listsHidden: Bool) -> Set<String> {
+        retiredTools().union(heldTools(listsHidden: listsHidden))
+    }
+
+    /// For each engine, the names of its tools that a client may call now,
+    /// from the tools the client is offered, without the withheld ones (see ``withheldTools(listsHidden:)``).
+    func access(offered: [(engine: String?, name: String)], listsHidden: Bool) -> Access {
+        let withheld = withheldTools(listsHidden: listsHidden)
+        var access: Access = [:]
+        for (engine, name) in offered {
+            guard let engine, !withheld.contains(name) else { continue }
+            access[engine, default: []].insert(name)
+        }
+        return access
+    }
+
     /// Why a call to this tool is refused while a reminder list is hidden, or `nil` if it isn't.
     func listHoldRefusal(for tool: String, listsHidden: Bool) -> String? {
         guard heldTools(listsHidden: listsHidden).contains(tool) else { return nil }

@@ -2213,8 +2213,7 @@ actor ServerNetworkManager {
                 among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
             )
             let hidden = EngineCatalog.shared.coveredTools(by: covering)
-                .union(EngineCatalog.shared.retiredTools())
-                .union(EngineCatalog.shared.heldTools(listsHidden: Self.reminderListsHidden))
+                .union(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden))
             let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map { try $0.listing() }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
@@ -2331,7 +2330,8 @@ actor ServerNetworkManager {
                 let refusal = EngineCatalog.shared.relayRefusal(
                     of: params.arguments ?? [:],
                     tool: params.name,
-                    offered: Set(await self.offeredTools(isToolAllowed).map(\.tool.name)),
+                    offered: Set(await self.offeredTools(isToolAllowed).map(\.tool.name))
+                        .subtracting(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden)),
                     isRemote: isRemote
                 )
             {
@@ -2541,13 +2541,12 @@ actor ServerNetworkManager {
     }
 
     /// For each engine, the names of its tools that a client may call now.
+    /// Retired tools, and the Reminders engine's while a list is hidden, are left out, as ListTools and CallTool do.
     private func engineAccess(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> EngineCatalog.Access {
-        var access: EngineCatalog.Access = [:]
-        for (engine, tool) in await offeredTools(isToolAllowed) {
-            guard let engine else { continue }
-            access[engine, default: []].insert(tool.name)
-        }
-        return access
+        EngineCatalog.shared.access(
+            offered: await offeredTools(isToolAllowed).map { (engine: $0.engine, name: $0.tool.name) },
+            listsHidden: Self.reminderListsHidden
+        )
     }
 
     /// Whether the person hid any reminder list from iMCP.

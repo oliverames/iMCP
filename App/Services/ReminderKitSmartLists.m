@@ -68,8 +68,15 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
 
 #pragma mark - Templates
 
+/// The list a template was saved from, when ReminderKit still records it (REMTemplate.storage.configuration).
+static id templateSourceListID(id t) {
+    id lid = rkSafeValue(rkSafeValue(rkSafeValue(t, @"storage"), @"configuration"), @"sourceListID");
+    NSString *text = [lid respondsToSelector:@selector(uuid)] ? rkUuidString(lid) : nil;
+    return text ?: (id)[NSNull null];
+}
+
 static NSDictionary *templateSummary(id t) {
-    return @{ @"id" : rkIdOf(t), @"name" : rkNameOf(t), @"badge" : rkBadgeInfo(t) };
+    return @{ @"id" : rkIdOf(t), @"name" : rkNameOf(t), @"badge" : rkBadgeInfo(t), @"sourceListId" : templateSourceListID(t) };
 }
 
 NSDictionary *rkActionTemplates(NSDictionary *args) {

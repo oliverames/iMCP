@@ -26,8 +26,10 @@ final class RemindersPrivateTests: XCTestCase {
 
     // MARK: - Setting and gate
 
-    func testSettingIsOffUntilChosen() {
+    func testSettingIsOnUntilTurnedOff() {
         let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        XCTAssertTrue(RemindersPrivate.isEnabled(defaults: defaults))
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
         XCTAssertFalse(RemindersPrivate.isEnabled(defaults: defaults))
         defaults.set(true, forKey: RemindersPrivate.settingKey)
         XCTAssertTrue(RemindersPrivate.isEnabled(defaults: defaults))
@@ -35,6 +37,7 @@ final class RemindersPrivateTests: XCTestCase {
 
     func testRunRefusesWhileSettingIsOff() async {
         let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
         do {
             _ = try await RemindersPrivate.run(
                 tool: "reminders_flag",
@@ -587,12 +590,13 @@ final class RemindersPrivateTests: XCTestCase {
         }
     }
 
-    /// Private features stay off, so a call that passes the write gate stops at that setting,
+    /// Private features are turned off, so a call that passes the write gate stops at that setting,
     /// before any ReminderKit call.
     private func privateReminders(writes: Bool) -> PrivateReminders {
         let service = PrivateReminders(
             defaults: TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
         )
+        service.defaults.set(false, forKey: RemindersPrivate.settingKey)
         // The service's gate reads its own name; the private tools read `RemindersService`.
         ServiceWrites.setEnabled(writes, serviceID: service.serviceID, defaults: service.defaults)
         ServiceWrites.setEnabled(writes, serviceID: "RemindersService", defaults: service.defaults)
@@ -698,6 +702,7 @@ final class RemindersPrivateTests: XCTestCase {
     func testPrivateToolsCoverEngineToolsOnlyWhileTheSettingIsOn() {
         let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
         let offered: Set<String> = ["reminders_flag", "reminders_create", "reminders_tags"]
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
         XCTAssertEqual(RemindersPrivate.coveringTools(among: offered, defaults: defaults), ["reminders_create"])
         defaults.set(true, forKey: RemindersPrivate.settingKey)
         XCTAssertEqual(RemindersPrivate.coveringTools(among: offered, defaults: defaults), offered)
@@ -787,6 +792,7 @@ final class RemindersPrivateTests: XCTestCase {
             requests.append(request.action)
             return ["loaded": true]
         }
+        defaults.set(false, forKey: RemindersPrivate.settingKey)
         let off = await RemindersStatus.probe(defaults: defaults, performer: performer)
         guard case .skipped = off else { return XCTFail("the check must not run while the setting is off") }
         XCTAssertTrue(requests.isEmpty)
@@ -836,7 +842,8 @@ final class RemindersPrivateTests: XCTestCase {
         _ tool: String,
         _ args: [String: Any],
         gate: ReminderListGate,
-        reply: [String: Any] = [:]
+        reply: [String: Any] = [:],
+        replies: [String: [String: Any]] = [:]
     ) async throws -> (result: [String: Any], bridgeCalls: [String]) {
         let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
         defaults.set(true, forKey: RemindersPrivate.settingKey)
@@ -847,7 +854,7 @@ final class RemindersPrivateTests: XCTestCase {
             defaults: defaults,
             performer: { request in
                 calls.append(request.action)
-                return reply
+                return replies[request.action] ?? reply
             },
             listGate: gate
         )
@@ -859,12 +866,13 @@ final class RemindersPrivateTests: XCTestCase {
         _ args: [String: Any],
         gate: ReminderListGate,
         reply: [String: Any] = [:],
+        replies: [String: [String: Any]] = [:],
         code: String? = nil,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
         do {
-            let outcome = try await runGated(tool, args, gate: gate, reply: reply)
+            let outcome = try await runGated(tool, args, gate: gate, reply: reply, replies: replies)
             XCTFail("expected a refusal, bridge calls: \(outcome.bridgeCalls)", file: file, line: line)
         } catch {
             if let code {
@@ -909,7 +917,12 @@ final class RemindersPrivateTests: XCTestCase {
             ["action": "create", "name": "T", "list_id": lHidden],
             gate: gate()
         )
-        await assertRefused("reminders_restore", ["id": id1, "list": "Secret"], gate: gate())
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1, "list": "Secret"],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": lShared]]
+        )
         await assertRefused(
             "reminders_groups",
             ["action": "create", "name": "G", "add_lists": ["Secret"]],
@@ -929,14 +942,208 @@ final class RemindersPrivateTests: XCTestCase {
         await assertRefused("reminders_sections", ["action": "list", "list": "Secret"], gate: twinGate)
     }
 
-    func testPrivateToolsStillWorkOnSharedListsAndAnUnknownReminder() async throws {
+    func testPrivateToolsStillWorkOnSharedListsAndAReminderThatEventKitCannotFind() async throws {
         let ok = try await runGated("reminders_flag", ["id": rShared, "flagged": true], gate: gate())
         XCTAssertEqual(ok.bridgeCalls, ["flags"])
         let listed = try await runGated("reminders_tags", ["action": "list", "list": "Shared"], gate: gate())
         XCTAssertEqual(listed.bridgeCalls, ["tags.list"])
-        // EventKit doesn't know this reminder, so ReminderKit is left to report it.
-        let unknown = try await runGated("reminders_get_private", ["id": id1], gate: gate())
-        XCTAssertEqual(unknown.bridgeCalls, ["reminder.info"])
+        // EventKit doesn't know this reminder, so ReminderKit says which list it is in first.
+        let unknown = try await runGated(
+            "reminders_get_private",
+            ["id": id1],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": lShared]]
+        )
+        XCTAssertEqual(unknown.bridgeCalls, [ReminderListGate.reminderListAction, "reminder.info"])
+    }
+
+    // MARK: - Deleted reminders, smart lists, and templates
+
+    func testRestoringADeletedReminderFromAHiddenListIsRefused() async {
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": lHidden]]
+        )
+        // Naming a shared list to restore into doesn't let a hidden list's reminder out either.
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1, "list": "Shared"],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": lHidden]]
+        )
+        // A list that EventKit doesn't know but that was turned off counts as hidden.
+        var gone = gate()
+        gone.selection.setSelected(false, for: lTwin)
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1],
+            gate: gone,
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": lTwin]],
+            code: "list_not_shared"
+        )
+    }
+
+    func testARestoreIsRefusedWhenReminderKitCannotNameTheList() async {
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1, "list": "Shared"],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": true, "listId": NSNull()]],
+            code: "list_unknown"
+        )
+        await assertRefused(
+            "reminders_restore",
+            ["id": id1],
+            gate: gate(),
+            replies: [ReminderListGate.reminderListAction: ["found": false, "listId": NSNull()]],
+            code: "list_unknown"
+        )
+    }
+
+    func testRestoringADeletedReminderFromASharedListWorks() async throws {
+        let outcome = try await runGated(
+            "reminders_restore",
+            ["id": id1],
+            gate: gate(),
+            replies: [
+                ReminderListGate.reminderListAction: ["found": true, "listId": lShared],
+                "restore": [
+                    "id": id1, "restored": true, "verified": true,
+                    "reminder": ["id": id1, "title": "Milk", "listId": lShared],
+                ],
+            ]
+        )
+        XCTAssertEqual(outcome.bridgeCalls, [ReminderListGate.reminderListAction, "restore"])
+        XCTAssertEqual((outcome.result["reminder"] as? [String: Any])?["title"] as? String, "Milk")
+    }
+
+    func testAReminderInAReplyIsLeftOutUnlessItsListIsShared() {
+        let hiddenReply = gate().filter([
+            "restored": true, "reminder": ["id": id1, "title": "Secret thing", "listId": lHidden],
+        ])
+        XCTAssertTrue(hiddenReply["reminder"] is NSNull)
+        let unnamed = gate().filter(["reminder": ["id": id1, "title": "Secret thing", "listId": NSNull()]])
+        XCTAssertTrue(unnamed["reminder"] is NSNull)
+        let shared = gate().filter(["reminder": ["id": id1, "title": "Milk", "listId": lShared]])
+        XCTAssertNotNil(shared["reminder"] as? [String: Any])
+        // Nothing is filtered while every list is shared.
+        let open = gate(hides: false).filter(["reminder": ["id": id1, "listId": lHidden]])
+        XCTAssertNotNil(open["reminder"] as? [String: Any])
+    }
+
+    private var smartListsReply: [String: Any] {
+        [
+            "smartLists": [
+                ["id": g1, "name": "Hidden work", "filter": ["lists": ["include": [lHidden]]]],
+                ["id": g2, "name": "Tagged", "filter": ["hashtags": ["hashtags": ["include": ["errand"]]]]],
+            ]
+        ]
+    }
+
+    func testSmartListsThatNameAHiddenListAreLeftOutAndRefused() async throws {
+        let listed = try await runGated(
+            "reminders_smart_lists",
+            ["action": "list"],
+            gate: gate(),
+            reply: smartListsReply
+        )
+        let names = (listed.result["smartLists"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(names, ["Tagged"])
+        // A filter that names a hidden list, by identifier or by title, is refused before anything is made.
+        for filter: [String: Any] in [["lists": ["include": [lHidden]]], ["lists": ["include": ["secret"]]]] {
+            await assertRefused(
+                "reminders_smart_lists",
+                ["action": "create", "name": "S", "filter": filter],
+                gate: gate(),
+                code: "list_not_shared"
+            )
+        }
+        let made = try await runGated(
+            "reminders_smart_lists",
+            ["action": "create", "name": "S", "filter": ["lists": ["include": [lShared]]]],
+            gate: gate()
+        )
+        XCTAssertEqual(made.bridgeCalls, ["smart_lists"])
+        // Pinning or deleting a smart list that names a hidden list is refused too.
+        await assertRefused(
+            "reminders_list_pin",
+            ["smart_list": "hidden work"],
+            gate: gate(),
+            reply: smartListsReply,
+            code: "list_not_shared"
+        )
+        await assertRefused(
+            "reminders_smart_lists",
+            ["action": "delete", "smart_list_id": g1],
+            gate: gate(),
+            reply: smartListsReply,
+            code: "list_not_shared"
+        )
+        let deleted = try await runGated(
+            "reminders_smart_lists",
+            ["action": "delete", "smart_list": "Tagged"],
+            gate: gate(),
+            reply: smartListsReply
+        )
+        XCTAssertEqual(deleted.bridgeCalls, ["smart_lists", "smart_lists"])
+    }
+
+    private var templatesReply: [String: Any] {
+        [
+            "templates": [
+                ["id": g1, "name": "Secret plan", "sourceListId": lHidden],
+                ["id": g2, "name": "Packing", "sourceListId": lShared],
+                ["id": rShared, "name": "Unknown", "sourceListId": NSNull()],
+            ]
+        ]
+    }
+
+    func testTemplatesFromAHiddenOrUnnamedListAreLeftOutAndRefused() async throws {
+        let listed = try await runGated("reminders_templates", ["action": "list"], gate: gate(), reply: templatesReply)
+        let names = (listed.result["templates"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
+        XCTAssertEqual(names, ["Packing"])
+        for template in ["secret plan", "Unknown"] {
+            await assertRefused(
+                "reminders_templates",
+                ["action": "apply", "template": template],
+                gate: gate(),
+                reply: templatesReply,
+                code: "list_not_shared"
+            )
+        }
+        await assertRefused(
+            "reminders_templates",
+            ["action": "delete", "template_id": g1],
+            gate: gate(),
+            reply: templatesReply,
+            code: "list_not_shared"
+        )
+        let applied = try await runGated(
+            "reminders_templates",
+            ["action": "apply", "template": "Packing"],
+            gate: gate(),
+            reply: templatesReply
+        )
+        XCTAssertEqual(applied.bridgeCalls, ["templates", "templates"])
+        // While every list is shared, templates are listed whatever ReminderKit records.
+        let open = try await runGated(
+            "reminders_templates",
+            ["action": "list"],
+            gate: gate(hides: false),
+            reply: templatesReply
+        )
+        XCTAssertEqual((open.result["templates"] as? [[String: Any]])?.count, 3)
+    }
+
+    func testStatusCountsTheEnginesSwitchesToo() {
+        let off: Set<String> = ["reminders_update", "remctl_today", "notes_search"]
+        let names = ["reminders_update", "reminders_create", "remctl_today", "remctl_read", "notes_search"]
+        XCTAssertEqual(
+            RemindersStatus.switchedOff(among: names, isDisabled: { off.contains($0) }),
+            ["reminders_update", "remctl_today"]
+        )
     }
 
     func testNothingIsCheckedWhileEveryListIsShared() async throws {

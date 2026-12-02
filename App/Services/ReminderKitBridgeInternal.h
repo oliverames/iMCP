@@ -128,6 +128,7 @@ NSDictionary *rkActionFlags(NSDictionary *args);
 NSDictionary *rkActionGroups(NSDictionary *args);
 NSDictionary *rkActionLinkAdd(NSDictionary *args);
 NSDictionary *rkActionProbe(NSDictionary *args);
+NSDictionary *rkActionReminderList(NSDictionary *args);
 NSDictionary *rkActionRestore(NSDictionary *args);
 NSDictionary *rkActionSections(NSDictionary *args);
 NSDictionary *rkActionSmartLists(NSDictionary *args);

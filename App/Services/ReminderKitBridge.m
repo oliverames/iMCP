@@ -45,6 +45,7 @@
     if ([action isEqualToString:@"probe"]) return rkActionProbe(args);
     if ([action isEqualToString:@"status"]) return rkActionStatus(args);
     if ([action isEqualToString:@"reminder.info"]) return rkReminderSummary(rkFetchReminder(args[@"id"]));
+    if ([action isEqualToString:@"reminder.list"]) return rkActionReminderList(args);
     if ([action isEqualToString:@"tags"]) return rkActionTags(args);
     if ([action isEqualToString:@"tags.list"]) {
         id list = rkFindList(args);

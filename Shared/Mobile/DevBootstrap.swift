@@ -255,6 +255,7 @@ enum DevBootstrap {
                     "writesEnabled.FilesService",
                     "writesEnabled.MessageService",
                     "writesEnabled.NotesService",
+                    "writesEnabled.RemindersService",
                 ] where defaults.object(forKey: serviceKey) == nil {
                     defaults.set(true, forKey: serviceKey)
                 }
@@ -313,6 +314,7 @@ enum DevBootstrap {
                     "writesEnabled.FilesService",
                     "writesEnabled.MessageService",
                     "writesEnabled.NotesService",
+                    "writesEnabled.RemindersService",
                 ] where defaults.object(forKey: serviceKey) == nil {
                     defaults.set(true, forKey: serviceKey)
                 }

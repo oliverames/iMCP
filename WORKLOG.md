@@ -11,6 +11,27 @@
 
 **Verified**: `swift format lint --strict` on the changed files. Not built or tested yet; it goes into the combined pass with the #25 fixes.
 **Not verified**: the merge on Oliver's real settings (expected: 9 tools become `terminal_xcodebuild` and `terminal_ffmpeg`), and Settings by eye.
+## 2026-12-02 - Reminders privacy gaps and Reminders on by default (#25; branch `fix/reminders-review-gaps`, cut from `9f592af`; not pushed, not built)
+
+**What changed**
+- Engine hold covers more than tools. `EngineCatalog.withheldTools(listsHidden:)` (retired tools, plus the Reminders engine's while a list is hidden) and `access(offered:listsHidden:)` are now the one source for ListTools, the relay check's offered set, and `engineAccess`. So while a list is hidden the engine's prompts, resources (`remctl://reminder/{id}`, `remctl://list/{id}`), resource templates and completions are withheld too, and retired tools no longer unlock them. CallTool still refuses through `retirementRefusal` and `listHoldRefusal`, which read the same sets. No other path builds engine access or calls engine tools.
+- `ReminderListGate`: a reminder id that EventKit can't find (a deleted one, among others) is checked by the list ReminderKit records for it, through the new read-only bridge action `reminder.list` (`fetchReminderIncludingMarkedForDeleteWithObjectID:`, the same read `reminders_restore` uses). A hidden list is refused; a list ReminderKit can't name is refused (`list_unknown`) while any list is hidden, even when the restore names a shared list to restore into. A `reminder` in a reply (the restore summary) is replaced by null unless its `listId` is shared.
+- Smart lists and templates: a raw smart-list filter that names a hidden list, by identifier or title anywhere in the filter, is refused on create; pinning or deleting such a smart list is refused after a `smart_lists list` lookup; listings leave them out. Templates now report `sourceListId` (`REMTemplate.storage.configuration.sourceListID`, null when ReminderKit doesn't keep it); while a list is hidden, listings leave out templates from a hidden or unnamed list and `apply`/`delete` refuse them. `createdLists` from a template is filtered like `lists`. A tag that has a hidden list's name also refuses a filter (fails closed).
+- `reminders_status` `switchedOffTools` includes the engine's `remctl_` switches (`RemindersStatus.switchedOff`).
+- Private Reminders features defaults to on when unset (Oliver, 2026-12-02); a stored off stays off. Settings footer, tool doc comments and README updated. Covered engine tools stay callable (no change). Dev bootstrap seeds `writesEnabled.RemindersService` in both service-key lists.
+- `reminders_lists_create` and `reminders_lists_update` with private options: when the ReminderKit step fails, the EventKit step is undone (the new list is deleted, or the old title and color are saved back) and the error says nothing was changed. If the undo fails, the old message says what was saved and the identifier.
+- README: the engine hold (tools, prompts, resources, templates, completions) and the private tools' new checks replace "the engine doesn't follow this choice yet".
+
+**Tests added or changed** (not run here; the integrating session runs the build and tests)
+- EngineTests: `testEngineAccessLeavesOutHeldAndRetiredToolsLikeTheToolList`; two coverage tests now turn the private setting off explicitly.
+- RemindersPrivateTests: restore of a deleted reminder from a hidden list, from an unknown list id, and when ReminderKit can't name the list; a shared restore; reply filtering of `reminder`; smart-list listing, create, pin and delete; template listing, apply and delete; `switchedOff` with `remctl_`; the setting default. Tests that relied on the old default now set it off.
+- RemindersListsTests: rollback on failure, failed rollback, no rollback on success.
+- `swift format lint --strict` clean on every changed Swift file.
+
+**Not verified**
+- Nothing was built, run or called live. `REMTemplate.storage.configuration.sourceListID` exists on macOS 27.3 (runtime metadata only); whether persisted templates keep it is unknown. If they don't, every template is left out while a list is hidden.
+- The smart-list filter format's list references were not checked against real filters; matching is by identifier or title anywhere in the filter.
+- `reminders_show` now refuses a link whose reminder EventKit can't find while a list is hidden, since it has no ReminderKit lookup.
 
 ## 2026-12-02 - Live checks: Reminders M1 and the Notes attachment routes (integrated on `sync/upstream-2026-11-30`)
 

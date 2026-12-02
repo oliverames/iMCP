@@ -11,15 +11,16 @@ import MCP
 /// See THIRD-PARTY-NOTICES.md. They are the checks on list options (icon names, Groceries locale) and the
 /// shape of the list, group, pin, and sharee requests. Everything else follows RemCTL's documented behavior.
 enum RemindersPrivate {
-    /// The setting that turns the private tools on. Off until the person chooses.
+    /// The setting that turns the private tools on. On until the person turns it off (Oliver, 2026-12-02).
     ///
     /// The private tools carry their own switch, in addition to the per-service "Allow tools that make changes"
     /// and the per-tool switches (see `governingSwitch`). It covers their reads too,
     /// because every one of them goes through the unsupported ReminderKit API.
+    /// A person who turned it off keeps it off; only an unset value counts as on.
     static let settingKey = "remindersPrivateEnabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: settingKey) as? Bool ?? false
+        defaults.object(forKey: settingKey) as? Bool ?? true
     }
 
     /// The names of the private tools, which every build lists whether or not the setting is on.
@@ -907,8 +908,10 @@ enum RemindersPrivate {
 /// Keeps the private Reminders tools to the reminder lists that the person chose to share
 /// (Settings, Reminders, "Reminder Lists"), as the public Reminders tools are kept.
 ///
-/// A call that names a reminder or a list outside them is refused before ReminderKit is called.
-/// A reply that lists the lists in a group leaves out the others.
+/// A call that names a reminder or a list outside them is refused before ReminderKit changes anything.
+/// A reminder that EventKit can't find, such as a deleted one, is checked by the list that ReminderKit
+/// records for it, and refused when ReminderKit can't name one. A smart list whose filter names a hidden list
+/// and a template saved from one are refused too, and replies leave out what belongs to hidden lists.
 /// While every list is shared, which is the default, nothing here runs.
 /// While any is hidden and EventKit can't say which lists exist, every call is refused rather than guessed at.
 struct ReminderListGate {
@@ -963,9 +966,14 @@ struct ReminderListGate {
         }
         let args = request.args
         let all = lists()
-        // A reminder that EventKit can't find is left to ReminderKit, which reports it.
         for key in ["id", "parent_id"] {
-            if let id = args[key] as? String, let list = listOfReminder(id) { try selection.require(list) }
+            guard let id = args[key] as? String else { continue }
+            if let list = listOfReminder(id) {
+                try selection.require(list)
+            } else {
+                // EventKit can't find a deleted reminder, among others, so ReminderKit says which list it is in.
+                try await requireSharedList(ofReminder: id, lists: all, performer: performer)
+            }
         }
         for key in ["list_id", "sibling_id"] {
             if let id = args[key] as? String,
@@ -984,6 +992,110 @@ struct ReminderListGate {
         if request.action == "groups", args["mode"] as? String == "delete" {
             try await requireSharedMembers(of: request, performer: performer)
         }
+        try await checkSmartListsAndTemplates(request, lists: all, performer: performer)
+    }
+
+    /// The bridge action that reads which list a reminder is in, deleted reminders included. It changes nothing.
+    static let reminderListAction = "reminder.list"
+
+    /// Throws unless ReminderKit records the reminder in a shared list.
+    /// A reminder whose list ReminderKit can't name is refused, since it could be in a hidden list.
+    private func requireSharedList(
+        ofReminder id: String,
+        lists all: [List],
+        performer: (RemindersPrivate.Request) async throws -> [String: Any]
+    ) async throws {
+        let reply = try await performer(RemindersPrivate.Request(action: Self.reminderListAction, args: ["id": id]))
+        guard let listID = reply["listId"] as? String else {
+            throw RemindersInputError(
+                code: "list_unknown",
+                message:
+                    "iMCP can't tell which reminder list that reminder is in, and some lists aren't shared with iMCP, "
+                    + "so it was left alone. The person using iMCP can choose reminder lists in Settings, under Reminders."
+            )
+        }
+        if let list = all.first(where: { $0.identifier.lowercased() == listID.lowercased() }) {
+            try selection.require(list)
+        } else if !isShared(listID: listID, in: all) {
+            throw Self.unsharedList
+        }
+    }
+
+    static let unsharedList = RemindersInputError(
+        code: "list_not_shared",
+        message:
+            "That belongs to a reminder list that isn't shared with iMCP. "
+            + "The person using iMCP can choose reminder lists in Settings, under Reminders."
+    )
+
+    /// Whether the list with this identifier is shared. A list that EventKit doesn't know follows the selection.
+    func isShared(listID: String, in all: [List]) -> Bool {
+        if let list = all.first(where: { $0.identifier.lowercased() == listID.lowercased() }) {
+            return selection.isSelected(list.identifier)
+        }
+        return selection.isSelected(listID)
+    }
+
+    /// Whether a smart list's filter names a list that isn't shared, by its identifier or its title anywhere in it.
+    /// A tag that has a hidden list's name counts too, so such a filter is refused rather than guessed at.
+    func namesHiddenList(_ value: Any, in all: [List]) -> Bool {
+        if let text = value as? String {
+            let key = text.lowercased()
+            if selection.deselected.contains(where: { $0.lowercased() == key }) { return true }
+            return all.contains {
+                ($0.identifier.lowercased() == key || $0.title.lowercased() == key)
+                    && !selection.isSelected($0.identifier)
+            }
+        }
+        if let array = value as? [Any] { return array.contains { namesHiddenList($0, in: all) } }
+        if let object = value as? [String: Any] { return object.values.contains { namesHiddenList($0, in: all) } }
+        return false
+    }
+
+    /// Whether a template was saved from a shared list. One whose list ReminderKit doesn't name isn't.
+    func isShared(template: [String: Any], in all: [List]) -> Bool {
+        guard let listID = template["sourceListId"] as? String else { return false }
+        return isShared(listID: listID, in: all)
+    }
+
+    /// Refuses a smart list whose filter names a hidden list, and a template saved from one,
+    /// when a call creates, pins, applies, or deletes it.
+    private func checkSmartListsAndTemplates(
+        _ request: RemindersPrivate.Request,
+        lists all: [List],
+        performer: (RemindersPrivate.Request) async throws -> [String: Any]
+    ) async throws {
+        let args = request.args
+        let mode = args["mode"] as? String
+        if request.action == "smart_lists", mode == "create", let filter = args["filter"],
+            namesHiddenList(filter, in: all)
+        {
+            throw Self.unsharedList
+        }
+        let namesSmartList = args["smart_list"] != nil || args["smart_list_id"] != nil
+        if namesSmartList, request.action == "list.pin" || (request.action == "smart_lists" && mode == "delete") {
+            let reply = try await performer(RemindersPrivate.Request(action: "smart_lists", args: ["mode": "list"]))
+            let matches = Self.matching((reply["smartLists"] as? [[String: Any]]) ?? [], args, key: "smart_list")
+            if matches.contains(where: { namesHiddenList($0["filter"] ?? NSNull(), in: all) }) {
+                throw Self.unsharedList
+            }
+        }
+        if request.action == "templates", mode == "apply" || mode == "delete" {
+            let reply = try await performer(RemindersPrivate.Request(action: "templates", args: ["mode": "list"]))
+            let matches = Self.matching((reply["templates"] as? [[String: Any]]) ?? [], args, key: "template")
+            if matches.contains(where: { !isShared(template: $0, in: all) }) { throw Self.unsharedList }
+        }
+    }
+
+    /// The entries that a call names by `<key>_id`, or by `<key>`, a name matched without regard to case.
+    private static func matching(_ entries: [[String: Any]], _ args: [String: Any], key: String)
+        -> [[String: Any]]
+    {
+        if let id = (args[key + "_id"] as? String)?.lowercased() {
+            return entries.filter { ($0["id"] as? String)?.lowercased() == id }
+        }
+        guard let name = (args[key] as? String)?.lowercased() else { return [] }
+        return entries.filter { ($0["name"] as? String)?.lowercased() == name }
     }
 
     /// Deleting a group moves its lists out of it, which changes them, so every one must be shared.
@@ -1008,9 +1120,11 @@ struct ReminderListGate {
         }
     }
 
-    /// The reply without the lists that aren't shared, where it names the lists in a group.
+    /// The reply without what belongs to lists that aren't shared: lists, the lists in a group, a reminder,
+    /// smart lists whose filter names a hidden list, and templates saved from one or from a list ReminderKit doesn't name.
     func filter(_ result: [String: Any]) -> [String: Any] {
         guard selection.hidesAnything else { return result }
+        let all = lists()
         func shared(_ group: [String: Any]) -> [String: Any] {
             var group = group
             if let members = group["lists"] as? [[String: Any]] {
@@ -1024,6 +1138,29 @@ struct ReminderListGate {
         }
         if let groups = out["groups"] as? [[String: Any]] { out["groups"] = groups.map(shared) }
         if let group = out["group"] as? [String: Any] { out["group"] = shared(group) }
+        if let created = out["createdLists"] as? [[String: Any]] {
+            out["createdLists"] = created.filter { isShared(listID: ($0["id"] as? String) ?? "", in: all) }
+        }
+        // A reminder, such as a restored one, is reported only from a shared list.
+        if let reminder = out["reminder"] as? [String: Any] {
+            let listID = reminder["listId"] as? String
+            if listID.map({ !isShared(listID: $0, in: all) }) ?? true { out["reminder"] = NSNull() }
+        }
+        if let smartLists = out["smartLists"] as? [[String: Any]] {
+            out["smartLists"] = smartLists.filter { !namesHiddenList($0["filter"] ?? NSNull(), in: all) }
+        }
+        if let smartList = out["smartList"] as? [String: Any], namesHiddenList(smartList["filter"] ?? NSNull(), in: all)
+        {
+            out["smartList"] = NSNull()
+        }
+        if let templates = out["templates"] as? [[String: Any]] {
+            out["templates"] = templates.filter { isShared(template: $0, in: all) }
+        }
+        if let template = out["template"] as? [String: Any], let listID = template["sourceListId"] as? String,
+            !isShared(listID: listID, in: all)
+        {
+            out["template"] = NSNull()
+        }
         return out
     }
 }
@@ -1052,6 +1189,11 @@ enum RemindersStatus {
         var engineTools: Int
         var covered: [EngineCoverage]
         var retired: [EngineRetirement]
+    }
+
+    /// The Reminders tools that the person switched off: iMCP's own (`reminders_`) and the engine's (`remctl_`).
+    static func switchedOff(among names: [String], isDisabled: (String) -> Bool) -> [String] {
+        names.filter { ($0.hasPrefix("reminders_") || $0.hasPrefix("remctl_")) && isDisabled($0) }
     }
 
     /// The name that `reminders_status` shows for each EventKit authorization state.
