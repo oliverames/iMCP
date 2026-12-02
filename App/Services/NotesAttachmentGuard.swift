@@ -535,6 +535,68 @@ struct NotesAttachmentGuard: Sendable {
         return Settled(repairs: repairs, warning: nil)
     }
 
+    /// Reads the rows a few times (`delays`) after a change to a note's tables or attachments (`notes_edit`'s object
+    /// edits). `removing` holds the identifiers of attachments the change deleted on purpose, which may be marked or
+    /// gone; every other row must still be there and not newly marked. A new mark is cleared with `repair` when there is
+    /// one, and read again.
+    ///
+    /// - Throws: when a kept row is missing, or still marked after the last read that worked.
+    /// - Returns: how many times a mark was cleared, and a warning when the last read failed.
+    func confirm(
+        _ snapshot: NotesAttachmentSnapshot,
+        removing: Set<String>,
+        title: String,
+        action: String,
+        repair: (@Sendable () async throws -> Void)?
+    ) async throws -> Settled {
+        let kept = snapshot.rows.filter { !removing.contains($0.id) }
+        var repairs = 0
+        var last: [String] = []
+        var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
+        var repairedSinceRead = false
+        for delay in delays {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            let after: NotesAttachmentState
+            do {
+                after = try await reader.state(ofNote: snapshot.scriptID)
+                lastError = nil
+            } catch {
+                lastError = error
+                continue
+            }
+            repairedSinceRead = false
+            let found = Self.assess(before: kept, after: after)
+            last = found.missing + found.marked
+            if !found.missing.isEmpty { break }
+            if !found.marked.isEmpty, let repair {
+                repairs += 1
+                repairedSinceRead = true
+                try? await repair()
+            }
+        }
+        if repairedSinceRead {
+            do {
+                last = Self.problems(before: kept, after: try await reader.state(ofNote: snapshot.scriptID))
+                lastError = nil
+            } catch {
+                lastError = error
+            }
+        }
+        if !last.isEmpty {
+            throw NotesAttachmentGuardError(
+                message:
+                    "\(action) on \"\(title)\" was carried out, but Notes lost or marked for deletion \(last.count) of the \(kept.count) attachments it kept (\(last.joined(separator: "; "))). Notes removes marked attachments when it quits, so don't quit Notes yet. The attachments' details are saved in \(snapshot.backup.path)."
+            )
+        }
+        if let lastError {
+            return Settled(
+                repairs: repairs,
+                warning: Self.unverified(snapshot, title: title, action: action, error: lastError)
+            )
+        }
+        return Settled(repairs: repairs, warning: nil)
+    }
+
     private static func unmarked(_ rows: [NotesAttachmentRow]) -> [NotesAttachmentRow] {
         rows.map { row in
             var copy = row

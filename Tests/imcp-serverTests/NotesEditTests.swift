@@ -1825,3 +1825,376 @@ final class NotesEditTests: XCTestCase {
         XCTAssertThrowsError(try NotesEdit.plan(before: lost, after: gone))
     }
 }
+
+// MARK: - Tables and attachments
+
+final class NotesEditObjectTests: XCTestCase {
+    private let id = "x-coredata://6B2B2A52-1111-2222-3333-444455556666/ICNote/p123"
+    private let attachment = "0A1B2C3D-0000-4000-8000-00000000A1A1"
+
+    private func parse(_ edits: [[String: Any]]) throws -> NotesEdit.Parsed {
+        try NotesEdit.parse(["id": id, "expectedContentHash": "abc", "edits": edits])
+    }
+
+    private func code(_ edits: [[String: Any]]) -> String? {
+        do {
+            _ = try parse(edits)
+            return nil
+        } catch { return (error as? NotesPrivate.Failure)?.code }
+    }
+
+    func testEachObjectEditParsesWithItsDefaults() throws {
+        XCTAssertEqual(
+            try parse([["op": "set_cell", "table": 1, "row": 2, "column": 0, "text": ""]]).objectEdit,
+            .setCell(table: .index(1), row: 2, column: 0, text: "")
+        )
+        XCTAssertEqual(
+            try parse([["op": "set_cell", "attachment": attachment, "row": 0, "column": 3, "text": "x"]]).objectEdit,
+            .setCell(table: .attachment(attachment), row: 0, column: 3, text: "x")
+        )
+        let uri = "x-coredata://6B2B2A52-1111-2222-3333-444455556666/ICAttachment/p9"
+        XCTAssertEqual(
+            try parse([["op": "delete_attachment", "attachment": uri]]).objectEdit,
+            .deleteAttachment(uri)
+        )
+        XCTAssertEqual(
+            try parse([
+                [
+                    "op": "move_attachment", "attachment": attachment, "paragraph": ["containing": "Pack"],
+                    "place": "before",
+                ]
+            ]).objectEdit,
+            .moveAttachment(attachment, to: .containing("Pack"), after: false)
+        )
+        XCTAssertEqual(
+            try parse([["op": "move_attachment", "attachment": attachment, "paragraph": ["index": 0]]]).objectEdit,
+            .moveAttachment(attachment, to: .index(0), after: true)
+        )
+        XCTAssertEqual(
+            try parse([["op": "insert_attachment", "path": "/tmp/a.png"]]).objectEdit,
+            .insertAttachment(.path("/tmp/a.png"), to: nil, after: true)
+        )
+        XCTAssertEqual(
+            try parse([
+                ["op": "insert_attachment", "base64": "aGk=", "filename": "hi.txt", "paragraph": ["index": 1]]
+            ]).objectEdit,
+            .insertAttachment(.base64("aGk=", filename: "hi.txt"), to: .index(1), after: true)
+        )
+        XCTAssertTrue(try parse([["op": "delete_attachment", "attachment": attachment]]).edits.isEmpty)
+    }
+
+    func testObjectEditsGoAloneAndTheirArgumentsAreChecked() {
+        let one: [String: Any] = ["op": "delete_attachment", "attachment": attachment]
+        XCTAssertEqual(code([one, ["op": "delete_paragraph", "paragraph": ["index": 0]]]), "invalid_edits")
+        XCTAssertEqual(code([one, one]), "invalid_edits")
+        let cases: [([String: Any], String)] = [
+            (
+                ["op": "set_cell", "table": 0, "attachment": attachment, "row": 0, "column": 0, "text": "x"],
+                "invalid_table"
+            ),
+            (["op": "set_cell", "row": 0, "column": 0, "text": "x"], "invalid_table"),
+            (["op": "set_cell", "table": 0, "row": -1, "column": 0, "text": "x"], "invalid_row"),
+            (["op": "set_cell", "table": 0, "row": 0, "column": 0], "missing_text"),
+            (["op": "set_cell", "table": 0, "row": 0, "column": 0, "text": "x", "with": "y"], "unknown_property"),
+            (["op": "delete_attachment", "attachment": "picture.png"], "invalid_attachment"),
+            (["op": "delete_attachment", "attachment": "x-coredata://S/ICNote/p1"], "invalid_attachment"),
+            (["op": "delete_attachment"], "missing_attachment"),
+            (["op": "move_attachment", "attachment": attachment], "missing_paragraph"),
+            (
+                ["op": "move_attachment", "attachment": attachment, "paragraph": ["index": 0], "place": "middle"],
+                "invalid_place"
+            ),
+            (["op": "insert_attachment", "path": "/tmp/a.png", "place": "before"], "invalid_arguments"),
+            (["op": "insert_attachment", "path": "/tmp/a.png", "base64": "aGk="], "invalid_arguments"),
+            (["op": "insert_attachment", "path": "a.png"], "invalid_path"),
+            (["op": "insert_attachment", "path": "/tmp/a.png", "filename": "a.png"], "invalid_arguments"),
+            (["op": "insert_attachment", "base64": "aGk="], "missing_filename"),
+            (["op": "insert_attachment", "base64": "aGk=", "filename": "../a"], "invalid_filename"),
+            (["op": "insert_attachment"], "invalid_arguments"),
+        ]
+        for (edit, expected) in cases {
+            XCTAssertEqual(code([edit]), expected, "\(edit)")
+        }
+    }
+
+    // MARK: Running one
+
+    /// Answers with each state in turn, then the last one again; throws when given no states.
+    private final class Reader: NotesAttachmentReading, @unchecked Sendable {
+        private let states: [NotesAttachmentState]
+        private let lock = NSLock()
+        private var reads = 0
+        init(_ states: [NotesAttachmentState]) { self.states = states }
+        func state(ofNote scriptID: String) async throws -> NotesAttachmentState {
+            let index = lock.withLock {
+                defer { reads += 1 }
+                return reads
+            }
+            guard !states.isEmpty else { throw NotesAttachmentGuardError(message: "no database") }
+            return states[min(index, states.count - 1)]
+        }
+    }
+
+    private final class Calls: @unchecked Sendable {
+        var requests: [NotesPrivate.Request] = []
+    }
+
+    private final class NoteRunner: NotesScriptRunning, @unchecked Sendable {
+        func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            ["n", "Plan", "f", "Work", "", "", "Plan", "", "false", "false", "0", "iCloud"]
+        }
+    }
+
+    private func row(_ id: String, marked: Bool = false) -> NotesAttachmentRow {
+        NotesAttachmentRow(
+            id: id,
+            type: "public.jpeg",
+            name: "\(id).jpg",
+            url: nil,
+            summary: nil,
+            mediaFiles: [],
+            markedForDeletion: marked
+        )
+    }
+
+    private func rows(_ rows: NotesAttachmentRow...) -> NotesAttachmentState {
+        NotesAttachmentState(exists: true, inRecentlyDeleted: false, rows: rows)
+    }
+
+    private struct Ran {
+        var calls: Calls
+        var result: [String: Any]?
+        var error: Error?
+        var backups: URL
+    }
+
+    /// Runs one object edit against a bridge stand-in. `plan` is what the bridge's dry run of edit_object says.
+    private func run(
+        _ edit: [String: Any],
+        dryRun: Bool = false,
+        writes: Bool = true,
+        privateFeatures: Bool = true,
+        states: [NotesAttachmentState],
+        plan: [String: Any] = [:],
+        applied: [String: Any] = ["verified": true, "changed": true]
+    ) async -> Ran {
+        let defaults = TestDefaults.suite(named: "NotesEditObjectTests.\(UUID().uuidString)")!
+        defaults.set(privateFeatures, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(writes, in: defaults)
+        let backups = FileManager.default.temporaryDirectory.appendingPathComponent("object-\(UUID().uuidString)")
+        let guarded = NotesAttachmentGuard(
+            reader: Reader(states),
+            backups: NotesAttachmentBackupStore(root: backups),
+            delays: [.zero, .zero],
+            watchDelays: [],
+            trashWatchDelays: []
+        )
+        let calls = Calls()
+        let noteID = id
+        let paragraphs: [[String: Any]] = [
+            ["text": "Trip", "key": "a", "style": "title", "links": 0, "uti": [String]()],
+            ["text": "\u{FFFC}", "key": "b", "style": "body", "links": 0, "uti": ["public.jpeg"]],
+            ["text": "Pack", "key": "c", "style": "body", "links": 0, "uti": [String]()],
+        ]
+        do {
+            let result = try await NotesPrivate.run(
+                tool: "notes_edit",
+                arguments: [
+                    "id": id, "expectedContentHash": NotesContentHash.hash(of: "Plan"), "dryRun": dryRun,
+                    "edits": [edit],
+                ],
+                defaults: defaults,
+                bridge: { request in
+                    calls.requests.append(request)
+                    switch request.action {
+                    case "revision": return ["id": noteID, "revision": "r1"]
+                    case "edit_snapshot":
+                        return [
+                            "id": noteID, "identifier": "6B2B2A52-1111-2222-3333-444455556666", "revision": "r1",
+                            "dataBase64": "", "dataSHA256": "sha", "paragraphs": paragraphs, "replicas": 2,
+                        ]
+                    case "edit_object":
+                        return request.args["dryRun"] as? Bool == true ? plan : applied
+                    default: return [:]
+                    }
+                },
+                runner: NoteRunner(),
+                attachmentGuard: guarded
+            )
+            return Ran(calls: calls, result: result, error: nil, backups: backups)
+        } catch { return Ran(calls: calls, result: nil, error: error, backups: backups) }
+    }
+
+    private var deletePlan: [String: Any] {
+        ["op": "delete_attachment", "attachment": ["identifier": "A1", "uti": "public.jpeg", "paragraph": 1]]
+    }
+
+    func testObjectEditsAreRefusedWhilePrivateFeaturesOrChangesAreOffEvenForADryRun() async {
+        let edit: [String: Any] = ["op": "delete_attachment", "attachment": attachment]
+        let off = await run(edit, privateFeatures: false, states: [rows(row("A1"))])
+        XCTAssertEqual((off.error as? NotesPrivate.Failure)?.code, "private_disabled")
+        XCTAssertTrue(off.calls.requests.isEmpty)
+        for dryRun in [false, true] {
+            let ran = await run(edit, dryRun: dryRun, writes: false, states: [rows(row("A1"))])
+            XCTAssertEqual((ran.error as? NotesPrivate.Failure)?.code, "writes_disabled", "dryRun \(dryRun)")
+            XCTAssertTrue(ran.calls.requests.isEmpty)
+        }
+    }
+
+    func testADryRunAsksTheBridgeAndWritesNothing() async throws {
+        let ran = await run(
+            ["op": "move_attachment", "attachment": attachment, "paragraph": ["containing": "Pack"]],
+            dryRun: true,
+            states: [rows(row("A1"))],
+            plan: ["op": "move_attachment", "toParagraph": 2]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        let request = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertEqual(request.args["dryRun"] as? Bool, true)
+        XCTAssertEqual(request.args["paragraph"] as? Int, 2)
+        XCTAssertEqual(request.args["after"] as? Bool, true)
+        XCTAssertEqual(request.args["expectedRevisions"] as? [String: String], [id: "r1"])
+        XCTAssertNotNil(request.args["beforeTextSHA256"] as? String)
+        XCTAssertEqual(ran.result?["dryRun"] as? Bool, true)
+        XCTAssertEqual(ran.result?["planner"] as? String, "object")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ran.backups.path))
+    }
+
+    func testADeleteBacksUpFirstAndExpectsOnlyItsAttachmentToBeMarked() async throws {
+        let ran = await run(
+            ["op": "delete_attachment", "attachment": attachment],
+            states: [rows(row("A1"), row("B2")), rows(row("A1", marked: true), row("B2"))],
+            plan: deletePlan
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(
+            ran.calls.requests.map(\.action),
+            ["revision", "edit_snapshot", "edit_object", "edit_object"]
+        )
+        let write = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertNil(write.args["dryRun"])
+        let backup = try XCTUnwrap(ran.result?["attachmentBackup"] as? String)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup))
+        // The bridge copies the attachment's file into the same folder as the rows' backup.
+        XCTAssertEqual(
+            write.args["backupFolder"] as? String,
+            URL(fileURLWithPath: backup).deletingLastPathComponent().path
+        )
+        XCTAssertEqual(ran.result?["attachmentsVerified"] as? Bool, true)
+        XCTAssertEqual(ran.result?["planner"] as? String, "object")
+        XCTAssertNotNil(ran.result?["contentHash"])
+    }
+
+    func testADeleteThatLosesAnotherAttachmentIsAnErrorAndNeverUnmarks() async {
+        let ran = await run(
+            ["op": "delete_attachment", "attachment": attachment],
+            states: [rows(row("A1"), row("B2")), rows(row("A1", marked: true), row("B2", marked: true))],
+            plan: deletePlan
+        )
+        let message = ran.error?.localizedDescription ?? ""
+        XCTAssertTrue(message.contains("B2.jpg is marked for deletion"), message)
+        XCTAssertTrue(message.contains("don't quit Notes"), message)
+        XCTAssertFalse(ran.calls.requests.contains { $0.action == "attachments.unmark" })
+    }
+
+    func testAMarkOnAnAttachmentAMoveKeptIsCleared() async throws {
+        let ran = await run(
+            ["op": "move_attachment", "attachment": attachment, "paragraph": ["index": 0], "place": "before"],
+            states: [rows(row("A1")), rows(row("A1", marked: true)), rows(row("A1"))],
+            plan: ["op": "move_attachment", "attachment": ["identifier": "A1"]]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertTrue(ran.calls.requests.contains { $0.action == "attachments.unmark" })
+        XCTAssertEqual(ran.result?["marksCleared"] as? Int, 1)
+        XCTAssertEqual(ran.result?["attachmentsVerified"] as? Bool, true)
+        let write = try XCTUnwrap(
+            ran.calls.requests.first { $0.action == "edit_object" && $0.args["dryRun"] == nil }
+        )
+        XCTAssertEqual(write.args["paragraph"] as? Int, 0)
+        XCTAssertEqual(write.args["after"] as? Bool, false)
+    }
+
+    func testNothingIsChangedWhenTheAttachmentsCannotBeBackedUp() async {
+        let ran = await run(
+            ["op": "delete_attachment", "attachment": attachment],
+            states: [],
+            plan: deletePlan
+        )
+        XCTAssertNotNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.filter { $0.action == "edit_object" }.count, 1)
+        // A note the database shows without rows has nothing to back up, so a delete is refused too.
+        let empty = await run(
+            ["op": "delete_attachment", "attachment": attachment],
+            states: [rows()],
+            plan: deletePlan
+        )
+        XCTAssertEqual((empty.error as? NotesPrivate.Failure)?.code, "backup_failed")
+        XCTAssertEqual(empty.calls.requests.filter { $0.action == "edit_object" }.count, 1)
+    }
+
+    func testASetCellSavesTheTablesTextBesideTheBackup() async throws {
+        let ran = await run(
+            ["op": "set_cell", "table": 0, "row": 1, "column": 1, "text": "done"],
+            states: [rows(row("T1")), rows(row("T1"))],
+            plan: [
+                "op": "set_cell", "attachment": ["identifier": "T1"], "tableBefore": [["a", "b"], ["c", "d"]],
+            ]
+        )
+        XCTAssertNil(ran.error)
+        let write = try XCTUnwrap(ran.calls.requests.last { $0.action == "edit_object" })
+        XCTAssertEqual(write.args["table"] as? Int, 0)
+        XCTAssertEqual(write.args["row"] as? Int, 1)
+        XCTAssertEqual(write.args["column"] as? Int, 1)
+        XCTAssertEqual(write.args["text"] as? String, "done")
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(write.args["replicaID"] as? String)))
+        let file = try XCTUnwrap(ran.result?["tableBackup"] as? String)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file)))
+        XCTAssertEqual((saved as? [String: Any])?["rows"] as? [[String]], [["a", "b"], ["c", "d"]])
+    }
+
+    func testAnInsertStagesBase64AndRemovesItAfterwards() async throws {
+        let ran = await run(
+            ["op": "insert_attachment", "base64": Data("hello".utf8).base64EncodedString(), "filename": "hi.txt"],
+            states: [rows(row("A1")), rows(row("A1"), row("N1"))],
+            plan: ["op": "insert_attachment", "file": "hi.txt"]
+        )
+        XCTAssertNil(ran.error)
+        let write = try XCTUnwrap(ran.calls.requests.last { $0.action == "edit_object" })
+        let path = try XCTUnwrap(write.args["path"] as? String)
+        XCTAssertTrue(path.hasSuffix("/hi.txt"))
+        XCTAssertNil(write.args["paragraph"])
+        // The staged copy is gone once the call is over. (A path goes through NotesAttachmentFolder.resolveExisting,
+        // which NotesOrganizeTests covers.)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
+    func testConfirmLetsTheDeletedAttachmentGoAndReportsAnUnreadableCheck() async throws {
+        let backups = FileManager.default.temporaryDirectory.appendingPathComponent("confirm-\(UUID().uuidString)")
+        let snapshot = NotesAttachmentSnapshot(
+            scriptID: id,
+            rows: [row("A1"), row("B2")],
+            backup: backups.appendingPathComponent("x.json")
+        )
+        let gone = NotesAttachmentGuard(
+            reader: Reader([rows(row("B2"))]),
+            backups: NotesAttachmentBackupStore(root: backups),
+            delays: [.zero]
+        )
+        let settled = try await gone.confirm(snapshot, removing: ["A1"], title: "T", action: "a", repair: nil)
+        XCTAssertEqual(settled, .init(repairs: 0, warning: nil))
+        let unreadable = NotesAttachmentGuard(
+            reader: Reader([]),
+            backups: NotesAttachmentBackupStore(root: backups),
+            delays: [.zero]
+        )
+        let unchecked = try await unreadable.confirm(snapshot, removing: [], title: "T", action: "a", repair: nil)
+        XCTAssertNotNil(unchecked.warning)
+        do {
+            _ = try await gone.confirm(snapshot, removing: [], title: "T", action: "a", repair: nil)
+            XCTFail("expected a loss")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("A1.jpg is missing"), error.localizedDescription)
+        }
+    }
+}

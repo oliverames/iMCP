@@ -722,7 +722,8 @@ enum NotesPrivate {
                 defaults: defaults,
                 bridge: bridge,
                 runner: runner,
-                editor: editor
+                editor: editor,
+                attachmentGuard: attachmentGuard
             )
         }
         var request = try request(tool: tool, arguments: arguments)

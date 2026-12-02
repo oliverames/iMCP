@@ -1274,7 +1274,8 @@ so a note that has any of them, or is shared, goes through `notes_edit`'s native
 while **Private Notes features** are on:
 `notes_update` puts the new title and body in as new paragraphs and deletes the old text,
 keeping attachments and tables, and `notes_append` adds paragraphs at the end.
-The same hash and revision checks apply, and Markdown headings, lists, checklists, and code become Notes' own styles.
+The same hash and revision checks apply, and Markdown headings, lists, checklists, and code become Notes' own styles;
+links, bold, italic, and strikethrough become Notes' own links and formatting (`format_text` edits on the new text).
 With Private Notes features off, such a note is refused and the refusal names the setting.
 A note with a password is refused either way.
 `notes_delete` and `notes_batch_delete` need the same hash, as `expectedContentHash`
@@ -1333,7 +1334,10 @@ so they can store what scripting drops:
 so tags, tables, links, and checklists stay),
 `notes_edit` (change part of a note in place, so its links, checklists, tables, tags, and attachments stay:
 TopoText plans and checks the edits, and Notes' own editor applies them; `dryRun` previews them and
-works while changes are off),
+works while changes are off; `format_text` also sets or removes a web or mail link on text; `set_cell`,
+`delete_attachment`, `move_attachment`, and `insert_attachment` change a table cell or an attachment through
+Notes' own code, one per call, after backing up the attachment details, the table's cells, and a deleted
+attachment's file, and they need changes on even for a dry run),
 `notes_create_markdown` (Notes' own Markdown importer),
 `notes_recover` (take a note out of Recently Deleted into a folder of its account with its attachments:
 it sets the folder as Notes does, clears any mark for deletion on the attachments, then reads them for about

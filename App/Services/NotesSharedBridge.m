@@ -500,6 +500,9 @@ static NSArray *bodyObjects(id note, NSManagedObjectContext *moc, BOOL withTable
         NSMutableDictionary *d = [NSMutableDictionary dictionary];
         d[@"uti"] = uti;
         d[@"location"] = @(range.location);
+        // The attachment's own identifier, which notes_edit's set_cell, delete_attachment and move_attachment take.
+        id ident = [value respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(value, SEL_(attachmentIdentifier)) : nil;
+        if ([ident isKindOfClass:[NSString class]]) d[@"identifier"] = ident;
         if (isHashtagUTI(uti)) {
             d[@"kind"] = @"tag";
             d[@"tag"] = tagText(value, note, moc);
@@ -2553,6 +2556,457 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
     });
 }
 
+#pragma mark - Tables and attachments (notes_edit's object edits)
+
+// notes_edit's set_cell, delete_attachment, move_attachment and insert_attachment, one per call, through Notes' own code.
+// Read from the NotesShared runtime on macOS 27.3 (ObjC runtime and the selectors each method sends; no store opened):
+//   set_cell           Notes' table editor saves a cell by merging its table document's archived data into the
+//                      attachment (-[ICTableAttachmentViewController saveAttachmentChangesInBackground:]:
+//                      updateAttachmentByMergingWithTableData:, regenerateTextContentInNote, regenerateTitle:snippet: when
+//                      the table is in the title or snippet, markShareDirtyIfNeededWithReason:, updateChangeCountWithReason:,
+//                      save). Here the cell is set with -[ICTable setAttributedString:columnIndex:rowIndex:] on a copy of the
+//                      table's document opened for iMCP's replica, and merged in the same way.
+//   delete_attachment  the attachment's character leaves the text, then +[ICAttachment deleteAttachment:], which is what
+//                      -[ICAttachmentModel updateAttachmentMarkedForDeletionStateAttachmentIsInUse:NO] calls for an
+//                      attachment no longer in use. It marks the row and its media; Notes removes them when it quits. The
+//                      media file is copied to iMCP's backup folder first.
+//   move_attachment    the same ICTTAttachment character goes in at the new place first and then leaves the old one, so
+//                      the attachment is in the text throughout; a mark Notes puts on it is cleared before the save.
+//   insert_attachment  -[ICNote addAttachmentWithFileURL:] (which copies the file into the note's media) and a marker in the
+//                      text, as table.create does.
+// Every one is checked in memory before the save and read back through a fresh context after it.
+
+static BOOL isInlineUTI(NSString *u) { return [u hasPrefix:@"com.apple.notes.inlinetextattachment"]; }
+static NSString *const kTableUTI = @"com.apple.notes.table";
+
+/// The range of the one character in `body` that stands for the attachment `identifier`, or NSNotFound when the text
+/// doesn't hold it exactly once.
+static NSRange attachmentRangeIn(NSAttributedString *body, NSString *identifier) {
+    __block NSRange found = NSMakeRange(NSNotFound, 0);
+    __block NSUInteger count = 0;
+    [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        (void)stop;
+        if (!v) return;
+        id ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
+        if (![ident isKindOfClass:[NSString class]] || ![ident isEqualToString:identifier]) return;
+        count += r.length;
+        found = NSMakeRange(r.location, 1);
+    }];
+    return count == 1 ? found : NSMakeRange(NSNotFound, 0);
+}
+
+/// One of the note's attachments, named by its identifier or its x-coredata:// id. Refuses one that isn't the note's,
+/// or that is already marked for deletion.
+static id noteAttachment(id note, id given, NSManagedObjectContext *m) {
+    if (![given isKindOfClass:[NSString class]] || [given length] == 0) fail(@"invalid_request", @"The attachment's id is missing.");
+    id att = nil;
+    if ([given hasPrefix:@"x-coredata://"]) {
+        NSURL *uri = [NSURL URLWithString:given];
+        NSManagedObjectID *oid = uri ? [m.persistentStoreCoordinator managedObjectIDForURIRepresentation:uri] : nil;
+        att = oid ? [m existingObjectWithID:oid error:nil] : nil;
+        if (att && ![entityName(att) isEqualToString:@"ICAttachment"]) att = nil;
+    } else {
+        for (id a in allAttachmentsOf(note, m)) {
+            if ([strVal(a, @"identifier") isEqualToString:given]) { att = a; break; }
+        }
+    }
+    id owner = att ? safeValue(att, @"note") : nil;
+    if (!owner || ![noteURI(owner) isEqualToString:noteURI(note)]) fail(@"attachment_not_found", @"The note has no attachment with that id. notes_structure lists each one's identifier (objects), and notes_list_attachments its x-coredata:// id.");
+    if (boolVal(att, @"markedForDeletion")) fail(@"attachment_deleted", @"That attachment is already deleted.");
+    return att;
+}
+
+/// The note's table at `index`, counted from 0 in the order of the text.
+static id noteTableAt(id note, NSManagedObjectContext *m, NSUInteger index) {
+    NSAttributedString *body = bodyOf(note);
+    __block id hit = nil;
+    __block NSUInteger n = 0;
+    [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id v, NSRange r, BOOL *stop) {
+        (void)r;
+        if (!v || ![attachmentUTI(v) isEqualToString:kTableUTI]) return;
+        if (n++ == index) { hit = modelAttachment(v, m); *stop = YES; }
+    }];
+    if (!hit) fail(@"table_not_found", [NSString stringWithFormat:@"The note has %lu table%@, counted from 0.", (unsigned long)n, n == 1 ? @"" : @"s"]);
+    return hit;
+}
+
+/// The text of the paragraph that holds `at`, without its line feed.
+static NSRange paragraphAround(NSString *s, NSUInteger at) {
+    NSUInteger start = at, end = at;
+    while (start > 0 && [s characterAtIndex:start - 1] != '\n') start--;
+    while (end < s.length && [s characterAtIndex:end] != '\n') end++;
+    return NSMakeRange(start, end - start);
+}
+
+/// The number of the paragraph that holds `at`, counted as notes_edit counts them.
+static NSUInteger paragraphNumberAt(NSString *s, NSUInteger at) {
+    NSUInteger n = 0;
+    for (NSUInteger i = 0; i < at && i < s.length; i++) if ([s characterAtIndex:i] == '\n') n++;
+    return n;
+}
+
+/// The text of paragraph `index`, without its line feed, or NSNotFound when the note has no such paragraph.
+static NSRange paragraphTextAt(NSString *s, NSUInteger index) {
+    NSUInteger start = 0, n = 0;
+    while (YES) {
+        NSRange lf = [s rangeOfString:@"\n" options:NSLiteralSearch range:NSMakeRange(start, s.length - start)];
+        NSUInteger end = lf.location == NSNotFound ? s.length : lf.location;
+        if (n == index) return NSMakeRange(start, end - start);
+        if (lf.location == NSNotFound) return NSMakeRange(NSNotFound, 0);
+        n++;
+        start = end + 1;
+    }
+}
+
+/// What takes an attachment out of the text: its character, and when it is alone in its paragraph a line feed with it
+/// (the one after it, or for the last paragraph the one before), so no empty paragraph is left behind.
+static NSRange removalRange(NSString *s, NSRange att) {
+    NSRange para = paragraphAround(s, att.location);
+    if (para.length != 1) return att;
+    if (NSMaxRange(para) < s.length) return NSMakeRange(para.location, 2);
+    if (para.location > 0) return NSMakeRange(para.location - 1, 2);
+    return att;
+}
+
+/// Where an attachment's own paragraph goes: before paragraph `index` (at the start of its text, with the line feed
+/// after the attachment), after it (at the end of its text, with the line feed before), or, for a negative index, at
+/// the end of the note. `leading` says whether the line feed goes first.
+static NSUInteger placeFor(NSString *s, NSInteger index, BOOL after, BOOL *leading) {
+    if (index < 0) {
+        *leading = s.length > 0 && ![s hasSuffix:@"\n"];
+        return s.length;
+    }
+    NSRange para = paragraphTextAt(s, (NSUInteger)index);
+    if (para.location == NSNotFound) fail(@"paragraph_not_found", @"The note has no paragraph with that index.");
+    *leading = after;
+    return after ? NSMaxRange(para) : para.location;
+}
+
+/// The paragraph style at `at`, or nil.
+static id paragraphStyleAt(NSAttributedString *body, NSUInteger at) {
+    return at < body.length ? [body attribute:paragraphStyleKey() atIndex:at effectiveRange:nil] : nil;
+}
+
+/// An attachment's own paragraph: its character with `attrs`, and a line feed before it (taking the paragraph style that
+/// the paragraph it now ends has) or after it (taking the attachment's paragraph style).
+static NSAttributedString *attachmentParagraph(NSDictionary *attrs, BOOL leading, id leadingStyle) {
+    NSMutableAttributedString *out = [NSMutableAttributedString new];
+    id own = attrs[paragraphStyleKey()];
+    NSAttributedString *mark = [[NSAttributedString alloc] initWithString:@"￼" attributes:attrs];
+    if (leading) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:leadingStyle ? @{ paragraphStyleKey() : leadingStyle } : @{}]];
+        [out appendAttributedString:mark];
+    } else {
+        [out appendAttributedString:mark];
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:own ? @{ paragraphStyleKey() : own } : @{}]];
+    }
+    return out;
+}
+
+static void replaceInNote(id note, NSRange r, NSAttributedString *with) {
+    SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+    need(note, sel);
+    NSError *e = nil;
+    if (!((BReplace)objc_msgSend)(note, sel, r, with, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+}
+
+/// Whether the note's text in memory is `want`, with the attachments `ids` in that order. Notes may end a note that ends
+/// in an attachment with a line feed of its own.
+static BOOL bodyIs(NSAttributedString *body, NSString *want, NSArray *ids) {
+    BOOL text = [body.string isEqualToString:want] || [body.string isEqualToString:[want stringByAppendingString:@"\n"]];
+    return text && [attachmentIdentifiers(body) isEqualToArray:ids];
+}
+
+/// Clears a mark Notes put on one attachment and its media. Returns whether there was one.
+static BOOL unmarkAttachment(id att) {
+    id media = safeValue(att, @"media");
+    BOOL marked = boolVal(att, @"markedForDeletion"), mediaMarked = media && boolVal(media, @"markedForDeletion");
+    if (marked) {
+        undeleteObject(att, NSClassFromString(@"ICAttachment"), SEL_(undeleteAttachment:));
+        if ([att respondsToSelector:SEL_(undeleteAttachmentPreviewImages)]) sendV0(att, SEL_(undeleteAttachmentPreviewImages));
+    }
+    if (mediaMarked) undeleteObject(media, NSClassFromString(@"ICMedia"), SEL_(undeleteMedia:));
+    return marked || mediaMarked;
+}
+
+/// The note as saved: its text, the identifiers of its attachments in order, and whether `attachment` is marked.
+static NSDictionary *savedState(id note, NSManagedObjectID *attachment) {
+    return readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+        NSAttributedString *now = bodyOf(fn);
+        id fa = attachment ? [f existingObjectWithID:attachment error:nil] : nil;
+        id media = fa ? safeValue(fa, @"media") : nil;
+        return @{
+            @"text" : now.string, @"ids" : attachmentIdentifiers(now), @"exists" : YN(fa != nil),
+            @"marked" : YN(fa && (boolVal(fa, @"markedForDeletion") || (media && boolVal(media, @"markedForDeletion")))),
+            @"rows" : nn(fa && [strVal(fa, @"typeUTI") isEqualToString:kTableUTI] ? tableRows(fa) : nil),
+            @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn),
+        };
+    });
+}
+
+/// Whether two tables' text is the same, cell for cell.
+static BOOL isEqualRows(id rows, NSArray *expected) {
+    return [rows isKindOfClass:[NSArray class]] && [rows isEqual:expected];
+}
+
+static BOOL savedTextIs(NSDictionary *saved, NSString *want) {
+    return [saved[@"text"] isEqualToString:want] || [saved[@"text"] isEqualToString:[want stringByAppendingString:@"\n"]];
+}
+
+static NSDictionary *describeAttachment(id att, NSString *s, NSRange at) {
+    id media = safeValue(att, @"media");
+    NSString *name = strVal(att, @"title") ?: (media ? strVal(media, @"filename") : nil);
+    return @{
+        @"identifier" : nn(strVal(att, @"identifier")), @"id" : nn(noteURI(att)), @"uti" : nn(strVal(att, @"typeUTI")),
+        @"name" : nn(name), @"paragraph" : at.location == NSNotFound ? [NSNull null] : @(paragraphNumberAt(s, at.location)),
+    };
+}
+
+/// set_cell: one cell of a table, the rest of the note and the table as they were.
+static NSDictionary *editTableCell(id note, NSManagedObjectContext *m, NSDictionary *args, BOOL dry) {
+    id att = [args[@"attachment"] isKindOfClass:[NSString class]] ? noteAttachment(note, args[@"attachment"], m) : noteTableAt(note, m, [args[@"table"] unsignedIntegerValue]);
+    if (![strVal(att, @"typeUTI") isEqualToString:kTableUTI]) fail(@"not_a_table", @"That attachment is not a table.");
+    NSArray *rows = tableRows(att);
+    if (!rows) fail(@"notes_private_changed", @"The table could not be read.");
+    NSUInteger row = [args[@"row"] unsignedIntegerValue], column = [args[@"column"] unsignedIntegerValue];
+    NSUInteger columns = rows.count ? [rows[0] count] : 0;
+    if (row >= rows.count || column >= columns) fail(@"cell_not_found", [NSString stringWithFormat:@"The table has %lu rows and %lu columns, each counted from 0.", (unsigned long)rows.count, (unsigned long)columns]);
+    NSString *text = [args[@"text"] isKindOfClass:[NSString class]] ? args[@"text"] : nil;
+    if (!text) fail(@"invalid_request", @"set_cell needs the cell's text.");
+    NSMutableArray *expected = [NSMutableArray array];
+    for (NSArray *r in rows) [expected addObject:[r mutableCopy]];
+    expected[row][column] = text;
+    NSString *s = bodyOf(note).string;
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"set_cell", @"attachment" : describeAttachment(att, s, attachmentRangeIn(bodyOf(note), strVal(att, @"identifier") ?: @"")),
+        @"row" : @(row), @"column" : @(column), @"before" : rows[row][column], @"after" : text,
+        @"rowCount" : @(rows.count), @"columnCount" : @(columns), @"tableBefore" : rows,
+    } mutableCopy];
+    if (dry) return out;
+
+    NSString *replicaText = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
+    NSUUID *replica = replicaText ? [[NSUUID alloc] initWithUUIDString:replicaText] : nil;
+    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+    if ([att respondsToSelector:SEL_(setCurrentReplicaID:)]) sendV1(att, SEL_(setCurrentReplicaID:), replica);
+    id model = [att respondsToSelector:SEL_(tableModel)] ? send0(att, SEL_(tableModel)) : nil;
+    need(model, SEL_(updateAttachmentByMergingWithTableData:));
+    id data = send0(att, SEL_(mergeableData));
+    if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
+    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
+    need(doc, SEL_(initWithData:replicaID:));
+    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id table = doc ? send0(doc, SEL_(table)) : nil;
+    if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
+    if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
+    NSUInteger linksAdded = 0;
+    NSAttributedString *cell = linkedFor(args, [[NSAttributedString alloc] initWithString:text], &linksAdded);
+    need(table, SEL_(setAttributedString:columnIndex:rowIndex:));
+    ((void (*)(id, SEL, id, NSUInteger, NSUInteger))objc_msgSend)(table, SEL_(setAttributedString:columnIndex:rowIndex:), cell, column, row);
+    id archived = send0(send0(table, SEL_(document)), SEL_(archivedData));
+    if (![archived isKindOfClass:[NSData class]]) fail(@"notes_private_changed", @"Notes gave no data for the edited table.");
+    sendV1(model, SEL_(updateAttachmentByMergingWithTableData:), archived);
+    if ([model respondsToSelector:SEL_(regenerateTextContentInNote)]) sendV0(model, SEL_(regenerateTextContentInNote));
+    if ([att respondsToSelector:SEL_(isInNoteTitleOrSnippet)] && sendB0(att, SEL_(isInNoteTitleOrSnippet)) && [note respondsToSelector:SEL_(regenerateTitle:snippet:)]) {
+        ((BOOL (*)(id, SEL, BOOL, BOOL))objc_msgSend)(note, SEL_(regenerateTitle:snippet:), YES, YES);
+    }
+    if ([note respondsToSelector:SEL_(markShareDirtyIfNeededWithReason:)]) ((V1)objc_msgSend)(note, SEL_(markShareDirtyIfNeededWithReason:), @"Edited table");
+    markChanged(note, @"Edited table");
+    if (!isEqualRows(tableRows(att), expected)) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The table, as the edit left it in memory, did not have the new cell with every other cell unchanged, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = isEqualRows(saved[@"rows"], expected) && ![saved[@"marked"] boolValue] && savedTextIs(saved, s);
+    [out removeObjectForKey:@"tableBefore"];
+    out[@"changed"] = @YES;
+    out[@"linksAdded"] = @(linksAdded);
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The table did not read back with the new cell and every other cell, and the note's text, unchanged.");
+}
+
+/// delete_attachment: the attachment leaves the text and is deleted as Notes deletes one that is no longer in use.
+static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
+    id att = noteAttachment(note, args[@"attachment"], m);
+    NSString *ident = strVal(att, @"identifier") ?: @"", *uti = strVal(att, @"typeUTI") ?: @"";
+    if (isInlineUTI(uti)) fail(@"inline_attachment", @"That is a tag, mention or note link in the text, which delete_attachment doesn't remove. Use notes_native_tags for a tag.");
+    NSRange at = attachmentRangeIn(before, ident);
+    if (at.location == NSNotFound) fail(@"attachment_not_in_text", @"That attachment is not in the note's text exactly once (it may be part of a gallery or a scan), so it can't be deleted on its own.");
+    NSRange gone = removalRange(before.string, at);
+    NSMutableAttributedString *plan = [before mutableCopy];
+    [plan deleteCharactersInRange:gone];
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"delete_attachment", @"attachment" : describeAttachment(att, before.string, at),
+        @"removesParagraph" : YN(gone.length > 1),
+    } mutableCopy];
+    if ([uti isEqualToString:kTableUTI]) out[@"tableRows"] = nn(tableRows(att));
+    if (dry) return out;
+
+    // Its file first, into iMCP's backup folder, so the delete can be put right by hand.
+    id media = safeValue(att, @"media");
+    id mediaURL = media && [media respondsToSelector:SEL_(mediaURL)] ? send0(media, SEL_(mediaURL)) : nil;
+    if ([mediaURL isKindOfClass:[NSURL class]] && [mediaURL isFileURL] && [[NSFileManager defaultManager] fileExistsAtPath:[mediaURL path]]) {
+        NSString *folder = [args[@"backupFolder"] isKindOfClass:[NSString class]] ? args[@"backupFolder"] : nil;
+        if (!folder.length) fail(@"invalid_request", @"A delete needs the folder to back the attachment's file up to.");
+        NSURL *dest = [[NSURL fileURLWithPath:folder isDirectory:YES] URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@", ident, [mediaURL lastPathComponent]]];
+        NSError *e = nil;
+        if (![[NSFileManager defaultManager] copyItemAtURL:mediaURL toURL:dest error:&e]) fail(@"backup_failed", [@"The attachment's file could not be backed up first, so nothing was changed: " stringByAppendingString:errText(e)]);
+        out[@"fileBackup"] = dest.path;
+    }
+    Class attachmentClass = cls(@"ICAttachment");
+    need(attachmentClass, SEL_(deleteAttachment:));
+    useEditReplica(note, args);
+    replaceInNote(note, gone, [[NSAttributedString alloc] initWithString:@""]);
+    ((V1)objc_msgSend)(attachmentClass, SEL_(deleteAttachment:), att);
+    markChanged(note, @"Deleted attachment");
+    if (!bodyIs(bodyOf(note), plan.string, attachmentIdentifiers(plan))) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The note, as the delete left it in memory, did not have the planned text with every other attachment in place, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL gonePlanned = ![saved[@"exists"] boolValue] || [saved[@"marked"] boolValue];
+    BOOL ok = savedTextIs(saved, plan.string) && [saved[@"ids"] isEqualToArray:attachmentIdentifiers(plan)] && gonePlanned;
+    out[@"changed"] = @YES;
+    out[@"markedForDeletion"] = saved[@"marked"];
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The note did not read back without the attachment and with every other attachment in place.");
+}
+
+/// move_attachment: the attachment becomes its own paragraph before or after another paragraph.
+static NSDictionary *moveNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
+    id att = noteAttachment(note, args[@"attachment"], m);
+    NSString *ident = strVal(att, @"identifier") ?: @"", *uti = strVal(att, @"typeUTI") ?: @"";
+    if (isInlineUTI(uti)) fail(@"inline_attachment", @"That is a tag, mention or note link in the text, which moves with text edits, not move_attachment.");
+    NSString *s = before.string;
+    NSRange at = attachmentRangeIn(before, ident);
+    if (at.location == NSNotFound) fail(@"attachment_not_in_text", @"That attachment is not in the note's text exactly once (it may be part of a gallery or a scan), so it can't be moved on its own.");
+    if (![args[@"paragraph"] isKindOfClass:[NSNumber class]]) fail(@"invalid_request", @"move_attachment needs the paragraph to move it next to.");
+    NSInteger target = [args[@"paragraph"] integerValue];
+    BOOL after = [args[@"after"] boolValue];
+    NSUInteger from = paragraphNumberAt(s, at.location);
+    BOOL alone = paragraphAround(s, at.location).length == 1;
+    if (alone && ((NSUInteger)target == from || (after && (NSUInteger)target + 1 == from) || (!after && (NSUInteger)target == from + 1))) {
+        fail(@"nothing_to_move", @"The attachment is already there.");
+    }
+    BOOL leading = NO;
+    NSUInteger point = placeFor(s, target, after, &leading);
+    NSRange gone = removalRange(s, at);
+    if (point > gone.location && point < NSMaxRange(gone)) fail(@"nothing_to_move", @"The attachment can't move inside its own place.");
+    NSMutableDictionary *attrs = [[before attributesAtIndex:at.location effectiveRange:nil] mutableCopy];
+    [attrs removeObjectForKey:@"TTTimestamp"];
+    NSRange targetText = paragraphTextAt(s, (NSUInteger)target);
+    id leadingStyle = paragraphStyleAt(before, targetText.length ? targetText.location : NSMaxRange(targetText));
+    NSAttributedString *put = attachmentParagraph(attrs, leading, leadingStyle);
+    NSUInteger shift = point <= gone.location ? put.length : 0;
+    NSMutableAttributedString *plan = [before mutableCopy];
+    [plan replaceCharactersInRange:NSMakeRange(point, 0) withAttributedString:put];
+    [plan deleteCharactersInRange:NSMakeRange(gone.location + shift, gone.length)];
+    NSRange landed = attachmentRangeIn(plan, ident);
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"move_attachment", @"attachment" : describeAttachment(att, s, at),
+        @"toParagraph" : landed.location == NSNotFound ? [NSNull null] : @(paragraphNumberAt(plan.string, landed.location)),
+    } mutableCopy];
+    if (plan.string.length < 4000) out[@"resultText"] = plan.string;
+    if (dry) return out;
+
+    useEditReplica(note, args);
+    // In first, then out, so the attachment is in the text the whole time.
+    replaceInNote(note, NSMakeRange(point, 0), put);
+    replaceInNote(note, NSMakeRange(gone.location + shift, gone.length), [[NSAttributedString alloc] initWithString:@""]);
+    BOOL cleared = unmarkAttachment(att);
+    markChanged(note, @"Moved attachment");
+    if (!bodyIs(bodyOf(note), plan.string, attachmentIdentifiers(plan))) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The note, as the move left it in memory, did not have the planned text with every attachment in place, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = savedTextIs(saved, plan.string) && [saved[@"ids"] isEqualToArray:attachmentIdentifiers(plan)] && [saved[@"exists"] boolValue] && ![saved[@"marked"] boolValue];
+    out[@"changed"] = @YES;
+    out[@"markCleared"] = YN(cleared);
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The note did not read back with the attachment in its new place, unmarked, and every other attachment in place.");
+}
+
+/// insert_attachment: a file becomes a new attachment in its own paragraph.
+static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
+    (void)m;
+    NSString *path = [args[@"path"] isKindOfClass:[NSString class]] ? args[@"path"] : nil;
+    BOOL isDirectory = NO;
+    if (!path.length || ![[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDirectory] || isDirectory) fail(@"invalid_request", @"The file to attach is missing.");
+    NSString *s = before.string;
+    NSInteger target = [args[@"paragraph"] isKindOfClass:[NSNumber class]] ? [args[@"paragraph"] integerValue] : -1;
+    BOOL after = [args[@"after"] boolValue], leading = NO;
+    NSUInteger point = placeFor(s, target, after, &leading);
+    NSRange targetText = target >= 0 ? paragraphTextAt(s, (NSUInteger)target) : NSMakeRange(NSNotFound, 0);
+    id leadingStyle = targetText.location == NSNotFound ? paragraphStyleAt(before, s.length ? s.length - 1 : 0) : paragraphStyleAt(before, targetText.length ? targetText.location : NSMaxRange(targetText));
+    NSDictionary *fileAttrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"insert_attachment", @"file" : path.lastPathComponent,
+        @"size" : nn(fileAttrs[NSFileSize]), @"paragraphBefore" : @(target), @"after" : YN(after),
+    } mutableCopy];
+    if (dry) return out;
+
+    if ([note respondsToSelector:SEL_(canAddAttachment)] && !sendB0(note, SEL_(canAddAttachment))) fail(@"attachment_limit", @"Notes won't add another attachment to this note.");
+    need(note, SEL_(addAttachmentWithFileURL:));
+    useEditReplica(note, args);
+    id att = send1(note, SEL_(addAttachmentWithFileURL:), [NSURL fileURLWithPath:path]);
+    if (!att) fail(@"attach_failed", @"Notes would not add the file.");
+    NSString *ident = strVal(att, @"identifier"), *uti = strVal(att, @"typeUTI");
+    if (!ident.length) fail(@"notes_private_changed", @"Notes gave the new attachment no identifier.");
+    id marker = send0(send0(cls(@"ICTTAttachment"), SEL_(alloc)), SEL_(init));
+    need(marker, SEL_(setAttachmentIdentifier:));
+    need(marker, SEL_(setAttachmentUTI:));
+    ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
+    ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.data");
+    NSAttributedString *put = attachmentParagraph(@{ NSAttachmentAttributeName : marker }, leading, leadingStyle);
+    // At the very end of a note that ends in a line feed, the attachment needs no line feed of its own.
+    if (target < 0 && !leading) put = [[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }];
+    NSMutableAttributedString *plan = [before mutableCopy];
+    [plan replaceCharactersInRange:NSMakeRange(point, 0) withAttributedString:put];
+    replaceInNote(note, NSMakeRange(point, 0), put);
+    markChanged(att, @"Added attachment");
+    markChanged(note, @"Added attachment");
+    if (!bodyIs(bodyOf(note), plan.string, attachmentIdentifiers(plan))) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The note, as the insert left it in memory, did not have the new attachment where planned with every other attachment in place, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = savedTextIs(saved, plan.string) && [saved[@"ids"] isEqualToArray:attachmentIdentifiers(plan)] && [saved[@"exists"] boolValue] && ![saved[@"marked"] boolValue];
+    NSRange landed = attachmentRangeIn(plan, ident);
+    out[@"changed"] = @YES;
+    out[@"attachment"] = describeAttachment(att, plan.string, landed);
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The note did not read back with the new attachment in place and every other attachment kept.");
+}
+
+/// One of notes_edit's object edits (set_cell, delete_attachment, move_attachment, insert_attachment), held to the
+/// revision and text that it was planned against. With dryRun it checks and describes the edit and writes nothing.
+static NSDictionary *actionEditObject(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
+        requireUnchanged(note, args, m);
+        requireEditable(note);
+        NSAttributedString *before = bodyOf(note);
+        if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
+        NSString *op = [args[@"op"] isKindOfClass:[NSString class]] ? args[@"op"] : @"";
+        BOOL dry = [args[@"dryRun"] boolValue];
+        if ([op isEqualToString:@"set_cell"]) return editTableCell(note, m, args, dry);
+        if ([op isEqualToString:@"delete_attachment"]) return deleteNoteAttachment(note, m, args, before, dry);
+        if ([op isEqualToString:@"move_attachment"]) return moveNoteAttachment(note, m, args, before, dry);
+        if ([op isEqualToString:@"insert_attachment"]) return insertNoteAttachment(note, m, args, before, dry);
+        fail(@"invalid_request", @"Unknown object edit.");
+    });
+}
+
 #pragma mark - Debug actions (self-test only)
 
 #if DEBUG
@@ -2653,6 +3107,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);
     if ([action isEqualToString:@"edit_decode"]) return actionEditDecode(args);
     if ([action isEqualToString:@"edit_apply"]) return actionEditApply(args);
+    if ([action isEqualToString:@"edit_object"]) return actionEditObject(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
 #if DEBUG

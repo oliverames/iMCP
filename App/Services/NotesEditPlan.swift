@@ -63,6 +63,8 @@ enum NotesEdit {
         var formats: [Format] = []
         /// Whether web and mail addresses in the text that the edit adds become links. On unless the call turns it off.
         var linkify = true
+        /// A change to a table cell or an attachment, which goes alone in its call (`ObjectEdit`).
+        var objectEdit: ObjectEdit?
     }
 
     struct ParagraphSpec: Equatable {
@@ -166,6 +168,8 @@ enum NotesEdit {
 
     static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits", "linkify"]
     static let formatOps: Set<String> = ["set_style", "format_text"]
+    /// The edits to tables and attachments. Each goes alone in its call and is made by the bridge's `edit_object`.
+    static let objectOps: Set<String> = ["set_cell", "delete_attachment", "move_attachment", "insert_attachment"]
 
     /// The properties that each `op` takes, besides `op`.
     static let opProperties: [String: Set<String>] = [
@@ -179,6 +183,10 @@ enum NotesEdit {
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
         "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link"],
+        "set_cell": ["table", "attachment", "row", "column", "text"],
+        "delete_attachment": ["attachment"],
+        "move_attachment": ["attachment", "paragraph", "place"],
+        "insert_attachment": ["path", "base64", "filename", "paragraph", "place"],
     ]
 
     static func parse(_ args: [String: Any]) throws -> Parsed {
@@ -203,6 +211,16 @@ enum NotesEdit {
                 throw fail("invalid_edits", "Edit \(index) must be an object with an op.")
             }
             do {
+                if let op = object["op"] as? String, objectOps.contains(op) {
+                    guard raw.count == 1 else {
+                        throw fail(
+                            "invalid_edits",
+                            "set_cell, delete_attachment, move_attachment and insert_attachment go alone, one edit per call."
+                        )
+                    }
+                    parsed.objectEdit = try objectEdit(object, op: op, budget: &budget)
+                    continue
+                }
                 if let op = object["op"] as? String, formatOps.contains(op) {
                     parsed.formats.append(try format(object, op: op, budget: &budget))
                     continue
@@ -1198,9 +1216,20 @@ enum NotesEdit {
         defaults: UserDefaults,
         bridge: NotesPrivate.Bridge,
         runner: any NotesScriptRunning,
-        editor: any NotesEditing
+        editor: any NotesEditing,
+        attachmentGuard: NotesAttachmentGuard = .unreadable
     ) async throws -> [String: Any] {
         let parsed = try parse(arguments)
+        if let object = parsed.objectEdit {
+            return try await runObject(
+                object,
+                parsed: parsed,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner,
+                attachmentGuard: attachmentGuard
+            )
+        }
         if !parsed.dryRun, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
@@ -1320,6 +1349,339 @@ enum NotesEdit {
         out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
         out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
         // The hash to give the next edit, read the way notes_get reads it.
+        if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
+            out["contentHash"] = current.contentHash
+        }
+        return NotesPrivate.shape(out, isWrite: true)
+    }
+}
+
+// MARK: - Tables and attachments
+
+extension NotesEdit {
+    /// An edit to a table's cell or to an attachment, made through Notes' own code by the bridge's `edit_object`.
+    enum ObjectEdit: Equatable {
+        case setCell(table: TableReference, row: Int, column: Int, text: String)
+        case deleteAttachment(String)
+        case moveAttachment(String, to: NoteEdit.ParagraphAnchor, after: Bool)
+        case insertAttachment(AttachmentSource, to: NoteEdit.ParagraphAnchor?, after: Bool)
+
+        var op: String {
+            switch self {
+            case .setCell: return "set_cell"
+            case .deleteAttachment: return "delete_attachment"
+            case .moveAttachment: return "move_attachment"
+            case .insertAttachment: return "insert_attachment"
+            }
+        }
+    }
+
+    /// A table: its number among the note's tables (from 0, in the order of the text), or its attachment id.
+    enum TableReference: Equatable {
+        case index(Int)
+        case attachment(String)
+    }
+
+    /// The file for `insert_attachment`: a path inside the attachments folder, or base64 contents with a file name.
+    enum AttachmentSource: Equatable {
+        case path(String)
+        case base64(String, filename: String)
+    }
+
+    static let maxCellLength = 10_000
+    static let maxBase64Length = (NotesAttachmentStaging.maximumBytes / 3 + 1) * 4 + 1_024
+
+    /// An attachment's id: the UUID that notes_structure lists as an object's identifier, or the x-coredata:// id of
+    /// an ICAttachment from notes_list_attachments.
+    static func attachmentID(_ object: [String: Any]) throws -> String {
+        guard let raw = object["attachment"] as? String else {
+            throw fail(
+                "missing_attachment",
+                "attachment is required: the attachment's identifier from notes_structure."
+            )
+        }
+        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if UUID(uuidString: id) != nil { return id }
+        if id.hasPrefix("x-coredata://"), id.contains("/ICAttachment/"), id.count <= 600 { return id }
+        throw fail(
+            "invalid_attachment",
+            "attachment must be an attachment's identifier (a UUID, listed by notes_structure) or its x-coredata://…/ICAttachment/pN id."
+        )
+    }
+
+    private static func place(_ object: [String: Any]) throws -> Bool {
+        guard let raw = object["place"] else { return true }
+        guard let value = raw as? String, ["before", "after"].contains(value) else {
+            throw fail("invalid_place", "place must be before or after.")
+        }
+        return value == "after"
+    }
+
+    private static func objectEdit(_ object: [String: Any], op: String, budget: inout Budget) throws -> ObjectEdit {
+        try NotesPrivate.reject(object, allowed: (opProperties[op] ?? []).union(["op"]))
+        switch op {
+        case "set_cell":
+            let table: TableReference
+            switch (object["table"], object["attachment"]) {
+            case (.some, nil): table = .index(try integer(object, "table", minimum: 0))
+            case (nil, .some): table = .attachment(try attachmentID(object))
+            default:
+                throw fail(
+                    "invalid_table",
+                    "set_cell takes table (its number, from 0) or attachment (its id), not both."
+                )
+            }
+            return .setCell(
+                table: table,
+                row: try integer(object, "row", minimum: 0),
+                column: try integer(object, "column", minimum: 0),
+                text: try text(object, "text", &budget, empty: true, limit: maxCellLength)
+            )
+        case "delete_attachment":
+            return .deleteAttachment(try attachmentID(object))
+        case "move_attachment":
+            return .moveAttachment(
+                try attachmentID(object),
+                to: try anchor(object, "paragraph", &budget),
+                after: try place(object)
+            )
+        default:
+            let source: AttachmentSource
+            switch (object["path"] as? String, object["base64"] as? String) {
+            case (let path?, nil):
+                guard object["filename"] == nil else {
+                    throw fail("invalid_arguments", "filename goes with base64, not with path.")
+                }
+                guard path.hasPrefix("/"), path.utf16.count <= 4_096 else {
+                    throw fail(
+                        "invalid_path",
+                        "path must be the absolute path of a file inside the attachments folder."
+                    )
+                }
+                source = .path(path)
+            case (nil, let encoded?):
+                guard encoded.utf16.count <= maxBase64Length else {
+                    throw fail(
+                        "invalid_base64",
+                        "The file can have at most \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB."
+                    )
+                }
+                guard let name = object["filename"] as? String else {
+                    throw fail(
+                        "missing_filename",
+                        "filename is required with base64: the file's name with its extension."
+                    )
+                }
+                do { source = .base64(encoded, filename: try NotesAttachmentStaging.safeFilename(name)) } catch {
+                    throw fail("invalid_filename", "filename must be a file name without folders.")
+                }
+            default:
+                throw fail("invalid_arguments", "insert_attachment takes path, or base64 with filename.")
+            }
+            let to = object["paragraph"] == nil ? nil : try anchor(object, "paragraph", &budget)
+            if to == nil, object["place"] != nil {
+                throw fail(
+                    "invalid_arguments",
+                    "place goes with paragraph. Without one, the attachment goes at the end."
+                )
+            }
+            return .insertAttachment(source, to: to, after: try place(object))
+        }
+    }
+
+    /// The number of the paragraph an anchor names in the note as it is, counted as notes_structure counts them.
+    static func paragraphIndex(_ anchor: NoteEdit.ParagraphAnchor, in paragraphs: [Paragraph]) throws -> Int {
+        let shown =
+            paragraphs.count > 1 && paragraphs.last?.text.isEmpty == true
+            ? Array(paragraphs.dropLast()) : paragraphs
+        switch anchor {
+        case .index(let given):
+            guard shown.indices.contains(given) else {
+                throw fail(
+                    "paragraph_not_found",
+                    "The note has \(shown.count) paragraphs; paragraph indexes start at 0."
+                )
+            }
+            return given
+        case .containing(let text):
+            let hits = shown.indices.filter { shown[$0].text.contains(text) }
+            guard let first = hits.first else { throw fail("paragraph_not_found", "No paragraph contains that text.") }
+            guard hits.count == 1 else {
+                throw fail("ambiguous_paragraph", "More than one paragraph contains that text. Use its index.")
+            }
+            return first
+        }
+    }
+
+    /// How many attachments with content (not tags, mentions or note links) the paragraphs hold.
+    static func contentAttachmentCount(_ paragraphs: [Paragraph]) -> Int {
+        paragraphs.flatMap(\.attachmentTypes).filter { !$0.hasPrefix("com.apple.notes.inlinetextattachment") }.count
+    }
+
+    /// Runs one object edit. A dry run checks and describes it through the bridge and writes nothing. A write backs the
+    /// note's attachment rows up first (and, for a cell or a deleted table, the table's text; for a deleted attachment,
+    /// its file), has the bridge make the change and read it back, and then reads the attachment rows again, clearing a
+    /// mark Notes puts on one that was kept.
+    ///
+    /// Unlike text edits, an object edit is refused while "Allow tools that make changes" is off, dry run or not.
+    static func runObject(
+        _ object: ObjectEdit,
+        parsed: Parsed,
+        defaults: UserDefaults,
+        bridge: NotesPrivate.Bridge,
+        runner: any NotesScriptRunning,
+        attachmentGuard: NotesAttachmentGuard
+    ) async throws -> [String: Any] {
+        guard NotesWriteTools.writesEnabled(in: defaults) else {
+            throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
+        }
+        let held = try await NotesPrivate.holdingRevisions(
+            NotesPrivate.Request(
+                action: "edit_snapshot",
+                args: ["id": parsed.id],
+                expectedHashes: [parsed.id: parsed.expectedHash]
+            ),
+            bridge: bridge,
+            runner: runner
+        )
+        let snapshot = try await bridge(held)
+        guard let scriptID = snapshot["id"] as? String else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no note to edit.")
+        }
+        let before = try paragraphs(from: snapshot["paragraphs"])
+        var args: [String: Any] = [
+            "id": parsed.id, "op": object.op, "beforeTextSHA256": textHash(before),
+            "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString, "linkify": parsed.linkify,
+        ]
+        args["expectedRevisions"] = held.args["expectedRevisions"]
+        var staged: URL?
+        defer { staged.map { try? FileManager.default.removeItem(at: $0) } }
+        switch object {
+        case .setCell(let table, let row, let column, let text):
+            switch table {
+            case .index(let index): args["table"] = index
+            case .attachment(let id): args["attachment"] = id
+            }
+            args["row"] = row
+            args["column"] = column
+            args["text"] = text
+        case .deleteAttachment(let id):
+            args["attachment"] = id
+        case .moveAttachment(let id, let to, let after):
+            args["attachment"] = id
+            args["paragraph"] = try paragraphIndex(to, in: before)
+            args["after"] = after
+        case .insertAttachment(let source, let to, let after):
+            if let to { args["paragraph"] = try paragraphIndex(to, in: before) }
+            args["after"] = after
+            switch source {
+            case .path(let path):
+                do {
+                    args["path"] = try NotesAttachmentFolder.resolveExisting(path)
+                } catch {
+                    throw fail("invalid_path", error.localizedDescription)
+                }
+            case .base64(let encoded, let filename):
+                let file: URL
+                do { file = try NotesAttachmentStaging.stage(base64: encoded, filename: filename) } catch {
+                    throw fail("invalid_base64", error.localizedDescription)
+                }
+                staged = file.deletingLastPathComponent()
+                args["path"] = file.path
+            }
+        }
+
+        // The bridge checks the edit and says what it would do, without writing.
+        var planArgs = args
+        planArgs["dryRun"] = true
+        var plan = try await bridge(NotesPrivate.Request(action: "edit_object", args: planArgs))
+        plan["replicasBefore"] = NotesPrivate.countOrUnknown(snapshot["replicas"])
+        plan["planner"] = "object"
+        if parsed.dryRun {
+            plan["dryRun"] = true
+            plan["changed"] = true
+            return NotesPrivate.shape(plan, isWrite: false)
+        }
+
+        // A backup of the attachment rows, before anything changes.
+        let title = String((before.first?.text ?? scriptID).prefix(80))
+        let action = "notes_edit \(object.op)"
+        // Every object edit but an insert changes or removes something that is already in the note.
+        var removes = true
+        var deletes = false
+        switch object {
+        case .insertAttachment: removes = false
+        case .deleteAttachment: deletes = true
+        default: break
+        }
+        let deletedIdentifier = (plan["attachment"] as? [String: Any])?["identifier"] as? String
+        if deletes, deletedIdentifier?.isEmpty != false {
+            throw fail(
+                "bridge_failed",
+                "The NotesShared bridge did not name the attachment to delete, so nothing was changed."
+            )
+        }
+        let saved = try await attachmentGuard.snapshot(
+            scriptID: scriptID,
+            title: title,
+            action: action,
+            scriptAttachmentCount: contentAttachmentCount(before)
+        )
+        if removes, saved == nil {
+            throw fail(
+                "backup_failed",
+                "iMCP found no attachment rows for the note in the Notes database to back up, so nothing was changed."
+            )
+        }
+        var extra: [String: Any] = [:]
+        if let saved {
+            let folder = saved.backup.deletingLastPathComponent()
+            extra["attachmentBackup"] = saved.backup.path
+            // A table's text is not in the attachment rows: it is saved beside them.
+            let table = plan["tableBefore"] ?? plan["tableRows"]
+            if let rows = table as? [Any], !(rows.isEmpty) {
+                let identifier = (plan["attachment"] as? [String: Any])?["identifier"] as? String ?? "table"
+                let file = folder.appendingPathComponent("table-\(identifier).json")
+                do {
+                    let data = try JSONSerialization.data(withJSONObject: ["rows": rows], options: [.prettyPrinted])
+                    try data.write(to: file, options: .atomic)
+                    extra["tableBackup"] = file.path
+                } catch {
+                    throw fail(
+                        "backup_failed",
+                        "The table's text could not be backed up first (\(error.localizedDescription)), so nothing was changed."
+                    )
+                }
+            }
+            if deletes { args["backupFolder"] = folder.path }
+        }
+
+        let written = try await bridge(NotesPrivate.Request(action: "edit_object", args: args))
+        var out = written
+        for (key, value) in extra { out[key] = value }
+        out["dryRun"] = false
+        out["planner"] = "object"
+        out["replicasBefore"] = plan["replicasBefore"]
+        out["replicasAfter"] = NotesPrivate.countOrUnknown(written["replicasAfter"])
+        out["cloudSync"] = NotesPrivate.cloudSync(from: written["cloudSync"])
+        if let saved {
+            let removing: Set<String> = deletes ? Set([deletedIdentifier].compactMap { $0 }) : []
+            // A mark on an attachment the edit kept is cleared. After a delete nothing is cleared, since clearing
+            // works on every attachment of the note and would bring back the deleted one.
+            let unmark: @Sendable () async throws -> Void = {
+                _ = try await bridge(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
+            }
+            let settled = try await attachmentGuard.confirm(
+                saved,
+                removing: removing,
+                title: title,
+                action: action,
+                repair: deletes ? nil : unmark
+            )
+            out["attachmentsVerified"] = settled.warning == nil
+            if let warning = settled.warning { out["warning"] = warning }
+            if settled.repairs > 0 { out["marksCleared"] = settled.repairs }
+        }
         if let current = try? await NotesOrganizeTools.fetchNote(scriptID, runner: runner) {
             out["contentHash"] = current.contentHash
         }
