@@ -206,6 +206,21 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(imageText[0]["recognizedText"], "Heist payout")
     }
 
+    func testAttachmentsMarkedForDeletionAreLeftOutAndCounted() {
+        let content = Content(paragraphs: [
+            Paragraph(runs: [scan("I1", type: "public.png", recognized: nil)]),
+            Paragraph(runs: [scan("I2", type: "public.png", recognized: nil)]),
+        ])
+        let listed = attachmentValues(in: content) { _ in nil }
+        XCTAssertEqual(listed.count, 2)
+        let (kept, omitted) = withoutMarkedAttachments(listed, markedIDs: ["I2"])
+        XCTAssertEqual(omitted, 1)
+        XCTAssertEqual(kept.compactMap { $0.objectValue?["@id"] }, [.string("I1")])
+        // Nothing marked, or ids that match no attachment, leaves the list alone.
+        XCTAssertEqual(withoutMarkedAttachments(listed, markedIDs: []).kept.count, 2)
+        XCTAssertEqual(withoutMarkedAttachments(listed, markedIDs: ["OTHER"]).omitted, 0)
+    }
+
     func testHandwritingTextIsLabeledSeparatelyFromRecognizedText() {
         let drawing = Attachment(
             id: Attachment.ID("D1")!,

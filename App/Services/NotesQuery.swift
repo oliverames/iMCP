@@ -280,6 +280,18 @@ func attachmentValues(
     return values
 }
 
+/// Splits an attachment list into the attachments that Notes keeps and a count of those it has marked for deletion.
+///
+/// - Parameter markedIDs: the UUIDs (`@id`) of the note's attachments that are marked, in upper case.
+func withoutMarkedAttachments(_ values: [Value], markedIDs: Set<String>) -> (kept: [Value], omitted: Int) {
+    guard !markedIDs.isEmpty else { return (values, 0) }
+    let kept = values.filter { value in
+        guard let id = value.objectValue?["@id"]?.stringValue else { return true }
+        return !markedIDs.contains(id.uppercased())
+    }
+    return (kept, values.count - kept.count)
+}
+
 /// The most characters of an image's recognized text that a tool result carries for one attachment.
 let recognizedTextLimit = 4_000
 
