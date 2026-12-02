@@ -18,13 +18,18 @@ final class NotesPrivateTests: XCTestCase {
     }
 
     private func suite() -> UserDefaults {
-        TestDefaults.suite(named: "NotesPrivateTests.\(UUID().uuidString)")!
+        let defaults = TestDefaults.suite(named: "NotesPrivateTests.\(UUID().uuidString)")!
+        // Most tests here start with the features off; the default (on) has its own test.
+        defaults.set(false, forKey: NotesPrivate.settingKey)
+        return defaults
     }
 
     // MARK: Gates
 
-    func testPrivateFeaturesAreOffByDefault() {
-        let defaults = suite()
+    func testPrivateFeaturesAreOnByDefaultAndAChoiceToTurnThemOffStays() {
+        let defaults = TestDefaults.suite(named: "NotesPrivateTests.\(UUID().uuidString)")!
+        XCTAssertTrue(NotesPrivate.isEnabled(defaults: defaults))
+        defaults.set(false, forKey: NotesPrivate.settingKey)
         XCTAssertFalse(NotesPrivate.isEnabled(defaults: defaults))
         defaults.set(true, forKey: NotesPrivate.settingKey)
         XCTAssertTrue(NotesPrivate.isEnabled(defaults: defaults))
@@ -1321,6 +1326,7 @@ final class NotesParagraphLinkTests: XCTestCase {
 
     func testTheToolsAndClicksFollowTheNotesSwitches() async throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesParagraphLinkTests.\(UUID().uuidString)"))
+        defaults.set(false, forKey: NotesPrivate.settingKey)
         let editor = FakeParagraphEditor(lines)
         let tools = NotesParagraphLinkTools.all(defaults: defaults, service: service(editor))
         XCTAssertEqual(tools.map { $0.annotations.readOnlyHint }, [true, false])

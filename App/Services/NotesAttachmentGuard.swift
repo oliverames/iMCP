@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SQLite3
 
 // Notes can lose a note's attachments when the note leaves Recently Deleted.
@@ -13,7 +14,13 @@ import SQLite3
 //
 // Every other trash or move of a note that has attachments is checked: the attachment rows are
 // saved to a backup folder first and read again afterwards, so that a loss is reported while Notes
-// is still running and the person can act before Notes quits.
+// is still running and the person can act before Notes quits. When the database can't be read, a note
+// that Notes scripting says has attachments (or can't count) is left alone, and a check whose last
+// read failed is reported as unverified, never as passed.
+//
+// On 2026-12-02 Notes' own delete marked a trashed note's attachments about 45 seconds later. So after
+// a trash iMCP watches the rows in the background for about 90 seconds and clears any mark
+// (`startTrashWatch`), and `notes_recover` clears marks again when the note is restored.
 
 /// One attachment of a note, as the Notes database holds it.
 struct NotesAttachmentRow: Codable, Equatable, Sendable {
@@ -221,26 +228,68 @@ struct NotesAttachmentSnapshot: Sendable, Equatable {
     var scriptID: String
     var rows: [NotesAttachmentRow]
     var backup: URL
+    /// Set when the change was made but the rows could not be read back afterwards, so nothing vouches for them.
+    var warning: String? = nil
+    /// Set when a background watch of the note's rows was started after a trash (`startTrashWatch`).
+    var watchSeconds: Int? = nil
+}
+
+/// What a background watch of a trashed note found (`NotesAttachmentGuard.watchTrashed`).
+struct NotesTrashWatchReport: Sendable, Equatable {
+    enum Ending: String, Sendable {
+        /// Every read was made and no attachment was missing.
+        case finished
+        /// The note left Recently Deleted (restored or moved), so there was nothing left to watch.
+        case leftRecentlyDeleted
+        /// The note is gone, for example because Recently Deleted was emptied.
+        case gone
+        /// An attachment row disappeared, which no cleared mark can bring back.
+        case attachmentMissing
+    }
+
+    var ending: Ending
+    var reads = 0
+    var failedReads = 0
+    /// How many times marks were found and cleared.
+    var marksCleared = 0
+    /// Clears that failed (for example with Private Notes features off).
+    var clearFailures = 0
+    var missing: [String] = []
 }
 
 struct NotesAttachmentGuard: Sendable {
+    typealias Unmark = @Sendable (_ scriptID: String) async throws -> Void
+
     let reader: any NotesAttachmentReading
     let backups: NotesAttachmentBackupStore
     /// How long to wait before each read after a change. Notes marks rows a moment later, not at once.
     let delays: [Duration]
     /// How long to wait before each read while watching a recovered note (`settle`).
     let watchDelays: [Duration]
+    /// How long to wait before each read while watching a trashed note in the background (`watchTrashed`).
+    let trashWatchDelays: [Duration]
+    /// Clears Notes' marks on a note's attachments. Without it, no background watch starts after a trash.
+    let unmark: Unmark?
 
     init(
         reader: any NotesAttachmentReading,
         backups: NotesAttachmentBackupStore = NotesAttachmentBackupStore(root: NotesAttachmentBackupStore.defaultRoot),
         delays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)],
-        watchDelays: [Duration] = NotesAttachmentGuard.settleDelays
+        watchDelays: [Duration] = NotesAttachmentGuard.settleDelays,
+        trashWatchDelays: [Duration] = NotesAttachmentGuard.trashWatchDelays,
+        unmark: Unmark? = nil
     ) {
         self.reader = reader
         self.backups = backups
         self.delays = delays
         self.watchDelays = watchDelays
+        self.trashWatchDelays = trashWatchDelays
+        self.unmark = unmark
+    }
+
+    /// The guard the app uses: it reads the Notes database and clears marks after a trash through the bridge.
+    static func live(reader: any NotesAttachmentReading) -> NotesAttachmentGuard {
+        NotesAttachmentGuard(reader: reader, unmark: bridgeUnmark)
     }
 
     /// A guard for code that has no database to read, such as tests of other behavior. It still refuses a move
@@ -249,11 +298,23 @@ struct NotesAttachmentGuard: Sendable {
         reader: UnreadableAttachments(),
         backups: NotesAttachmentBackupStore(root: FileManager.default.temporaryDirectory),
         delays: [],
-        watchDelays: []
+        watchDelays: [],
+        trashWatchDelays: []
     )
+
+    /// Clears marks through the NotesShared bridge's `attachments.unmark`, which needs Private Notes features.
+    static let bridgeUnmark: Unmark = { scriptID in
+        guard NotesPrivate.isEnabled(defaults: .standard) else {
+            throw NotesAttachmentGuardError(message: "Private Notes features are off, so marks can't be cleared")
+        }
+        _ = try await NotesPrivate.perform(NotesPrivate.Request(action: "attachments.unmark", args: ["id": scriptID]))
+    }
 
     static let restoreAdvice =
         "Restore it in the Notes app instead: open Recently Deleted and use Recover (the Edit menu's Recover, or the Recover button)."
+
+    static let accessAdvice =
+        "iMCP reads the Notes database to check a note's attachments, which needs Full Disk Access for iMCP (System Settings, Privacy & Security, Full Disk Access)."
 
     /// How many attachments a note has that a move out of Recently Deleted could lose, or nil when the note is
     /// not in Recently Deleted or has none. Such a move goes through `NotesRecover`, not scripting.
@@ -283,11 +344,32 @@ struct NotesAttachmentGuard: Sendable {
         return count > 0 ? count : nil
     }
 
-    /// Saves the note's attachment rows. Returns nil when the note has none, or when the database can't be read.
+    /// Saves the note's attachment rows before a change. Returns nil only when the note is known to have no
+    /// attachments: the database shows none, or the database can't be read and Notes scripting counts none.
     ///
-    /// Throws when there are rows and the backup can't be written, so the change doesn't go ahead without one.
-    func snapshot(scriptID: String, title: String, action: String) async throws -> NotesAttachmentSnapshot? {
-        guard let state = try? await reader.state(ofNote: scriptID), !state.rows.isEmpty else { return nil }
+    /// Throws, so that nothing is changed, when the note has attachments and the backup can't be written, and
+    /// when the database can't be read while scripting counts attachments or couldn't count them
+    /// (`scriptAttachmentCount` is nil). A backup needs the rows, which only the database has.
+    func snapshot(
+        scriptID: String,
+        title: String,
+        action: String,
+        scriptAttachmentCount: Int?
+    ) async throws -> NotesAttachmentSnapshot? {
+        let state: NotesAttachmentState
+        do {
+            state = try await reader.state(ofNote: scriptID)
+        } catch {
+            if scriptAttachmentCount == 0 { return nil }
+            let what =
+                scriptAttachmentCount.map { "has \($0) attachment\($0 == 1 ? "" : "s")" }
+                ?? "may have attachments (Notes could not count them)"
+            throw NotesAttachmentGuardError(
+                message:
+                    "\"\(title)\" \(what), and iMCP could not read the Notes database to back them up first (\(error.localizedDescription)), so nothing was changed. \(Self.accessAdvice)"
+            )
+        }
+        guard !state.rows.isEmpty else { return nil }
         do {
             let file = try backups.save(note: scriptID, title: title, action: action, rows: state.rows)
             return NotesAttachmentSnapshot(scriptID: scriptID, rows: state.rows, backup: file)
@@ -302,15 +384,24 @@ struct NotesAttachmentGuard: Sendable {
     /// Reads the rows again, a few times over a few seconds, and throws when one is gone or marked for deletion.
     ///
     /// - Parameter scriptID: the note's id after the change, when the change gave it a new one.
+    /// - Returns: a warning when the last read failed: the change is done, but its attachments are unchecked.
     func verify(
         _ snapshot: NotesAttachmentSnapshot,
         scriptID: String? = nil,
         title: String,
         action: String
-    ) async throws {
+    ) async throws -> String? {
+        var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
         for delay in delays {
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard let after = try? await reader.state(ofNote: scriptID ?? snapshot.scriptID) else { continue }
+            let after: NotesAttachmentState
+            do {
+                after = try await reader.state(ofNote: scriptID ?? snapshot.scriptID)
+                lastError = nil
+            } catch {
+                lastError = error
+                continue
+            }
             let problems = Self.problems(before: snapshot.rows, after: after)
             if !problems.isEmpty {
                 throw NotesAttachmentGuardError(
@@ -319,6 +410,12 @@ struct NotesAttachmentGuard: Sendable {
                 )
             }
         }
+        return lastError.map { Self.unverified(snapshot, title: title, action: action, error: $0) }
+    }
+
+    /// The warning for a change that was made but whose attachments could not be read back.
+    static func unverified(_ snapshot: NotesAttachmentSnapshot, title: String, action: String, error: Error) -> String {
+        "\(action) \"\(title)\" was carried out, but iMCP could not read the Notes database afterwards to check its \(snapshot.rows.count) attachments (\(error.localizedDescription)), so they are unverified. Check the note in Notes before quitting Notes. The attachments' details are saved in \(snapshot.backup.path)."
     }
 
     /// The attachments that are gone or marked for deletion, each described.
@@ -363,34 +460,50 @@ struct NotesAttachmentGuard: Sendable {
         .milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(12),
     ]
 
+    /// What `settle` found.
+    struct Settled: Sendable, Equatable {
+        /// How many times a mark had to be cleared again.
+        var repairs: Int
+        /// Set when the last read failed: the recover is done, but its attachments are unchecked.
+        var warning: String?
+    }
+
     /// Watches the note's attachment rows after a recover. A row marked for deletion is cleared again with `repair`;
     /// a row that is gone can't be, so it ends the watch.
     ///
-    /// - Returns: how many times a mark had to be cleared again.
-    /// - Throws: when a row is missing, or one is still marked after the last read.
+    /// - Throws: when a row is missing, or one is still marked after the last read that worked.
     func settle(
         _ snapshot: NotesAttachmentSnapshot,
         scriptID: String? = nil,
         title: String,
         action: String,
         repair: @Sendable () async throws -> Void
-    ) async throws -> Int {
+    ) async throws -> Settled {
         // After a recover no row may be marked, including one that was marked before it.
-        let baseline = snapshot.rows.map { row -> NotesAttachmentRow in
-            var copy = row
-            copy.markedForDeletion = false
-            return copy
-        }
+        let baseline = Self.unmarked(snapshot.rows)
+        let id = scriptID ?? snapshot.scriptID
         var repairs = 0
         var last: [String] = []
+        var missing = false
+        var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
         var repairedSinceRead = false
         for delay in watchDelays {
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard let after = try? await reader.state(ofNote: scriptID ?? snapshot.scriptID) else { continue }
+            let after: NotesAttachmentState
+            do {
+                after = try await reader.state(ofNote: id)
+                lastError = nil
+            } catch {
+                lastError = error
+                continue
+            }
             repairedSinceRead = false
             let found = Self.assess(before: baseline, after: after)
             last = found.missing + found.marked
-            if !found.missing.isEmpty { break }
+            if !found.missing.isEmpty {
+                missing = true
+                break
+            }
             if !found.marked.isEmpty {
                 repairs += 1
                 repairedSinceRead = true
@@ -399,11 +512,19 @@ struct NotesAttachmentGuard: Sendable {
         }
         // The last repair has not been read back yet.
         if repairedSinceRead {
-            if let after = try? await reader.state(ofNote: scriptID ?? snapshot.scriptID) {
-                last = Self.problems(before: baseline, after: after)
-            } else {
-                last = []
+            do {
+                last = Self.problems(before: baseline, after: try await reader.state(ofNote: id))
+                lastError = nil
+            } catch {
+                lastError = error
             }
+        }
+        // A final read that failed vouches for nothing, but a row already seen missing is a loss either way.
+        if let lastError, !missing {
+            return Settled(
+                repairs: repairs,
+                warning: Self.unverified(snapshot, title: title, action: action, error: lastError)
+            )
         }
         guard last.isEmpty else {
             throw NotesAttachmentGuardError(
@@ -411,9 +532,92 @@ struct NotesAttachmentGuard: Sendable {
                     "\(action) \"\(title)\" was carried out, but Notes lost or marked for deletion \(last.count) of its \(snapshot.rows.count) attachments (\(last.joined(separator: "; "))). Notes removes marked attachments when it quits, so don't quit Notes yet. The attachments' details are saved in \(snapshot.backup.path)."
             )
         }
-        return repairs
+        return Settled(repairs: repairs, warning: nil)
+    }
+
+    private static func unmarked(_ rows: [NotesAttachmentRow]) -> [NotesAttachmentRow] {
+        rows.map { row in
+            var copy = row
+            copy.markedForDeletion = false
+            return copy
+        }
+    }
+
+    // MARK: Watching a trashed note
+
+    /// How long `watchTrashed` waits before each read: about 90 seconds in all, since Notes' own delete has
+    /// marked a trashed note's attachments about 45 seconds after the delete.
+    static let trashWatchDelays: [Duration] = Array(repeating: .seconds(5), count: 18)
+
+    /// About how many seconds this guard's trash watch lasts.
+    var trashWatchSeconds: Int {
+        Int(trashWatchDelays.reduce(Duration.zero, +).components.seconds)
+    }
+
+    /// Watches a note that was just moved to Recently Deleted and clears any mark Notes puts on its attachments,
+    /// so that the note keeps them until Recently Deleted is emptied. Stops early when the note leaves Recently
+    /// Deleted, is gone, or loses a row.
+    func watchTrashed(_ snapshot: NotesAttachmentSnapshot) async -> NotesTrashWatchReport {
+        var report = NotesTrashWatchReport(ending: .finished)
+        let baseline = Self.unmarked(snapshot.rows)
+        for delay in trashWatchDelays {
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return report }
+            }
+            guard let after = try? await reader.state(ofNote: snapshot.scriptID) else {
+                report.failedReads += 1
+                continue
+            }
+            report.reads += 1
+            guard after.exists else {
+                report.ending = .gone
+                return report
+            }
+            guard after.inRecentlyDeleted else {
+                report.ending = .leftRecentlyDeleted
+                return report
+            }
+            let found = Self.assess(before: baseline, after: after)
+            if !found.missing.isEmpty {
+                report.ending = .attachmentMissing
+                report.missing = found.missing
+                return report
+            }
+            if !found.marked.isEmpty, let unmark {
+                do {
+                    try await unmark(snapshot.scriptID)
+                    report.marksCleared += 1
+                } catch {
+                    report.clearFailures += 1
+                }
+            }
+        }
+        return report
+    }
+
+    /// Starts `watchTrashed` in the background and returns at once. The snapshot comes back with `watchSeconds`
+    /// set, or unchanged when this guard can't clear marks (no `unmark`) or has no reads to make.
+    func startTrashWatch(_ snapshot: NotesAttachmentSnapshot, title: String) -> NotesAttachmentSnapshot {
+        guard unmark != nil, !trashWatchDelays.isEmpty else { return snapshot }
+        let watcher = self
+        Task.detached(priority: .utility) {
+            let report = await watcher.watchTrashed(snapshot)
+            trashWatchLog.info(
+                "Trash watch of \"\(title, privacy: .private)\" (\(snapshot.scriptID, privacy: .private)) ended \(report.ending.rawValue, privacy: .public) after \(report.reads, privacy: .public) reads (\(report.failedReads, privacy: .public) failed); marks cleared \(report.marksCleared, privacy: .public) times, \(report.clearFailures, privacy: .public) clears failed; missing: \(report.missing.joined(separator: "; "), privacy: .private)"
+            )
+        }
+        var watched = snapshot
+        watched.watchSeconds = trashWatchSeconds
+        return watched
+    }
+
+    /// What a trash reply says about a running watch.
+    static func watchNotice(seconds: Int) -> String {
+        "iMCP is watching the note's attachments in the background for about \(seconds) seconds and clears any mark Notes puts on them, because Notes' delete has marked a trashed note's attachments about 45 seconds later. If the note is restored after that, notes_recover clears Notes' marks."
     }
 }
+
+private let trashWatchLog = Logger.service("notes-attachments")
 
 private struct UnreadableAttachments: NotesAttachmentReading {
     func state(ofNote scriptID: String) async throws -> NotesAttachmentState {

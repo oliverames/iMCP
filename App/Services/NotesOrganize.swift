@@ -567,6 +567,27 @@ enum NotesOrganizeScripts {
         	end tell
         end deleteFolder
 
+        -- The notes of a folder and of every folder inside it, as id, title, and attachment count for each note.
+        on folderNoteTree(accountName, folderPath)
+        	if (count of folderPath) is 0 then error "A folder path is required" number 4008
+        	return my notesUnder(my resolveFolder(accountName, folderPath, false))
+        end folderNoteTree
+
+        on notesUnder(theFolder)
+        	set results to {}
+        	tell application "Notes"
+        		repeat with theNote in (notes of theFolder)
+        			set end of results to id of theNote
+        			set end of results to name of theNote
+        			set end of results to (count of attachments of theNote) as text
+        		end repeat
+        	end tell
+        	repeat with child in my childFolders(theFolder)
+        		set results to results & my notesUnder(contents of child)
+        	end repeat
+        	return results
+        end notesUnder
+
         -- Shows a note in the Notes window.
         on showNote(noteID)
         	set theNote to my findNote(noteID)
@@ -731,6 +752,11 @@ enum NotesOrganizeScripts {
         call("deleteFolder", [.string(account ?? ""), .strings(folder.components), .boolean(deleteContents)])
     }
 
+    /// Every note in the folder and the folders inside it: id, title, and attachment count for each.
+    static func folderNoteTree(account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
+        call("folderNoteTree", [.string(account ?? ""), .strings(folder.components)])
+    }
+
     static func showNote(_ id: String) -> NSAppleScript.Subroutine { call("showNote", [.string(id)]) }
 
     static func showFolder(account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
@@ -783,35 +809,195 @@ enum NotesRewriteGuard {
         return found
     }
 
+    /// Whether scripting can rewrite a note without loss.
+    enum Verdict: Equatable {
+        /// Scripting can rewrite it (a locked note counts: the script refuses it with its own reason).
+        case safe
+        /// A rewrite would lose these.
+        case structure([String])
+        /// The note's structure could not be read, for this reason.
+        case unchecked(String)
+    }
+
+    static let settingHint =
+        "Or turn on \"Private Notes features\" in iMCP Settings under Notes: then notes_update and notes_append make this change through Notes' own editor and keep the note's structure."
+
+    /// What stands in the way of a scripting rewrite of this note.
+    static func check(_ note: NotesScriptNote, lookup: NotesTraitLookup) async -> Verdict {
+        if note.isPasswordProtected { return .safe }
+        // These need no database read.
+        var found = hazards(shared: note.isShared, plainText: note.plainText, traits: nil)
+        if note.attachmentCount > 0 { found.append("it has attachments") }
+        if !found.isEmpty { return .structure(found) }
+        let traits: NoteTraits
+        do {
+            traits = try await lookup(note.id)
+        } catch {
+            return .unchecked(error.localizedDescription)
+        }
+        found = hazards(shared: false, plainText: "", traits: traits)
+        return found.isEmpty ? .safe : .structure(found)
+    }
+
+    /// The refusal for a note that scripting can't rewrite, when Notes' own editor can't be used instead.
+    static func refusal(_ verdict: Verdict, tool: String) -> NotesWriteError? {
+        switch verdict {
+        case .safe:
+            return nil
+        case .structure(let found):
+            return .invalid(
+                "\(tool) would rewrite the whole note and lose its structure, because \(found.joined(separator: ", ")). Nothing was written. Use notes_edit to change part of this note, or notes_append_rich to add text to it. \(settingHint)"
+            )
+        case .unchecked(let reason):
+            return .invalid(
+                "\(tool) could not check the note's structure (\(reason)), so nothing was written. Use notes_edit to change part of the note, or notes_append_rich to add to it; both keep its structure. \(settingHint)"
+            )
+        }
+    }
+
     /// Throws when the note can't be rewritten without loss, or when that can't be checked.
     static func requireSafeToRewrite(
         _ note: NotesScriptNote,
         tool: String,
         lookup: NotesTraitLookup
     ) async throws {
-        let advice =
-            "Nothing was written. Use notes_edit to change part of this note, or notes_append_rich to add text to it."
-        // A locked note has no readable text, and the script refuses it.
-        if note.isPasswordProtected { return }
-        // These need no database read.
-        let early = hazards(shared: note.isShared, plainText: note.plainText, traits: nil)
-        if !early.isEmpty {
-            throw NotesWriteError.invalid(
-                "\(tool) would rewrite the whole note and lose its structure, because \(early.joined(separator: ", ")). \(advice)"
+        if let refusal = refusal(await check(note, lookup: lookup), tool: tool) { throw refusal }
+    }
+}
+
+/// Makes `notes_update` and `notes_append` for a note that scripting can't rewrite without loss (links, checklists,
+/// tables, tags, inline objects, attachments, a shared note) through `notes_edit`'s native path instead, while
+/// Private Notes features are on. That path edits the note in Notes' own editor, keeps what it doesn't touch, and
+/// checks the content hash and the note's revision before it writes. Its limits stay: an edit that would change a
+/// table or an attachment is refused with the reason.
+///
+/// `notes_append` adds the text as new paragraphs at the end. `notes_update` puts the title and body in as new
+/// paragraphs at the top, then deletes the old paragraphs with `keep_attachments`, so attachments and tables stay
+/// (after the new text) and everything else is replaced.
+struct NotesRichRewrite: Sendable {
+    /// Whether Private Notes features are on now.
+    var isEnabled: @Sendable () -> Bool
+    /// How many paragraphs the note has, as `notes_edit` counts them.
+    var paragraphCount: @Sendable (_ scriptID: String) async throws -> Int
+    /// Runs `notes_edit` with these arguments.
+    var edit: @Sendable (_ arguments: [String: Any]) async throws -> [String: Any]
+
+    static let live = NotesRichRewrite(
+        isEnabled: { NotesPrivate.isEnabled(defaults: .standard) },
+        paragraphCount: { id in
+            let result = try await NotesPrivate.perform(
+                NotesPrivate.Request(action: "structure", args: ["id": id, "paragraphs": true])
             )
+            guard let paragraphs = result["paragraphs"] as? [Any] else {
+                throw NotesWriteError.scriptFailed("The NotesShared bridge gave no paragraphs for the note")
+            }
+            return paragraphs.count
+        },
+        edit: { arguments in
+            try await NotesPrivate.run(tool: NotesEdit.toolName, arguments: arguments, editor: NotesTopoEditing())
         }
-        let traits: NoteTraits
-        do {
-            traits = try await lookup(note.id)
-        } catch {
-            throw NotesWriteError.invalid(
-                "\(tool) could not check the note's structure (\(error.localizedDescription)), so nothing was written. Use notes_edit to change part of the note, or notes_append_rich to add to it; both keep its structure."
-            )
+    )
+
+    /// The `notes_edit` arguments that add `text` at the end of the note.
+    static func appendArguments(
+        id: String,
+        expectedHash: String,
+        text: String,
+        format: NotesContentFormat,
+        linkify: Bool
+    ) -> [String: Any] {
+        let edits = chunks(paragraphs(text, format: format)).map { chunk -> [String: Any] in
+            ["op": "insert_paragraphs", "paragraphs": chunk, "position": ["end": true]]
         }
-        let found = hazards(shared: false, plainText: "", traits: traits)
-        guard !found.isEmpty else { return }
-        throw NotesWriteError.invalid(
-            "\(tool) would rewrite the whole note and lose its structure, because \(found.joined(separator: ", ")). \(advice)"
+        return ["id": id, "expectedContentHash": expectedHash, "linkify": linkify, "edits": edits]
+    }
+
+    /// The `notes_edit` arguments that replace the note's text with `title` and `body`, keeping its attachments and
+    /// tables. `existing` is how many paragraphs the note has now.
+    static func updateArguments(
+        id: String,
+        expectedHash: String,
+        title: String,
+        body: String,
+        format: NotesContentFormat,
+        linkify: Bool,
+        existing: Int
+    ) -> [String: Any] {
+        let new: [[String: Any]] = [["text": title, "style": "title"]] + paragraphs(body, format: format)
+        var edits: [[String: Any]] = []
+        var placed = 0
+        for chunk in chunks(new) {
+            let position: [String: Any] = placed == 0 ? ["before": ["index": 0]] : ["after": ["index": placed - 1]]
+            edits.append(["op": "insert_paragraphs", "paragraphs": chunk, "position": position])
+            placed += chunk.count
+        }
+        if existing > 0 {
+            edits.append([
+                "op": "delete_range", "from": ["index": placed], "to": ["index": placed + existing - 1],
+                "keep_attachments": true,
+            ])
+        }
+        return ["id": id, "expectedContentHash": expectedHash, "linkify": linkify, "edits": edits]
+    }
+
+    private static func chunks(_ paragraphs: [[String: Any]]) -> [[[String: Any]]] {
+        stride(from: 0, to: paragraphs.count, by: NotesEdit.maxParagraphs).map {
+            Array(paragraphs[$0 ..< min($0 + NotesEdit.maxParagraphs, paragraphs.count)])
+        }
+    }
+
+    /// The paragraphs of `text`. Markdown's headings, lists, checklists and code blocks become Notes' own styles;
+    /// a link becomes its text followed by its address, and emphasis marks are dropped.
+    static func paragraphs(_ text: String, format: NotesContentFormat) -> [[String: Any]] {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        guard format == .markdown else { return lines.map { ["text": $0] } }
+        var out: [[String: Any]] = []
+        var inCode = false
+        for line in lines {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                inCode.toggle()
+                continue
+            }
+            if inCode {
+                out.append(["text": line, "style": "monospaced"])
+                continue
+            }
+            out.append(markdownParagraph(line))
+        }
+        return out
+    }
+
+    private static func markdownParagraph(_ line: String) -> [String: Any] {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        func rest(_ prefix: String) -> String { inline(String(trimmed.dropFirst(prefix.count))) }
+        for (prefix, checked) in [
+            ("- [ ] ", false), ("* [ ] ", false), ("- [x] ", true), ("- [X] ", true), ("* [x] ", true),
+        ]
+        where trimmed.hasPrefix(prefix) {
+            return ["text": rest(prefix), "style": "checklist", "checked": checked]
+        }
+        for (prefix, style) in [("### ", "subheading"), ("## ", "subheading"), ("# ", "heading")]
+        where trimmed.hasPrefix(prefix) {
+            return ["text": rest(prefix), "style": style]
+        }
+        for prefix in ["- ", "* ", "+ "] where trimmed.hasPrefix(prefix) {
+            return ["text": rest(prefix), "style": "bulleted"]
+        }
+        if let match = trimmed.range(of: #"^\d+[.)] "#, options: .regularExpression) {
+            return ["text": inline(String(trimmed[match.upperBound...])), "style": "numbered"]
+        }
+        if trimmed.hasPrefix("> ") { return ["text": rest("> ")] }
+        return ["text": inline(line)]
+    }
+
+    /// Inline Markdown as plain text: `[text](url)` becomes `text (url)`, and `**`, `__` and backticks go.
+    private static func inline(_ text: String) -> String {
+        var out = text.replacingOccurrences(
+            of: #"\[([^\]]*)\]\(([^)\s]+)\)"#,
+            with: "$1 ($2)",
+            options: .regularExpression
         )
+        for mark in ["**", "__", "`"] { out = out.replacingOccurrences(of: mark, with: "") }
+        return out
     }
 }

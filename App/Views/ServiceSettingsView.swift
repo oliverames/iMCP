@@ -449,14 +449,14 @@ private struct HomeHelperSection: View {
 /// The switch for the Notes tools that use Apple's private NotesShared framework:
 /// native tags, checklists, tables, pinning, note links, rich append, and Markdown notes.
 private struct PrivateNotesSection: View {
-    @AppStorage(NotesPrivate.settingKey) private var isEnabled = false
+    @AppStorage(NotesPrivate.settingKey) private var isEnabled = true
 
     var body: some View {
         Section {
             Toggle("Private Notes features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets clients read and change native tags, checklists, tables, pins, links between notes, and Markdown notes. These use Apple's unsupported NotesShared framework, which can change in any macOS update, and need the Notes folder access above. Changes also need “Allow tools that make changes”. Saved through Notes' own code, never by editing its database. Off by default."
+                "Lets clients read and change native tags, checklists, tables, pins, links between notes, and Markdown notes. These use Apple's unsupported NotesShared framework, which can change in any macOS update, and need the Notes folder access above. Changes also need “Allow tools that make changes”. Saved through Notes' own code, never by editing its database file directly. On by default."
             )
         }
     }

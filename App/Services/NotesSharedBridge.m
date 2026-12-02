@@ -898,12 +898,21 @@ static NSDictionary *actionSyncStatus(NSDictionary *args) {
     });
 }
 
-/// The notes whose own change waits to upload, as store URIs that Notes' scripting accepts as note ids (read only,
-/// never forces a sync). Notes that are password protected, have no folder, or are marked for deletion are left out.
+/// Of the notes named in `ids` (store URIs or UUIDs: the notes iMCP changed), the ones whose own change waits to
+/// upload, as store URIs that Notes' scripting accepts as note ids (read only, never forces a sync). With no `ids`,
+/// none. Notes that are password protected, have no folder, are marked for deletion, or are in Recently Deleted are
+/// left out: a scripting `move` of a note in Recently Deleted marks its attachments for deletion.
 /// Stops after `syncPendingLimit` notes and says so.
 static const NSUInteger syncPendingLimit = 200;
 
+static BOOL noteIsInTrash(id note);
+
 static NSDictionary *actionSyncPending(NSDictionary *args) {
+    NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+    if ([args[@"ids"] isKindOfClass:[NSArray class]]) {
+        for (id item in args[@"ids"]) if ([item isKindOfClass:[NSString class]]) [wanted addObject:[item lowercaseString]];
+    }
+    if (wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
         f.stalenessInterval = 0;
@@ -917,9 +926,12 @@ static NSDictionary *actionSyncPending(NSDictionary *args) {
         BOOL truncated = NO;
         for (id note in notes) {
             @autoreleasepool {
-                if (safeValue(note, @"folder") && !isLocked(note) && [cloudSyncOf(note)[@"notePending"] isEqual:@YES]) {
+                NSString *uri = noteURI(note);
+                NSString *uuid = strVal(note, @"identifier");
+                BOOL named = [wanted containsObject:uri.lowercaseString] || (uuid && [wanted containsObject:uuid.lowercaseString]);
+                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note) && [cloudSyncOf(note)[@"notePending"] isEqual:@YES]) {
                     if (ids.count >= syncPendingLimit) { truncated = YES; break; }
-                    [ids addObject:noteURI(note)];
+                    [ids addObject:uri];
                 }
                 [f refreshObject:note mergeChanges:NO];
             }

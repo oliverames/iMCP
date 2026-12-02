@@ -440,6 +440,8 @@ final class NotesOrganizeTests: XCTestCase {
             case "updateNote", "appendToNote": return ["x-coredata://ABC/ICNote/p12", "Plan", "2026-11-17T11:00:00"]
             case "deleteNote": return ["x-coredata://ABC/ICNote/p12", "Plan"]
             case "moveNote": return ["x-coredata://ABC/ICNote/p13", "Plan", "Archive"]
+            case "folderNoteTree": return ["x-coredata://ABC/ICNote/p12", "Plan", String(attachmentCount)]
+            case "deleteFolder": return ["x-coredata://ABC/ICFolder/p3", "Work", "1", "0"]
             case "listNotes":
                 return [
                     "x-coredata://ABC/ICNote/p12", "Plan", "Work", "x-coredata://ABC/ICFolder/p3",
@@ -468,7 +470,8 @@ final class NotesOrganizeTests: XCTestCase {
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         mapper: FakeNotesIDMapper? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
-        recovery: any NotesRecovering = NotesRecoveryUnavailable()
+        recovery: any NotesRecovering = NotesRecoveryUnavailable(),
+        rich: NotesRichRewrite? = nil
     ) -> [String: Tool] {
         Dictionary(
             uniqueKeysWithValues: NotesOrganizeTools.tools(
@@ -478,7 +481,8 @@ final class NotesOrganizeTests: XCTestCase {
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
                 attachmentGuard: attachmentGuard,
-                recovery: recovery
+                recovery: recovery,
+                rich: rich
             ).map { ($0.name, $0) }
         )
     }
@@ -1217,6 +1221,177 @@ final class NotesOrganizeTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("could not save a backup"), error.localizedDescription)
         }
         XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+    }
+
+    func testADeleteIsRefusedWhenTheDatabaseCannotBeReadAndScriptingCountsAttachments() async throws {
+        let (guarded, _, _) = attachmentGuard([.failure(NotesAttachmentGuardError(message: "authorization denied"))])
+        let hash = Value.string(NotesContentHash.hash(of: "Plan\nline"))
+        let withAttachments = FakeRunner(attachmentCount: 1)
+        do {
+            _ = try await tools(runner: withAttachments, attachmentGuard: guarded)["notes_delete"]!([
+                "id": .string(noteID), "expectedContentHash": hash,
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Full Disk Access"), error.localizedDescription)
+        }
+        XCTAssertFalse(withAttachments.recorded.contains { $0.name == "deleteNote" })
+        let plain = FakeRunner(attachmentCount: 0)
+        _ = try await tools(runner: plain, attachmentGuard: guarded)["notes_delete"]!([
+            "id": .string(noteID), "expectedContentHash": hash,
+        ])
+        XCTAssertTrue(plain.recorded.contains { $0.name == "deleteNote" })
+    }
+
+    func testAMoveWhoseCheckCannotReadBackReportsItUnverified() async throws {
+        let rows = [row("a")]
+        let (guarded, _, folder) = attachmentGuard([
+            state(trash: false, rows), state(trash: false, rows),
+            .failure(NotesAttachmentGuardError(message: "authorization denied")),
+        ])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let result = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: guarded)["notes_move"]!([
+            "id": .string(noteID), "folder": "Work",
+        ])
+        let object = try XCTUnwrap(result.objectValue)
+        XCTAssertEqual(object["attachmentsVerified"]?.boolValue, false)
+        XCTAssertTrue(try XCTUnwrap(object["warning"]?.stringValue).contains("unverified"))
+    }
+
+    func testDeletingAFolderBacksUpItsNotesAttachmentsOrDeletesNothing() async throws {
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("blocker-\(UUID().uuidString)")
+        try Data().write(to: blocker)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        let (blocked, _, _) = attachmentGuard([state(trash: false, [row("a")])], backups: blocker)
+        let runner = FakeRunner(attachmentCount: 1)
+        do {
+            _ = try await tools(runner: runner, attachmentGuard: blocked)["notes_delete_folder"]!([
+                "folder": "Work", "deleteContents": true,
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("was not deleted"), error.localizedDescription)
+        }
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteFolder" })
+
+        let (kept, _, folder) = attachmentGuard([state(trash: false, [row("a")]), state(trash: true, [row("a")])])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let deleted = try await tools(runner: FakeRunner(attachmentCount: 1), attachmentGuard: kept)[
+            "notes_delete_folder"
+        ]!(["folder": "Work", "deleteContents": true])
+        let object = try XCTUnwrap(deleted.objectValue)
+        XCTAssertEqual(object["attachmentsChecked"]?.intValue, 1)
+        XCTAssertEqual(object["attachmentBackups"]?.arrayValue?.count, 1)
+    }
+
+    // MARK: - Rich notes through notes_edit
+
+    /// Records each notes_edit call and answers like an edit that was verified.
+    private final class RichEdits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [[String: Any]] = []
+        var calls: [[String: Any]] { lock.withLock { _calls } }
+
+        func rewrite(enabled: Bool, paragraphs: Int = 2) -> NotesRichRewrite {
+            NotesRichRewrite(
+                isEnabled: { enabled },
+                paragraphCount: { _ in paragraphs },
+                edit: { [self] arguments in
+                    lock.withLock { _calls.append(arguments) }
+                    return ["verified": true, "changed": true, "contentHash": "after"]
+                }
+            )
+        }
+    }
+
+    func testUpdatingASharedNoteGoesThroughNotesEditWhilePrivateFeaturesAreOn() async throws {
+        let runner = FakeRunner(shared: true)
+        let edits = RichEdits()
+        let hash = NotesContentHash.hash(of: "Plan\nline")
+        let result = try await tools(runner: runner, rich: edits.rewrite(enabled: true))["notes_update"]!([
+            "id": .string(noteID), "expectedContentHash": .string(hash), "body": "New body", "title": "Plan",
+        ])
+        XCTAssertEqual(result.objectValue?["route"]?.stringValue, "notes_edit")
+        XCTAssertFalse(runner.recorded.contains { $0.name == "updateNote" })
+        let arguments = try XCTUnwrap(edits.calls.first)
+        XCTAssertEqual(arguments["expectedContentHash"] as? String, hash)
+        let parsed = try NotesEdit.parse(arguments)
+        XCTAssertEqual(parsed.edits.count, 2)
+        let steps = try XCTUnwrap(arguments["edits"] as? [[String: Any]])
+        XCTAssertEqual(steps[0]["op"] as? String, "insert_paragraphs")
+        let inserted = try XCTUnwrap(steps[0]["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(inserted.map { $0["text"] as? String }, ["Plan", "New body"])
+        XCTAssertEqual(inserted.first?["style"] as? String, "title")
+        // The two old paragraphs follow the two new ones; their attachments and tables stay.
+        XCTAssertEqual(steps[1]["op"] as? String, "delete_range")
+        XCTAssertEqual((steps[1]["from"] as? [String: Any])?["index"] as? Int, 2)
+        XCTAssertEqual((steps[1]["to"] as? [String: Any])?["index"] as? Int, 3)
+        XCTAssertEqual(steps[1]["keep_attachments"] as? Bool, true)
+    }
+
+    func testAppendingToASharedNoteAddsParagraphsAtTheEndHeldToTheTextJustRead() async throws {
+        let runner = FakeRunner(shared: true)
+        let edits = RichEdits()
+        _ = try await tools(runner: runner, rich: edits.rewrite(enabled: true))["notes_append"]!([
+            "id": .string(noteID), "text": "- [ ] Milk\n- Bread", "format": "markdown",
+        ])
+        XCTAssertFalse(runner.recorded.contains { $0.name == "appendToNote" })
+        let arguments = try XCTUnwrap(edits.calls.first)
+        XCTAssertEqual(arguments["expectedContentHash"] as? String, NotesContentHash.hash(of: "Plan\nline"))
+        _ = try NotesEdit.parse(arguments)
+        let step = try XCTUnwrap((arguments["edits"] as? [[String: Any]])?.first)
+        XCTAssertEqual((step["position"] as? [String: Any])?["end"] as? Bool, true)
+        let paragraphs = try XCTUnwrap(step["paragraphs"] as? [[String: Any]])
+        XCTAssertEqual(paragraphs.map { $0["style"] as? String }, ["checklist", "bulleted"])
+        XCTAssertEqual(paragraphs.map { $0["text"] as? String }, ["Milk", "Bread"])
+    }
+
+    func testARichNoteIsRefusedWithTheSettingNamedWhilePrivateFeaturesAreOff() async throws {
+        let runner = FakeRunner(shared: true)
+        let edits = RichEdits()
+        do {
+            _ = try await tools(runner: runner, rich: edits.rewrite(enabled: false))["notes_update"]!([
+                "id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+                "body": "New body",
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Private Notes features"), error.localizedDescription)
+        }
+        XCTAssertTrue(edits.calls.isEmpty)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "updateNote" })
+    }
+
+    func testAPlainNoteStillUsesScriptingAndAStaleHashIsRefusedOnEitherRoute() async throws {
+        let edits = RichEdits()
+        let plain = FakeRunner()
+        _ = try await tools(runner: plain, rich: edits.rewrite(enabled: true))["notes_update"]!([
+            "id": .string(noteID), "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+            "body": "New body",
+        ])
+        XCTAssertTrue(plain.recorded.contains { $0.name == "updateNote" })
+        XCTAssertTrue(edits.calls.isEmpty)
+        do {
+            _ = try await tools(runner: FakeRunner(shared: true), rich: edits.rewrite(enabled: true))["notes_update"]!([
+                "id": .string(noteID), "expectedContentHash": "stale", "body": "New body",
+            ])
+            XCTFail("expected a stale refusal")
+        } catch {}
+        XCTAssertTrue(edits.calls.isEmpty)
+    }
+
+    func testMarkdownBecomesNotesOwnParagraphStyles() {
+        let paragraphs = NotesRichRewrite.paragraphs(
+            "# Trip\n1. Pack\n- [x] Book\n```\ncode\n```\nSee [site](https://example.com) **now**",
+            format: .markdown
+        )
+        XCTAssertEqual(
+            paragraphs.map { $0["style"] as? String },
+            ["heading", "numbered", "checklist", "monospaced", nil]
+        )
+        XCTAssertEqual(paragraphs.last?["text"] as? String, "See site (https://example.com) now")
+        XCTAssertEqual(paragraphs[2]["checked"] as? Bool, true)
+        XCTAssertEqual(NotesRichRewrite.paragraphs("a\nb", format: .plaintext).count, 2)
     }
 
     func testTheVerifierMatchesByContentWhenAMoveToAnotherAccountMakesNewRows() {

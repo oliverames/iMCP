@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 import XCTest
 
 /// These tests replace Notes, the database read, and the clock, so nothing real is asked of Notes.
@@ -24,10 +25,18 @@ final class NotesUploadNudgeTests: XCTestCase {
             return ids
         }
 
+        private var _asked: [[String]] = []
+        /// What each pending read was limited to.
+        var askedAbout: [[String]] { lock.withLock { _asked } }
+        func asked(_ ids: [String]) { lock.withLock { _asked.append(ids) } }
+
         func environment() -> NotesUploadNudge.Environment {
             .init(
                 isNotesRunning: { [self] in running },
-                pendingNoteIDs: { [self] in pending },
+                pendingNoteIDs: { [self] among in
+                    asked(among)
+                    return pending.map { $0.filter(among.contains) }
+                },
                 touch: { [self] in touch($0) },
                 sleep: { try await Task.sleep(for: min($0, .milliseconds(5))) }
             )
@@ -60,7 +69,7 @@ final class NotesUploadNudgeTests: XCTestCase {
         let recorder = Recorder(pending: ["a", "b"])
         recorder.clearsAfterTouch = true
         let nudge = nudge(recorder)
-        for _ in 0 ..< 5 { await nudge.schedule() }
+        for _ in 0 ..< 5 { await nudge.schedule(ids: ["a", "b"]) }
         await nudge.settle()
         XCTAssertEqual(recorder.touched, [["a", "b"]])
         let rounds = await nudge.roundsRun
@@ -70,7 +79,7 @@ final class NotesUploadNudgeTests: XCTestCase {
     func testNotesThatKeepWaitingAreAskedAboutAtMostThreeTimes() async {
         let recorder = Recorder(pending: ["a"])
         let nudge = nudge(recorder)
-        await nudge.schedule()
+        await nudge.schedule(ids: ["a", "b"])
         await nudge.settle()
         XCTAssertEqual(recorder.touched.count, NotesUploadNudge.maxAttemptsPerNote)
     }
@@ -79,13 +88,13 @@ final class NotesUploadNudgeTests: XCTestCase {
         let closed = Recorder(pending: ["a"])
         closed.running = false
         let one = nudge(closed)
-        await one.schedule()
+        await one.schedule(ids: ["a"])
         await one.settle()
         XCTAssertTrue(closed.touched.isEmpty)
 
         let unreadable = Recorder(pending: nil)
         let two = nudge(unreadable)
-        await two.schedule()
+        await two.schedule(ids: ["a"])
         await two.settle()
         XCTAssertTrue(unreadable.touched.isEmpty)
     }
@@ -93,9 +102,40 @@ final class NotesUploadNudgeTests: XCTestCase {
     func testADisabledNudgeDoesNothing() async {
         let recorder = Recorder(pending: ["a"])
         let nudge = nudge(recorder, enabled: false)
-        await nudge.schedule()
+        await nudge.schedule(ids: ["a", "b"])
         await nudge.settle()
         XCTAssertTrue(recorder.touched.isEmpty)
+    }
+
+    func testOnlyTheNotesThatIMCPWroteAreAskedAbout() async {
+        // "c" waits to upload too, but iMCP did not write it.
+        let recorder = Recorder(pending: ["a", "c"])
+        recorder.clearsAfterTouch = true
+        let nudge = nudge(recorder)
+        await nudge.schedule(ids: ["a"])
+        await nudge.settle()
+        XCTAssertEqual(recorder.askedAbout.first, ["a"])
+        XCTAssertEqual(recorder.touched, [["a"]])
+    }
+
+    func testAWriteThatNamesNoNoteNudgesNothing() async {
+        let recorder = Recorder(pending: ["a"])
+        let nudge = nudge(recorder)
+        await nudge.schedule(ids: [])
+        await nudge.settle()
+        XCTAssertTrue(recorder.askedAbout.isEmpty)
+        XCTAssertTrue(recorder.touched.isEmpty)
+    }
+
+    func testWrittenNoteIDsAreFoundInArgumentsAndResults() {
+        let found = NotesUploadNudge.noteIDs(
+            in: [
+                ["note_uuid": "A", "notes": [["identifier": "B", "folderIdentifier": "F"]]] as [String: Any],
+                Value.object(["result": .object(["identifier": .string("C"), "title": "x"])]),
+            ] as [Any],
+            keys: NotesUploadNudge.engineNoteKeys
+        )
+        XCTAssertEqual(Set(found), ["A", "B", "C"])
     }
 
     func testTheScriptMovesANoteIntoItsOwnFolderAndNothingElse() {

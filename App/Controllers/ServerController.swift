@@ -636,14 +636,16 @@ final class ServerController: ObservableObject {
             ],
             for: EngineCatalog.notesEngine
         )
-        // A trash of a note with attachments goes through Notes' own delete, as the Notes app does; notes_recover brings it back.
+        // A trash or move of a note with attachments goes through iMCP's own guarded code (see NotesAttachmentTrash).
         EngineCatalog.shared.setInterceptor(
             { tool, arguments in
                 guard NotesAttachmentTrash.tools.contains(tool) else { return nil }
+                let attachmentGuard = NotesAttachmentGuard.live(reader: NotesService.shared.attachmentReader)
                 let trash = NotesAttachmentTrash(
                     mapper: NotesService.shared.idMapper,
                     runner: AppleNotesScriptRunner(),
-                    attachmentGuard: NotesAttachmentGuard(reader: NotesService.shared.attachmentReader)
+                    attachmentGuard: attachmentGuard,
+                    recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard)
                 )
                 return try await trash.intercept(tool: tool, arguments: arguments)
             },

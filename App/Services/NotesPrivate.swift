@@ -11,14 +11,15 @@ import LinkPresentation
 /// (native tags, checklists, tables, pinning, note links, rich append, Markdown creation).
 /// No code from that project is used.
 enum NotesPrivate {
-    /// The setting that turns the private tools on. Off until the person chooses.
+    /// The setting that turns the private tools on. On unless the person turned it off (Oliver, 2026-12-02);
+    /// a stored value, on or off, always wins.
     ///
     /// It covers their reads too, because every one of them goes through the unsupported
     /// NotesShared framework. Changes also need "Allow tools that make changes"; reads don't.
     static let settingKey = "notesPrivateEnabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: settingKey) as? Bool ?? false
+        defaults.object(forKey: settingKey) as? Bool ?? true
     }
 
     static let disabledMessage =
