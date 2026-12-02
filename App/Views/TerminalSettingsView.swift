@@ -12,6 +12,8 @@ struct TerminalToolsSection: View {
     @State private var definitions: [TerminalToolDefinition] = []
     @State private var edited: TerminalToolDefinition?
     @State private var found: [TerminalSuggestion] = []
+    @State private var others: [TerminalOtherTool] = []
+    @State private var showsOthers = false
     @State private var newPrograms: Set<String> = []
     @State private var lookError: String?
     @State private var isLooking = false
@@ -24,10 +26,18 @@ struct TerminalToolsSection: View {
         }
     }
 
+    /// Other tools whose generic command isn't added yet.
+    private var otherSuggestions: [(tool: TerminalOtherTool, template: TerminalCatalogEntry.Template)] {
+        others.compactMap { tool in
+            guard !TerminalDiscovery.isAdded(tool, given: definitions), let template = tool.template else { return nil }
+            return (tool, template)
+        }
+    }
+
     var body: some View {
         Group {
             toolsSection
-            if isHelperBundled, !suggestions.isEmpty || isLooking || lookError != nil {
+            if isHelperBundled, !suggestions.isEmpty || !otherSuggestions.isEmpty || isLooking || lookError != nil {
                 foundSection
             }
         }
@@ -83,6 +93,20 @@ struct TerminalToolsSection: View {
             ForEach(suggestions, id: \.suggestion.id) { item in
                 suggestionRow(item.suggestion, templates: item.templates)
             }
+            if !otherSuggestions.isEmpty {
+                DisclosureGroup(isExpanded: $showsOthers) {
+                    ForEach(otherSuggestions, id: \.tool.id) { item in
+                        otherRow(item.tool, template: item.template)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Other command-line tools (\(otherSuggestions.count))")
+                        if otherSuggestions.contains(where: { newPrograms.contains($0.tool.id) }) {
+                            Text("New").font(.caption2.bold()).foregroundStyle(.tint)
+                        }
+                    }
+                }
+            }
             Button("Look Again") { Task { await look(refresh: true) } }
                 .disabled(isLooking)
         } header: {
@@ -129,6 +153,29 @@ struct TerminalToolsSection: View {
         }
     }
 
+    private func otherRow(_ tool: TerminalOtherTool, template: TerminalCatalogEntry.Template) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(tool.name)
+                    if newPrograms.contains(tool.id) {
+                        Text("New").font(.caption2.bold()).foregroundStyle(.tint)
+                    }
+                }
+                Text(
+                    ([tool.version, tool.isScript ? "Script" : nil].compactMap { $0 } + [tool.path])
+                        .joined(separator: " · ")
+                )
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            Spacer()
+            Button("Add…") { prefill(template, path: tool.path) }
+        }
+    }
+
     /// Opens the add sheet with the command filled in. Nothing is saved until the person saves it.
     private func prefill(_ template: TerminalCatalogEntry.Template, path: String) {
         edited = template.definition(programPath: path)
@@ -142,6 +189,7 @@ struct TerminalToolsSection: View {
         do {
             let result = try await TerminalService.shared.discover(refresh: refresh).scan
             found = result.suggestions
+            others = result.others
             newPrograms = result.newPrograms
             lookError = nil
         } catch {

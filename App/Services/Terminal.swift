@@ -176,7 +176,7 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_discover",
             description:
-                "Finds common command-line tools installed on this Mac, such as ffmpeg and rg, and lists the ready-made commands for each. Shows which commands are already added as Terminal tools. Set refresh to scan again instead of using the last scan.",
+                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with ready-made commands. other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin, each with a generic command to add. Shows what is already added. Set refresh to scan again instead of using the last scan.",
             inputSchema: .object(
                 properties: [
                     "refresh": .boolean(description: "Scan the Mac again. Off by default, which uses the last scan.")
