@@ -18,6 +18,7 @@ struct TerminalToolsSection: View {
     @State private var found: [TerminalSuggestion] = []
     @State private var others: [TerminalOtherTool] = []
     @State private var showsOthers = false
+    @State private var otherFilter = ""
     @State private var newPrograms: Set<String> = []
     @State private var lookError: String?
     @State private var addError: String?
@@ -40,6 +41,11 @@ struct TerminalToolsSection: View {
     /// Other programs that don't have a tool yet.
     private var otherSuggestions: [TerminalOtherTool] {
         others.filter { !TerminalDiscovery.isAdded($0, given: definitions) }
+    }
+
+    /// The other programs whose name or path contains the filter, all of them when it's empty.
+    private var filteredOtherSuggestions: [TerminalOtherTool] {
+        TerminalDiscovery.matching(otherSuggestions, filter: otherFilter)
     }
 
     var body: some View {
@@ -129,8 +135,13 @@ struct TerminalToolsSection: View {
             }
             if !otherSuggestions.isEmpty {
                 DisclosureGroup(isExpanded: $showsOthers) {
-                    ForEach(otherSuggestions) { tool in
+                    TextField("Filter by name or folder", text: $otherFilter)
+                        .textFieldStyle(.roundedBorder)
+                    ForEach(filteredOtherSuggestions) { tool in
                         otherRow(tool)
+                    }
+                    if filteredOtherSuggestions.isEmpty {
+                        Text("No tool matches “\(otherFilter)”.").foregroundStyle(.secondary)
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -210,9 +221,11 @@ struct TerminalToolsSection: View {
         // Homebrew's /opt/homebrew/bin entries are links into versioned Cellar folders.
         // Keeping the link means the tool still works after the program is upgraded.
         panel.resolvesAliases = false
+        // Programs that people install for themselves often live in hidden folders, such as ~/.local/bin.
+        panel.showsHiddenFiles = true
         panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
         panel.prompt = "Choose"
-        panel.message = "Choose a command-line program, such as one in /opt/homebrew/bin."
+        panel.message = "Choose a command-line program, such as one in /opt/homebrew/bin or ~/.local/bin."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {

@@ -343,6 +343,44 @@ enum TerminalCatalog {
             ]
         ),
         .init(
+            program: "claude",
+            title: "Claude Code (claude)",
+            summary: "Runs Claude Code, Anthropic's coding agent, and manages its MCP servers and plugins.",
+            versionArguments: ["--version"],
+            templates: [
+                .init(
+                    name: "claude_version",
+                    title: "Show the version",
+                    summary: "Prints the installed Claude Code version.",
+                    command: "claude --version",
+                    isReadOnly: true
+                ),
+                .init(
+                    name: "claude_mcp_list",
+                    title: "List MCP servers",
+                    summary: "Lists the MCP servers that Claude Code is set up with, and whether each one connects.",
+                    command: "claude mcp list",
+                    isReadOnly: true,
+                    timeoutSeconds: 120
+                ),
+                .init(
+                    name: "claude_plugin_list",
+                    title: "List plugins",
+                    summary: "Lists the installed Claude Code plugins.",
+                    command: "claude plugin list",
+                    isReadOnly: true
+                ),
+                .init(
+                    name: "claude_print",
+                    title: "Ask Claude Code",
+                    summary: "Runs one prompt without a conversation and prints the answer. It can read and change files.",
+                    command: "claude -p {prompt}",
+                    parameterDescriptions: ["prompt": "What to ask or tell Claude Code."],
+                    timeoutSeconds: 600
+                ),
+            ]
+        ),
+        .init(
             program: "brew",
             title: "Homebrew (brew)",
             summary: "Installs, upgrades, and lists command-line programs and apps from Homebrew.",

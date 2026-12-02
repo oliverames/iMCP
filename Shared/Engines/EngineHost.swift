@@ -410,7 +410,7 @@ actor EngineHost {
     static func tool(for commandLine: EngineCommandLine, readOnly: Bool = false) -> EngineTool {
         EngineTool(
             name: commandLine.name,
-            title: commandLine.name,
+            title: commandLine.title ?? commandLine.name,
             description: commandLine.description,
             inputSchema: [
                 "type": "object",

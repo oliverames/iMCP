@@ -60,6 +60,7 @@
   },
   "readOnlyCommandLine": {
     "name": "reminders_read",
+    "title": "Read with a Reminders Command",
     "description": "Run a Reminders command that only reads, for what no other Reminders tool covers: lists, groups, smart-lists, templates, tags, sections, stats, group-info, template-info, show, deleted, search, today, flagged, urgent, overdue, upcoming, subtasks, info, sharees, list-info, location-lookup, link, list-symbols, export, doctor. Pass exact argv items and include --json. Pass [COMMAND, \"--help\"] to learn the flags. It never writes data or files and reads no input files.",
     "arguments": [
       "-B",

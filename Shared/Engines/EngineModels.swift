@@ -140,6 +140,8 @@ struct EngineFile: Codable, Equatable, Sendable {
 
 struct EngineCommandLine: Codable, Equatable, Sendable {
     var name: String
+    /// What Settings and clients show for the tool. Without one, they show the name.
+    var title: String? = nil
     var description: String
     /// Arguments that come before the caller's.
     var arguments: [String]

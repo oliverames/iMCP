@@ -86,6 +86,16 @@ actor HomeService: Service, HomeBackend {
     private var isHomeKitReady = false
     /// The last reason that Home couldn't start, for Settings.
     private(set) var lastFailure: String?
+    /// Runs when iMCP Helper may be a new process: its connection was interrupted,
+    /// or iMCP connected again after a connection ended. The helper's engines may have changed with it.
+    private var helperRestarted: (@Sendable () -> Void)?
+    /// Whether iMCP has connected to the helper before, so that a later connection counts as a restart.
+    private var hasConnected = false
+
+    /// Sets what runs when iMCP Helper may have restarted, such as listing the engines' tools again.
+    func setHelperRestartHandler(_ handler: @escaping @Sendable () -> Void) {
+        helperRestarted = handler
+    }
 
     /// Creates a service for the iMCP at `bundleURL`.
     /// Tests pass their own bundle and agent.
@@ -282,6 +292,12 @@ actor HomeService: Service, HomeBackend {
             guard let self, let newConnection else { return }
             Task { await self.connectionEnded(newConnection) }
         }
+        // The helper exited, for example when launchd restarted it after an update.
+        // The connection reaches the new process with its next message, but what iMCP learned from the old one is stale.
+        newConnection.interruptionHandler = { [weak self, weak newConnection] in
+            guard let self, let newConnection else { return }
+            Task { await self.connectionInterrupted(newConnection) }
+        }
         newConnection.resume()
         do {
             try await waitUntilAnswering(over: newConnection)
@@ -291,6 +307,8 @@ actor HomeService: Service, HomeBackend {
         }
         connection = newConnection
         isHomeKitReady = false
+        if hasConnected { helperRestarted?() }
+        hasConnected = true
     }
 
     /// Reads the helper's status until it answers with this protocol version, for at most 30 seconds.
@@ -476,6 +494,13 @@ actor HomeService: Service, HomeBackend {
             guard clock.now < deadline else { throw SetupError.notReady(detail) }
             try await Task.sleep(for: .milliseconds(500))
         }
+    }
+
+    private func connectionInterrupted(_ interrupted: NSXPCConnection) {
+        guard connection === interrupted else { return }
+        // A new helper process has no HomeKit window yet.
+        isHomeKitReady = false
+        helperRestarted?()
     }
 
     private func connectionEnded(_ ended: NSXPCConnection) {

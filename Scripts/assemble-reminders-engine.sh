@@ -17,6 +17,8 @@ target="$(uname -m)-apple-macosx14.0"
 rm -rf "$destination"
 mkdir -p "$destination/bin"
 cp "$source_dir/remctl" "$source_dir"/remctl_*.py "$source_dir"/remctl_*.html "$source_dir/LICENSE" "$destination/"
+# The tools are iMCP's Reminders tools, so their text says Reminders, not the engine's product name.
+/usr/bin/python3 "$(dirname "$0")/adapt-reminders-engine.py" "$destination"
 
 swiftc -target "$target" -O -framework EventKit -framework Contacts -framework Foundation \
     -o "$destination/bin/remctl-bridge" "$source_dir/remctl-bridge.swift"

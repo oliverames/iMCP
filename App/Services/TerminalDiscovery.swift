@@ -133,6 +133,17 @@ enum TerminalDiscovery {
     }
 
     /// Whether the tool is already added, by its name, its command, or the program that it runs.
+    /// The tools whose name or path contains every word of the filter, ignoring case, in their order.
+    /// A filter of only spaces keeps them all.
+    static func matching(_ tools: [TerminalOtherTool], filter: String) -> [TerminalOtherTool] {
+        let words = filter.lowercased().split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return tools }
+        return tools.filter { tool in
+            let text = "\(tool.name) \(tool.path)".lowercased()
+            return words.allSatisfy { text.contains($0) }
+        }
+    }
+
     static func isAdded(_ tool: TerminalOtherTool, given added: [TerminalToolDefinition]) -> Bool {
         added.contains {
             $0.programPath == tool.path || $0.command.hasPrefix(tool.path + " ") || $0.command == tool.path

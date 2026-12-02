@@ -497,6 +497,31 @@ final class TerminalCatalogTests: XCTestCase {
         TerminalCatalog.entries.flatMap { entry in entry.templates.map { (entry, $0) } }
     }
 
+    func testClaudeCodeIsOneToolWhoseListingsRunWithoutAsking() throws {
+        let entry = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "claude" })
+        let definition = entry.definition(programPath: "/Users/someone/.local/bin/claude")
+        XCTAssertEqual(definition.toolName, "terminal_claude")
+        XCTAssertEqual(
+            Set(definition.readOnlyCommands),
+            ["claude --version", "claude mcp list", "claude plugin list"]
+        )
+        // A prompt can change files, so it needs Allow tools that make changes and approval.
+        XCTAssertFalse(definition.readOnlyCommands.contains { $0.contains("-p") })
+    }
+
+    func testTheOtherToolsFilterMatchesNameAndFolderWords() {
+        let tools = [
+            TerminalOtherTool(name: "claude", path: "/Users/someone/.local/bin/claude", isScript: false, version: nil),
+            TerminalOtherTool(name: "cmdr", path: "/usr/local/bin/cmdr", isScript: true, version: nil),
+            TerminalOtherTool(name: "rg", path: "/opt/homebrew/bin/rg", isScript: false, version: nil),
+        ]
+        XCTAssertEqual(TerminalDiscovery.matching(tools, filter: "  ").map(\.name), ["claude", "cmdr", "rg"])
+        XCTAssertEqual(TerminalDiscovery.matching(tools, filter: "CLAUDE").map(\.name), ["claude"])
+        XCTAssertEqual(TerminalDiscovery.matching(tools, filter: ".local").map(\.name), ["claude"])
+        XCTAssertEqual(TerminalDiscovery.matching(tools, filter: "local c").map(\.name), ["claude", "cmdr"])
+        XCTAssertTrue(TerminalDiscovery.matching(tools, filter: "zzz").isEmpty)
+    }
+
     func testEveryShippedTemplateIsAValidTool() throws {
         XCTAssertEqual(Set(templates.map(\.template.name)).count, templates.count, "Tool names are unique.")
         XCTAssertEqual(Set(TerminalCatalog.entries.map(\.program)).count, TerminalCatalog.entries.count)

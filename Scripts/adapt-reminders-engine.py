@@ -1,0 +1,76 @@
+#!/usr/bin/python3
+"""Fork only. Rewrites the product name in the staged Reminders engine's tool-facing text.
+
+Usage: Scripts/adapt-reminders-engine.py <staged reminders engine directory>
+
+iMCP offers the engine's tools as its own Reminders tools, so titles, descriptions, the server's
+instructions and its widget say "Reminders" rather than the engine's product name. It changes only
+the staged copies, and it stops without writing anything if a phrase is gone, so that a new version
+of the engine is checked by hand. Runs under /usr/bin/python3 (Python 3.9).
+"""
+
+import pathlib
+import sys
+
+# Each phrase must appear at least once; every occurrence is replaced.
+PHRASES = {
+    "remctl_mcp.py": (
+        ('SERVER_TITLE = "RemCTL Reminders"', 'SERVER_TITLE = "Reminders"'),
+        ('"RemCTL exposes the user\'s Apple Reminders', '"These tools expose the user\'s Apple Reminders'),
+        ('"Numeric reminder id from RemCTL results."', '"Numeric reminder id from earlier Reminders results."'),
+        (
+            '"List name. RemCTL resolves exact, case-insensitive, then emoji-prefixed matches."',
+            '"List name, matched exactly, then case-insensitively, then after an emoji prefix."',
+        ),
+        ("but RemCTL could not read its", "but iMCP could not read its"),
+        ("metadata that RemCTL writes through ReminderKit", "metadata written through ReminderKit"),
+        ("at least one RemCTL argument", "at least one Reminders command argument"),
+        ("(RemCTL's --private)", "(the --private option)"),
+        ("(private). RemCTL resolves it first", "(private). It is resolved first"),
+        ('"Diagnose RemCTL"', '"Check Reminders Setup"'),
+        ("Report RemCTL's installation and permission state.", "Report the Reminders tools' installation and permission state."),
+        ('"Run RemCTL Command"', '"Run Reminders Command"'),
+        ("Run any other RemCTL command", "Run any other Reminders command"),
+        ('"Exact RemCTL argv items', '"Exact command argv items'),
+        ("passed to RemCTL standard input", "passed to the command's standard input"),
+        ('"Renders RemCTL results', '"Renders Reminders results'),
+        ('"title": "RemCTL Reminders"', '"title": "Reminders"'),
+        ("with RemCTL's MCP tools", "with iMCP's Reminders tools"),
+        ("# Apple Reminders with RemCTL\n", "# Apple Reminders\n"),
+        ("RemCTL's MCP tools read and change", "These tools read and change"),
+        ("numeric `id` in RemCTL results", "numeric `id` in Reminders results"),
+        ('f"could not start RemCTL: {exc}"', 'f"could not start the Reminders engine: {exc}"'),
+        ('"RemCTL could not start."', '"The Reminders engine could not start."'),
+        ('f"RemCTL exited with status {result.returncode}."', 'f"The Reminders engine exited with status {result.returncode}."'),
+        ("command arguments; RemCTL accepts", "command arguments; the Reminders engine accepts"),
+    ),
+    "remctl_mcp_widget.html": (
+        ("<title>RemCTL Reminders</title>", "<title>Reminders</title>"),
+        ("Waiting for RemCTL…", "Waiting for Reminders…"),
+        ('name: "RemCTL Reminders"', 'name: "Reminders"'),
+        ('meta.toolTitle : "RemCTL",', 'meta.toolTitle : "Reminders",'),
+    ),
+}
+
+
+def adapt(directory):
+    directory = pathlib.Path(directory)
+    changed = {}
+    for name, phrases in PHRASES.items():
+        path = directory / name
+        text = path.read_text(encoding="utf-8")
+        for old, new in phrases:
+            if old not in text:
+                sys.exit(f"error: {name} no longer says {old!r}; check the new engine version by hand.")
+            text = text.replace(old, new)
+        changed[path] = text
+    # Write only once every phrase was found.
+    for path, text in changed.items():
+        path.write_text(text, encoding="utf-8")
+    print(f"Adapted {sum(len(p) for p in PHRASES.values())} phrases in the Reminders engine.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: adapt-reminders-engine.py <staged reminders engine directory>")
+    adapt(sys.argv[1])

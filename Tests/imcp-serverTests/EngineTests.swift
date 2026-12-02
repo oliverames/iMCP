@@ -426,6 +426,15 @@ final class EngineGuardTests: XCTestCase {
 
     // MARK: - The Reminders description
 
+    func testACommandLineToolShowsItsTitleOrElseItsName() throws {
+        let spec = try Self.reminders()
+        let line = try XCTUnwrap(spec.readOnlyCommandLine)
+        XCTAssertEqual(EngineHost.tool(for: line, readOnly: true).title, "Read with a Reminders Command")
+        var untitled = line
+        untitled.title = nil
+        XCTAssertEqual(EngineHost.tool(for: untitled, readOnly: true).title, line.name)
+    }
+
     func testTheReadOnlyRemindersCommandsCannotWriteOrRunARequest() throws {
         let spec = try Self.reminders()
         let line = try XCTUnwrap(spec.readOnlyCommandLine)
