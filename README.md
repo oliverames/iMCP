@@ -1183,7 +1183,10 @@ is refused and not written through.
   only if you pass the `expectedModified` or `expectedSha256`
   that `files_stat` or `files_read` returned and the file still matches,
   or pass `overwrite`.
-  A replaced file doesn't go to the Trash, so the default is to refuse.
+  The replaced file goes to the Trash as "<name> (replaced <time>)",
+  and the result gives its place there in `replacedItemInTrash`.
+  If the Trash refuses it, it stays next to the file under that name
+  (`replacedItemKeptAt`). iMCP never deletes it.
 - `files_append` adds text or base64 bytes to the end of a file, up to 4 MB per call.
   To write a big file in pieces, write the first piece and append the rest
   with `expectedSize` set to the file's size before the piece.

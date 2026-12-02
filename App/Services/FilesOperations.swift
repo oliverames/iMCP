@@ -475,27 +475,32 @@ enum FilesOperations {
     ///
     /// An existing file is replaced only if the client says what it read (`precondition`)
     /// or that it doesn't mind losing the content (`overwrite`).
-    /// A file that is replaced doesn't reach the Trash, so the default is to refuse.
+    /// The file that is replaced goes to the Trash as "<name> (replaced <time>)", from which the person can put it
+    /// back. If the Trash refuses it, it stays next to the file under that name. It is never deleted.
     ///
     /// The folder that holds the file is opened without following links,
     /// a new file is created exclusively, and an existing one is replaced by swapping a new file in for it,
     /// so a link put in the path after it was checked is never written through.
     /// The swap replaces only the file that was checked: see ``replace(_:with:in:checked:requireUnchanged:displayPath:)``.
-    /// - Parameter beforeReplace: Called once the new content is ready, just before the swap.
-    ///   Tests use it to change the file after the check.
+    /// - Parameters:
+    ///   - beforeReplace: Called once the new content is ready, just before the swap.
+    ///     Tests use it to change the file after the check.
+    ///   - moveToTrash: Trashes the replaced file. Tests replace it to make the Trash fail.
     static func write(
         _ file: FilesAccess.Resolved,
         content: String,
         format: WriteFormat = .text,
         overwrite: Bool,
         precondition: Precondition,
-        beforeReplace: () -> Void = {}
+        beforeReplace: () -> Void = {},
+        moveToTrash: TrashEntry = FilesOperations.trashEntry
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
         }
         let data = try payload(content, format: format, tool: "write")
         let parent = try FilesDirectory.openParent(of: file)
+        var replaced: [String: Value] = [:]
 
         let existing = try parent.status(of: name, displayPath: file.displayPath)
         if let existing {
@@ -550,13 +555,14 @@ enum FilesOperations {
                 throw error
             }
             beforeReplace()
-            try replace(
+            replaced = try replace(
                 diskName,
                 with: temporary,
                 in: parent,
                 checked: info,
                 requireUnchanged: !precondition.isEmpty,
-                displayPath: file.displayPath
+                displayPath: file.displayPath,
+                moveToTrash: moveToTrash
             )
         } else {
             guard precondition.isEmpty else {
@@ -586,11 +592,11 @@ enum FilesOperations {
         return try changeResult(
             file,
             in: parent,
-            extra: [
+            extra: replaced.merging([
                 "created": .bool(existing == nil),
                 "bytesWritten": .int(data.count),
                 "sha256": .string(FilesHash.sha256(of: data)),
-            ]
+            ]) { _, new in new }
         )
     }
 
@@ -617,24 +623,28 @@ enum FilesOperations {
         }
     }
 
-    /// Puts the file named `temporary` at `name`, but only in place of the file that was checked.
+    /// Puts the file named `temporary` at `name`, but only in place of the file that was checked,
+    /// and sends the file that it replaces to the Trash.
     ///
     /// A rename over `name` would replace whatever is there by then, including a file that another
     /// process put in its place after the check. So the two are swapped (`RENAME_SWAP`), which is atomic,
     /// and the item that comes out must be the checked file (same device and inode, and with
-    /// `requireUnchanged`, the same size and modification time). If it isn't, it is swapped back and
-    /// the write is refused. Either way the item left at `temporary` is removed.
+    /// `requireUnchanged`, the same size and modification time). If it isn't, it is swapped back, the new
+    /// content is removed, and the write is refused. If it is, it goes to the Trash (``setAsideReplaced``).
     ///
-    /// A volume that can't swap (some network and FAT volumes) gets the same check just before a plain rename,
-    /// which leaves a much smaller window.
+    /// A volume that can't swap (some network and FAT volumes) gets the same check, then the old file is moved
+    /// aside and to the Trash, and only then is the new file renamed into place. That leaves a much smaller
+    /// window, and the name is briefly empty.
+    /// - Returns: Where the replaced file went, for the tool's result.
     static func replace(
         _ name: String,
         with temporary: String,
         in parent: FilesDirectory,
         checked: stat,
         requireUnchanged: Bool,
-        displayPath: String
-    ) throws {
+        displayPath: String,
+        moveToTrash: TrashEntry = FilesOperations.trashEntry
+    ) throws -> [String: Value] {
         func isChecked(_ other: stat) -> Bool {
             guard other.st_dev == checked.st_dev, other.st_ino == checked.st_ino else { return false }
             guard requireUnchanged else { return true }
@@ -650,8 +660,14 @@ enum FilesOperations {
             // `temporary` now names what was at `name`, and `name` holds the new content.
             var swappedOut = Darwin.stat()
             if fstatat(parent.fd, temporary, &swappedOut, AT_SYMLINK_NOFOLLOW) == 0, isChecked(swappedOut) {
-                unlinkat(parent.fd, temporary, 0)
-                return
+                return setAsideReplaced(
+                    temporary,
+                    in: parent,
+                    originalName: name,
+                    checked: checked,
+                    displayPath: displayPath,
+                    moveToTrash: moveToTrash
+                )
             }
             // Something else was at the name. Put it back, and drop the new content.
             guard renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 else {
@@ -674,11 +690,127 @@ enum FilesOperations {
             unlinkat(parent.fd, temporary, 0)
             throw changed
         }
-        guard renameat(parent.fd, temporary, parent.fd, name) == 0 else {
+        // Without a swap, the old file is moved aside first, so the rename below can't replace it.
+        guard let aside = moveAside(name, in: parent, originalName: name) else {
             let code = errno
             unlinkat(parent.fd, temporary, 0)
             throw FilesError.posix(code, displayPath)
         }
+        var movedAside = Darwin.stat()
+        guard fstatat(parent.fd, aside, &movedAside, AT_SYMLINK_NOFOLLOW) == 0, isChecked(movedAside) else {
+            // Something else was put at the name after the check. Put it back.
+            renameatx_np(parent.fd, aside, parent.fd, name, UInt32(RENAME_EXCL))
+            unlinkat(parent.fd, temporary, 0)
+            throw changed
+        }
+        let result = setAsideReplaced(
+            aside,
+            in: parent,
+            originalName: name,
+            checked: checked,
+            displayPath: displayPath,
+            moveToTrash: moveToTrash
+        )
+        var placed = renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_EXCL)) == 0
+        if !placed, errno == ENOTSUP || errno == EINVAL, (try? parent.status(of: name, displayPath: displayPath)) == nil
+        {
+            placed = renameat(parent.fd, temporary, parent.fd, name) == 0
+        }
+        guard placed else {
+            let reason = String(cString: strerror(errno))
+            unlinkat(parent.fd, temporary, 0)
+            let place =
+                result["replacedItemInTrash"]?.stringValue.map { "is in the Trash at \"\($0)\"" }
+                ?? result["replacedItemKeptAt"]?.stringValue.map { "is at \"\($0)\"" }
+                ?? "may be in the Trash"
+            throw FilesError.changedSinceRead(
+                "\"\(displayPath)\" couldn't be written (\(reason)). The file that was there \(place). Nothing else was changed."
+            )
+        }
+        return result
+    }
+
+    /// A name for a replaced file that says what it was and when: "notes (replaced 2026-12-02 10.15.30).txt".
+    /// Colons are left out of the time because Finder shows them as slashes.
+    static func replacedName(for name: String, at date: Date, attempt: Int = 1) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let suffix = " (replaced \(formatter.string(from: date))\(attempt > 1 ? " \(attempt)" : ""))"
+        let ext = (name as NSString).pathExtension
+        let base = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let tail = ext.isEmpty ? suffix : suffix + "." + ext
+        // A name holds at most 255 bytes: shorten the base, by whole characters, to make room.
+        var head = base
+        while !head.isEmpty, head.utf8.count + tail.utf8.count > 255 { head.removeLast() }
+        return head + tail
+    }
+
+    /// Renames `entry` to a free "replaced" name next to it, never over another item, and returns that name,
+    /// or nil if it couldn't be renamed (errno says why).
+    private static func moveAside(_ entry: String, in parent: FilesDirectory, originalName: String) -> String? {
+        let now = Date()
+        for attempt in 1 ... 20 {
+            let candidate = replacedName(for: originalName, at: now, attempt: attempt)
+            if renameatx_np(parent.fd, entry, parent.fd, candidate, UInt32(RENAME_EXCL)) == 0 { return candidate }
+            if errno == EEXIST { continue }
+            // A volume without RENAME_EXCL: rename only to a name that is free.
+            guard errno == ENOTSUP || errno == EINVAL else { return nil }
+            var info = Darwin.stat()
+            if fstatat(parent.fd, candidate, &info, AT_SYMLINK_NOFOLLOW) == 0 { continue }
+            return renameat(parent.fd, entry, parent.fd, candidate) == 0 ? candidate : nil
+        }
+        errno = EEXIST
+        return nil
+    }
+
+    /// Sends the file that a write replaced, now named `entry` in `parent`, to the Trash, under a name that says
+    /// what it was. If the Trash refuses it, it stays next to the file. It is never deleted.
+    /// - Returns: `replacedItemInTrash` with its place in the Trash, or `replacedItemKeptAt` and a note.
+    static func setAsideReplaced(
+        _ entry: String,
+        in parent: FilesDirectory,
+        originalName: String,
+        checked: stat,
+        displayPath: String,
+        moveToTrash: TrashEntry
+    ) -> [String: Value] {
+        let folder = (displayPath as NSString).deletingLastPathComponent
+        // Give it a name that says what it is before it goes anywhere. The temporary name is the fallback.
+        let named =
+            entry.hasPrefix(".imcp-") ? (moveAside(entry, in: parent, originalName: originalName) ?? entry) : entry
+        do {
+            let trashed = try moveToTrash(named, parent, folder + "/" + named, checked)
+            return ["replacedItemInTrash": .string(abbreviatingHome(trashed))]
+        } catch {
+            var info = Darwin.stat()
+            let stillHere =
+                fstatat(parent.fd, named, &info, AT_SYMLINK_NOFOLLOW) == 0
+                && info.st_dev == checked.st_dev && info.st_ino == checked.st_ino
+            guard stillHere else {
+                return [
+                    "replacedItemNote": .string(
+                        "The file that was replaced was moved, but iMCP couldn't confirm that it reached the Trash: \(error.localizedDescription)"
+                    )
+                ]
+            }
+            return [
+                "replacedItemKeptAt": .string(folder + "/" + named),
+                "replacedItemNote": .string(
+                    "The file that was replaced couldn't be moved to the Trash (\(error.localizedDescription)), so it was kept next to the file. Nothing was deleted."
+                ),
+            ]
+        }
+    }
+
+    /// `path` with the account's home folder written as `~`.
+    private static func abbreviatingHome(_ path: String) -> String {
+        guard let pointer = getpwuid(getuid())?.pointee.pw_dir else { return path }
+        let home = String(cString: pointer)
+        for prefix in [FilesAccess.realPath(home) ?? home, home] where path.hasPrefix(prefix + "/") {
+            return "~" + String(path.dropFirst(prefix.count))
+        }
+        return path
     }
 
     static func append(
@@ -949,28 +1081,62 @@ enum FilesOperations {
             throw FilesError.invalidPath("a shared folder can't be trashed: remove it in iMCP's Files settings")
         }
         let parent = try FilesDirectory.openParent(of: item)
-        guard let found = try parent.status(of: name, displayPath: item.displayPath) else {
-            throw FilesError.notFound(item.displayPath)
+        _ = try trashEntry(
+            name,
+            in: parent,
+            displayPath: item.displayPath,
+            expected: nil,
+            beforeMove: beforeMove,
+            afterCheck: afterCheck
+        )
+        return ["path": .string(item.displayPath), "trashed": true]
+    }
+
+    /// Moves an entry of a folder to the Trash and returns where it went in the Trash.
+    typealias TrashEntry = (_ name: String, _ parent: FilesDirectory, _ displayPath: String, _ expected: stat?) throws
+        -> String
+
+    static func trashEntry(_ name: String, in parent: FilesDirectory, displayPath: String, expected: stat?) throws
+        -> String
+    {
+        try trashEntry(name, in: parent, displayPath: displayPath, expected: expected, beforeMove: {}, afterCheck: {})
+    }
+
+    /// The work of ``trash(_:beforeMove:afterCheck:)`` on an entry of an open folder.
+    /// - Parameter expected: If given, the entry must be this item (device and inode).
+    /// - Returns: Where the item is in the Trash.
+    static func trashEntry(
+        _ name: String,
+        in parent: FilesDirectory,
+        displayPath: String,
+        expected: stat?,
+        beforeMove: () -> Void,
+        afterCheck: () -> Void
+    ) throws -> String {
+        guard let found = try parent.status(of: name, displayPath: displayPath) else {
+            throw FilesError.notFound(displayPath)
         }
         // O_EVTONLY needs no read permission, and O_SYMLINK pins a link itself and not what it points to.
         let pin = openat(parent.fd, name, O_EVTONLY | O_SYMLINK | O_CLOEXEC)
-        guard pin >= 0 else { throw FilesError.posix(errno, item.displayPath) }
+        guard pin >= 0 else { throw FilesError.posix(errno, displayPath) }
         defer { close(pin) }
         func isPinned(_ other: stat) -> Bool {
             var pinned = Darwin.stat()
             return fstat(pin, &pinned) == 0 && pinned.st_dev == other.st_dev && pinned.st_ino == other.st_ino
         }
-        guard isPinned(found) else { throw FilesError.changedWhileWorking(item.displayPath) }
+        guard isPinned(found), expected.map(isPinned) ?? true else {
+            throw FilesError.changedWhileWorking(displayPath)
+        }
         // The client's spelling of a Photos library's name can differ from the file system's.
         var pinnedPath = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(pin, F_GETPATH, &pinnedPath) == 0 else { throw FilesError.changedWhileWorking(item.displayPath) }
+        guard fcntl(pin, F_GETPATH, &pinnedPath) == 0 else { throw FilesError.changedWhileWorking(displayPath) }
         guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: String(cString: pinnedPath))) else {
-            throw FilesError.photosLibrary(item.displayPath)
+            throw FilesError.photosLibrary(displayPath)
         }
 
         beforeMove()
-        guard let current = try parent.status(of: name, displayPath: item.displayPath), isPinned(current) else {
-            throw FilesError.changedWhileWorking(item.displayPath)
+        guard let current = try parent.status(of: name, displayPath: displayPath), isPinned(current) else {
+            throw FilesError.changedWhileWorking(displayPath)
         }
         afterCheck()
         let folderURL = URL(fileURLWithPath: parent.path)
@@ -984,31 +1150,27 @@ enum FilesOperations {
         guard let trashedURL = trashed as URL?, fcntl(pin, F_GETPATH, &buffer) == 0 else {
             // The item was moved, but iMCP can't tell where it went. Don't
             // report success: the pinned item may or may not be in the Trash.
-            throw FilesError.trashUnverified(item.displayPath)
+            throw FilesError.trashUnverified(displayPath)
         }
         // What the Trash API moved must be the pinned item. A folder named `.Trash` in the item's path proves
         // nothing, so the item is compared by device and inode, not by where it is.
         var atTrashed = Darwin.stat()
-        guard lstat(trashedURL.path, &atTrashed) == 0 else { throw FilesError.trashUnverified(item.displayPath) }
+        guard lstat(trashedURL.path, &atTrashed) == 0 else { throw FilesError.trashUnverified(displayPath) }
         if !isPinned(atTrashed) {
             // Another item was trashed in its place. Put it back, and leave the pinned one where it is.
             if !FilesAccess.lexists(url.path) {
                 do {
                     try FileManager.default.moveItem(at: trashedURL, to: url)
                 } catch {
-                    throw FilesError.trashRestoreFailed(
-                        path: item.displayPath,
-                        reason: error.localizedDescription
-                    )
+                    throw FilesError.trashRestoreFailed(path: displayPath, reason: error.localizedDescription)
                 }
             }
-            throw FilesError.changedWhileWorking(item.displayPath)
+            throw FilesError.changedWhileWorking(displayPath)
         }
         // And it must now be inside the real Trash for its volume.
-        guard isInside(String(cString: buffer), anyOf: trashes) else {
-            throw FilesError.trashUnverified(item.displayPath)
-        }
-        return ["path": .string(item.displayPath), "trashed": true]
+        let inTrash = String(cString: buffer)
+        guard isInside(inTrash, anyOf: trashes) else { throw FilesError.trashUnverified(displayPath) }
+        return inTrash
     }
 
     /// The Trash folders that an item in `folder` can go to, with links resolved: the user's `~/.Trash`
