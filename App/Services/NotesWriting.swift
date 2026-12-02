@@ -286,8 +286,18 @@ enum NotesLinks {
             guard let url = result.url, let range = Range(result.range, in: text),
                 accepts(String(text[range]), scheme: url.scheme)
             else { return nil }
-            return Match(range: range, url: url.absoluteString)
+            return Match(range: range, url: normalized(url, matched: String(text[range])))
         }
+    }
+
+    /// The address to open. An address typed without a scheme (`www.example.com`) opens over HTTPS,
+    /// whichever scheme the detector of this macOS version guesses for it.
+    static func normalized(_ url: URL, matched: String) -> String {
+        guard matched.lowercased().hasPrefix("www."), url.scheme?.lowercased() == "http",
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url.absoluteString }
+        parts.scheme = "https"
+        return parts.string ?? url.absoluteString
     }
 
     /// The addresses of `characters`, keyed by the index where each starts.
