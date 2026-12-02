@@ -60,8 +60,18 @@ to `mattt/iMCP`:
 
 - **Private APIs**: NotesShared (`NotesPrivate`, `NotesPrivateTools`,
   `NotesSharedBridge.m`, the home-relative-path read-write entitlement) and
-  ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`,
-  `ReminderKitBridge.m`).
+  ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`, `RemindersLists`,
+  `RemindersMigration`, and the bridge in `ReminderKitBridge.m`,
+  `ReminderKitBridgeInternal.h`, `ReminderKitCore.m`, `ReminderKitReading.m`,
+  `ReminderKitReminders.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
+  `ReminderKitGroups.m`, `ReminderKitSmartLists.m`, `ReminderKitProbe.m`, and
+  `ReminderKitDebug.m`). The list options on `reminders_lists_create` and
+  `reminders_lists_update` in `Reminders.swift` stay on the fork too; EventKit-only
+  fixes to that file can go upstream as separate pull requests.
+- **RemCTL material**: files with code, tables, or tests ported from
+  `viticci/remctl` (MIT) say so in a header, and `App/THIRD-PARTY-NOTICES.md`
+  (bundled in the app) carries its license. Add a header to any new file that
+  ports from it, and keep the notice in the bundle.
 - **Notes editing through scripting**: `NotesWriting`, `NotesWriteTools`,
   `NotesOrganize`, `NotesOrganizeTools`, `NotesExport`, `NotesWrite`. Mattt
   declined the edit layer and is building a TopoText edit engine instead.

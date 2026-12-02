@@ -28,7 +28,9 @@
 //   ReminderKitProbe.m           status and probe
 //   ReminderKitDebug.m           DEBUG helpers for the live self-test
 //
-// Behavior follows the documented behavior of viticci/remctl (MIT). No remctl code is used.
+// Portions ported from viticci/remctl (MIT), Copyright (c) 2026 RemCTL contributors, commit 7361bbec:
+// the order of ReminderKit calls for list pinning, Groceries settings, and group membership.
+// See THIRD-PARTY-NOTICES.md. Every ReminderKit change stays on the fork (AGENTS.md).
 #import "ReminderKitBridgeInternal.h"
 
 #pragma mark - Entry point

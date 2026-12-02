@@ -470,6 +470,37 @@ The private Reminders tools follow the same choice
 (they refuse a reminder or list that you turned off, and leave it out of a group's lists).
 The bundled Reminders engine's own tools don't follow this choice yet.
 
+### Reminder lists, groups, pins, and icons (this fork)
+
+These use Apple's unsupported ReminderKit framework, so they work only while
+"Private Reminders features" is on in Settings under Reminders
+(off by default). Everything is saved through Reminders, never by editing its database,
+and each write is read back and reported as `verified`.
+
+- `reminders_lists` and `reminders_lists_get` add each list's icon (`symbol`) or `emoji`,
+  its `group`, `isGroceries` and `grocery` settings, `pinned`, and `sharing` (shared or not,
+  shared to me, owned by me, the number of people).
+  With the setting off, or if ReminderKit can't answer, each list says `details: "basic"`
+  and returns what EventKit knows. `reminders_lists` takes `counts: true` for the number of
+  active, completed, and overdue reminders in each list (subtasks included).
+- `reminders_lists_create` and `reminders_lists_update` take `symbol`, `emoji`, `group` or `group_id`,
+  `groceries`, and `grocery_locale`; update also takes `standard` and `ungroup`.
+  They are checked before anything is saved. The title and color are saved through EventKit,
+  then the rest in one ReminderKit save. If that second step fails, the error says what was already saved
+  and the list's identifier.
+- `reminders_list_icons` lists the icon names that Reminders' own picker offers.
+  Other names, SF Symbol names included, are refused. It reads nothing and works with the setting off.
+- `reminders_list_pin` pins or unpins a list, or a custom smart list (`pinned` is true by default).
+- `reminders_sharees` reads who a list is shared with and who owns it.
+- `reminders_groups` adds `get` (one group, always with counts), `counts: true` on `list`
+  (the number of active and completed top-level reminders per list and per group), a `position`
+  on each child, and `move_list` (`position` first, last, before, or after, with `sibling` or `sibling_id`).
+  The order is the order ReminderKit returns; it hasn't been compared with the order Reminders shows.
+- Lists that you turned off in Settings stay out of all of it:
+  a request that names one is refused, and group totals count only the lists that are shared.
+- Pinning and reordering follow `reminders_lists_update`'s switch, and the new list options follow the
+  switch of the tool they are passed to, so switching a tool off stops its options too.
+
 ### Mail access and search
 
 Mail store access uses [Envelope](https://github.com/mattt/Envelope),
@@ -1551,6 +1582,10 @@ An engine description limits what iMCP runs:
   because with it off they are listed but refuse every call.
   Switching off a native tool brings the engine tool back, which is intended:
   the native tool isn't offered then, so it covers nothing.
+  `remctl_lists`, `remctl_create_list`, and `remctl_update_list` are covered by the native list tools
+  (see "Reminder lists, groups, pins, and icons"), which makes them hidden but still callable.
+  `remctl_get_list` is not covered yet: its section and sharee identifiers are RemCTL's, and
+  whether they equal ReminderKit's has to be checked on a throwaway list first.
 - `retired` removes an engine tool for good: it is never listed, a call is refused
   with the names of the tools that replace it, and so is a relayed change that names it.
   Cover a tool first, and retire it once nothing calls it.
@@ -1595,6 +1630,12 @@ an engine write works while "Private Reminders features" is off
 and while the native tool that does the same job is switched off,
 because each engine tool has its own switch.
 A test pins this (`EngineTests.testEngineWritesFollowTheirOwnSwitchesAndNotTheNativeOnes`).
+
+When a new Reminders tool takes over from an engine tool that you had switched off,
+it starts off too (`reminders_sharees`, `reminders_list_icons`, and `reminders_list_pin`
+follow `remctl_get_list`, `remctl_read`, and `remctl_run`). This happens once,
+turns nothing on, leaves the switches of tools that already existed as they are,
+and Settings under Reminders lists what moved until you dismiss it.
 
 `reminders_status` reports how the Reminders tools stand without reading a reminder:
 access, whether changes are allowed, which Reminders tools are switched off,
@@ -1872,6 +1913,11 @@ Here's how to connect it to iMCP:
   ([@ReagentX](https://github.com/ReagentX))
   for reverse-engineering the `typedstream` format
   used by the Messages app.
+- [Federico Viticci](https://github.com/viticci)
+  and the contributors to [RemCTL](https://github.com/viticci/remctl) (MIT),
+  whose Reminders tool this fork's Reminders tools follow and, in places, port.
+  The notice and license are in [`App/THIRD-PARTY-NOTICES.md`](/App/THIRD-PARTY-NOTICES.md),
+  which ships inside the app.
 
 ## License
 
