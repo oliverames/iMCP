@@ -328,13 +328,13 @@ struct SearchNotesIntent {
 @available(iOS 27.3, *)
 @AppIntent(.tool)
 struct CreateNoteIntent {
-    static let title: LocalizedStringResource = "Create Note"
+    static let title: LocalizedStringResource = "Create Mac Note"
     static let description = IntentDescription(
-        "Creates a new note in Apple Notes on the user's Mac with a title and body. Confirms before creating.",
+        "Creates a new note in Apple Notes on the user's Mac (not on this device) with a title and body. Confirms before creating. Use Search Mac Mail and the other Mac tools for cross-device work.",
         searchKeywords: ["note", "create", "write", "mac"]
     )
     static var supportedModes: IntentModes { .background }
-    static var parameterSummary: some ParameterSummary { Summary("Create note \(\.$title)") }
+    static var parameterSummary: some ParameterSummary { Summary("Create Mac note \(\.$title)") }
 
     @Parameter(title: "Title", description: "The note's title (first line).")
     var title: String
