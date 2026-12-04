@@ -1,4 +1,8 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
 import JSONSchema
 import OSLog
 
@@ -39,7 +43,16 @@ final class UtilitiesService: Service {
                 )
             }
 
-            return NSSound.play(sound)
+            #if os(macOS)
+                return NSSound.play(sound)
+            #else
+                // iOS has no system sound API; a short vibration stands in for the Mac's beep.
+                await MainActor.run {
+                    let generator = UIImpactFeedbackGenerator(style: .light)
+                    generator.impactOccurred()
+                }
+                return true
+            #endif
         }
     }
 }
