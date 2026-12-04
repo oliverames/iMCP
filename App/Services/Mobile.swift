@@ -826,7 +826,11 @@ actor MobileService: MobileBackend {
                 await channel.disconnect()
                 return
             }
-            try await connectPeer(device: device, channel: channel, transportMode: transportMode)
+            if hello.role == .client {
+                try await serveMacTools(device: device, channel: channel, transportMode: transportMode)
+            } else {
+                try await connectPeer(device: device, channel: channel, transportMode: transportMode)
+            }
         } catch let refusal as Refusal {
             lastPairingError = refusal.message
             log.error("Refused a mobile connection: \(refusal.message, privacy: .public)")
@@ -947,6 +951,30 @@ actor MobileService: MobileBackend {
         }
         await stream.close()
         await loopbackStream.close()
+    }
+
+    /// Supplies the Mac tools served to a paired phone that dials in as an MCP
+    /// client. ServerController sets this at launch; the test target injects a stub.
+    private var macToolsProvider: @Sendable () -> [Tool] = { [] }
+
+    func setMacToolsProvider(_ provider: @escaping @Sendable () -> [Tool]) {
+        macToolsProvider = provider
+    }
+
+    /// Serves the Mac's read-only tools to a paired phone that dialed in as an MCP
+    /// client (the LAN complement to the HTTP path). Writes go through the HTTP path
+    /// with Siri confirmation, so this connection only reads.
+    private func serveMacTools(
+        device: MobileDevice,
+        channel: any MobileTransportChannel,
+        transportMode: MobileTransportMode
+    ) async throws {
+        let tools = macToolsProvider().filter { $0.annotations.readOnlyHint == true }
+        let version = Bundle.main.shortVersionString ?? "unknown"
+        log.notice(
+            "Serving \(tools.count) read-only Mac tools to \(device.name, privacy: .public) via \(transportMode.shortLabel, privacy: .public)"
+        )
+        try await MobilePeer.serve(channel, tools: tools, version: version)
     }
 
     private func connectPeer(

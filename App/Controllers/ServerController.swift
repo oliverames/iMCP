@@ -1251,6 +1251,7 @@ final class ServerController: ObservableObject {
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice {
+                await MobileService.shared.setMacToolsProvider { ServiceRegistry.services.flatMap { $0.tools } }
                 try? await MobileService.shared.start()
             }
             await self.networkManager.remoteAccess.setHandlers(

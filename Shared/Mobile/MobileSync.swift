@@ -364,6 +364,13 @@ extension MobileTransportMode {
 }
 
 /// The first message on a connection, from the phone.
+/// Whether a connection's phone is the MCP server (the default, for sync) or the
+/// MCP client (a paired phone calling the Mac's tools over the LAN).
+enum MobileRole: String, Codable, Sendable {
+    case server
+    case client
+}
+
 struct MobileHello: Codable, Equatable, Sendable {
     var version: Int
     var device: String
@@ -375,6 +382,9 @@ struct MobileHello: Codable, Equatable, Sendable {
     var revoke: Bool?
     /// When pairing or over WebSocket: the phone's one-time X25519 public key, which `proof` covers.
     var exchange: Data?
+    /// The phone's role on this connection. `nil` and `.server` are the sync role;
+    /// `.client` asks the Mac to serve its tools to the phone.
+    var role: MobileRole?
 }
 
 /// The Mac's reply. When pairing succeeds, it carries the Mac's half of the key exchange.
