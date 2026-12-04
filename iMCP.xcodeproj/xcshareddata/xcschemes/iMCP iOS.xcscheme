@@ -29,6 +29,17 @@
       selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
       shouldUseLaunchSchemeArgsEnv = "YES"
       shouldAutocreateTestPlan = "YES">
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BlueprintIdentifier = "81EAD9D230C381C3002FD415"
+               BuildableName = "iMCP iOS UITests.xctest"
+               BlueprintName = "iMCP iOS UITests"
+               ReferencedContainer = "container:iMCP.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
    </TestAction>
    <LaunchAction
       buildConfiguration = "Debug"

@@ -482,29 +482,33 @@ final class PhoneConnection: ObservableObject {
     func unpair() async {
         let credentials = self.credentials
         stop()
-        if let credentials {
-            let candidates = credentials.candidates(for: transportMode)
-            // The Mac forgets the device when it can verify the request; if it's away,
-            // the user can remove the phone in iMCP Settings.
-            if let result = try? await dial(
-                candidates,
-                mode: transportMode,
-                device: credentials.device,
-                key: SymmetricKey(data: credentials.key),
-                revoke: true,
-                timeout: .seconds(5)
-            ) {
-                await result.channel.disconnect()
-            }
-        }
+        // Clear local state first so the UI is unpaired at once; the best-effort
+        // revoke and outbox wipe run in the background with a short total budget.
         PhoneCredentials.delete()
         MobileAppGroup.defaults.set(true, forKey: DevBootstrap.iosUnpairedDefaultsKey)
-        try? await PhoneBackend.shared.openOutbox().deleteAll()
-        PhoneActivityStore.shared.reset()
         self.credentials = nil
         self.activeTransport = nil
         phase = .unpaired
         await refreshQueue()
+        if let credentials {
+            let mode = transportMode
+            Task { [weak self] in
+                let candidates = credentials.candidates(for: mode)
+                if let result = try? await self?.dial(
+                    candidates,
+                    mode: mode,
+                    device: credentials.device,
+                    key: SymmetricKey(data: credentials.key),
+                    revoke: true,
+                    timeout: .seconds(2),
+                    total: .seconds(2)
+                ) {
+                    await result.channel.disconnect()
+                }
+                try? await PhoneBackend.shared.openOutbox().deleteAll()
+                PhoneActivityStore.shared.reset()
+            }
+        }
     }
 
     // MARK: - Multi-Transport Dialer

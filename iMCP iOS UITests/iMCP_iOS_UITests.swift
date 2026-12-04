@@ -2,10 +2,10 @@ import XCTest
 import SiriEvaluations
 import Testing
 
-// A SiriEvaluations suite for the iMCP iOS Siri tools. It runs the real Siri on
-// the destination and grades which intents Siri chose and with what parameters.
-// The app must be installed and launched once so its App Intents are registered.
-@available(iOS 27.3, *)
+// SiriEvaluations suite for the iMCP iOS Siri tools (doc section 5). It runs the
+// real Siri on the destination and grades which intents Siri chose and with what
+// parameters. The app must be installed and launched once so its App Intents are
+// registered in Spotlight.
 struct IMCPEvaluation: Evaluation {
     let name: String
     let dataset: SiriScenarioLoader
@@ -21,7 +21,6 @@ struct IMCPEvaluation: Evaluation {
     }
 }
 
-@available(iOS 27.3, *)
 @Suite("iMCP - Siri", .serialized)
 struct IMCPSiriEvaluationTests {
     static let appDefinitions = IntentDefinitions(bundleIdentifier: "com.amesconsulting.imcp")
