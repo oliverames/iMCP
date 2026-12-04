@@ -1,4 +1,5 @@
 import CryptoKit
+import MCP
 import JSONSchema
 import Network
 import XCTest
@@ -1093,5 +1094,42 @@ final class MobileKeyExchangeTests: XCTestCase {
         let (_, a) = try welcome(for: first.hello, secret: code.secret)
         let (_, b) = try welcome(for: second.hello, secret: code.secret)
         XCTAssertNotEqual(a.withUnsafeBytes { Data($0) }, b.withUnsafeBytes { Data($0) })
+    }
+}
+
+extension MobileLinkTests {
+    func testClientRoleDialGetsReadOnlyMacTools() async throws {
+        let readTool = Tool(
+            name: "mac_read",
+            description: "read",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(readOnlyHint: true)
+        ) { _ in "ok" }
+        let writeTool = Tool(
+            name: "mac_write",
+            description: "write",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(readOnlyHint: false)
+        ) { _ in "ok" }
+        await service.setMacToolsProvider { [readTool, writeTool] }
+
+        let code = try await service.beginPairing()
+        let credentials = MobileDialer.pairing(code, device: "phone-client", name: "iPhone")
+        let session = try await connectPhone(credentials)
+        _ = session
+
+        // The phone dials again as an MCP client; the Mac serves only read-only tools.
+        let clientCreds = MobileDialer.paired(
+            device: "phone-client",
+            name: "iPhone",
+            key: session.deviceKey!,
+            role: .client
+        )
+        let clientSession = try await MobileDialer.connect(to: endpoint, with: clientCreds, timeout: .seconds(3))
+        let client = MCP.Client(name: "iPhone", version: "test")
+        try await client.connect(transport: clientSession.channel)
+        let listed = try await client.listTools()
+        XCTAssertEqual(Set(listed.tools.map { $0.name }), ["mac_read"])
+        await client.disconnect()
     }
 }
