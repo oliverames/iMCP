@@ -305,3 +305,96 @@ struct CallHistoryIntent {
         return .result(value: try await runMacTool("phone_calls_fetch", "{}"))
     }
 }
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct SearchNotesIntent {
+    static let title: LocalizedStringResource = "Search Notes"
+    static let description = IntentDescription(
+        "Searches the Apple Notes on the user's Mac by text, with each note's title, folder, and dates. Use Read Mac Note with an identifier from the result.",
+        searchKeywords: ["note", "notes", "search", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Search notes for \(\.$query)") }
+
+    @Parameter(title: "Query", description: "Text to search for in note titles and bodies.")
+    var query: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("notes_fetch", #"{"query":\#(query)}"#))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct CreateNoteIntent {
+    static let title: LocalizedStringResource = "Create Note"
+    static let description = IntentDescription(
+        "Creates a new note in Apple Notes on the user's Mac with a title and body. Confirms before creating.",
+        searchKeywords: ["note", "create", "write", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Create note \(\.$title)") }
+
+    @Parameter(title: "Title", description: "The note's title (first line).")
+    var title: String
+
+    @Parameter(title: "Body", description: "The note's body text.", default: "")
+    var body: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        try await requestConfirmation(actionName: .create, dialog: "Create the note \(title) on your Mac?")
+        return .result(value: try await runMacTool("notes_create", #"{"title":\#(title), "body":\#(body)}"#))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct SearchContactsIntent {
+    static let title: LocalizedStringResource = "Search Contacts"
+    static let description = IntentDescription(
+        "Searches the Contacts on the user's Mac by name, phone number, or email address.",
+        searchKeywords: ["contact", "contacts", "search", "phone", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Search contacts for \(\.$query)") }
+
+    @Parameter(title: "Query", description: "Name, phone number, or email to search for.")
+    var query: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("contacts_search", #"{"name":\#(query)}"#))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct ListShortcutsIntent {
+    static let title: LocalizedStringResource = "List Shortcuts"
+    static let description = IntentDescription(
+        "Lists the shortcuts available in the Shortcuts app on the user's Mac, with folder names.",
+        searchKeywords: ["shortcut", "shortcuts", "list", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("List shortcuts") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("shortcuts_list", "{}"))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct FetchVoicemailsIntent {
+    static let title: LocalizedStringResource = "Fetch Voicemails"
+    static let description = IntentDescription(
+        "Fetches the voicemail list from the user's Mac, including carrier voicemail and FaceTime audio messages.",
+        searchKeywords: ["voicemail", "voicemails", "call", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Fetch voicemails") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("voicemails_fetch", "{}"))
+    }
+}

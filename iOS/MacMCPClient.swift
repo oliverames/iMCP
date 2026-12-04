@@ -89,21 +89,17 @@ enum MacMCPClient: Sendable {
 
     /// The tools the Mac offers, as a JSON object `{tools: [...]}`.
     static func listTools() async throws -> Value {
-        let endpoint = try loadEndpoint()
-        return try await call(endpoint, .listTools)
+        return try await call(.listTools)
     }
 
     /// Calls one Mac tool with a JSON arguments object and returns its JSON result.
     static func callTool(_ name: String, _ argumentsJSON: String) async throws -> Value {
-        let endpoint = try loadEndpoint()
         let args = decodeObject(argumentsJSON)
-        let content = try await call(endpoint, .callTool(name: name, arguments: args))
-        return content
+        return try await call(.callTool(name: name, arguments: args))
     }
 
-    private static func loadEndpoint() throws -> MacEndpoint {
-        guard let endpoint = MacEndpoint.load() else { throw MacClientError.notConfigured }
-        return endpoint
+    private static func loadEndpoint() -> MacEndpoint? {
+        MacEndpoint.load()
     }
 
     private enum Request {
@@ -111,7 +107,66 @@ enum MacMCPClient: Sendable {
         case callTool(name: String, arguments: [String: Value])
     }
 
-    private static func call(_ endpoint: MacEndpoint, _ request: Request) async throws -> Value {
+    private enum Transport {
+        case http(MacEndpoint)
+        case lan(PhoneCredentials)
+    }
+
+    /// Picks the transport: the HTTP endpoint when configured, otherwise the LAN
+    /// client-role over the paired device key. An HTTP call that can't reach the Mac
+    /// falls back to the LAN path when the phone is paired.
+    private static func resolve() throws -> Transport {
+        if let endpoint = loadEndpoint() { return .http(endpoint) }
+        guard let credentials = PhoneCredentials.load() else { throw MacClientError.notConfigured }
+        return .lan(credentials)
+    }
+
+    private static func call(_ request: Request) async throws -> Value {
+        switch try resolve() {
+        case .http(let endpoint):
+            do {
+                return try await callHTTP(endpoint, request)
+            } catch MacClientError.notReachable where PhoneCredentials.load() != nil {
+                return try await callLAN(PhoneCredentials.load()!, request)
+            }
+        case .lan(let credentials):
+            return try await callLAN(credentials, request)
+        }
+    }
+
+    private static func callLAN(_ credentials: PhoneCredentials, _ request: Request) async throws -> Value {
+        let client: MCP.Client
+        do {
+            client = try await MacLANClient.connect(credentials: credentials)
+        } catch {
+            if error is MacClientError { throw error }
+            throw MacClientError.notReachable(error.localizedDescription)
+        }
+        do {
+            switch request {
+            case .listTools:
+                let listed = try await client.listTools()
+                let object: [String: Value] = ["tools": .array(listed.tools.map(toolValue))]
+                let data = try JSONEncoder().encode(object)
+                await client.disconnect()
+                return try JSONDecoder().decode(Value.self, from: data)
+            case .callTool(let name, let arguments):
+                let (content, isError) = try await client.callTool(name: name, arguments: arguments)
+                let value = textValue(content)
+                await client.disconnect()
+                if isError == true {
+                    throw MacClientError.toolFailed(value.stringValue ?? "The tool failed.")
+                }
+                return value
+            }
+        } catch {
+            await client.disconnect()
+            if error is MacClientError { throw error }
+            throw MacClientError.notReachable(error.localizedDescription)
+        }
+    }
+
+    private static func callHTTP(_ endpoint: MacEndpoint, _ request: Request) async throws -> Value {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 25
         configuration.timeoutIntervalForResource = 60
