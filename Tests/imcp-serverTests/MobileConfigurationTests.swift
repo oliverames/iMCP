@@ -420,3 +420,23 @@ extension MobilePhoneRoutes {
         )
     }
 }
+
+extension MobileRoleTests {
+    func testClientRoleRoundTripsThroughHello() throws {
+        let key = SymmetricKey(size: .bits256)
+        let credentials = MobileDialer.paired(device: "phone-1", name: "iPhone", key: key, role: .client)
+        XCTAssertEqual(credentials.hello.role, .client)
+        let data = try MobileCoding.encoder.encode(credentials.hello)
+        let decoded = try MobileCoding.decoder.decode(MobileHello.self, from: data)
+        XCTAssertEqual(decoded.role, .client)
+        XCTAssertEqual(decoded.device, "phone-1")
+    }
+
+    func testServerRoleIsTheDefaultForOldPhones() throws {
+        let json = #"{"version":1,"device":"phone-1","name":"iPhone","proof":"x"}"#
+        let hello = try MobileCoding.decoder.decode(MobileHello.self, from: Data(json.utf8))
+        XCTAssertNil(hello.role)
+    }
+}
+
+final class MobileRoleTests: XCTestCase {}

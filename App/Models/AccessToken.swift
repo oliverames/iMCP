@@ -25,6 +25,11 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
     /// Whether this token may be used on public routes (Tailscale Funnel or Cloudflare Tunnel).
     /// Tailnet tokens default to `false` so they are never accepted on public routes even before binding.
     var allowsPublicAccess: Bool = false
+    /// Whether a call on this token that carries the `imcp.siriConfirmed` request metadata
+    /// may skip the Mac's outbound confirmation window, because the person already
+    /// confirmed the action in Siri on their iPhone or iPad. The per-service writes
+    /// switches and the token's tool permissions still apply.
+    var allowsSiriConfirmation: Bool = false
 
     struct BoundDevice: Codable, Hashable, Sendable {
         let stableID: String
@@ -33,7 +38,7 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, permissions, secretHash, createdAt, rolledAt, lastUsedAt, lastUsedDevice, boundDevice,
-            allowsPublicAccess
+            allowsPublicAccess, allowsSiriConfirmation
     }
 
     init(
@@ -72,6 +77,7 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
         lastUsedDevice = try container.decodeIfPresent(String.self, forKey: .lastUsedDevice)
         boundDevice = try container.decodeIfPresent(BoundDevice.self, forKey: .boundDevice)
         allowsPublicAccess = try container.decodeIfPresent(Bool.self, forKey: .allowsPublicAccess) ?? false
+        allowsSiriConfirmation = try container.decodeIfPresent(Bool.self, forKey: .allowsSiriConfirmation) ?? false
     }
 
     /// Creates a token and returns it with its secret.

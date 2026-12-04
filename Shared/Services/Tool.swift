@@ -96,6 +96,14 @@ public enum ToolCallContext {
 
     /// Where a tool that passes on another server's result puts the whole of it.
     @TaskLocal static var reply: ToolReplyBox?
+
+    /// Whether the person already confirmed this outbound action in Siri on their
+    /// iPhone or iPad, so the Mac must not wait on its own confirmation window.
+    ///
+    /// Set only for a call that carries the `imcp.siriConfirmed` request metadata
+    /// on a connection whose access token allows Siri confirmations. The per-service
+    /// Allow tools that make changes switches and token permissions still apply.
+    @TaskLocal public static var siriConfirmed: Bool = false
 }
 
 /// A JSON-LD document that lists values in `@graph` under one `@context`.

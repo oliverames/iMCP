@@ -288,7 +288,7 @@ actor RemoteAccessServer {
     private let tokenStore: AccessTokenStore
     private let stateDirectory: URL
     private let makeNode: @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode
-    private let makeSessionServer: @Sendable (UUID) async -> MCP.Server?
+    private let makeSessionServer: @Sendable (UUID, Bool) async -> MCP.Server?
     /// How long iMCP trusts a whois answer before it asks again.
     private let peerLifetime: TimeInterval
     private let idleSessionTimeout: TimeInterval
@@ -358,7 +358,7 @@ actor RemoteAccessServer {
         tokenStore: AccessTokenStore,
         stateDirectory: URL,
         makeNode: @escaping @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode,
-        makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?,
+        makeSessionServer: @escaping @Sendable (UUID, Bool) async -> MCP.Server?,
         peerLifetime: TimeInterval = 60,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
@@ -1164,7 +1164,13 @@ actor RemoteAccessServer {
         return await continueRequest(
             message,
             request,
-            caller: Caller(id: token.id, name: token.name, token: token, permissions: token.permissions),
+            caller: Caller(
+                id: token.id,
+                name: token.name,
+                token: token,
+                permissions: token.permissions,
+                allowsSiriConfirmation: token.allowsSiriConfirmation
+            ),
             peer: peer,
             validator: originValidator
         )
@@ -1303,7 +1309,13 @@ actor RemoteAccessServer {
         let caller: Caller
         switch decision {
         case .allowed(let allowed):
-            caller = Caller(id: allowed.id, name: allowed.name, token: allowed, permissions: allowed.permissions)
+            caller = Caller(
+                id: allowed.id,
+                name: allowed.name,
+                token: allowed,
+                permissions: allowed.permissions,
+                allowsSiriConfirmation: allowed.allowsSiriConfirmation
+            )
         case .allowedOAuth(let grant):
             caller = Caller(id: grant.id, name: grant.clientName, token: nil, permissions: grant.permissions)
         case .unauthorized:
@@ -1367,6 +1379,9 @@ actor RemoteAccessServer {
         /// The access token, which a tailnet device can bind itself to. `nil` for an OAuth grant.
         var token: AccessToken?
         var permissions: ToolPermissions
+        /// Whether this caller's token allows a Siri-confirmed call to skip the Mac's
+        /// outbound confirmation window.
+        var allowsSiriConfirmation: Bool = false
     }
 
     /// Handles a request whose token and origin are checked.
@@ -1425,7 +1440,9 @@ actor RemoteAccessServer {
                 return .error(statusCode: 503, .internalError("Service Unavailable: Too many sessions."))
             }
         }
-        guard epoch == sessionEpoch, let server = await makeSessionServer(caller.id), epoch == sessionEpoch else {
+        guard epoch == sessionEpoch, let server = await makeSessionServer(caller.id, caller.allowsSiriConfirmation),
+            epoch == sessionEpoch
+        else {
             return Self.unavailableResponse
         }
 

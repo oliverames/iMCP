@@ -1251,6 +1251,7 @@ final class ServerController: ObservableObject {
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice {
+                await MobileService.shared.setMacToolsProvider { ServiceRegistry.services.flatMap { $0.tools } }
                 try? await MobileService.shared.start()
             }
             await self.networkManager.remoteAccess.setHandlers(
@@ -1511,7 +1512,7 @@ extension RemoteAccessServer {
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
             makeNode: { try await EmbeddedTailnetNode.start($0) }
-        ) { [weak networkManager] tokenID in
+        ) { [weak networkManager] tokenID, siriConfirmationAllowed in
             guard let networkManager else { return nil }
             let server = MCP.Server.iMCP()
             // A valid access token approves a remote session,
@@ -1533,7 +1534,8 @@ extension RemoteAccessServer {
                         ?? OAuthAuthority.shared.grant(id: tokenID)?.clientName
                         ?? initialClientName
                 },
-                isRemote: true
+                isRemote: true,
+                siriConfirmationAllowed: siriConfirmationAllowed
             ) { tool in
                 // A session belongs to an access token or to an OAuth grant.
                 // Read current permissions so that revoking or editing applies at once.
@@ -2170,6 +2172,7 @@ actor ServerNetworkManager {
         gate: ConnectionApprovalGate,
         clientNameProvider: (@Sendable () -> String)? = nil,
         isRemote: Bool = false,
+        siriConfirmationAllowed: Bool = false,
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
     ) async {
         // The engines' prompts, resources, and completions go to a client
@@ -2417,6 +2420,8 @@ actor ServerNetworkManager {
                                     name: resolvedClient,
                                     isVerified: clientNameProvider == nil && client.isVerified
                                 ),
+                                siriConfirmed: siriConfirmationAllowed
+                                    && params._meta?["imcp.siriConfirmed"]?.boolValue == true,
                                 operation: {
                                     try await ToolCallApproval.execute(
                                         tool: tool,

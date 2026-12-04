@@ -360,7 +360,13 @@ enum MobileDialer {
     }
 
     /// Credentials for later connections, from the device key that pairing derived.
-    static func paired(device: String, name: String, key: SymmetricKey, revoke: Bool = false) -> Credentials {
+    static func paired(
+        device: String,
+        name: String,
+        key: SymmetricKey,
+        revoke: Bool = false,
+        role: MobileRole = .server
+    ) -> Credentials {
         let purpose = revoke ? "revoke" : "connect"
         return Credentials(
             identity: MobileLink.deviceIdentity(device),
@@ -371,7 +377,8 @@ enum MobileDialer {
                 name: name,
                 pairing: nil,
                 proof: MobileLink.proof(key: key, device: device, purpose: purpose),
-                revoke: revoke ? true : nil
+                revoke: revoke ? true : nil,
+                role: role
             )
         )
     }
@@ -1014,7 +1021,8 @@ enum MobileWebSocketDialer {
         device: String,
         name: String,
         key: SymmetricKey,
-        revoke: Bool = false
+        revoke: Bool = false,
+        role: MobileRole = .server
     ) -> MobileDialer.Credentials {
         let exchange = Curve25519.KeyAgreement.PrivateKey()
         let phone = exchange.publicKey.rawRepresentation
@@ -1029,7 +1037,8 @@ enum MobileWebSocketDialer {
                 pairing: nil,
                 proof: MobileLink.proof(key: key, device: device, purpose: purpose, context: phone),
                 revoke: revoke ? true : nil,
-                exchange: phone
+                exchange: phone,
+                role: role
             ),
             exchange: exchange
         )
