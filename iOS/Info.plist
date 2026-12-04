@@ -19,6 +19,11 @@
 	</array>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>iMCP schedules the alarms and timers that you ask an AI app to set through iMCP.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_imcp-mobile._tcp</string>
