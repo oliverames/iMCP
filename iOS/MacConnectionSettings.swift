@@ -4,6 +4,7 @@ import SwiftUI
 /// reach the Mac. The values are stored in the Keychain and never shown again.
 struct MacConnectionSection: View {
     @State private var endpoint = MacEndpoint.load()
+    @State private var isPaired = PhoneCredentials.load() != nil
     @State private var urlText = ""
     @State private var tokenText = ""
     @State private var error: String?
@@ -14,7 +15,7 @@ struct MacConnectionSection: View {
             if endpoint != nil {
                 LabeledContent("Mac", value: "Configured")
                 Button("Change", role: .destructive) { clear() }
-            } else {
+            } else if !isPaired {
                 TextField("https://imcp.dev/mcp", text: $urlText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -34,6 +35,8 @@ struct MacConnectionSection: View {
                     Text("Saved. The Siri tools can reach the Mac now.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            } else {
+                LabeledContent("Mac", value: "Paired")
             }
         } header: {
             Text("Mac Connection")
