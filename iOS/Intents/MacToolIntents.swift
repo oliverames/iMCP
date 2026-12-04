@@ -200,3 +200,108 @@ struct RunShortcutIntent {
         return .result(value: try await runMacTool("shortcuts_run", #"{"name":\#(name), "input":\#(input)}"#))
     }
 }
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct SearchMacFilesIntent {
+    static let title: LocalizedStringResource = "Search Mac Files"
+    static let description = IntentDescription(
+        "Searches the folders shared with iMCP on the Mac for files by name and, optionally, for text inside them. Leave the path out to search every shared folder.",
+        searchKeywords: ["file", "search", "find", "document", "mac", "files"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Search Mac files for \(\.$name)") }
+
+    @Parameter(title: "Name", description: "A glob such as *.swift, or part of a file name.")
+    var name: String
+
+    @Parameter(title: "Content", description: "Optional text to find inside files.", default: "")
+    var content: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("files_search", #"{"name":\#(name), "content":\#(content)}"#))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct RemindersTodayIntent {
+    static let title: LocalizedStringResource = "Reminders Due Today"
+    static let description = IntentDescription(
+        "Lists the reminders due today and overdue on the user's Mac, sorted by due date.",
+        searchKeywords: ["reminder", "today", "due", "overdue", "tasks", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Reminders due today") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("reminders_today", "{}"))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct CalendarEventsIntent {
+    static let title: LocalizedStringResource = "Calendar Events"
+    static let description = IntentDescription(
+        "Reads the events on the user's Mac calendar in a date range. Defaults to the next week from now.",
+        searchKeywords: ["calendar", "event", "schedule", "meeting", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Calendar events") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("events_fetch", "{}"))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct HomeAccessoriesIntent {
+    static let title: LocalizedStringResource = "Home Accessories"
+    static let description = IntentDescription(
+        "Lists the HomeKit accessories on the user's Mac with room, bridge, and reachability, and can read live values.",
+        searchKeywords: ["home", "homekit", "accessory", "device", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Home accessories") }
+
+    @Parameter(title: "Include Values", description: "Read live values such as temperature and power.", default: false)
+    var includeValues: Bool
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("accessories_list", #"{"include_values":\#(includeValues)}"#))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct MusicNowPlayingIntent {
+    static let title: LocalizedStringResource = "Now Playing"
+    static let description = IntentDescription(
+        "Returns the track currently playing in the Music app on the user's Mac.",
+        searchKeywords: ["music", "song", "playing", "now", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Now playing") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("music_now_playing", "{}"))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct CallHistoryIntent {
+    static let title: LocalizedStringResource = "Call History"
+    static let description = IntentDescription(
+        "Fetches the recent phone call history synced from the user's iPhone to the Mac.",
+        searchKeywords: ["call", "history", "phone", "missed", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Call history") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("phone_calls_fetch", "{}"))
+    }
+}

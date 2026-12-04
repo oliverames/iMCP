@@ -95,6 +95,7 @@ struct StatusView: View {
         NavigationStack {
             List {
                 ApprovalsSection(approvals: approvals)
+                MacConnectionSection()
                 Section {
                     LabeledContent("Mac", value: connection.credentials?.macName ?? "Not paired")
                     LabeledContent("Status", value: statusText)
