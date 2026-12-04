@@ -228,4 +228,20 @@ final class OutboundConfirmationTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
+
+    // MARK: - Siri-confirmed calls
+
+    func testSiriConfirmedCallSkipsTheMacWindow() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "OutboundConfirmationTests.siri"))
+        addTeardownBlock { TestDefaults.remove("OutboundConfirmationTests.siri") }
+        Unattended.setEnabled(false, defaults: defaults)
+        let confirmer = MacOutboundConfirmer(defaultsSuiteName: "OutboundConfirmationTests.siri")
+        let request = OutboundConfirmationRequest(action: "Send Message", clientName: "Siri", details: [])
+
+        // With the marker the confirmer approves at once, without a window.
+        let answer = await ToolCallContext.$siriConfirmed.withValue(true) {
+            await confirmer.confirm(request)
+        }
+        XCTAssertEqual(answer, .approved)
+    }
 }

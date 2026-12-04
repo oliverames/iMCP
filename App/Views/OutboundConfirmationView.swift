@@ -176,6 +176,12 @@ struct MacOutboundConfirmer: OutboundConfirming {
         if Unattended.isEnabled(defaults: defaults) {
             return .approved
         }
+        // The person already confirmed this outbound action in Siri on their iPhone
+        // or iPad. The per-service writes switch and token permissions still applied
+        // before the call reached here, so the Mac must not wait on its own window.
+        if ToolCallContext.siriConfirmed {
+            return .approved
+        }
         return await OutboundConfirmation.ask { onAnswer in
             let closeWindow = OutboundConfirmationWindowController.shared.show(request, onAnswer: onAnswer)
             // The phone shows every recipient and the full text, and answers once, like the window.

@@ -179,12 +179,15 @@ extension ToolCallContext {
     static func withCall<T>(
         connectionID: UUID,
         client: ToolCallClient,
+        siriConfirmed: Bool = false,
         operation: () async throws -> T
     ) async rethrows -> T {
         try await $connectionID.withValue(connectionID) {
             try await $clientName.withValue(client.name) {
                 try await $clientNameIsVerified.withValue(client.isVerified) {
-                    try await operation()
+                    try await $siriConfirmed.withValue(siriConfirmed) {
+                        try await operation()
+                    }
                 }
             }
         }

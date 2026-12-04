@@ -367,7 +367,7 @@ final class AccessTokenStorageFailureTests: XCTestCase {
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
         storage.failsSave = true
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
         let body =
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
         let message = HTTPRequestMessage(
@@ -471,7 +471,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
         let response = await server.respond(to: request(secret: secret), from: first)
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertNotNil(response.headers[HTTPHeaderName.sessionID])
@@ -490,7 +490,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
         let initial = await server.respond(to: request(secret: secret), from: first)
         let sessionID = try XCTUnwrap(initial.headers[HTTPHeaderName.sessionID])
         let newSession = await server.respond(to: request(secret: secret), from: other)
@@ -528,7 +528,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let (token, secret) = AccessToken.make(name: "Race", permissions: .readOnly)
         try store.add(token)
         let barrier = SessionStartBarrier()
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in
             await barrier.wait()
             return MCP.Server(name: "test", version: "1")
         }
@@ -552,7 +552,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         try store.add(token)
         let limit = RemoteAccessServer.maximumSessions
         let barrier = SessionStartBarrier(count: limit)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in
             await barrier.wait()
             return MCP.Server(name: "test", version: "1")
         }
@@ -576,7 +576,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _, _ in
             MCP.Server(name: "test", version: "1")
         }
         let started = await server.respond(to: request(secret: secret), from: first)
@@ -600,7 +600,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
         var message = request(secret: secret)
         message.headers["Content-Type"] = "text/plain"
         let response = await server.respond(to: message, from: first)
@@ -814,7 +814,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _ in
+            makeSessionServer: { _, _ in
                 await barrier.wait()
                 return MCP.Server(name: "test", version: "1")
             }
@@ -876,7 +876,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 configurations.append(configuration)
                 return node
             },
-            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") }
+            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") }
         )
         let states = StateLog()
         await server.setHandlers(state: { states.append($0) }, tokenUsage: {})
@@ -941,7 +941,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
             makeLocalListener: { local },
             oauth: oauth
         )
@@ -1345,7 +1345,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
             makeLocalListener: { local },
             oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
             failoverPeer: service
@@ -1877,7 +1877,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
             peerLifetime: peerLifetime
         )
     }
@@ -2898,7 +2898,7 @@ extension RemoteAccessServer {
     static func forTesting(
         tokenStore: AccessTokenStore,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
-        makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?
+        makeSessionServer: @escaping @Sendable (UUID, Bool) async -> MCP.Server?
     ) -> RemoteAccessServer {
         RemoteAccessServer(
             tokenStore: tokenStore,
