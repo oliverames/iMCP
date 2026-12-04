@@ -28,7 +28,7 @@ struct IMCPSiriEvaluationTests {
     static let callMacTool = appDefinitions.intents["CallMacToolIntent"]
 
     static let listTools = SiriScenario {
-        UserTurn("In iMCP, what can my Mac do?") {
+        UserTurn("In iMCP, list the tools available on my Mac") {
             Calls { listMacTools }
         }
     }
@@ -45,7 +45,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let callTool = SiriScenario {
-        UserTurn("In iMCP, call the Mac tool safari_tabs_list with no arguments") {
+        UserTurn("In iMCP, run the safari_tabs_list tool on my Mac") {
             Calls {
                 callMacTool.expect(
                     toolName: .equals("safari_tabs_list"),
