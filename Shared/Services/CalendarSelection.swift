@@ -234,7 +234,7 @@ extension EKCalendar: CalendarSelectable {
             .map { source, calendars in
                 (
                     source: source,
-                    calendars: calendars.sorted(byLocalizedName: \.title, tieBreaker: \.calendarIdentifier)
+                    calendars: calendars.sorted(byLocalizedName: { $0.title }, tieBreaker: { $0.calendarIdentifier })
                 )
             }
             // The accounts are grouped by name, so no two have the same name.

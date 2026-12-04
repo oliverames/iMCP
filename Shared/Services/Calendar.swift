@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import CoreLocation
 import EventKit
 import Foundation
@@ -53,13 +53,16 @@ final class CalendarService: Service {
             let calendars = self.sharedCalendars()
 
             return calendars.map { calendar in
-                Value.object([
+                var object: [String: Value] = [
                     "title": .string(calendar.title),
                     "source": .string(calendar.source.title),
-                    "color": .string(calendar.color.accessibilityName),
                     "isEditable": .bool(calendar.allowsContentModifications),
                     "isSubscribed": .bool(calendar.isSubscribed),
-                ])
+                ]
+                #if os(macOS)
+                    object["color"] = .string(calendar.color.accessibilityName)
+                #endif
+                return Value.object(object)
             }
         }
 
@@ -1525,19 +1528,23 @@ final class CalendarService: Service {
                     userInfo: [NSLocalizedDescriptionKey: "Unknown alarm sound \"\(soundName)\"."]
                 )
             }
-            alarm.soundName = soundName
+            #if os(macOS)
+                alarm.soundName = soundName
+            #endif
         }
 
-        switch config["emailAddress"] {
-        case nil: break
-        case .string(let email): alarm.emailAddress = email
-        default:
-            throw NSError(
-                domain: "CalendarError",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Alarm emailAddress must be a string."]
-            )
-        }
+        #if os(macOS)
+            switch config["emailAddress"] {
+            case nil: break
+            case .string(let email): alarm.emailAddress = email
+            default:
+                throw NSError(
+                    domain: "CalendarError",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Alarm emailAddress must be a string."]
+                )
+            }
+        #endif
 
         return alarm
     }

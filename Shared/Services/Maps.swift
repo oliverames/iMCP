@@ -618,23 +618,40 @@ final class MapsService: NSObject, Service {
                     }
 
                     // Get image representation (e.g., PNG)
-                    guard let imageData = snapshot.image.tiffRepresentation,
-                        let bitmap = NSBitmapImageRep(data: imageData),
-                        let pngData = bitmap.representation(using: .png, properties: [:])
-                    else {
-                        log.error("Map snapshot failed: Could not convert image to PNG")
-                        continuation.resume(
-                            throwing: NSError(
-                                domain: "MapsServiceError",
-                                code: 15,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey:
-                                        "Failed to convert snapshot to PNG format"
-                                ]
+                    #if os(macOS)
+                        guard let imageData = snapshot.image.tiffRepresentation,
+                            let bitmap = NSBitmapImageRep(data: imageData),
+                            let pngData = bitmap.representation(using: .png, properties: [:])
+                        else {
+                            log.error("Map snapshot failed: Could not convert image to PNG")
+                            continuation.resume(
+                                throwing: NSError(
+                                    domain: "MapsServiceError",
+                                    code: 15,
+                                    userInfo: [
+                                        NSLocalizedDescriptionKey:
+                                            "Failed to convert snapshot to PNG format"
+                                    ]
+                                )
                             )
-                        )
-                        return
-                    }
+                            return
+                        }
+                    #else
+                        guard let pngData = snapshot.image.pngData() else {
+                            log.error("Map snapshot failed: Could not convert image to PNG")
+                            continuation.resume(
+                                throwing: NSError(
+                                    domain: "MapsServiceError",
+                                    code: 15,
+                                    userInfo: [
+                                        NSLocalizedDescriptionKey:
+                                            "Failed to convert snapshot to PNG format"
+                                    ]
+                                )
+                            )
+                            return
+                        }
+                    #endif
 
                     continuation.resume(
                         returning: .data(mimeType: "image/png", pngData)

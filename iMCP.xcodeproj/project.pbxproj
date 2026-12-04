@@ -580,8 +580,9 @@
 				Services/Contacts.swift,
 				Services/ContactsExtensions.swift,
 				Services/EventKitExtensions.swift,
-				Services/FoundationExtensions.swift,
 				Services/Home.swift,
+				Services/Location.swift,
+				Services/Maps.swift,
 				Services/HomeHelperLocator.swift,
 				Services/Location.swift,
 				Services/MapKitExtensions.swift,
@@ -599,6 +600,19 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+			);
+			target = C60000000000000000000002 /* iMCP iOS */;
+		};
+		S10000000000000000000001 /* Exceptions for "Services" folder in "iMCP iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Services/AppKitExtensions.swift,
+				Services/Home.swift,
+				Services/HomeHelperLocator.swift,
+				Services/Utilities.swift,
+				Services/Location.swift,
+				Services/Maps.swift,
+				Services/Reminders.swift,
 			);
 			target = C60000000000000000000002 /* iMCP iOS */;
 		};
@@ -650,6 +664,7 @@
 			exceptions = (
 				C5000000000000000000000B /* Exceptions for "Shared" folder in "iMCP Helper" target */,
 				C60000000000000000000005 /* Exceptions for "Shared" folder in "iMCP iOS" target */,
+				S10000000000000000000001 /* Exceptions for "Services" folder in "iMCP iOS" target */,
 			);
 			path = Shared;
 			sourceTree = "<group>";

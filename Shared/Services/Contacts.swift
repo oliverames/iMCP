@@ -146,11 +146,24 @@ final class ContactsService: Service {
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { _ in
-            let contact = try await self.runContactStore {
-                try self.contactStore.unifiedMeContactWithKeys(toFetch: contactKeys)
-            }
-            return listedPerson(from: contact)
+        ) { _ async throws -> Value in
+            #if os(iOS)
+                // iOS has no unified "My Card" lookup. Ask the person to set My Card in
+                // Settings > Contacts; until then this tool has no answer on iOS.
+                throw NSError(
+                    domain: "ContactsError",
+                    code: 3,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "My Card isn't available on iOS. Set My Card in Settings > Contacts, then try again."
+                    ]
+                )
+            #else
+                let contact = try await self.runContactStore {
+                    try self.contactStore.unifiedMeContactWithKeys(toFetch: contactKeys)
+                }
+                return listedPerson(from: contact)
+            #endif
         }
 
         Tool(
