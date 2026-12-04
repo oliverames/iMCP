@@ -97,6 +97,13 @@ struct StatusView: View {
                 ApprovalsSection(approvals: approvals)
                 MacConnectionSection()
                 Section {
+                    NavigationLink {
+                        MacToolsView()
+                    } label: {
+                        LabeledContent("Mac Tools", value: "\(MacToolsView.domains.count) domains")
+                    }
+                }
+                Section {
                     LabeledContent("Mac", value: connection.credentials?.macName ?? "Not paired")
                     LabeledContent("Status", value: statusText)
                     if let active = connection.activeTransport {
