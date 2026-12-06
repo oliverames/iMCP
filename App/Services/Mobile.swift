@@ -827,7 +827,7 @@ actor MobileService: MobileBackend {
                 return
             }
             if hello.role == .client {
-                try await serveMacTools(device: device, channel: channel, transportMode: transportMode)
+                await serveToolClient(device: device, channel: channel, transportMode: transportMode)
             } else {
                 try await connectPeer(device: device, channel: channel, transportMode: transportMode)
             }
@@ -887,7 +887,13 @@ actor MobileService: MobileBackend {
                 receiveKey: keys.receive,
                 role: .mac
             )
-            try await connectPeer(device: device, channel: channel, transportMode: transportMode)
+            // A Siri tool call from the phone arrives here the same way its sync connection
+            // does, so the tunnels serve tools too; it must not become the sync link.
+            if hello.role == .client {
+                await serveToolClient(device: device, channel: channel, transportMode: transportMode)
+            } else {
+                try await connectPeer(device: device, channel: channel, transportMode: transportMode)
+            }
         } catch let refusal as Refusal {
             lastPairingError = refusal.message
             log.error("Refused a WebSocket mobile connection: \(refusal.message, privacy: .public)")
@@ -953,28 +959,51 @@ actor MobileService: MobileBackend {
         await loopbackStream.close()
     }
 
-    /// Supplies the Mac tools served to a paired phone that dials in as an MCP
-    /// client. ServerController sets this at launch; the test target injects a stub.
-    private var macToolsProvider: @Sendable () -> [Tool] = { [] }
-
-    func setMacToolsProvider(_ provider: @escaping @Sendable () -> [Tool]) {
-        macToolsProvider = provider
+    /// Makes the server for a paired phone that dialed in as an MCP client to run its Siri
+    /// tool calls. ServerController sets this at launch with the handlers its other clients
+    /// get, so the phone's calls pass the same settings gates and activity log.
+    /// Until then the server answers nothing.
+    private var macToolServerProvider: @Sendable (MobileDevice) async -> MCP.Server = { _ in
+        MCP.Server(name: MobileLink.serverName, version: "0")
     }
 
-    /// Serves the Mac's read-only tools to a paired phone that dialed in as an MCP
-    /// client (the LAN complement to the HTTP path). Writes go through the HTTP path
-    /// with Siri confirmation, so this connection only reads.
+    func setMacToolServerProvider(_ provider: @escaping @Sendable (MobileDevice) async -> MCP.Server) {
+        macToolServerProvider = provider
+    }
+
+    /// Serves the Mac's tools to a paired phone that dialed in as an MCP client,
+    /// on the server ServerController makes for it (the LAN complement to the HTTP path).
     private func serveMacTools(
         device: MobileDevice,
         channel: any MobileTransportChannel,
         transportMode: MobileTransportMode
     ) async throws {
-        let tools = macToolsProvider().filter { $0.annotations.readOnlyHint == true }
-        let version = Bundle.main.shortVersionString ?? "unknown"
+        let provider = macToolServerProvider
+        let server = await provider(device)
         log.notice(
-            "Serving \(tools.count) read-only Mac tools to \(device.name, privacy: .public) via \(transportMode.shortLabel, privacy: .public)"
+            "Serving Mac tools to \(device.name, privacy: .public) via \(transportMode.shortLabel, privacy: .public)"
         )
-        try await MobilePeer.serve(channel, tools: tools, version: version)
+        try await server.start(transport: channel)
+        await server.waitUntilCompleted()
+        await server.stop()
+    }
+
+    /// Runs a client-role connection to its end. The phone closes it once it has its
+    /// answer or its intent is cancelled, so the end of a connection isn't a failure to report.
+    private func serveToolClient(
+        device: MobileDevice,
+        channel: any MobileTransportChannel,
+        transportMode: MobileTransportMode
+    ) async {
+        do {
+            try await serveMacTools(device: device, channel: channel, transportMode: transportMode)
+        } catch is CancellationError {
+        } catch {
+            log.notice(
+                "Stopped serving Mac tools to \(device.name, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+        await channel.disconnect()
     }
 
     private func connectPeer(

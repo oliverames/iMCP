@@ -229,20 +229,25 @@ struct MobilePhoneRoutes: Equatable, Sendable {
     /// remote endpoints, so a phone behind a firewall that blocks local
     /// discovery can still reach the Mac through Cloudflare or Tailscale.
     func candidates(for mode: MobileTransportMode) -> [MobileTransportCandidate] {
+        let candidates: [MobileTransportCandidate]
         if let configuration {
-            var candidates = configuration.candidates(for: mode)
-            if (mode == .automatic || mode == .localOnly), configuration.recommendedMode == .localOnly {
-                candidates += fallbackRemoteCandidates()
-            }
-            return candidates
+            candidates = configuration.candidates(for: mode)
+        } else {
+            candidates = mode.candidates(
+                service: service,
+                tailnetHost: tailnetHost,
+                tailnetPort: tailnetPort,
+                funnelURL: funnelURL,
+                cloudflareURL: cloudflareURL
+            )
         }
-        return mode.candidates(
-            service: service,
-            tailnetHost: tailnetHost,
-            tailnetPort: tailnetPort,
-            funnelURL: funnelURL,
-            cloudflareURL: cloudflareURL
-        ) + ((mode == .automatic || mode == .localOnly) ? fallbackRemoteCandidates() : [])
+        let local =
+            (mode == .automatic || mode == .localOnly)
+            && (configuration == nil || configuration?.recommendedMode == .localOnly)
+        guard local else { return candidates }
+        // A kind of route the phone already has isn't offered twice, so a dead one is dialed once.
+        let kinds = Set(candidates.map(\.mode))
+        return candidates + fallbackRemoteCandidates().filter { !kinds.contains($0.mode) }
     }
 
     /// The baked remote endpoints from the dev bootstrap, when the phone has

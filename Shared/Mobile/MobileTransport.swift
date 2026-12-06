@@ -408,9 +408,11 @@ enum MobileDialer {
     }
 }
 
-/// Serves the phone's tools as an MCP server on an authenticated channel.
+/// Serves a fixed set of tools as an MCP server on an authenticated channel.
 enum MobilePeer {
-    static func serve(_ channel: any MobileTransportChannel, tools: [Tool], version: String) async throws {
+    /// A server that serves `tools` as they are, with none of iMCP's settings gates.
+    /// That is right for the phone's own tools, and for a test's stand-in for the Mac's.
+    static func server(_ tools: [Tool], version: String) async -> MCP.Server {
         let server = MCP.Server(
             name: MobileLink.serverName,
             version: version,
@@ -447,6 +449,11 @@ enum MobilePeer {
                 )
             }
         }
+        return server
+    }
+
+    static func serve(_ channel: any MobileTransportChannel, tools: [Tool], version: String) async throws {
+        let server = await server(tools, version: version)
         try await server.start(transport: channel)
         await server.waitUntilCompleted()
         await server.stop()

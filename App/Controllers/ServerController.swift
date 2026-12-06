@@ -1248,10 +1248,15 @@ final class ServerController: ObservableObject {
             await self.networkManager.start()
             self.updateServerStatus("Running")
 
+            // A paired iPhone or iPad that asks for the Mac's tools gets iMCP's usual handlers,
+            // whether it pairs now or while iMCP is already serving.
+            let networkManager = self.networkManager
+            await MobileService.shared.setMacToolServerProvider { device in
+                await networkManager.siriToolServer(clientName: "Siri on \(device.name)")
+            }
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice {
-                await MobileService.shared.setMacToolsProvider { ServiceRegistry.services.flatMap { $0.tools } }
                 try? await MobileService.shared.start()
             }
             await self.networkManager.remoteAccess.setHandlers(
@@ -1804,6 +1809,30 @@ actor ServerNetworkManager {
         return server
     }
 
+    /// The server for a paired phone that dialed in as an MCP client to run its Siri tool calls.
+    ///
+    /// The phone's pairing admits the connection, so it doesn't ask the user.
+    /// Like a read-only access token, the phone only gets tools that read,
+    /// and iMCP's settings still decide which of those exist.
+    func siriToolServer(clientName: String) async -> MCP.Server {
+        let server = MCP.Server.iMCP()
+        let gate = ConnectionApprovalGate()
+        try? await gate.approve { true }
+        await registerHandlers(
+            for: server,
+            connectionID: UUID(),
+            client: ToolCallClient(name: clientName, isVerified: false),
+            gate: gate,
+            isRemote: true,
+            isToolAllowed: { tool in ToolPermissions.readOnly.allows(tool) },
+            notAllowedMessage: { tool in
+                "Siri on this iPhone only reads from the Mac through its pairing, so it can't run \(tool). "
+                    + "To change things from Siri, enter an access token in iMCP's Mac Connection settings on the iPhone."
+            }
+        )
+        return server
+    }
+
     func isRunning() -> Bool {
         isRunningState
     }
@@ -2173,7 +2202,8 @@ actor ServerNetworkManager {
         clientNameProvider: (@Sendable () -> String)? = nil,
         isRemote: Bool = false,
         siriConfirmationAllowed: Bool = false,
-        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil,
+        notAllowedMessage: (@Sendable (String) -> String)? = nil
     ) async {
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
@@ -2363,12 +2393,16 @@ actor ServerNetworkManager {
             if let isToolAllowed {
                 let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
                 guard let tool, await isToolAllowed(tool) else {
-                    log.notice("Tool call rejected: \(params.name) isn't allowed for this access token")
-                    await record(.denied, detail: "Not allowed by access token")
+                    log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
+                    await record(
+                        .denied,
+                        detail: notAllowedMessage == nil ? "Not allowed by access token" : "Not allowed for this client"
+                    )
                     return CallTool.Result(
                         content: [
                             .text(
-                                text: "The iMCP access token for this client doesn't allow the tool \(params.name).",
+                                text: notAllowedMessage?(params.name)
+                                    ?? "The iMCP access token for this client doesn't allow the tool \(params.name).",
                                 annotations: nil,
                                 _meta: nil
                             )
