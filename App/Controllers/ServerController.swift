@@ -2273,7 +2273,7 @@ actor ServerNetworkManager {
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             // A phone that dialed in as a client asked for the live list to show its person. The hint
             // travels with the list itself, which is where Siri reads it, not only in initialize.
-            let isPhoneClient = await client.name?.hasPrefix("Siri on ") == true
+            let isPhoneClient = client.name?.hasPrefix("Siri on ") == true
             return ListTools.Result(
                 tools: tools,
                 _meta: isPhoneClient
