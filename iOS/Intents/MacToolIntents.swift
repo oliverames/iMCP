@@ -156,7 +156,7 @@ struct ListMacToolsIntent {
 
 @available(iOS 27.3, *)
 @AppIntent(.tool)
-struct CallMacToolIntent: LongRunningIntent {
+struct CallMacToolIntent {
     static let title: LocalizedStringResource = "Run Mac Tool"
     static let description = IntentDescription(
         "Runs a tool on the user's Mac by its tool name, such as safari_tabs_list or notes_fetch, with its arguments as a JSON object. Use it whenever the user names a tool or asks to run or call one, even when another iMCP action covers the same area, and for any Mac tool that no other action covers. List My Mac's Tools gives the names and, for one area, each tool's arguments. Use {} for a tool that takes no arguments.",
@@ -182,12 +182,10 @@ struct CallMacToolIntent: LongRunningIntent {
     var argumentsJSON: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        progress.localizedDescription = "Running \(toolName) on the Mac…"
+        // No progress line and no long-running task: a call is one short request, and a second
+        // progress answer next to Siri's only gets in the way. The deadline covers a slow Mac.
         let arguments = try MacMCPClient.arguments(fromJSON: argumentsJSON)
-        let result = try await performBackgroundTask(options: []) {
-            try await runMacTool(toolName, arguments, timeout: MacToolCallBudget.long)
-        }
-        return .result(value: result)
+        return .result(value: try await runMacTool(toolName, arguments, timeout: MacToolCallBudget.long))
     }
 }
 
