@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import JSONSchema
+import MCP
 import Network
 import XCTest
 
@@ -407,6 +408,72 @@ final class MobileActivityAndTransportTests: XCTestCase {
         await service.stop()
     }
 
+    /// A Siri tool call dials the Mac as an MCP client over the same WebSocket route
+    /// (Cloudflare Tunnel, Tailscale Funnel) that the sync connection uses.
+    func testAWebSocketClientRoleDialIsServedTheMacToolServerAndNeverBecomesTheLink() async throws {
+        let service = MobileService(
+            cache: try MobileCache(
+                url: directory.appendingPathComponent("cache.sqlite"),
+                key: SymmetricKey(size: .bits256)
+            ),
+            pairings: MobileMemoryPairings(),
+            reconnectGrace: .milliseconds(500),
+            advertise: false,
+            pollInterval: .seconds(60)
+        )
+        let macRead = Tool(
+            name: "mac_read",
+            description: "read",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(readOnlyHint: true)
+        ) { _ in "ok" }
+        let served = ServedDevices()
+        await service.setMacToolServerProvider { device in
+            await served.note(device.name)
+            return await MobilePeer.server([macRead], version: "test")
+        }
+
+        // Pair over the WebSocket, then let that connection go.
+        let code = try await service.beginPairing()
+        try await service.startWebSocketListener(port: 0)
+        let maybeWSPort = await service.webSocketPort
+        let wsPort = try XCTUnwrap(maybeWSPort)
+        let wsURL = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(wsPort)/mobile"))
+        let pairSession = try await MobileWebSocketDialer.connect(
+            to: wsURL,
+            with: MobileWebSocketDialer.pairing(code, device: "phone-ws", name: "WS iPhone"),
+            timeout: .seconds(5)
+        )
+        let deviceKey = try XCTUnwrap(pairSession.deviceKey)
+        await pairSession.channel.disconnect()
+
+        // The phone dials again as an MCP client and gets the Mac's server for it.
+        let clientSession = try await MobileWebSocketDialer.connect(
+            to: wsURL,
+            with: MobileWebSocketDialer.paired(
+                device: "phone-ws",
+                name: "WS iPhone",
+                key: deviceKey,
+                role: .client
+            ),
+            timeout: .seconds(5)
+        )
+        let client = MCP.Client(name: "iPhone", version: "test")
+        try await client.connect(transport: clientSession.channel)
+        let listed = try await client.listTools()
+        XCTAssertEqual(listed.tools.map(\.name), ["mac_read"])
+        let called = try await client.callTool(name: "mac_read", arguments: [:])
+        XCTAssertEqual(called.isError, false)
+
+        // A tool call is short-lived and must not replace the phone's sync link.
+        let connected = await service.isConnected
+        XCTAssertFalse(connected)
+        let servedNames = await served.names
+        XCTAssertEqual(servedNames, ["WS iPhone"])
+        await client.disconnect()
+        await service.stop()
+    }
+
     func testEncryptedChannelRejectsTamperingAndReplay() async throws {
         let psk = SymmetricKey(size: .bits256)
         let phonePriv = Curve25519.KeyAgreement.PrivateKey()
@@ -651,6 +718,12 @@ private actor ScriptedStream: MobileByteStream {
 
     func send(_ data: Data, timeout: Duration) async throws {}
     func close() async {}
+}
+
+/// The names of the devices a test's server provider was asked about.
+private actor ServedDevices {
+    private(set) var names: [String] = []
+    func note(_ name: String) { names.append(name) }
 }
 
 private actor ActivityRecorder {

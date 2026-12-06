@@ -189,7 +189,39 @@ final class MobileConfigurationTests: XCTestCase {
         XCTAssertEqual(merged.tailnetHost, "h")
         XCTAssertEqual(merged.funnelURL, "wss://f.example/mobile")
         XCTAssertNil(merged.configuration)
-        XCTAssertEqual(merged.candidates(for: .automatic).map(\.mode), [.localOnly, .tailscaleVPN, .tailscaleFunnel])
+        let modes = merged.candidates(for: .automatic).map(\.mode)
+        // A dev build appends the baked routes it has, after the merged ones.
+        XCTAssertEqual(Array(modes.prefix(3)), [.localOnly, .tailscaleVPN, .tailscaleFunnel])
+        XCTAssertEqual(Set(modes).count, modes.count)
+    }
+
+    func testALocalOnlyConfigurationStillFallsBackToTheBakedRemoteRoutesOnce() throws {
+        var mac = state(mode: .localOnly)
+        mac.tailnetHost = nil
+        mac.funnelURL = nil
+        mac.cloudflareURL = nil
+        let held = try XCTUnwrap(routes(nil, mac: mac).applying(MobileConfigurationBuilder.build(mac, revision: 1)))
+        let modes = held.candidates(for: .automatic).map(\.mode)
+        XCTAssertEqual(modes.first, .localOnly)
+        // Each baked route follows once; a build without the bootstrap gets the local route alone.
+        XCTAssertEqual(Set(modes).count, modes.count)
+        XCTAssertTrue(modes.dropFirst().allSatisfy { $0 != .localOnly })
+        let baked = [DevBootstrap.cloudflareMobileURL, DevBootstrap.tailnetHost, DevBootstrap.funnelMobileURL]
+        if DevBootstrap.isConfigured, baked.contains(where: { !($0 ?? "").isEmpty }) {
+            XCTAssertGreaterThan(modes.count, 1)
+        } else {
+            XCTAssertEqual(modes, [.localOnly])
+        }
+
+        // A Mac on Automatic has already said which routes to use.
+        let automatic = try XCTUnwrap(
+            routes(nil, mac: state()).applying(MobileConfigurationBuilder.build(state(), revision: 1))
+        )
+        XCTAssertEqual(
+            automatic.candidates(for: .automatic).map(\.mode),
+            [.localOnly, .cloudflare, .tailscaleVPN, .tailscaleFunnel]
+        )
+        XCTAssertEqual(automatic.candidates(for: .tailscaleVPN).map(\.mode), [.tailscaleVPN])
     }
 
     // MARK: - The Mac's ledger
