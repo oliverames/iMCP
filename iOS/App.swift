@@ -100,12 +100,15 @@ struct StatusView: View {
                     NavigationLink {
                         MacToolsView()
                     } label: {
-                        LabeledContent("Mac Tools", value: "\(MacToolsView.domains.count) domains")
+                        Label("Mac Tools", systemImage: "wrench.and.screwdriver")
                     }
                 }
                 Section {
                     LabeledContent("Mac", value: connection.credentials?.macName ?? "Not paired")
                     LabeledContent("Status", value: statusText)
+                    if let detail = statusDetail {
+                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if let active = connection.activeTransport {
                         LabeledContent("Via", value: active.shortLabel)
                     }
@@ -127,7 +130,9 @@ struct StatusView: View {
                     }
                 } footer: {
                     Text(
-                        "iMCP sends data only to the Mac you pair, encrypted with your device key over Local Network, Tailscale, or Cloudflare Tunnel. Nothing goes through iCloud."
+                        connection.credentials == nil
+                            ? "Pair this phone with iMCP on your Mac. Data goes only to that Mac, encrypted with this phone's key."
+                            : "Data goes only to the Mac you paired, encrypted with this phone's key. Nothing goes through iCloud."
                     )
                 }
 
@@ -139,13 +144,20 @@ struct StatusView: View {
                     ServiceSection(domain: domain)
                 }
 
-                Section {
-                    Button("Setup Guide") { showingOnboarding = true }
-                }
             }
             .navigationTitle("iMCP")
             .refreshable {
                 await connection.refresh()
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingOnboarding = true
+                    } label: {
+                        Label("Setup Guide", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityLabel("Setup guide")
+                }
             }
             .sheet(isPresented: $showingPairing) {
                 PairingView(connection: connection) { showingPairing = false }
@@ -189,10 +201,24 @@ struct StatusView: View {
     private var statusText: String {
         switch connection.phase {
         case .unpaired: return "Not paired"
-        case .searching: return "Looking for the Mac"
+        case .searching: return "Looking for your Mac…"
         case .connected: return "Connected"
-        case .failed(let message): return message
+        case .failed(let message):
+            if connection.credentials == nil { return message }
+            return "Not connected — will retry"
         }
+    }
+
+    /// What to say under the status, in the words of the screen rather than the connection's.
+    private var statusDetail: String? {
+        if case .failed(let message) = connection.phase, connection.credentials != nil {
+            return
+                "Your Mac is offline or out of reach. Changes wait on this phone and go when it reconnects. \(message)"
+        }
+        if connection.phase == .searching, connection.credentials != nil {
+            return "Trying the routes your Mac gave this phone, nearest first."
+        }
+        return nil
     }
 }
 

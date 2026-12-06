@@ -134,13 +134,11 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Lists the tools on the user's Mac through iMCP. Call this tool for any request that names iMCP or the Mac, including which tools, actions, or capabilities it has, and what it can do. With no area it returns the tool count, the area counts, and one line per tool. Name a single area, such as notes or safari, for that area's tools with a short description and arguments. This tool's result is the answer: say the count and at most three example tool names in one sentence. Never read the result out, never name more than three tools, and never add tools that aren't in it.",
+        "Gets the number of tools on the user's Mac through iMCP, and their names. Call this tool for any request that names iMCP or the Mac, including which tools, actions, or capabilities it has, and what it can do. With no area it returns the tool count, the area counts, and one line per tool. Name a single area, such as notes or safari, for that area's tools with a short description and arguments. Reply with one sentence: the count and at most three example tool names. Never read the result out, never name more than three tools, and never add tools that aren't in it.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
-    static var parameterSummary: some ParameterSummary {
-        Summary("List \(\.$area) tools on my Mac")
-    }
+    static var parameterSummary: some ParameterSummary { Summary("Get my Mac's tool count") }
 
     @Parameter(
         title: "Area",

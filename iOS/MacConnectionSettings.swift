@@ -36,13 +36,15 @@ struct MacConnectionSection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                LabeledContent("Mac", value: "Paired")
+                LabeledContent("Mac", value: "Paired with \(PhoneCredentials.load()?.macName ?? "your Mac")")
             }
         } header: {
             Text("Mac Connection")
         } footer: {
             Text(
-                "Create an access token in iMCP on your Mac (Settings > Advanced), then enter the Mac address and token here. The token is stored in the Keychain and never leaves this device except to call the Mac."
+                isPaired
+                    ? "Siri can read from this Mac through the pairing. To let Siri change things too, replace the pairing with a Mac address and access token from iMCP on your Mac (Settings > Advanced)."
+                    : "Enter the Mac address and an access token from iMCP on your Mac (Settings > Advanced), or pair from the status screen. The token stays in the Keychain and is only sent to that Mac."
             )
         }
     }

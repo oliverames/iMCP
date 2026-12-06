@@ -317,6 +317,7 @@ final class PhoneConnection: ObservableObject {
             total: total
         )
         try Task.checkCancellation()
+        MacRouteMemory.noteWorked(result.transport)
         let updated = credentials.updating(from: result.welcome)
         if updated != credentials {
             try? updated.save()
@@ -370,7 +371,7 @@ final class PhoneConnection: ObservableObject {
     /// Pull to refresh: collects changes, reuses the open connection (or retries the
     /// dial now), and returns within `limit` whatever the Mac or HealthKit is doing,
     /// leaving the status on screen to say what happened.
-    func refresh(limit: Duration = .seconds(8)) async {
+    func refresh(limit: Duration = .seconds(12)) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -414,7 +415,7 @@ final class PhoneConnection: ObservableObject {
         // Whoever holds the connection (the foreground loop, or this flush) serves the Mac's pulls.
         let owned = channel == nil && loop == nil
         do {
-            try await ensureConnected(total: .seconds(12))
+            try await ensureConnected(total: .seconds(20))
         } catch {
             log.error("Background sync couldn't reach the Mac: \(error.localizedDescription, privacy: .public)")
             return false
@@ -543,11 +544,15 @@ final class PhoneConnection: ObservableObject {
         }
         var lastError: Error?
         let deadline = total.map { ContinuousClock.now.advanced(by: $0) }
-        for (index, candidate) in candidates.enumerated() {
+        // The route that last connected is tried first, so a phone that reaches the Mac
+        // over Cloudflare or Tailscale doesn't wait out a local network that can't see it.
+        let ordered = MacRouteMemory.ordered(candidates)
+        for candidate in ordered {
             if Task.isCancelled { throw CancellationError() }
-            let isLast = index == candidates.count - 1
+            // A route that can't be seen (local discovery behind a firewall, a tunnel that is down)
+            // costs its timeout; keep each one short enough that the next is still tried in time.
             var candidateTimeout: Duration =
-                (!isLast && candidate.mode == .localOnly) ? min(timeout, .seconds(5)) : timeout
+                candidate.mode == .localOnly ? min(timeout, .seconds(4)) : min(timeout, .seconds(8))
             if let deadline {
                 // The whole dial has a budget, so a dead first path can't use it all.
                 let remaining = ContinuousClock.now.duration(to: deadline)
