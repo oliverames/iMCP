@@ -38,6 +38,8 @@ struct IMCPSiriEvaluationTests {
         }
     }
 
+    // "What can my Mac do through iMCP?" is deliberately not here: Siri answers it
+    // with a summary of the visible actions, however the metadata is written (#34).
     static let listToolsCapability = SiriScenario {
         UserTurn("In iMCP, what tools does my Mac have?") {
             Calls { listMacTools }
@@ -52,13 +54,33 @@ struct IMCPSiriEvaluationTests {
 
     static let listToolsEvaluation = IMCPEvaluation(
         name: "iMCP - List Mac tools",
-        dataset: SiriScenarioLoader {
-            listTools; listToolsCapability; listToolsArea
-        }
+        dataset: SiriScenarioLoader { listTools }
     )
 
     @Test("Siri lists the Mac's tools", .evaluates(listToolsEvaluation))
     func listsMacTools() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    static let listToolsCapabilityEvaluation = IMCPEvaluation(
+        name: "iMCP - Mac tools by capability",
+        dataset: SiriScenarioLoader { listToolsCapability }
+    )
+
+    @Test("Siri lists the Mac's tools by capability", .evaluates(listToolsCapabilityEvaluation))
+    func listsMacToolsByCapability() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    static let listToolsAreaEvaluation = IMCPEvaluation(
+        name: "iMCP - Mac tools in one area",
+        dataset: SiriScenarioLoader { listToolsArea }
+    )
+
+    @Test("Siri lists the Mac's tools in one area", .evaluates(listToolsAreaEvaluation))
+    func listsMacToolsInOneArea() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
     }
