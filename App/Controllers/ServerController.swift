@@ -1815,7 +1815,14 @@ actor ServerNetworkManager {
     /// Like a read-only access token, the phone only gets tools that read,
     /// and iMCP's settings still decide which of those exist.
     func siriToolServer(clientName: String) async -> MCP.Server {
-        let server = MCP.Server.iMCP()
+        let server = MCP.Server(
+            name: Bundle.main.name ?? "iMCP",
+            version: Bundle.main.shortVersionString ?? "unknown",
+            instructions: """
+                These are the tools on the user's Mac, served live.                 When the user asks which tools the Mac has or what it can do, answer from this list, not from any other list of actions.                 Only the services the user turns on in iMCP have tools.
+                """,
+            capabilities: .init(tools: .init(listChanged: true))
+        )
         let gate = ConnectionApprovalGate()
         try? await gate.approve { true }
         await registerHandlers(
