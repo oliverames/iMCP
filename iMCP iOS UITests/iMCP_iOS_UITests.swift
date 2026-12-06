@@ -32,6 +32,8 @@ struct IMCPSiriEvaluationTests {
     // answer has to come from the Mac. Siri must not list the few iMCP actions it
     // can see. Each phrasing is its own evaluation: one phrasing that leaves the
     // turn early or times out shouldn't fail the others with it.
+    // imcp-routing is checked by loadsRoutingSkill(), not required here: Siri does
+    // not report loading it on a plain list request.
     static let listTools = SiriScenario {
         UserTurn("In iMCP, list the tools available on my Mac") {
             Calls { listMacTools }
