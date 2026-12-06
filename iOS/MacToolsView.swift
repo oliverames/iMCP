@@ -34,7 +34,7 @@ struct MacToolsView: View {
             tool: "Fetch Voicemails"
         ),
         .init(id: "calls", name: "Calls", symbol: "phone", tint: .green, tool: "Call History"),
-        .init(id: "utilities", name: "Utilities", symbol: "ellipsis.circle", tint: .gray, tool: "List Tools on My Mac"),
+        .init(id: "utilities", name: "Utilities", symbol: "ellipsis.circle", tint: .gray, tool: "List My Mac's Tools"),
     ]
 
     var body: some View {

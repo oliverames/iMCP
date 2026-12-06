@@ -132,9 +132,9 @@ enum MacToolCatalog {
 @available(iOS 27.3, *)
 @AppIntent(.tool)
 struct ListMacToolsIntent {
-    static let title: LocalizedStringResource = "List Tools on My Mac"
+    static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Fetches the tools the user's Mac is serving through iMCP right now, with a count and each tool's name grouped by area. The Mac has hundreds of tools and the list changes as the user adds them. The iMCP actions you can see are shortcuts for only a few of them, so never answer a question about which tools the Mac has, or what it can do, from those: call this tool instead. Give an area, such as notes or safari, to get that area's tools with a description and arguments for each.",
+        "Lists the tools on the user's Mac through iMCP. Call this tool for any request that names iMCP or the Mac, including which tools, actions, or capabilities it has, and what it can do. With no area it returns the tool count, the area counts, and one line per tool. Name a single area, such as notes or safari, for that area's tools with a short description and arguments. Answer in one or two sentences from the result, with the count and a few examples; never speak the whole list and never add tools that aren't in it.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
@@ -161,8 +161,8 @@ struct ListMacToolsIntent {
 struct CallMacToolIntent: LongRunningIntent {
     static let title: LocalizedStringResource = "Run Mac Tool"
     static let description = IntentDescription(
-        "Runs a tool on the user's Mac by its tool name, such as safari_tabs_list or notes_fetch, with its arguments as a JSON object. Use it whenever the user names a tool or asks to run or call one, even when another iMCP action covers the same area, and for any Mac tool that no other action covers. List Tools on My Mac gives the names and, for one area, each tool's arguments. Use {} for a tool that takes no arguments.",
-        searchKeywords: ["mac", "tool", "run", "call", "execute"]
+        "Runs a tool on the user's Mac by its tool name, such as safari_tabs_list or notes_fetch, with its arguments as a JSON object. Use it whenever the user names a tool or asks to run or call one, even when another iMCP action covers the same area, and for any Mac tool that no other action covers. List My Mac's Tools gives the names and, for one area, each tool's arguments. Use {} for a tool that takes no arguments.",
+        searchKeywords: ["mac", "tool", "run", "call", "execute", "iMCP"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary {

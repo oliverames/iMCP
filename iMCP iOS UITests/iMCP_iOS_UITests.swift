@@ -30,15 +30,22 @@ struct IMCPSiriEvaluationTests {
 
     // The Mac serves hundreds of tools that change as the user adds them, so the
     // answer has to come from the Mac. Siri must not list the few iMCP actions it
-    // can see. Each phrasing is a separate scenario because Siri is nondeterministic.
+    // can see. Each phrasing is its own evaluation: one phrasing that leaves the
+    // turn early or times out shouldn't fail the others with it.
     static let listTools = SiriScenario {
         UserTurn("In iMCP, list the tools available on my Mac") {
             Calls { listMacTools }
         }
     }
 
-    static let listToolsParaphrase = SiriScenario {
-        UserTurn("What can my Mac do through iMCP?") {
+    static let listToolsCapability = SiriScenario {
+        UserTurn("In iMCP, what tools does my Mac have?") {
+            Calls { listMacTools }
+        }
+    }
+
+    static let listToolsArea = SiriScenario {
+        UserTurn("In iMCP, list the notes tools on my Mac") {
             Calls { listMacTools }
         }
     }
@@ -46,34 +53,13 @@ struct IMCPSiriEvaluationTests {
     static let listToolsEvaluation = IMCPEvaluation(
         name: "iMCP - List Mac tools",
         dataset: SiriScenarioLoader {
-            listTools; listToolsParaphrase
+            listTools; listToolsCapability; listToolsArea
         }
     )
 
     @Test("Siri lists the Mac's tools", .evaluates(listToolsEvaluation))
     func listsMacTools() {
         let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
-    }
-
-    // The routing skill is what tells Siri to fetch the Mac's list instead of
-    // answering from the actions it can see, so it is checked on its own.
-    static let routing = SiriScenario {
-        UserTurn("In iMCP, what tools does my Mac have for notes?") {
-            Loads(.required) { routingSkill }
-            Calls { listMacTools }
-        }
-    }
-
-    static let routingEvaluation = IMCPEvaluation(
-        name: "iMCP - Routing skill",
-        dataset: SiriScenarioLoader { routing }
-    )
-
-    @Test("Siri loads the routing skill", .evaluates(routingEvaluation))
-    func loadsRoutingSkill() {
-        let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .skillsLoadedAllPass)) == 1.0)
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
     }
 

@@ -109,7 +109,10 @@ enum MacMCPClient: Sendable {
     static func listTools(timeout: Duration) async throws -> [MCP.Tool] {
         let start = ContinuousClock.now
         let tools = try await withClient(timeout: timeout) { client in
-            try await client.listTools().tools
+            let listed = try await client.listTools()
+            // The phone's sync connection is the usual route; don't wait for it to go away.
+            await client.disconnect()
+            return listed.tools
         }
         MacCallLog.note("listed \(tools.count) tools in \(Self.elapsed(since: start))")
         return tools
@@ -124,6 +127,7 @@ enum MacMCPClient: Sendable {
         let start = ContinuousClock.now
         let value = try await withClient(timeout: timeout) { client in
             let (content, isError) = try await client.callTool(name: name, arguments: arguments)
+            await client.disconnect()
             let value = textValue(content)
             if isError == true {
                 throw MacClientError.toolFailed(value.stringValue ?? "The Mac reported that \(name) failed.")
@@ -174,18 +178,19 @@ enum MacMCPClient: Sendable {
                     throw MacClientError.notReachable(message)
                 }
                 return try await bounded(timeout, what: "The Mac didn't answer in time.") {
-                    try await onLAN(credentials, request)
+                    try await onLAN(credentials, timeout: timeout, request)
                 }
             }
         case .lan(let credentials):
             return try await bounded(timeout, what: "The Mac didn't answer in time.") {
-                try await onLAN(credentials, request)
+                try await onLAN(credentials, timeout: timeout, request)
             }
         }
     }
 
     private static func onLAN<T: Sendable>(
         _ credentials: PhoneCredentials,
+        timeout: Duration,
         _ request: @escaping @Sendable (MCP.Client) async throws -> T
     ) async throws -> T {
         let client: MCP.Client
@@ -198,14 +203,26 @@ enum MacMCPClient: Sendable {
         } catch {
             throw MacClientError.notReachable(error.localizedDescription)
         }
-        do {
-            let value = try await request(client)
-            await client.disconnect()
-            return value
-        } catch {
-            await client.disconnect()
-            throw MacClientError.toolFailed(Self.message(for: error))
+        // One exchange per connection: the connect and the request share the budget, and the
+        // connection is closed when either is done. A client that only connects (a reachability
+        // check) leaves as soon as it has its answer.
+        let outcome = await withTaskGroup(of: (T?, Error?).self) { group in
+            group.addTask {
+                do { return (try await request(client), nil) } catch { return (nil, error) }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return (nil, MacClientError.timedOut("The Mac didn't answer in time."))
+            }
+            let first = await group.next()!
+            group.cancelAll()
+            _ = await group.next()
+            return first
         }
+        await client.disconnect()
+        let (value, failure) = outcome
+        if let failure { throw failure }
+        return value!
     }
 
     private static func onHTTP<T: Sendable>(
