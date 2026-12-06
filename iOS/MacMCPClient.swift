@@ -101,8 +101,14 @@ enum MacMCPClient: Sendable {
 
     /// The Mac's tools, as the Mac lists them.
     static func listTools() async throws -> [MCP.Tool] {
+        try await listTools(timeout: callTimeout)
+    }
+
+    /// The Mac's tools, with a deadline of the caller's. The list can be long, and the tool
+    /// that shows it to Siri keeps its own shorter deadline so a slow Mac can't use the turn.
+    static func listTools(timeout: Duration) async throws -> [MCP.Tool] {
         let start = ContinuousClock.now
-        let tools = try await withClient(timeout: callTimeout) { client in
+        let tools = try await withClient(timeout: timeout) { client in
             try await client.listTools().tools
         }
         MacCallLog.note("listed \(tools.count) tools in \(Self.elapsed(since: start))")
@@ -296,27 +302,25 @@ enum MacMCPClient: Sendable {
 }
 
 /// What each Siri tool call did, for a run on a device. os_log can't be read from a physical
-/// device, so debug builds also append to Documents/mac-client.log, which devicectl can copy off.
-/// It names routes, tools, and durations, and never holds a key or token.
+/// device, so every build also appends to the App Group's mac-client.log, which devicectl can
+/// copy off. It names routes, tools, and durations, and never holds a key or token.
 enum MacCallLog {
     private static let queue = DispatchQueue(label: "co.dododo.iMCP.iOS.mac-call-log")
     private static let limit = 256 * 1024
 
     static func note(_ message: String) {
         MacMCPClient.log.info("\(message, privacy: .public)")
-        #if DEBUG
-            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        queue.async {
+            let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+            guard let directory = MobileAppGroup.containerURL() else { return }
+            let url = directory.appendingPathComponent("mac-client.log")
+            let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            let kept = old.utf8.count > limit ? "" : old
+            try? (kept + line).write(to: url, atomically: true, encoding: .utf8)
+            // The App Group is outside what devicectl can copy, so mirror the log into Documents.
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("mac-client.log")
-            queue.async {
-                let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
-                let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-                guard var kept = old.utf8.count > limit ? nil : old else {
-                    try? line.write(to: url, atomically: true, encoding: .utf8)
-                    return
-                }
-                kept += line
-                try? kept.write(to: url, atomically: true, encoding: .utf8)
-            }
-        #endif
+            try? (kept + line).write(to: documents, atomically: true, encoding: .utf8)
+        }
     }
 }

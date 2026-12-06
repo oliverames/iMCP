@@ -24,6 +24,8 @@ private func runMacTool(
 enum MacToolCallBudget {
     static let `default` = MacMCPClient.callTimeout
     static let long: Duration = .seconds(45)
+    /// Showing the catalog is formatting a list the Mac already answered with.
+    static let catalog: Duration = .seconds(12)
 }
 
 /// The Mac's tool list in a form Siri can read in one turn: every tool's name grouped by area,
@@ -149,7 +151,7 @@ struct ListMacToolsIntent {
     var area: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        let tools = try await MacMCPClient.listTools()
+        let tools = try await MacMCPClient.listTools(timeout: MacToolCallBudget.catalog)
         return .result(value: MacToolCatalog.json(tools, area: area))
     }
 }

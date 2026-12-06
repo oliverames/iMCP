@@ -34,14 +34,12 @@ struct IMCPSiriEvaluationTests {
     static let listTools = SiriScenario {
         UserTurn("In iMCP, list the tools available on my Mac") {
             Calls { listMacTools }
-            Loads(.required) { routingSkill }
         }
     }
 
     static let listToolsParaphrase = SiriScenario {
         UserTurn("What can my Mac do through iMCP?") {
             Calls { listMacTools }
-            Loads(.required) { routingSkill }
         }
     }
 
@@ -56,7 +54,27 @@ struct IMCPSiriEvaluationTests {
     func listsMacTools() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    // The routing skill is what tells Siri to fetch the Mac's list instead of
+    // answering from the actions it can see, so it is checked on its own.
+    static let routing = SiriScenario {
+        UserTurn("In iMCP, what tools does my Mac have for notes?") {
+            Loads(.required) { routingSkill }
+            Calls { listMacTools }
+        }
+    }
+
+    static let routingEvaluation = IMCPEvaluation(
+        name: "iMCP - Routing skill",
+        dataset: SiriScenarioLoader { routing }
+    )
+
+    @Test("Siri loads the routing skill", .evaluates(routingEvaluation))
+    func loadsRoutingSkill() {
+        let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .skillsLoadedAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
     }
 
     // A named tool is run by name, even though a typed action covers the same area.
