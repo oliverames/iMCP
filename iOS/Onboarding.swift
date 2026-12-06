@@ -284,7 +284,7 @@ private struct PermissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                ServiceIcon(domain: domain)
+                SettingsIcon(symbol: domain.symbolName, color: domain.tint)
                 Text(domain.title).font(.headline)
                     .accessibilityAddTraits(.isHeader)
             }

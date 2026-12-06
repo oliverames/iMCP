@@ -97,36 +97,33 @@ struct StatusView: View {
                 ApprovalsSection(approvals: approvals)
                 MacConnectionSection()
                 Section {
+                    if connection.credentials == nil {
+                        Button {
+                            showingPairing = true
+                        } label: {
+                            RowLabel(title: "Pair with a Mac", subtitle: "Scan the code from iMCP on your Mac") {
+                                SettingsIcon(symbol: "link", color: .blue)
+                            }
+                        }
+                    } else {
+                        NavigationLink {
+                            TransportSettingsView(connection: connection)
+                        } label: {
+                            RowLabel(
+                                title: connection.credentials?.macName ?? "Your Mac",
+                                subtitle: statusDetail ?? statusText
+                            ) {
+                                SettingsIcon(symbol: "desktopcomputer", color: .blue)
+                            }
+                        }
+                        Button("Unpair") { confirmingUnpair = true }
+                    }
                     NavigationLink {
                         MacToolsView()
                     } label: {
-                        Label("Mac Tools", systemImage: "wrench.and.screwdriver")
-                    }
-                }
-                Section {
-                    LabeledContent("Mac", value: connection.credentials?.macName ?? "Not paired")
-                    LabeledContent("Status", value: statusText)
-                    if let detail = statusDetail {
-                        Text(detail).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if let active = connection.activeTransport {
-                        LabeledContent("Via", value: active.shortLabel)
-                    }
-                    NavigationLink {
-                        TransportSettingsView(connection: connection)
-                    } label: {
-                        LabeledContent("Connection Mode", value: connection.transportMode.shortLabel)
-                    }
-                    if connection.phase != .connected, let last = connection.lastConnected {
-                        LabeledContent("Last connected", value: last.formatted(date: .omitted, time: .shortened))
-                    }
-                    if connection.queuedBatches > 0 {
-                        LabeledContent("Waiting to send", value: "\(connection.queuedBatches) batches")
-                    }
-                    if connection.credentials == nil {
-                        Button("Pair with a Mac") { showingPairing = true }
-                    } else {
-                        Button("Unpair", role: .destructive) { confirmingUnpair = true }
+                        RowLabel(title: "Mac Tools", subtitle: "What Siri can do on your Mac") {
+                            SettingsIcon(symbol: "wrench.and.screwdriver", color: .gray)
+                        }
                     }
                 } footer: {
                     Text(
@@ -143,7 +140,6 @@ struct StatusView: View {
                 ForEach(MobileDomain.allCases, id: \.self) { domain in
                     ServiceSection(domain: domain)
                 }
-
             }
             .navigationTitle("iMCP")
             .refreshable {
@@ -209,14 +205,13 @@ struct StatusView: View {
         }
     }
 
-    /// What to say under the status, in the words of the screen rather than the connection's.
+    /// The line under the Mac's name: what the connection is doing, in the screen's words.
     private var statusDetail: String? {
-        if case .failed(let message) = connection.phase, connection.credentials != nil {
-            return
-                "Your Mac is offline or out of reach. Changes wait on this phone and go when it reconnects. \(message)"
+        if case .failed = connection.phase, connection.credentials != nil {
+            return "Not connected — changes wait on this phone and go when it reconnects"
         }
         if connection.phase == .searching, connection.credentials != nil {
-            return "Trying the routes your Mac gave this phone, nearest first."
+            return "Looking for your Mac…"
         }
         return nil
     }
@@ -240,20 +235,6 @@ extension MobileDomain {
     }
 }
 
-/// A service's symbol on a rounded tile, like the icons in Settings.
-struct ServiceIcon: View {
-    let domain: MobileDomain
-
-    var body: some View {
-        Image(systemName: domain.symbolName)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 28, height: 28)
-            .background(domain.tint.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
 /// A service's switch, what it shares, and its permissions.
 struct ServiceSection: View {
     let domain: MobileDomain
@@ -273,7 +254,7 @@ struct ServiceSection: View {
                 Label {
                     Text(domain.title)
                 } icon: {
-                    ServiceIcon(domain: domain)
+                    SettingsIcon(symbol: domain.symbolName, color: domain.tint)
                 }
             }
             if let error {

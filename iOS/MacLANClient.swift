@@ -66,9 +66,8 @@ enum MacLANClient {
             }
         }
         let tried = candidates.map(\.mode.shortLabel).formatted(.list(type: .and))
-        throw MacClientError.notReachable(
-            "none of its routes answered (\(tried)). \(lastError?.localizedDescription ?? "")"
-        )
+        MacCallLog.note("no route answered (\(tried)): \(lastError?.localizedDescription ?? "")")
+        throw MacClientError.notReachable("none of its routes answered")
     }
 
     private static func dial(

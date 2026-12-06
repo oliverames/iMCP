@@ -67,19 +67,34 @@ enum MacClientError: Error, CustomLocalizedStringResourceConvertible, CustomStri
 
     var errorDescription: String? { description }
 
+    /// What Siri says. A list is spoken as "a, b and c", and the "i_mcp_" prefix of a
+    /// tool name is left out, so a refusal names "list my mac's tools", not an identifier.
     var description: String {
         switch self {
         case .notConfigured:
-            "This iPhone isn't set up to call a Mac. Pair it with iMCP on the Mac, or enter a Mac address and access token in iMCP on this device."
-        case .notReachable(let message):
-            "The Mac couldn't be reached: \(message)"
-        case .timedOut(let what):
-            "\(what) The Mac may be asleep, off, or still busy with the last request."
+            "This iPhone isn't set up to call a Mac yet. Pair it with iMCP on the Mac, or add the Mac address and an access token in iMCP on this device."
+        case .notReachable:
+            "I couldn't reach your Mac. Check that iMCP is open on it and that this phone is connected to it, then try again."
+        case .timedOut:
+            "Your Mac didn't answer in time. It may be asleep or busy; try again in a moment."
         case .toolFailed(let message):
-            message
-        case .keychain(let message):
-            message
+            Self.spoken(message)
+        case .keychain:
+            "I couldn't read this phone's connection settings. Open iMCP on this device and try again."
         }
+    }
+
+    /// Makes a message from the Mac sound like a person: no `i_mcp_` prefixes, no JSON.
+    static func spoken(_ message: String) -> String {
+        var text =
+            message
+            .replacingOccurrences(of: "i_mcp_", with: "", options: .caseInsensitive)
+            .replacingOccurrences(of: "imcp_", with: "", options: .caseInsensitive)
+        for token in ["{\"query\":\"budget\"}", "{}", "\"", "{", "}"] {
+            text = text.replacingOccurrences(of: token, with: "")
+        }
+        text = text.replacingOccurrences(of: "  ", with: " ")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     var localizedStringResource: LocalizedStringResource { LocalizedStringResource(stringLiteral: description) }
@@ -130,7 +145,9 @@ enum MacMCPClient: Sendable {
             await client.disconnect()
             let value = textValue(content)
             if isError == true {
-                throw MacClientError.toolFailed(value.stringValue ?? "The Mac reported that \(name) failed.")
+                throw MacClientError.toolFailed(
+                    value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
+                )
             }
             return value
         }
@@ -310,9 +327,7 @@ enum MacMCPClient: Sendable {
         guard let data = trimmed.data(using: .utf8),
             case .object(let object) = (try? JSONDecoder().decode(Value.self, from: data)) ?? .null
         else {
-            throw MacClientError.toolFailed(
-                "The arguments must be a JSON object such as {\"query\":\"budget\"}, or {} for none."
-            )
+            throw MacClientError.toolFailed("The arguments must be a JSON object, such as a query, or empty for none.")
         }
         return object
     }

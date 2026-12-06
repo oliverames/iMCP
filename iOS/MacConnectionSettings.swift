@@ -13,7 +13,9 @@ struct MacConnectionSection: View {
     var body: some View {
         Section {
             if endpoint != nil {
-                LabeledContent("Mac", value: "Configured")
+                RowLabel(title: "Configured", subtitle: endpoint?.url.absoluteString) {
+                    SettingsIcon(symbol: "point.3.connected.trianglepath.dotted", color: .green)
+                }
                 Button("Change", role: .destructive) { clear() }
             } else if !isPaired {
                 TextField("https://imcp.dev/mcp", text: $urlText)
@@ -36,7 +38,12 @@ struct MacConnectionSection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
-                LabeledContent("Mac", value: "Paired with \(PhoneCredentials.load()?.macName ?? "your Mac")")
+                RowLabel(
+                    title: "Paired",
+                    subtitle: PhoneCredentials.load()?.macName ?? "Your Mac"
+                ) {
+                    SettingsIcon(symbol: "link", color: .blue)
+                }
             }
         } header: {
             Text("Mac Connection")
