@@ -223,15 +223,50 @@ struct MobilePhoneRoutes: Equatable, Sendable {
     }
 
     /// The endpoints to try for `mode`, in order. Once the Mac has sent a configuration, it decides the order.
+    ///
+    /// A configuration that only offers the local route (for example one saved
+    /// before the remote routes were enabled) still falls back to the baked
+    /// remote endpoints, so a phone behind a firewall that blocks local
+    /// discovery can still reach the Mac through Cloudflare or Tailscale.
     func candidates(for mode: MobileTransportMode) -> [MobileTransportCandidate] {
-        if let configuration { return configuration.candidates(for: mode) }
+        if let configuration {
+            var candidates = configuration.candidates(for: mode)
+            if (mode == .automatic || mode == .localOnly), configuration.recommendedMode == .localOnly {
+                candidates += fallbackRemoteCandidates()
+            }
+            return candidates
+        }
         return mode.candidates(
             service: service,
             tailnetHost: tailnetHost,
             tailnetPort: tailnetPort,
             funnelURL: funnelURL,
             cloudflareURL: cloudflareURL
-        )
+        ) + ((mode == .automatic || mode == .localOnly) ? fallbackRemoteCandidates() : [])
+    }
+
+    /// The baked remote endpoints from the dev bootstrap, when the phone has
+    /// no configuration route for them. Empty for a TestFlight build without
+    /// a bootstrap.
+    private func fallbackRemoteCandidates() -> [MobileTransportCandidate] {
+        var candidates: [MobileTransportCandidate] = []
+        if !DevBootstrap.isConfigured { return candidates }
+        if let url = MobileLink.normalizedWebSocketURL(DevBootstrap.cloudflareMobileURL),
+            let parsed = URL(string: url)
+        {
+            candidates.append(.cloudflare(url: parsed))
+        }
+        if let host = DevBootstrap.tailnetHost, !host.isEmpty {
+            let port =
+                DevBootstrap.tailnetMobilePort > 0 ? DevBootstrap.tailnetMobilePort : MobileLink.defaultRemotePort
+            candidates.append(.tailscaleVPN(host: host, port: port))
+        }
+        if let url = MobileLink.normalizedWebSocketURL(DevBootstrap.funnelMobileURL),
+            let parsed = URL(string: url)
+        {
+            candidates.append(.tailscaleFunnel(url: parsed))
+        }
+        return candidates
     }
 }
 
