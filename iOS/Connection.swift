@@ -322,6 +322,8 @@ final class PhoneConnection: ObservableObject {
             try? updated.save()
             self.credentials = updated
         }
+        // A Siri tool call dials this route first, so it doesn't wait out a route that is down.
+        MacRouteMemory.noteWorked(result.transport)
         adopt(result.channel, transport: result.transport)
     }
 

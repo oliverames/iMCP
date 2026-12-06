@@ -6,6 +6,6 @@ description: Run a shortcut, check the time, play a sound, or use the Mac's othe
 # Mac Utilities
 
 - Run a shortcut with Run Mac Shortcut (name, optional input). It confirms before running.
-- List shortcuts with Call Mac Tool `shortcuts_list`; create one with `shortcuts_create` (opens Shortcuts' Add sheet; the user confirms).
-- Play a sound with Call Mac Tool `utilities_beep`.
-- For anything else, use List Mac Tools to find the tool, then Call Mac Tool.
+- List shortcuts with Run Mac Tool `shortcuts_list`; create one with `shortcuts_create` (opens Shortcuts' Add sheet; the user confirms).
+- Play a sound with Run Mac Tool `utilities_beep`.
+- For anything else, use List Tools on My Mac to find the tool, then the Run Mac Tool tool.

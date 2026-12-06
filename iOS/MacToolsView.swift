@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Every Mac domain the iPhone can reach through iMCP, shown as a native iOS 27
 /// list so the app is a natural counterpart to the Mac app. Each row names the
-/// typed Siri tool that acts on that domain; the generic Call Mac Tool bridge
+/// typed Siri tool that acts on that domain; the generic Run Mac Tool bridge
 /// covers everything else.
 struct MacToolsView: View {
     struct Domain: Identifiable {
@@ -25,7 +25,7 @@ struct MacToolsView: View {
         .init(id: "home", name: "Home", symbol: "house", tint: .orange, tool: "Home Accessories"),
         .init(id: "music", name: "Music", symbol: "music.note", tint: .pink, tool: "Now Playing"),
         .init(id: "shortcuts", name: "Shortcuts", symbol: "wand.and.stars", tint: .purple, tool: "Run Mac Shortcut"),
-        .init(id: "terminal", name: "Terminal", symbol: "terminal", tint: .gray, tool: "Call Mac Tool"),
+        .init(id: "terminal", name: "Terminal", symbol: "terminal", tint: .gray, tool: "Run Mac Tool"),
         .init(
             id: "voicemail",
             name: "Voicemail",
@@ -34,7 +34,7 @@ struct MacToolsView: View {
             tool: "Fetch Voicemails"
         ),
         .init(id: "calls", name: "Calls", symbol: "phone", tint: .green, tool: "Call History"),
-        .init(id: "utilities", name: "Utilities", symbol: "ellipsis.circle", tint: .gray, tool: "List Mac Tools"),
+        .init(id: "utilities", name: "Utilities", symbol: "ellipsis.circle", tint: .gray, tool: "List Tools on My Mac"),
     ]
 
     var body: some View {

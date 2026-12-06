@@ -5,7 +5,7 @@ description: Read, search, create, and edit Apple Notes on the Mac. Use when the
 
 # Mac Notes
 
-- Find notes with Call Mac Tool `notes_fetch` (by text, folder, dates, tag, pinned, shared); read with `notes_get` or `notes_read`.
+- Find notes with Run Mac Tool `notes_fetch` (by text, folder, dates, tag, pinned, shared); read with `notes_get` or `notes_read`.
 - Create with `notes_create`; create a folder with `notes_create_folder`.
 - Edit text in place with `notes_edit` (give 1 to 20 edits, dryRun first). For styled edits use the `notes_preview_*` then `notes_apply_*` pair with the returned revision.
 - Pass `expectedContentHash` from a read to the tools that change or delete a note. Never retry a create; read back after a timeout.

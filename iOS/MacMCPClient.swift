@@ -56,9 +56,12 @@ struct MacEndpoint: Codable, Equatable, Sendable {
     }
 }
 
-enum MacClientError: LocalizedError, CustomStringConvertible {
+/// Why a Siri tool call got no answer from the Mac. Siri reads the message,
+/// so it says what went wrong and what would fix it.
+enum MacClientError: Error, CustomLocalizedStringResourceConvertible, CustomStringConvertible {
     case notConfigured
     case notReachable(String)
+    case timedOut(String)
     case toolFailed(String)
     case keychain(String)
 
@@ -67,44 +70,71 @@ enum MacClientError: LocalizedError, CustomStringConvertible {
     var description: String {
         switch self {
         case .notConfigured:
-            "This iPhone isn't set up to call the Mac. In iMCP on the Mac, create an access token in Settings > Advanced, then enter the Mac address and token in iMCP on this device."
+            "This iPhone isn't set up to call a Mac. Pair it with iMCP on the Mac, or enter a Mac address and access token in iMCP on this device."
         case .notReachable(let message):
             "The Mac couldn't be reached: \(message)"
+        case .timedOut(let what):
+            "\(what) The Mac may be asleep, off, or still busy with the last request."
         case .toolFailed(let message):
             message
         case .keychain(let message):
             message
         }
     }
+
+    var localizedStringResource: LocalizedStringResource { LocalizedStringResource(stringLiteral: description) }
 }
 
-/// Calls the Mac's MCP tools over Streamable HTTP `/mcp` with a Keychain access token.
+/// Calls the Mac's MCP tools for the Siri tool intents.
 ///
-/// Each call is short-lived: a background `AppIntent` wakes the app, opens one HTTP
-/// session, calls `initialize`, runs the tool, and disconnects. The LAN client-role
-/// path over `MobileChannel` is a follow-up (see issue #33); this is the HTTP path.
+/// Each call is short-lived: it opens one connection, runs one request, and disconnects.
+/// A phone with a Mac address and access token uses the Mac's HTTP server. Otherwise a
+/// paired Mac serves its read-only tools over the same routes the phone's sync connection
+/// uses, with no token to enter.
 enum MacMCPClient: Sendable {
 
-    private static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "mac-client")
+    static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "mac-client")
 
-    /// The tools the Mac offers, as a JSON object `{tools: [...]}`.
-    static func listTools() async throws -> Value {
-        return try await call(.listTools)
+    /// How long a call has in all, finding the Mac and running the request included.
+    /// A plain background intent gets about 30 seconds from iOS.
+    static let callTimeout: Duration = .seconds(25)
+
+    /// The Mac's tools, as the Mac lists them.
+    static func listTools() async throws -> [MCP.Tool] {
+        let start = ContinuousClock.now
+        let tools = try await withClient(timeout: callTimeout) { client in
+            try await client.listTools().tools
+        }
+        MacCallLog.note("listed \(tools.count) tools in \(Self.elapsed(since: start))")
+        return tools
     }
 
-    /// Calls one Mac tool with a JSON arguments object and returns its JSON result.
-    static func callTool(_ name: String, _ argumentsJSON: String) async throws -> Value {
-        let args = decodeObject(argumentsJSON)
-        return try await call(.callTool(name: name, arguments: args))
+    /// Calls one Mac tool with its arguments and returns its JSON result.
+    static func callTool(
+        _ name: String,
+        _ arguments: [String: Value],
+        timeout: Duration = callTimeout
+    ) async throws -> Value {
+        let start = ContinuousClock.now
+        let value = try await withClient(timeout: timeout) { client in
+            let (content, isError) = try await client.callTool(name: name, arguments: arguments)
+            let value = textValue(content)
+            if isError == true {
+                throw MacClientError.toolFailed(value.stringValue ?? "The Mac reported that \(name) failed.")
+            }
+            return value
+        }
+        MacCallLog.note("ran \(name) in \(Self.elapsed(since: start)), \(Self.sizeOf(value)) back")
+        return value
     }
 
-    private static func loadEndpoint() -> MacEndpoint? {
-        MacEndpoint.load()
+    private static func elapsed(since start: ContinuousClock.Instant) -> Duration {
+        start.duration(to: .now)
     }
 
-    private enum Request {
-        case listTools
-        case callTool(name: String, arguments: [String: Value])
+    private static func sizeOf(_ value: Value) -> String {
+        let bytes = (try? JSONEncoder().encode(value))?.count ?? 0
+        return bytes < 1024 ? "\(bytes) bytes" : String(format: "%.1f KB", Double(bytes) / 1024)
     }
 
     private enum Transport {
@@ -112,61 +142,70 @@ enum MacMCPClient: Sendable {
         case lan(PhoneCredentials)
     }
 
-    /// Picks the transport: the HTTP endpoint when configured, otherwise the LAN
-    /// client-role over the paired device key. An HTTP call that can't reach the Mac
-    /// falls back to the LAN path when the phone is paired.
+    /// Picks the transport: the HTTP endpoint when configured, otherwise the paired
+    /// Mac over the phone's routes. An HTTP call that can't reach the Mac falls back
+    /// to the paired routes when the phone is paired.
     private static func resolve() throws -> Transport {
-        if let endpoint = loadEndpoint() { return .http(endpoint) }
+        if let endpoint = MacEndpoint.load() { return .http(endpoint) }
         guard let credentials = PhoneCredentials.load() else { throw MacClientError.notConfigured }
         return .lan(credentials)
     }
 
-    private static func call(_ request: Request) async throws -> Value {
+    /// Opens a connection to the Mac, runs `request` on it, and closes it, all within `timeout`.
+    private static func withClient<T: Sendable>(
+        timeout: Duration,
+        _ request: @escaping @Sendable (MCP.Client) async throws -> T
+    ) async throws -> T {
         switch try resolve() {
         case .http(let endpoint):
             do {
-                return try await callHTTP(endpoint, request)
-            } catch MacClientError.notReachable where PhoneCredentials.load() != nil {
-                return try await callLAN(PhoneCredentials.load()!, request)
+                return try await bounded(timeout, what: "The Mac's address didn't answer in time.") {
+                    try await onHTTP(endpoint, request)
+                }
+            } catch MacClientError.notReachable(let message) where PhoneCredentials.load() != nil {
+                MacCallLog.note("the Mac address failed (\(message)); trying the paired routes")
+                guard let credentials = PhoneCredentials.load() else {
+                    throw MacClientError.notReachable(message)
+                }
+                return try await bounded(timeout, what: "The Mac didn't answer in time.") {
+                    try await onLAN(credentials, request)
+                }
             }
         case .lan(let credentials):
-            return try await callLAN(credentials, request)
+            return try await bounded(timeout, what: "The Mac didn't answer in time.") {
+                try await onLAN(credentials, request)
+            }
         }
     }
 
-    private static func callLAN(_ credentials: PhoneCredentials, _ request: Request) async throws -> Value {
+    private static func onLAN<T: Sendable>(
+        _ credentials: PhoneCredentials,
+        _ request: @escaping @Sendable (MCP.Client) async throws -> T
+    ) async throws -> T {
         let client: MCP.Client
         do {
             client = try await MacLANClient.connect(credentials: credentials)
+        } catch let error as MacClientError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            if error is MacClientError { throw error }
             throw MacClientError.notReachable(error.localizedDescription)
         }
         do {
-            switch request {
-            case .listTools:
-                let listed = try await client.listTools()
-                let object: [String: Value] = ["tools": .array(listed.tools.map(toolValue))]
-                let data = try JSONEncoder().encode(object)
-                await client.disconnect()
-                return try JSONDecoder().decode(Value.self, from: data)
-            case .callTool(let name, let arguments):
-                let (content, isError) = try await client.callTool(name: name, arguments: arguments)
-                let value = textValue(content)
-                await client.disconnect()
-                if isError == true {
-                    throw MacClientError.toolFailed(value.stringValue ?? "The tool failed.")
-                }
-                return value
-            }
+            let value = try await request(client)
+            await client.disconnect()
+            return value
         } catch {
             await client.disconnect()
-            if error is MacClientError { throw error }
-            throw MacClientError.notReachable(error.localizedDescription)
+            throw MacClientError.toolFailed(Self.message(for: error))
         }
     }
 
-    private static func callHTTP(_ endpoint: MacEndpoint, _ request: Request) async throws -> Value {
+    private static func onHTTP<T: Sendable>(
+        _ endpoint: MacEndpoint,
+        _ request: @escaping @Sendable (MCP.Client) async throws -> T
+    ) async throws -> T {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 25
         configuration.timeoutIntervalForResource = 60
@@ -183,53 +222,101 @@ enum MacMCPClient: Sendable {
         let client = Client(name: "iMCP iOS", version: Bundle.main.shortVersionString ?? "unknown")
         do {
             try await client.connect(transport: transport)
-            switch request {
-            case .listTools:
-                let listed = try await client.listTools()
-                let tools = listed.tools.map(toolValue)
-                let object: [String: Value] = ["tools": .array(tools)]
-                let data = try JSONEncoder().encode(object)
-                await client.disconnect()
-                await transport.disconnect()
-                return try JSONDecoder().decode(Value.self, from: data)
-            case .callTool(let name, let arguments):
-                let (content, isError) = try await client.callTool(name: name, arguments: arguments)
-                let value = textValue(content)
-                await client.disconnect()
-                await transport.disconnect()
-                if isError == true {
-                    throw MacClientError.toolFailed(value.stringValue ?? "The tool failed.")
-                }
-                return value
-            }
         } catch {
             await client.disconnect()
             await transport.disconnect()
-            if error is MacClientError { throw error }
             throw MacClientError.notReachable(error.localizedDescription)
         }
+        do {
+            let value = try await request(client)
+            await client.disconnect()
+            await transport.disconnect()
+            return value
+        } catch {
+            await client.disconnect()
+            await transport.disconnect()
+            throw MacClientError.toolFailed(Self.message(for: error))
+        }
     }
 
-    private static func toolValue(_ tool: MCP.Tool) -> Value {
-        let data = (try? JSONEncoder().encode(tool)) ?? Data()
-        return (try? JSONDecoder().decode(Value.self, from: data)) ?? .object([:])
+    /// What Siri should say for an error from the exchange on an open connection.
+    private static func message(for error: Error) -> String {
+        switch error {
+        case let failure as MacClientError:
+            return failure.description
+        case is CancellationError:
+            return "The request to the Mac was cancelled."
+        default:
+            return "The Mac answered with an error: \(error.localizedDescription)"
+        }
     }
 
+    /// Runs `operation`, and gives up with a timed-out error once `timeout` has passed.
+    private static func bounded<T: Sendable>(
+        _ timeout: Duration,
+        what: String,
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw MacClientError.timedOut(what)
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    /// The text a tool returned, as JSON when it is JSON.
     private static func textValue(_ content: [MCP.Tool.Content]) -> Value {
-        let joined = content.compactMap { item -> String? in
+        let texts = content.compactMap { item -> String? in
             if case .text(let text, _, _) = item { return text }
             return nil
-        }.joined(separator: "\n")
-        if let data = joined.data(using: .utf8), let value = try? JSONDecoder().decode(Value.self, from: data) {
-            return value
         }
-        return .string(joined)
+        let values = texts.map { text in
+            (try? JSONDecoder().decode(Value.self, from: Data(text.utf8))) ?? .string(text)
+        }
+        return values.count == 1 ? values[0] : .array(values)
     }
 
-    private static func decodeObject(_ json: String) -> [String: Value] {
-        guard let data = json.data(using: .utf8),
+    /// The arguments of a JSON object, as a tool takes them. An empty string is no arguments.
+    static func arguments(fromJSON json: String) throws -> [String: Value] {
+        let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return [:] }
+        guard let data = trimmed.data(using: .utf8),
             case .object(let object) = (try? JSONDecoder().decode(Value.self, from: data)) ?? .null
-        else { return [:] }
+        else {
+            throw MacClientError.toolFailed(
+                "The arguments must be a JSON object such as {\"query\":\"budget\"}, or {} for none."
+            )
+        }
         return object
+    }
+}
+
+/// What each Siri tool call did, for a run on a device. os_log can't be read from a physical
+/// device, so debug builds also append to Documents/mac-client.log, which devicectl can copy off.
+/// It names routes, tools, and durations, and never holds a key or token.
+enum MacCallLog {
+    private static let queue = DispatchQueue(label: "co.dododo.iMCP.iOS.mac-call-log")
+    private static let limit = 256 * 1024
+
+    static func note(_ message: String) {
+        MacMCPClient.log.info("\(message, privacy: .public)")
+        #if DEBUG
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("mac-client.log")
+            queue.async {
+                let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+                let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                guard var kept = old.utf8.count > limit ? nil : old else {
+                    try? line.write(to: url, atomically: true, encoding: .utf8)
+                    return
+                }
+                kept += line
+                try? kept.write(to: url, atomically: true, encoding: .utf8)
+            }
+        #endif
     }
 }

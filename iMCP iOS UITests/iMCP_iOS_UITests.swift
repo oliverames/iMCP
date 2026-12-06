@@ -26,24 +26,40 @@ struct IMCPSiriEvaluationTests {
     static let appDefinitions = IntentDefinitions(bundleIdentifier: "com.amesconsulting.imcp")
     static let listMacTools = appDefinitions.intents["ListMacToolsIntent"]
     static let callMacTool = appDefinitions.intents["CallMacToolIntent"]
+    static let routingSkill = appDefinitions.skills["imcp-routing"]
 
+    // The Mac serves hundreds of tools that change as the user adds them, so the
+    // answer has to come from the Mac. Siri must not list the few iMCP actions it
+    // can see. Each phrasing is a separate scenario because Siri is nondeterministic.
     static let listTools = SiriScenario {
         UserTurn("In iMCP, list the tools available on my Mac") {
             Calls { listMacTools }
+            Loads(.required) { routingSkill }
         }
     }
 
-    static let evaluation = IMCPEvaluation(
+    static let listToolsParaphrase = SiriScenario {
+        UserTurn("What can my Mac do through iMCP?") {
+            Calls { listMacTools }
+            Loads(.required) { routingSkill }
+        }
+    }
+
+    static let listToolsEvaluation = IMCPEvaluation(
         name: "iMCP - List Mac tools",
-        dataset: SiriScenarioLoader { listTools }
+        dataset: SiriScenarioLoader {
+            listTools; listToolsParaphrase
+        }
     )
 
-    @Test("Siri lists the Mac tools", .evaluates(evaluation))
+    @Test("Siri lists the Mac's tools", .evaluates(listToolsEvaluation))
     func listsMacTools() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .skillsLoadedAllPass)) == 1.0)
     }
 
+    // A named tool is run by name, even though a typed action covers the same area.
     static let callTool = SiriScenario {
         UserTurn("In iMCP, run the safari_tabs_list tool on my Mac") {
             Calls {
@@ -55,9 +71,22 @@ struct IMCPSiriEvaluationTests {
         }
     }
 
+    static let callToolParaphrase = SiriScenario {
+        UserTurn("Use iMCP to call the Mac tool safari_tabs_list with no arguments") {
+            Calls {
+                callMacTool.expect(
+                    toolName: .equals("safari_tabs_list"),
+                    argumentsJSON: .equals("{}")
+                )
+            }
+        }
+    }
+
     static let callEvaluation = IMCPEvaluation(
         name: "iMCP - Call a Mac tool",
-        dataset: SiriScenarioLoader { callTool }
+        dataset: SiriScenarioLoader {
+            callTool; callToolParaphrase
+        }
     )
 
     @Test("Siri calls a Mac tool by name", .evaluates(callEvaluation))

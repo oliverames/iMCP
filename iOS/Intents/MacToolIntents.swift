@@ -1,74 +1,191 @@
 import AppIntents
 import Foundation
+import MCP
 
 // The Siri tool layer. Every intent is a thin wrapper over one Mac MCP tool call:
 // read/search/preview intents return a JSON value with no dialog so Siri can chain
 // them; outbound and destructive intents confirm on the device before dispatching,
 // and the Mac skips its own window for a Siri-confirmed call on a scoped token.
 
-private let macToolError: @Sendable (String) -> Error = { message in
-    NSError(domain: "MacToolIntent", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
-}
-
-private func runMacTool(_ name: String, _ arguments: String) async throws -> String {
-    let value = try await MacMCPClient.callTool(name, arguments)
+private func runMacTool(
+    _ name: String,
+    _ arguments: [String: Value],
+    timeout: Duration = MacToolCallBudget.default
+) async throws -> String {
+    let value = try await MacMCPClient.callTool(name, arguments, timeout: timeout)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     guard let data = try? encoder.encode(value) else { return "{}" }
     return String(decoding: data, as: UTF8.self)
 }
 
+/// How long a tool call may take. iOS gives a plain background intent about 30 seconds; an intent
+/// that runs as a long-running task can take longer, but Siri still waits only about a minute.
+enum MacToolCallBudget {
+    static let `default` = MacMCPClient.callTimeout
+    static let long: Duration = .seconds(45)
+}
+
+/// The Mac's tool list in a form Siri can read in one turn: every tool's name grouped by area,
+/// or one area's tools with a description and the arguments for each.
+enum MacToolCatalog {
+    private struct Catalog: Encodable {
+        let count: Int
+        let areas: [String: [String]]
+    }
+
+    private struct Area: Encodable {
+        let area: String
+        let count: Int
+        let tools: [Detail]
+        /// How many of the area's tools were left out to keep the list short.
+        let more: Int?
+    }
+
+    private struct Detail: Encodable {
+        let name: String
+        let description: String
+        let arguments: [String: String]
+    }
+
+    private struct Nothing: Encodable {
+        let count = 0
+        let areas: [String]
+        let note: String
+    }
+
+    /// The most tools one area lists with details.
+    private static let detailLimit = 40
+
+    /// The area a tool belongs to, which its name starts with: `safari_tabs_list` is in `safari`.
+    static func area(of tool: String) -> String {
+        tool.prefix(while: { $0 != "_" }).lowercased()
+    }
+
+    static func json(_ tools: [MCP.Tool], area filter: String) -> String {
+        let wanted = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let value: Encodable
+        if wanted.isEmpty {
+            var groups: [String: [String]] = [:]
+            for tool in tools {
+                groups[area(of: tool.name), default: []].append(tool.name)
+            }
+            value = Catalog(count: tools.count, areas: groups.mapValues { $0.sorted() })
+        } else {
+            // An area names its tools, and so does the start of a tool's name, such as `events_fetch`.
+            let matched = tools.filter { area(of: $0.name) == wanted || $0.name.lowercased().hasPrefix(wanted) }
+            if matched.isEmpty {
+                value = Nothing(
+                    areas: Set(tools.map { area(of: $0.name) }).sorted(),
+                    note: "No tool on the Mac is in \"\(filter)\"."
+                )
+            } else {
+                value = Area(
+                    area: wanted,
+                    count: matched.count,
+                    tools: matched.prefix(detailLimit).map(detail),
+                    more: matched.count > detailLimit ? matched.count - detailLimit : nil
+                )
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: (try? encoder.encode(value)) ?? Data("{}".utf8), as: UTF8.self)
+    }
+
+    private static func detail(_ tool: MCP.Tool) -> Detail {
+        Detail(
+            name: tool.name,
+            description: summary(tool.description ?? ""),
+            arguments: arguments(of: tool.inputSchema)
+        )
+    }
+
+    /// The first sentence of a tool's description, cut short so one area's list stays readable.
+    private static func summary(_ description: String) -> String {
+        let sentence = description.split(separator: ".", maxSplits: 1).first.map(String.init) ?? description
+        return sentence.count > 200 ? sentence.prefix(197) + "…" : sentence
+    }
+
+    /// Each argument of a tool with its type, and `optional` for one that may be left out.
+    private static func arguments(of schema: Value) -> [String: String] {
+        guard let root = schema.objectValue, let properties = root["properties"]?.objectValue else {
+            return [:]
+        }
+        let required = Set(root["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        var arguments: [String: String] = [:]
+        for (name, property) in properties {
+            guard let fields = property.objectValue else { continue }
+            let type =
+                property.stringValue
+                ?? fields["type"]?.stringValue
+                ?? fields["type"]?.arrayValue?.compactMap(\.stringValue).joined(separator: "|")
+                ?? "any"
+            arguments[name] = required.contains(name) ? type : "\(type), optional"
+        }
+        return arguments
+    }
+}
+
 @available(iOS 27.3, *)
 @AppIntent(.tool)
 struct ListMacToolsIntent {
-    static let title: LocalizedStringResource = "List Mac Tools"
+    static let title: LocalizedStringResource = "List Tools on My Mac"
     static let description = IntentDescription(
-        "Lists the tools available on the user's Mac, such as notes, mail, messages, safari, files, reminders, calendar, home, and terminal. Use it to discover what the Mac can do before calling a tool.",
-        searchKeywords: ["mac", "tools", "discover", "capabilities"]
+        "Fetches the tools the user's Mac is serving through iMCP right now, with a count and each tool's name grouped by area. The Mac has hundreds of tools and the list changes as the user adds them. The iMCP actions you can see are shortcuts for only a few of them, so never answer a question about which tools the Mac has, or what it can do, from those: call this tool instead. Give an area, such as notes or safari, to get that area's tools with a description and arguments for each.",
+        searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
-    static var parameterSummary: some ParameterSummary { Summary("List Mac tools") }
+    static var parameterSummary: some ParameterSummary {
+        Summary("List \(\.$area) tools on my Mac")
+    }
+
+    @Parameter(
+        title: "Area",
+        description:
+            "An area of the Mac to list in detail, such as notes, mail, safari, files, reminders, or terminal. Leave it out for every tool's name.",
+        default: ""
+    )
+    var area: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        let value = try await MacMCPClient.listTools()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(value)
-        return .result(value: String(decoding: data, as: UTF8.self))
+        let tools = try await MacMCPClient.listTools()
+        return .result(value: MacToolCatalog.json(tools, area: area))
     }
 }
 
 @available(iOS 27.3, *)
 @AppIntent(.tool)
 struct CallMacToolIntent: LongRunningIntent {
-    static let title: LocalizedStringResource = "Call Mac Tool"
+    static let title: LocalizedStringResource = "Run Mac Tool"
     static let description = IntentDescription(
-        "Calls any tool on the user's Mac by name with JSON arguments. Use List Mac Tools first to find the exact tool name and its input schema. Runs long commands in the background.",
-        searchKeywords: ["mac", "tool", "call", "run"]
+        "Runs a tool on the user's Mac by its tool name, such as safari_tabs_list or notes_fetch, with its arguments as a JSON object. Use it whenever the user names a tool or asks to run or call one, even when another iMCP action covers the same area, and for any Mac tool that no other action covers. List Tools on My Mac gives the names and, for one area, each tool's arguments. Use {} for a tool that takes no arguments.",
+        searchKeywords: ["mac", "tool", "run", "call", "execute"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary {
-        Summary("Call \(\.$toolName) with \(\.$argumentsJSON)")
+        Summary("Run \(\.$toolName) with \(\.$argumentsJSON)")
     }
 
     @Parameter(
         title: "Tool Name",
-        description: "The tool's name, exactly as List Mac Tools returns it, such as notes_fetch or files_read."
+        description: "The tool's exact name on the Mac, such as safari_tabs_list or files_read."
     )
     var toolName: String
 
     @Parameter(
         title: "Arguments JSON",
         description:
-            "The tool's arguments as a JSON object string, such as {\"query\":\"budget\"}. Use {} for a tool that takes no arguments.",
+            "The tool's arguments as a JSON object, such as {\"query\":\"budget\"}. Use {} for a tool that takes no arguments.",
         default: "{}"
     )
     var argumentsJSON: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        progress.localizedDescription = "Calling \(toolName)…"
+        progress.localizedDescription = "Running \(toolName) on the Mac…"
+        let arguments = try MacMCPClient.arguments(fromJSON: argumentsJSON)
         let result = try await performBackgroundTask(options: []) {
-            try await runMacTool(toolName, argumentsJSON)
+            try await runMacTool(toolName, arguments, timeout: MacToolCallBudget.long)
         }
         return .result(value: result)
     }
@@ -90,7 +207,7 @@ struct SearchMacMailIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         return .result(
-            value: try await runMacTool("mail_messages_search", #"{"sender":\#(query), "subject":\#(query)}"#)
+            value: try await runMacTool("mail_messages_search", ["sender": .string(query), "subject": .string(query)])
         )
     }
 }
@@ -110,7 +227,7 @@ struct ReadMacMailIntent {
     var id: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("mail_messages_read", #"{"id":\#(id)}"#))
+        return .result(value: try await runMacTool("mail_messages_read", ["id": .string(id)]))
     }
 }
 
@@ -136,7 +253,9 @@ struct SendMacMessageIntent {
             actionName: .send,
             dialog: "Send this message from your Mac to \(recipient)? \(text)"
         )
-        return .result(value: try await runMacTool("messages_send", #"{"recipient":\#(recipient), "text":\#(text)}"#))
+        return .result(
+            value: try await runMacTool("messages_send", ["recipient": .string(recipient), "text": .string(text)])
+        )
     }
 }
 
@@ -152,7 +271,7 @@ struct ListSafariTabsIntent {
     static var parameterSummary: some ParameterSummary { Summary("List Safari tabs") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("safari_tabs_list", "{}"))
+        return .result(value: try await runMacTool("safari_tabs_list", [:]))
     }
 }
 
@@ -174,7 +293,7 @@ struct ReadMacFileIntent {
     var path: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("files_read", #"{"path":\#(path)}"#))
+        return .result(value: try await runMacTool("files_read", ["path": .string(path)]))
     }
 }
 
@@ -197,7 +316,7 @@ struct RunShortcutIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         try await requestConfirmation(actionName: .run, dialog: "Run the shortcut \(name) on your Mac?")
-        return .result(value: try await runMacTool("shortcuts_run", #"{"name":\#(name), "input":\#(input)}"#))
+        return .result(value: try await runMacTool("shortcuts_run", ["name": .string(name), "input": .string(input)]))
     }
 }
 
@@ -219,7 +338,9 @@ struct SearchMacFilesIntent {
     var content: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("files_search", #"{"name":\#(name), "content":\#(content)}"#))
+        return .result(
+            value: try await runMacTool("files_search", ["name": .string(name), "content": .string(content)])
+        )
     }
 }
 
@@ -235,7 +356,7 @@ struct RemindersTodayIntent {
     static var parameterSummary: some ParameterSummary { Summary("Reminders due today") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("reminders_today", "{}"))
+        return .result(value: try await runMacTool("reminders_today", [:]))
     }
 }
 
@@ -251,7 +372,7 @@ struct CalendarEventsIntent {
     static var parameterSummary: some ParameterSummary { Summary("Calendar events") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("events_fetch", "{}"))
+        return .result(value: try await runMacTool("events_fetch", [:]))
     }
 }
 
@@ -270,7 +391,7 @@ struct HomeAccessoriesIntent {
     var includeValues: Bool
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("accessories_list", #"{"include_values":\#(includeValues)}"#))
+        return .result(value: try await runMacTool("accessories_list", ["include_values": .bool(includeValues)]))
     }
 }
 
@@ -286,7 +407,7 @@ struct MusicNowPlayingIntent {
     static var parameterSummary: some ParameterSummary { Summary("Now playing") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("music_now_playing", "{}"))
+        return .result(value: try await runMacTool("music_now_playing", [:]))
     }
 }
 
@@ -302,7 +423,7 @@ struct CallHistoryIntent {
     static var parameterSummary: some ParameterSummary { Summary("Call history") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("phone_calls_fetch", "{}"))
+        return .result(value: try await runMacTool("phone_calls_fetch", [:]))
     }
 }
 
@@ -321,7 +442,7 @@ struct SearchNotesIntent {
     var query: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("notes_fetch", #"{"query":\#(query)}"#))
+        return .result(value: try await runMacTool("notes_fetch", ["query": .string(query)]))
     }
 }
 
@@ -330,7 +451,7 @@ struct SearchNotesIntent {
 struct CreateNoteIntent {
     static let title: LocalizedStringResource = "Create Mac Note"
     static let description = IntentDescription(
-        "Creates a new note in Apple Notes on the user's Mac (not on this device) with a title and body. Confirms before creating. Use Search Mac Mail and the other Mac tools for cross-device work.",
+        "Creates a new note in Apple Notes on the user's Mac, not on this device, with a title and body. Confirms before creating. Searches and edits go through Search Notes and Run Mac Tool.",
         searchKeywords: ["note", "create", "write", "mac"]
     )
     static var supportedModes: IntentModes { .background }
@@ -344,7 +465,7 @@ struct CreateNoteIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         try await requestConfirmation(actionName: .create, dialog: "Create the note \(title) on your Mac?")
-        return .result(value: try await runMacTool("notes_create", #"{"title":\#(title), "body":\#(body)}"#))
+        return .result(value: try await runMacTool("notes_create", ["title": .string(title), "body": .string(body)]))
     }
 }
 
@@ -363,7 +484,7 @@ struct SearchContactsIntent {
     var query: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("contacts_search", #"{"name":\#(query)}"#))
+        return .result(value: try await runMacTool("contacts_search", ["name": .string(query)]))
     }
 }
 
@@ -379,7 +500,7 @@ struct ListShortcutsIntent {
     static var parameterSummary: some ParameterSummary { Summary("List shortcuts") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("shortcuts_list", "{}"))
+        return .result(value: try await runMacTool("shortcuts_list", [:]))
     }
 }
 
@@ -395,6 +516,6 @@ struct FetchVoicemailsIntent {
     static var parameterSummary: some ParameterSummary { Summary("Fetch voicemails") }
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("voicemails_fetch", "{}"))
+        return .result(value: try await runMacTool("voicemails_fetch", [:]))
     }
 }
