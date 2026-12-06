@@ -19,12 +19,11 @@ enum MacLANClient {
         let key = SymmetricKey(data: credentials.key)
         let device = credentials.device
         let name = await MainActor.run { UIDevice.current.name }
-        let clientCreds = MobileDialer.paired(device: device, name: name, key: key, role: .client)
         var lastError: Error?
         for candidate in credentials.candidates(for: .automatic) {
             if Task.isCancelled { throw CancellationError() }
             do {
-                let channel = try await dial(candidate, credentials: clientCreds, timeout: timeout)
+                let channel = try await dial(candidate, device: device, name: name, key: key, timeout: timeout)
                 let client = MCP.Client(name: "iMCP iOS", version: Bundle.main.shortVersionString ?? "unknown")
                 try await client.connect(transport: channel)
                 return client
@@ -38,7 +37,9 @@ enum MacLANClient {
 
     private static func dial(
         _ candidate: MobileTransportCandidate,
-        credentials: MobileDialer.Credentials,
+        device: String,
+        name: String,
+        key: SymmetricKey,
         timeout: Duration
     ) async throws -> any MobileTransportChannel {
         switch candidate {
@@ -49,17 +50,22 @@ enum MacLANClient {
                 domain: "local.",
                 interface: nil
             )
-            let session = try await MobileDialer.connect(to: endpoint, with: credentials, timeout: timeout)
+            let creds = MobileDialer.paired(device: device, name: name, key: key, role: .client)
+            let session = try await MobileDialer.connect(to: endpoint, with: creds, timeout: timeout)
             return session.channel
         case .tailscaleVPN(let host, let port):
             guard let nwPort = NWEndpoint.Port(rawValue: port) else {
                 throw MobileError("Invalid Tailscale port \(port).")
             }
             let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
-            let session = try await MobileDialer.connect(to: endpoint, with: credentials, timeout: timeout)
+            let creds = MobileDialer.paired(device: device, name: name, key: key, role: .client)
+            let session = try await MobileDialer.connect(to: endpoint, with: creds, timeout: timeout)
             return session.channel
         case .tailscaleFunnel(let url), .cloudflare(let url):
-            let session = try await MobileWebSocketDialer.connect(to: url, with: credentials, timeout: timeout)
+            // The WebSocket listener requires an X25519 exchange, so use the
+            // WebSocket dialer's paired credentials (which generate one).
+            let creds = MobileWebSocketDialer.paired(device: device, name: name, key: key, role: .client)
+            let session = try await MobileWebSocketDialer.connect(to: url, with: creds, timeout: timeout)
             return session.channel
         }
     }

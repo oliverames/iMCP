@@ -486,6 +486,10 @@ final class PhoneConnection: ObservableObject {
         // revoke and outbox wipe run in the background with a short total budget.
         PhoneCredentials.delete()
         MobileAppGroup.defaults.set(true, forKey: DevBootstrap.iosUnpairedDefaultsKey)
+        // Return to automatic so the next pairing uses the baked remote routes
+        // (Cloudflare/Tailscale) instead of a stale local-only choice.
+        MobileAppGroup.defaults.removeObject(forKey: Self.transportModeDefaultsKey)
+        transportMode = .automatic
         self.credentials = nil
         self.activeTransport = nil
         phase = .unpaired
