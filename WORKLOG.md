@@ -1,3 +1,14 @@
+## 2026-12-06 - iOS 27.3 Siri + shared services (branches `feat/shared-services`, `feat/siri-ios`)
+
+**What changed**:
+- Extracted portable services (Calendar, Contacts, Location, Maps, Weather, Home, EventKit Reminders, Utilities + shared models/extensions) from `App/` into `Shared/Services/` (renamed `X+Extensions.swift` to `XExtensions.swift`; Xcode's plist parser rejects `+`). `feat/shared-services` Mac build green, `imcp-serverTests` 1785/0.
+- Mac Siri-confirmed marker: `AccessToken.allowsSiriConfirmation` + `ToolCallContext.siriConfirmed` + `MacOutboundConfirmer` bypass + `CallTool` `_meta` `imcp.siriConfirmed`.
+- iOS Siri layer: `MacMCPClient` (HTTP primary, LAN fallback), `MacLANClient` (client-role over Bonjour/Tailscale/Cloudflare/Funnel with X25519 exchange), 19 `@AppIntent(.tool)` wrappers, `Skills.skillsbundle` (10 domains), endpoint UI, `MacToolsView`, fast unpair, Cloudflare fallback for stale/localOnly config. iOS builds green, `sirimetadataanalyzer` 19 intents 0 findings, `Skills.skillsc` compiled.
+- Connection fixed: Mac log `iPhone connected via Cloudflare Tunnel` (no firewall change).
+
+**Left off at**: on-device SiriEvaluations (doc section 5) runs on "Chickadee" but both scenarios fail on Siri's planner (lists tools from metadata instead of calling `ListMacToolsIntent`; one turn ends early) — tracked in oliverames/iMCP#33. Not verified: physical-device SiriEvaluations pass.
+
+---
 ## 2026-12-02 - iMCP Helper gets its own Settings pane (branch `feat/helper-pane`, cut from `df0ac6e`; not pushed, not built for Release)
 
 **Asked**: Oliver found the helper confusing: Notes said "56 tools listed" through the helper though not all of Notes' tools go through it, and several services use the helper without saying so. He wanted a Helper item beside General, Clients and iPhone & iPad, with all the helper's controls in it.
