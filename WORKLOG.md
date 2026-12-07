@@ -47,7 +47,7 @@ Upstream pull request for the result cards: https://github.com/mattt/iMCP/pull/4
 - `67da0eb`: when registering fails, `HomeService` tries the helper's Mach service (`com.amesconsulting.imcp.mac.home-xpc`) for 5 s before giving up, and Settings shows a helper that answered that way as on.
 - `~/imcp-helper-setup.sh` on Home Server (Oliver runs it from a Terminal with Full Disk Access): loads `~/Library/LaunchAgents/com.amesconsulting.imcp.mac.home-helper.plist` with launchctl, backs up TCC.db, then writes the helper's (`com.amesconsulting.imcp.mac.helper`) grants for Reminders, Speech Recognition, Home (`kTCCServiceWillow`), and Automation of Notes, Reminders and Mail, as `~/grant_tcc_permissions.sh` does. Run it again after an install that changes the helper's signature.
 - **Verified**: `HomeServiceRegistrationTests` and `HomeHelperLocatorTests` pass (10). Signed Release of `67da0eb` installed on both Macs (old apps in `iMCP-backups/iMCP-before-helper-fallback-2026-12-07.app` on each); helper and engines running on the MacBook Pro; imcp.dev `/` 200, `/mcp` 401 on all three hosts; no failover errors after install.
-- **Not verified**: the script run and the helper on Home Server (waiting on Oliver).
+- **Verified on Home Server** after Oliver ran the script: the launchd job is running from the hand-loaded plist, the helper (pid 72943) started its engine processes, `--check` lists all six grants, and the iMCP process started after the script logged no registration or engine-listing errors.
 
 ## 2026-12-07 - Result cards setting; Messages card filters; both Macs on 39548f1
 
