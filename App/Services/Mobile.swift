@@ -642,6 +642,8 @@ actor MobileService: MobileBackend {
             await current.close()
         }
         await closeToolSessions(for: device)
+        // A device paired again starts with Siri's changes off.
+        SiriWrites.setAllowed(false, for: device)
         if pairings.devices().isEmpty {
             do {
                 try await deleteCache()
@@ -1011,6 +1013,11 @@ actor MobileService: MobileBackend {
             group.cancelAll()
         }
         await server.stop()
+    }
+
+    /// The key a paired device signs with, or nil once it is unpaired.
+    func pairingKey(for device: String) -> SymmetricKey? {
+        pairings.key(for: device)
     }
 
     /// Ends every client-role connection a device holds.

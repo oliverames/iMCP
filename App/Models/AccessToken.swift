@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MCP
 import OSLog
 import Security
 
@@ -25,11 +26,6 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
     /// Whether this token may be used on public routes (Tailscale Funnel or Cloudflare Tunnel).
     /// Tailnet tokens default to `false` so they are never accepted on public routes even before binding.
     var allowsPublicAccess: Bool = false
-    /// Whether a call on this token that carries the `imcp.siriConfirmed` request metadata
-    /// may skip the Mac's outbound confirmation window, because the person already
-    /// confirmed the action in Siri on their iPhone or iPad. The per-service writes
-    /// switches and the token's tool permissions still apply.
-    var allowsSiriConfirmation: Bool = false
 
     struct BoundDevice: Codable, Hashable, Sendable {
         let stableID: String
@@ -38,7 +34,7 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, permissions, secretHash, createdAt, rolledAt, lastUsedAt, lastUsedDevice, boundDevice,
-            allowsPublicAccess, allowsSiriConfirmation
+            allowsPublicAccess
     }
 
     init(
@@ -77,7 +73,6 @@ struct AccessToken: Codable, Identifiable, Hashable, Sendable {
         lastUsedDevice = try container.decodeIfPresent(String.self, forKey: .lastUsedDevice)
         boundDevice = try container.decodeIfPresent(BoundDevice.self, forKey: .boundDevice)
         allowsPublicAccess = try container.decodeIfPresent(Bool.self, forKey: .allowsPublicAccess) ?? false
-        allowsSiriConfirmation = try container.decodeIfPresent(Bool.self, forKey: .allowsSiriConfirmation) ?? false
     }
 
     /// Creates a token and returns it with its secret.
@@ -173,11 +168,52 @@ enum ToolPermissions: Codable, Hashable, Sendable {
 /// microphone or screen, or read Photos.
 enum SiriToolPolicy {
     static let excludedAreas: Set<String> = ["capture", "photos"]
+    /// Areas whose changes Siri never makes, even with changes allowed: a command line
+    /// program can do anything, so it runs only from the Mac's own approval window.
+    static let readOnlyAreas: Set<String> = ["terminal"]
 
-    static func allows(_ tool: Tool) -> Bool {
-        guard ToolPermissions.readOnly.allows(tool) else { return false }
+    /// Whether Siri may call `tool`; `writes` is the device's "Siri can make changes" setting.
+    static func allows(_ tool: Tool, writes: Bool = false) -> Bool {
         let area = tool.name.prefix(while: { $0 != "_" }).lowercased()
-        return !excludedAreas.contains(area)
+        guard !excludedAreas.contains(area) else { return false }
+        if ToolPermissions.readOnly.allows(tool) { return true }
+        return writes && !readOnlyAreas.contains(area)
+    }
+}
+
+/// The paired devices whose Siri may make changes on this Mac, and the check of each change.
+enum SiriWrites {
+    static let defaultsKey = "siriWritesAllowedDevices"
+
+    static func isAllowed(for device: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.stringArray(forKey: defaultsKey)?.contains(device) == true
+    }
+
+    static func setAllowed(_ allowed: Bool, for device: String, defaults: UserDefaults = .standard) {
+        var devices = Set(defaults.stringArray(forKey: defaultsKey) ?? [])
+        if allowed { devices.insert(device) } else { devices.remove(device) }
+        defaults.set(devices.sorted(), forKey: defaultsKey)
+    }
+
+    /// Whether `meta` carries the device's signed confirmation for calling `tool` with exactly
+    /// `arguments`, made in the last two minutes and not used before. The setting is read at
+    /// call time, and an unpaired device has no key, so either one ends a phone's changes at once.
+    static func verify(
+        tool: String,
+        arguments: [String: Value],
+        meta: Metadata?,
+        device: String,
+        defaults: UserDefaults = .standard,
+        key: SymmetricKey?,
+        ledger: SiriConfirmationLedger = .shared,
+        now: Date = Date()
+    ) async -> Bool {
+        guard isAllowed(for: device, defaults: defaults),
+            let confirmation = SiriWriteConfirmation(meta: meta?[SiriWriteConfirmation.metaKey]),
+            let key,
+            confirmation.confirms(tool: tool, arguments: arguments, device: device, key: key, now: now)
+        else { return false }
+        return await ledger.spend(confirmation.nonce, now: now)
     }
 }
 

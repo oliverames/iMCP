@@ -1098,27 +1098,22 @@ final class MobileKeyExchangeTests: XCTestCase {
 }
 
 extension MobileLinkTests {
-    func testClientRoleDialGetsReadOnlyMacTools() async throws {
+    func testClientRoleDialOverTheLANIsServedTheMacToolServer() async throws {
         let readTool = Tool(
             name: "mac_read",
             description: "read",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(readOnlyHint: true)
         ) { _ in "ok" }
-        let writeTool = Tool(
-            name: "mac_write",
-            description: "write",
-            inputSchema: .object(properties: [:], additionalProperties: false),
-            annotations: .init(readOnlyHint: false)
-        ) { _ in "ok" }
-        await service.setMacToolsProvider { [readTool, writeTool] }
+        // ServerController narrows the tools for Siri (SiriToolPolicy); here the server it makes is a stand-in.
+        await service.setMacToolServerProvider { _ in await MobilePeer.server([readTool], version: "test") }
 
         let code = try await service.beginPairing()
         let credentials = MobileDialer.pairing(code, device: "phone-client", name: "iPhone")
         let session = try await connectPhone(credentials)
         _ = session
 
-        // The phone dials again as an MCP client; the Mac serves only read-only tools.
+        // The phone dials again as an MCP client and gets the Mac's server for it.
         let clientCreds = MobileDialer.paired(
             device: "phone-client",
             name: "iPhone",

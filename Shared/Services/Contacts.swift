@@ -146,7 +146,7 @@ final class ContactsService: Service {
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { _ async throws -> Value in
+        ) { _ async throws -> Person? in
             #if os(iOS)
                 // iOS has no unified "My Card" lookup. Ask the person to set My Card in
                 // Settings > Contacts; until then this tool has no answer on iOS.

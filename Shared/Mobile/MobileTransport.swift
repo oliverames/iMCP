@@ -1128,3 +1128,121 @@ enum MobileWebSocketDialer {
         }
     }
 }
+
+// MARK: - Siri changes
+
+/// Proof that the person confirmed one change in Siri on their paired iPhone or iPad.
+///
+/// The phone makes it after Siri's confirmation and sends it in the tool call's `_meta`.
+/// It is signed with the device key from pairing and covers the tool, a digest of the exact
+/// arguments, a one-time nonce, and the time, so the Mac can run that one call without its
+/// own window, and a copy can't be reused for another call, other arguments, or later.
+struct SiriWriteConfirmation: Codable, Equatable, Sendable {
+    static let metaKey = "imcp.siriConfirmation"
+    /// How long a confirmation stays good, either side of the Mac's clock.
+    static let lifetime: TimeInterval = 120
+
+    var tool: String
+    var nonce: String
+    /// Seconds since 1970 when the phone made it.
+    var issuedAt: Int
+    var proof: String
+
+    /// Makes the confirmation for calling `tool` with `arguments`.
+    static func make(
+        tool: String,
+        arguments: [String: Value],
+        device: String,
+        key: SymmetricKey,
+        now: Date = Date()
+    ) -> SiriWriteConfirmation {
+        let nonce = UUID().uuidString
+        let issuedAt = Int(now.timeIntervalSince1970)
+        let purpose = purpose(tool: tool, digest: digest(arguments), nonce: nonce, issuedAt: issuedAt)
+        return SiriWriteConfirmation(
+            tool: tool,
+            nonce: nonce,
+            issuedAt: issuedAt,
+            proof: MobileLink.proof(key: key, device: device, purpose: purpose)
+        )
+    }
+
+    /// Whether this confirms calling `tool` with `arguments` now. It doesn't check the nonce,
+    /// which the Mac's ledger does once the proof is known to be good.
+    func confirms(
+        tool: String,
+        arguments: [String: Value],
+        device: String,
+        key: SymmetricKey,
+        now: Date = Date()
+    ) -> Bool {
+        guard self.tool == tool, !nonce.isEmpty,
+            abs(now.timeIntervalSince1970 - Double(issuedAt)) <= Self.lifetime
+        else { return false }
+        let purpose = Self.purpose(tool: tool, digest: Self.digest(arguments), nonce: nonce, issuedAt: issuedAt)
+        return MobileLink.verify(proof, key: key, device: device, purpose: purpose)
+    }
+
+    /// A digest of the arguments as JSON with sorted keys. The phone digests its arguments
+    /// after a round trip through JSON, so both sides digest what the Mac receives.
+    static func digest(_ arguments: [String: Value]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = (try? encoder.encode(Value.object(arguments))) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The arguments as the Mac will decode them.
+    static func asReceived(_ arguments: [String: Value]) -> [String: Value] {
+        guard let data = try? JSONEncoder().encode(Value.object(arguments)),
+            let decoded = try? JSONDecoder().decode([String: Value].self, from: data)
+        else { return arguments }
+        return decoded
+    }
+
+    private static func purpose(tool: String, digest: String, nonce: String, issuedAt: Int) -> String {
+        "siri-write:\(tool):\(digest):\(nonce):\(issuedAt)"
+    }
+
+    var metaValue: Value {
+        .object([
+            "tool": .string(tool),
+            "nonce": .string(nonce),
+            "issuedAt": .int(issuedAt),
+            "proof": .string(proof),
+        ])
+    }
+
+    init(tool: String, nonce: String, issuedAt: Int, proof: String) {
+        self.tool = tool
+        self.nonce = nonce
+        self.issuedAt = issuedAt
+        self.proof = proof
+    }
+
+    init?(meta value: Value?) {
+        guard let fields = value?.objectValue,
+            let tool = fields["tool"]?.stringValue,
+            let nonce = fields["nonce"]?.stringValue,
+            let issuedAt = fields["issuedAt"]?.intValue,
+            let proof = fields["proof"]?.stringValue
+        else { return nil }
+        self.init(tool: tool, nonce: nonce, issuedAt: issuedAt, proof: proof)
+    }
+}
+
+/// The nonces the Mac has accepted, so each confirmation runs one call.
+actor SiriConfirmationLedger {
+    static let shared = SiriConfirmationLedger()
+
+    private var used: [String: Date] = [:]
+
+    /// Records `nonce` and returns true the first time it is seen.
+    func spend(_ nonce: String, now: Date = Date()) -> Bool {
+        let cutoff = now.addingTimeInterval(-2 * SiriWriteConfirmation.lifetime)
+        used = used.filter { $0.value > cutoff }
+        guard used[nonce] == nil else { return false }
+        used[nonce] = now
+        return true
+    }
+}

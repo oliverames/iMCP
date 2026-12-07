@@ -12,6 +12,7 @@ struct MobileSettingsView: View {
     @State private var expires: Date?
     @State private var error: String?
     @State private var removing: MobileDevice?
+    @State private var siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
     @AppStorage(RemoteApprovals.defaultsKey) private var approveOnIPhone = true
     @AppStorage(RemoteApprovals.fullAccessDefaultsKey) private var iPhoneGrantsFullAccess = false
     @AppStorage(MobileService.transportModeKey) private var transportModeRaw = MobileTransportMode.automatic.rawValue
@@ -33,6 +34,12 @@ struct MobileSettingsView: View {
                 }
                 ForEach(devices) { device in
                     deviceRow(device)
+                    Toggle(isOn: siriWritesBinding(device)) {
+                        Text("Siri can make changes")
+                        Text(
+                            "Siri on \(device.name) can send, create, and change things on this Mac after you confirm each one on the device. Command line tools stay read-only."
+                        )
+                    }
                 }
                 Button("Pair a New Device…") { Task { await beginPairing() } }
                 if let error {
@@ -151,6 +158,16 @@ struct MobileSettingsView: View {
         }
     }
 
+    private func siriWritesBinding(_ device: MobileDevice) -> Binding<Bool> {
+        Binding(
+            get: { siriWritesDevices.contains(device.id) },
+            set: { allowed in
+                SiriWrites.setAllowed(allowed, for: device.id)
+                siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
+            }
+        )
+    }
+
     // MARK: Rows
 
     private func deviceRow(_ device: MobileDevice) -> some View {
@@ -245,6 +262,7 @@ struct MobileSettingsView: View {
         connected = await service.connectedDevice
         connectedTransport = await service.connectedTransport
         routes = MobileConfigurationBuilder.entries(await service.currentState)
+        siriWritesDevices = Set(UserDefaults.standard.stringArray(forKey: SiriWrites.defaultsKey) ?? [])
         let pairing = await service.isPairing
         if code != nil, !pairing {
             // The code was used or expired.

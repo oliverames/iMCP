@@ -1,3 +1,15 @@
+## 2026-12-07 - Siri changes with signed confirmation (branch `feat/siri-writes`, from `feat/siri-ios`)
+
+**What changed**:
+- After Siri's confirmation, the phone signs `{tool, SHA-256 of the arguments, nonce, time}` with its pairing key (`SiriWriteConfirmation`) and sends it in `_meta["imcp.siriConfirmation"]`. Confirmed changes always go over the pairing.
+- The Mac runs a change from a paired phone only with "Siri can make changes" on for that device (new switch under each device in iPhone & iPad settings, off by default, cleared on unpair), a valid proof for exactly that tool and those arguments, within 2 minutes, nonce unused. Then it skips its own window for that call. Terminal changes, capture and Photos stay off for Siri.
+- The token-only `allowsSiriConfirmation` bypass and its `imcp.siriConfirmed` flag are gone.
+- Fixed on the way: the Mac app didn't build on `feat/siri-ios` (`contacts_me` closure type from d7339a4), and `MobileLinkTests` used a removed API.
+- `imcp-serverTests` 1798/1798; Mac and iOS apps build; lint clean on changed files.
+
+**Not verified**: a confirmed change from Siri on Chickadee.
+
+---
 ## 2026-12-07 - Siri Phase 2: iOS fixes (branch `feat/siri-ios`, issue #36)
 
 **What changed**:

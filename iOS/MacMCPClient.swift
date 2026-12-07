@@ -171,6 +171,44 @@ enum MacMCPClient: Sendable {
         return values
     }
 
+    /// Calls a tool that changes something, after the person confirmed it in Siri. The call goes over
+    /// the pairing with a confirmation signed by this device's key for exactly these arguments,
+    /// which the Mac checks before it runs the tool without its own window.
+    static func callConfirmedTool(
+        _ name: String,
+        _ arguments: [String: Value],
+        timeout: Duration = callTimeout
+    ) async throws -> Value {
+        guard let credentials = PhoneCredentials.load() else {
+            throw MacClientError.toolFailed(
+                "To make changes on your Mac from Siri, pair this iPhone with iMCP on the Mac."
+            )
+        }
+        let start = ContinuousClock.now
+        let received = SiriWriteConfirmation.asReceived(arguments)
+        let confirmation = SiriWriteConfirmation.make(
+            tool: name,
+            arguments: received,
+            device: credentials.device,
+            key: SymmetricKey(data: credentials.key)
+        )
+        let meta = Metadata(additionalFields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
+        let value = try await bounded(timeout, what: "The Mac didn't answer in time.") {
+            try await onLAN(credentials, timeout: timeout) { client in
+                let (content, isError) = try await client.callTool(name: name, arguments: received, meta: meta)
+                let value = textValue(content)
+                if isError == true {
+                    throw MacClientError.toolFailed(
+                        value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
+                    )
+                }
+                return value
+            }
+        }
+        MacCallLog.note("ran confirmed \(name) in \(Self.elapsed(since: start)), \(Self.sizeOf(value)) back")
+        return value
+    }
+
     /// A tool's annotations as the Mac lists them, or nil when the Mac has no tool by that name.
     /// The list is kept for a few minutes, so a run of Siri calls asks for it once.
     static func annotations(of name: String) async throws -> MCP.Tool.Annotations? {

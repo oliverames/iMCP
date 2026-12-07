@@ -376,7 +376,7 @@ final class AccessTokenStorageFailureTests: XCTestCase {
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
         storage.failsSave = true
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
         let body =
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#
         let message = HTTPRequestMessage(
@@ -480,7 +480,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
         let response = await server.respond(to: request(secret: secret), from: first)
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertNotNil(response.headers[HTTPHeaderName.sessionID])
@@ -499,7 +499,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
         let initial = await server.respond(to: request(secret: secret), from: first)
         let sessionID = try XCTUnwrap(initial.headers[HTTPHeaderName.sessionID])
         let newSession = await server.respond(to: request(secret: secret), from: other)
@@ -537,7 +537,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let (token, secret) = AccessToken.make(name: "Race", permissions: .readOnly)
         try store.add(token)
         let barrier = SessionStartBarrier()
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
             await barrier.wait()
             return MCP.Server(name: "test", version: "1")
         }
@@ -561,7 +561,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         try store.add(token)
         let limit = RemoteAccessServer.maximumSessions
         let barrier = SessionStartBarrier(count: limit)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
             await barrier.wait()
             return MCP.Server(name: "test", version: "1")
         }
@@ -585,7 +585,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _, _ in
+        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _ in
             MCP.Server(name: "test", version: "1")
         }
         let started = await server.respond(to: request(secret: secret), from: first)
@@ -609,7 +609,7 @@ final class RemoteAccessBindingTests: XCTestCase {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
         try store.add(token)
-        let server = RemoteAccessServer.forTesting(tokenStore: store) { _, _ in MCP.Server(name: "test", version: "1") }
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in MCP.Server(name: "test", version: "1") }
         var message = request(secret: secret)
         message.headers["Content-Type"] = "text/plain"
         let response = await server.respond(to: message, from: first)
@@ -823,7 +823,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _, _ in
+            makeSessionServer: { _ in
                 await barrier.wait()
                 return MCP.Server(name: "test", version: "1")
             }
@@ -885,7 +885,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 configurations.append(configuration)
                 return node
             },
-            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") }
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") }
         )
         let states = StateLog()
         await server.setHandlers(state: { states.append($0) }, tokenUsage: {})
@@ -950,7 +950,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
             makeLocalListener: { local },
             oauth: oauth
         )
@@ -1354,7 +1354,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
             makeLocalListener: { local },
             oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
             failoverPeer: service
@@ -1886,7 +1886,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             tokenStore: store,
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in node },
-            makeSessionServer: { _, _ in MCP.Server(name: "test", version: "1") },
+            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
             peerLifetime: peerLifetime
         )
     }
@@ -2907,7 +2907,7 @@ extension RemoteAccessServer {
     static func forTesting(
         tokenStore: AccessTokenStore,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
-        makeSessionServer: @escaping @Sendable (UUID, Bool) async -> MCP.Server?
+        makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?
     ) -> RemoteAccessServer {
         RemoteAccessServer(
             tokenStore: tokenStore,
@@ -3228,5 +3228,143 @@ private final class FakeTailnetConnection: TailnetConnection, @unchecked Sendabl
             }
             if let data { continuation.resume(returning: data) }
         }
+    }
+}
+
+final class SiriWritesTests: XCTestCase {
+    private let device = "phone-1"
+    private let key = SymmetricKey(size: .bits256)
+    private let arguments: [String: Value] = ["recipient": .string("+15555550100"), "text": .string("On my way")]
+
+    private func makeDefaults(allowed: Bool) -> UserDefaults {
+        let name = "SiriWritesTests.\(UUID().uuidString)"
+        let defaults = TestDefaults.suite(named: name)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        SiriWrites.setAllowed(allowed, for: device, defaults: defaults)
+        return defaults
+    }
+
+    private func meta(_ confirmation: SiriWriteConfirmation) -> Metadata {
+        Metadata(additionalFields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
+    }
+
+    private func verify(
+        _ confirmation: SiriWriteConfirmation?,
+        tool: String = "messages_send",
+        arguments: [String: Value]? = nil,
+        defaults: UserDefaults,
+        key: SymmetricKey? = nil,
+        ledger: SiriConfirmationLedger = SiriConfirmationLedger(),
+        now: Date = Date()
+    ) async -> Bool {
+        let held = key ?? self.key
+        return await SiriWrites.verify(
+            tool: tool,
+            arguments: arguments ?? self.arguments,
+            meta: confirmation.map(meta),
+            device: device,
+            defaults: defaults,
+            key: held,
+            ledger: ledger,
+            now: now
+        )
+    }
+
+    func testAConfirmedChangeRunsOnce() async {
+        let defaults = makeDefaults(allowed: true)
+        let ledger = SiriConfirmationLedger()
+        let confirmation = SiriWriteConfirmation.make(
+            tool: "messages_send",
+            arguments: SiriWriteConfirmation.asReceived(arguments),
+            device: device,
+            key: key
+        )
+        let first = await verify(confirmation, defaults: defaults, ledger: ledger)
+        XCTAssertTrue(first)
+        let replay = await verify(confirmation, defaults: defaults, ledger: ledger)
+        XCTAssertFalse(replay, "A confirmation ran a second call.")
+    }
+
+    func testAConfirmationCoversOnlyItsToolAndArguments() async {
+        let defaults = makeDefaults(allowed: true)
+        let confirmation = SiriWriteConfirmation.make(
+            tool: "messages_send",
+            arguments: arguments,
+            device: device,
+            key: key
+        )
+        var swapped = arguments
+        swapped["recipient"] = .string("+15555550199")
+        let otherArguments = await verify(confirmation, arguments: swapped, defaults: defaults)
+        XCTAssertFalse(otherArguments)
+        let otherTool = await verify(confirmation, tool: "notes_create", defaults: defaults)
+        XCTAssertFalse(otherTool)
+    }
+
+    func testAnOldOrForgedConfirmationIsRefused() async {
+        let defaults = makeDefaults(allowed: true)
+        let then = Date().addingTimeInterval(-(SiriWriteConfirmation.lifetime + 5))
+        let stale = SiriWriteConfirmation.make(
+            tool: "messages_send",
+            arguments: arguments,
+            device: device,
+            key: key,
+            now: then
+        )
+        let isStaleAccepted = await verify(stale, defaults: defaults)
+        XCTAssertFalse(isStaleAccepted)
+
+        let forged = SiriWriteConfirmation.make(
+            tool: "messages_send",
+            arguments: arguments,
+            device: device,
+            key: SymmetricKey(size: .bits256)
+        )
+        let isForgedAccepted = await verify(forged, defaults: defaults)
+        XCTAssertFalse(isForgedAccepted)
+        let isMissingAccepted = await verify(nil, defaults: defaults)
+        XCTAssertFalse(isMissingAccepted)
+    }
+
+    func testTheDevicesSettingAndPairingAreReadAtCallTime() async {
+        let defaults = makeDefaults(allowed: false)
+        let confirmation = SiriWriteConfirmation.make(
+            tool: "messages_send",
+            arguments: arguments,
+            device: device,
+            key: key
+        )
+        let isAcceptedWhileOff = await verify(confirmation, defaults: defaults)
+        XCTAssertFalse(isAcceptedWhileOff)
+
+        SiriWrites.setAllowed(true, for: device, defaults: defaults)
+        let unpaired = await SiriWrites.verify(
+            tool: "messages_send",
+            arguments: arguments,
+            meta: meta(confirmation),
+            device: device,
+            defaults: defaults,
+            key: nil,
+            ledger: SiriConfirmationLedger()
+        )
+        XCTAssertFalse(unpaired)
+    }
+
+    func testChangesAreOfferedOnlyWithTheSettingAndNeverForTerminalCapturePhotos() {
+        func tool(_ name: String, readOnly: Bool?) -> Tool {
+            Tool(
+                name: name,
+                description: "",
+                inputSchema: .object(properties: [:]),
+                annotations: .init(readOnlyHint: readOnly)
+            ) { _ in "" }
+        }
+        XCTAssertFalse(SiriToolPolicy.allows(tool("messages_send", readOnly: false)))
+        XCTAssertTrue(SiriToolPolicy.allows(tool("messages_send", readOnly: false), writes: true))
+        XCTAssertTrue(SiriToolPolicy.allows(tool("notes_create", readOnly: nil), writes: true))
+        XCTAssertTrue(SiriToolPolicy.allows(tool("terminal_git", readOnly: true), writes: true))
+        XCTAssertFalse(SiriToolPolicy.allows(tool("terminal_git", readOnly: false), writes: true))
+        XCTAssertFalse(SiriToolPolicy.allows(tool("capture_take_picture", readOnly: true), writes: true))
+        XCTAssertFalse(SiriToolPolicy.allows(tool("photos_fetch", readOnly: true), writes: true))
     }
 }

@@ -1252,7 +1252,7 @@ final class ServerController: ObservableObject {
             // whether it pairs now or while iMCP is already serving.
             let networkManager = self.networkManager
             await MobileService.shared.setMacToolServerProvider { device in
-                await networkManager.siriToolServer(clientName: "Siri on \(device.name)")
+                await networkManager.siriToolServer(device: device)
             }
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
@@ -1517,7 +1517,7 @@ extension RemoteAccessServer {
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
             makeNode: { try await EmbeddedTailnetNode.start($0) }
-        ) { [weak networkManager] tokenID, siriConfirmationAllowed in
+        ) { [weak networkManager] tokenID in
             guard let networkManager else { return nil }
             let server = MCP.Server.iMCP()
             // A valid access token approves a remote session,
@@ -1540,13 +1540,13 @@ extension RemoteAccessServer {
                         ?? initialClientName
                 },
                 isRemote: true,
-                siriConfirmationAllowed: siriConfirmationAllowed
-            ) { tool in
-                // A session belongs to an access token or to an OAuth grant.
-                // Read current permissions so that revoking or editing applies at once.
-                (tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions)?
-                    .allows(tool) ?? false
-            }
+                isToolAllowed: { tool in
+                    // A session belongs to an access token or to an OAuth grant.
+                    // Read current permissions so that revoking or editing applies at once.
+                    (tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions)?
+                        .allows(tool) ?? false
+                }
+            )
             return server
         }
     }
@@ -1812,9 +1812,10 @@ actor ServerNetworkManager {
     /// The server for a paired phone that dialed in as an MCP client to run its Siri tool calls.
     ///
     /// The phone's pairing admits the connection, so it doesn't ask the user.
-    /// Like a read-only access token, the phone only gets tools that read,
-    /// and iMCP's settings still decide which of those exist.
-    func siriToolServer(clientName: String) async -> MCP.Server {
+    /// The phone gets tools that read; with "Siri can make changes" on for the device,
+    /// it also gets tools that change things, and each change needs the confirmation the
+    /// phone signs after Siri asks. iMCP's settings still decide which tools exist.
+    func siriToolServer(device: MobileDevice) async -> MCP.Server {
         let server = MCP.Server(
             name: Bundle.main.name ?? "iMCP",
             version: Bundle.main.shortVersionString ?? "unknown",
@@ -1828,13 +1829,26 @@ actor ServerNetworkManager {
         await registerHandlers(
             for: server,
             connectionID: UUID(),
-            client: ToolCallClient(name: clientName, isVerified: false, isPairedPhone: true),
+            client: ToolCallClient(name: "Siri on \(device.name)", isVerified: false, isPairedPhone: true),
             gate: gate,
             isRemote: true,
-            isToolAllowed: { tool in SiriToolPolicy.allows(tool) },
+            confirmWrite: { tool, arguments, meta in
+                await SiriWrites.verify(
+                    tool: tool.name,
+                    arguments: arguments,
+                    meta: meta,
+                    device: device.id,
+                    key: await MobileService.shared.pairingKey(for: device.id)
+                )
+            },
+            isToolAllowed: { tool in
+                SiriToolPolicy.allows(tool, writes: SiriWrites.isAllowed(for: device.id))
+            },
             notAllowedMessage: { tool in
-                "Siri on this iPhone only reads from the Mac through its pairing, so it can't run \(tool). "
-                    + "To change things from Siri, enter an access token in iMCP's Mac Connection settings on the iPhone."
+                SiriWrites.isAllowed(for: device.id)
+                    ? "Siri on this iPhone can't run \(tool)."
+                    : "Siri on this iPhone only reads from the Mac, so it can't run \(tool). "
+                        + "To let Siri make changes, turn on \"Siri can make changes\" for this iPhone in iMCP's iPhone & iPad settings on the Mac."
             }
         )
         return server
@@ -2208,7 +2222,7 @@ actor ServerNetworkManager {
         gate: ConnectionApprovalGate,
         clientNameProvider: (@Sendable () -> String)? = nil,
         isRemote: Bool = false,
-        siriConfirmationAllowed: Bool = false,
+        confirmWrite: (@Sendable (Tool, [String: Value], Metadata?) async -> Bool)? = nil,
         isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil,
         notAllowedMessage: (@Sendable (String) -> String)? = nil
     ) async {
@@ -2431,6 +2445,28 @@ actor ServerNetworkManager {
                 }
             }
 
+            // A change from a paired phone's Siri runs only with the person's signed confirmation
+            // for exactly this call, which also stands in for the Mac's own confirmation window.
+            var siriConfirmed = false
+            if let confirmWrite, let tool = matchedTool, tool.isWrite {
+                guard await confirmWrite(tool, params.arguments ?? [:], params._meta) else {
+                    log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
+                    await record(.denied, detail: "No confirmation from the iPhone")
+                    return CallTool.Result(
+                        content: [
+                            .text(
+                                text:
+                                    "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(params.name). Ask Siri again and confirm it.",
+                                annotations: nil,
+                                _meta: nil
+                            )
+                        ],
+                        isError: true
+                    )
+                }
+                siriConfirmed = true
+            }
+
             // A reference is a file on this Mac, which a remote client can't read,
             // and nothing removes the files that a remote session leaves behind.
             if isRemote, matchedService is PhotosService,
@@ -2473,8 +2509,7 @@ actor ServerNetworkManager {
                                     name: resolvedClient,
                                     isVerified: clientNameProvider == nil && client.isVerified
                                 ),
-                                siriConfirmed: siriConfirmationAllowed
-                                    && params._meta?["imcp.siriConfirmed"]?.boolValue == true,
+                                siriConfirmed: siriConfirmed,
                                 operation: {
                                     try await ToolCallApproval.execute(
                                         tool: tool,

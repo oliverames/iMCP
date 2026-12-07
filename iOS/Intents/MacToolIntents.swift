@@ -5,7 +5,8 @@ import MCP
 // The Siri tool layer. Every intent is a thin wrapper over one Mac MCP tool call:
 // read/search/preview intents return a JSON value with no dialog so Siri can chain
 // them; outbound and destructive intents confirm on the device before dispatching,
-// and the Mac skips its own window for a Siri-confirmed call on a scoped token.
+// and send a confirmation signed with the pairing key, so the Mac runs that one change
+// without its own window when the device is allowed to make changes.
 
 private func runMacTool(
     _ name: String,
@@ -13,6 +14,19 @@ private func runMacTool(
     timeout: Duration = MacToolCallBudget.default
 ) async throws -> String {
     let value = try await MacMCPClient.callTool(name, arguments, timeout: timeout)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    guard let data = try? encoder.encode(value) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// Runs a Mac tool that changes something, once the person has confirmed it in Siri.
+private func runConfirmedMacTool(
+    _ name: String,
+    _ arguments: [String: Value],
+    timeout: Duration = MacToolCallBudget.default
+) async throws -> String {
+    let value = try await MacMCPClient.callConfirmedTool(name, arguments, timeout: timeout)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     guard let data = try? encoder.encode(value) else { return "{}" }
@@ -197,6 +211,9 @@ struct CallMacToolIntent {
                 actionName: .run,
                 dialog: "Run \(toolName) on your Mac with \(MacToolArguments.summary(arguments))?"
             )
+            return .result(
+                value: try await runConfirmedMacTool(toolName, arguments, timeout: MacToolCallBudget.long)
+            )
         }
         return .result(value: try await runMacTool(toolName, arguments, timeout: MacToolCallBudget.long))
     }
@@ -269,7 +286,10 @@ struct SendMacMessageIntent {
             dialog: "Send this message from your Mac to \(recipient)? \(text)"
         )
         return .result(
-            value: try await runMacTool("messages_send", ["recipient": .string(recipient), "text": .string(text)])
+            value: try await runConfirmedMacTool(
+                "messages_send",
+                ["recipient": .string(recipient), "text": .string(text)]
+            )
         )
     }
 }
@@ -331,7 +351,9 @@ struct RunShortcutIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         try await requestConfirmation(actionName: .run, dialog: "Run the shortcut \(name) on your Mac?")
-        return .result(value: try await runMacTool("shortcuts_run", ["name": .string(name), "input": .string(input)]))
+        return .result(
+            value: try await runConfirmedMacTool("shortcuts_run", ["name": .string(name), "input": .string(input)])
+        )
     }
 }
 
@@ -480,7 +502,9 @@ struct CreateNoteIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         try await requestConfirmation(actionName: .create, dialog: "Create the note \(title) on your Mac?")
-        return .result(value: try await runMacTool("notes_create", ["title": .string(title), "body": .string(body)]))
+        return .result(
+            value: try await runConfirmedMacTool("notes_create", ["title": .string(title), "body": .string(body)])
+        )
     }
 }
 

@@ -158,8 +158,6 @@ enum MobileLink {
         )
     }
 
-    /// Proof that the sender holds `key`, bound to the device, the purpose,
-    /// and `context`, such as the public keys of a pairing exchange.
     /// What a paired device's hello proves: the connection's role is part of it, so a captured
     /// hello can't be replayed in another role.
     static func helloPurpose(revoke: Bool, role: MobileRole?) -> String {
@@ -167,6 +165,8 @@ enum MobileLink {
         return role == .client ? "connect:client" : "connect"
     }
 
+    /// Proof that the sender holds `key`, bound to the device, the purpose,
+    /// and `context`, such as the public keys of a pairing exchange.
     static func proof(key: SymmetricKey, device: String, purpose: String, context: Data = Data()) -> String {
         let code = HMAC<SHA256>.authenticationCode(for: message(device, purpose, context), using: key)
         return Data(code).base64EncodedString()

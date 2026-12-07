@@ -12,5 +12,5 @@ iMCP on the iPhone is a bridge to iMCP on the Mac. The Mac decides which tools e
 - The user names a tool, such as "run safari_tabs_list": use the Run Mac Tool tool with exactly that name and `{}` when they give no arguments. Don't swap in another action that covers the same area.
 - A task in one area: use that area's skill, which says which action to use.
 - A read, search, or list returns its result without speaking, so it can be the first step of a longer task. Sending, deleting, and running confirm on the device first.
-- If a call fails because the Mac can't be reached, say so and stop. If the Mac refuses a change, tell the user that Siri on this iPhone only reads from the Mac through its pairing.
+- If a call fails because the Mac can't be reached, say so and stop. If the Mac refuses a change, tell the user what the Mac said; changes need "Siri can make changes" turned on for this iPhone in iMCP on the Mac.
 - Never send, delete, or run a shortcut without the user's explicit request.
