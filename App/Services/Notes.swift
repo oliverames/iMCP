@@ -391,7 +391,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 title: "Read Note",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.noteCard.toolMeta
         ) { arguments in
             let id = try await self.noteID(from: arguments)
             let isMarkdown: Bool
@@ -416,7 +417,19 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             if !imageText.isEmpty {
                 object["imageText"] = .array(imageText)
             }
-            return await self.withScriptIdentifiers(.object(object))
+            let value = await self.withScriptIdentifiers(.object(object))
+            // Clients that show MCP Apps draw the note as a card; the model reads the same text as before.
+            let folder = object["isPartOf"]?.objectValue
+            let card: [String: Value] = [
+                "title": object["name"] ?? .null,
+                "folder": folder?["name"] ?? .null,
+                "account": folder?["account"] ?? .null,
+                "markdown": object["text"] ?? .null,
+            ]
+            if let reply = try? AppWidget.reply(text: value, widgetData: [AppWidget.noteKey: .object(card)]) {
+                ToolCallContext.reply?.set(reply)
+            }
+            return value
         }
 
         Tool(

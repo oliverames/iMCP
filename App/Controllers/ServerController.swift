@@ -2197,7 +2197,9 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResources request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return ListResources.Result(resources: EngineCatalog.shared.resources(access: access))
+            // iMCP's own widgets hold no data of the person's, so every client may read them.
+            let widgets = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
+            return ListResources.Result(resources: widgets + EngineCatalog.shared.resources(access: access))
         }
 
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
@@ -2208,6 +2210,9 @@ actor ServerNetworkManager {
 
         await server.withApprovedMethodHandler(ReadResource.self, gate: gate) { [weak self] params in
             log.notice("Resource request from \(connectionID): \(params.uri, privacy: .private)")
+            if let widget = AppWidget(uri: params.uri), let contents = widget.contents(for: params.uri) {
+                return contents
+            }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
         }

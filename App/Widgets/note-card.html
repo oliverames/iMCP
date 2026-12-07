@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Note</title>
+<style>
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+html, body { margin: 0; padding: 0; background: transparent; }
+* { box-sizing: border-box; }
+body {
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+  -webkit-font-smoothing: antialiased;
+  --bg: var(--color-background-primary, light-dark(#ffffff, #1d1d20));
+  --panel: var(--color-background-secondary, light-dark(#f6f6f8, #161619));
+  --ink: light-dark(#3a3a3c, #e5e5ea);
+  --text2: var(--color-text-secondary, light-dark(rgba(60,60,67,.62), rgba(235,235,245,.6)));
+  --text3: var(--color-text-tertiary, light-dark(rgba(60,60,67,.34), rgba(235,235,245,.3)));
+  --line: var(--color-border-primary, light-dark(rgba(0,0,0,.12), rgba(255,255,255,.13)));
+  --code-bg: light-dark(rgba(0,0,0,.045), rgba(255,255,255,.07));
+  --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  --yellow: #ffd60a;
+  --yellow-deep: #ffbf00;
+}
+.note {
+  position: relative; overflow: hidden;
+  background: var(--bg); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 18px;
+}
+.band { height: 22px; background: linear-gradient(180deg, var(--yellow), var(--yellow-deep)); }
+.perf {
+  height: 6px;
+  background-image: radial-gradient(circle, var(--line) 1.1px, transparent 1.5px);
+  background-size: 7px 6px; background-position: 3px 1px; background-repeat: repeat-x;
+}
+.status {
+  position: absolute; top: 34px; right: 16px;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 100px;
+  color: #3d2f00; background: var(--yellow);
+}
+.sheet { padding: 16px 24px 4px; }
+.title {
+  font-size: 26px; line-height: 1.18; font-weight: 700; letter-spacing: -.015em;
+  margin: 0 0 14px; overflow-wrap: anywhere;
+}
+.note[data-status] .title { padding-right: 96px; }
+.clip { position: relative; }
+.note[data-long]:not([data-expanded]) .clip { max-height: 340px; overflow: hidden; }
+.note[data-long]:not([data-expanded]) .clip::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 84px;
+  background: linear-gradient(180deg, transparent, var(--bg)); pointer-events: none;
+}
+.body { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.body p { margin: 0; min-height: 1em; }
+.body .gap { height: .6em; }
+.body h2 { font-size: 20px; line-height: 1.25; margin: 10px 0 2px; }
+.body h3 { font-size: 15px; margin: 10px 0 2px; }
+.body ul, .body ol { margin: 0; padding-left: 26px; }
+.body li { padding-left: 4px; }
+.body li + li { margin-top: 2px; }
+.body ul.dashed { list-style: none; }
+.body ul.dashed > li::before { content: "–"; margin-left: -18px; margin-right: 8px; }
+.body ul.checks { list-style: none; padding-left: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; }
+.circle {
+  flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%;
+  border: 1.5px solid var(--text3); display: inline-flex; align-items: center; justify-content: center;
+}
+.check.done .circle { background: var(--yellow-deep); border-color: var(--yellow-deep); }
+.check.done .text { color: var(--text2); }
+.body blockquote { margin: 0; border-left: 3px solid var(--line); padding-left: 10px; color: var(--text2); }
+.body pre {
+  margin: 4px 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap;
+  background: var(--code-bg); border-radius: 8px; padding: 8px 10px;
+}
+.body code { font-family: var(--mono); font-size: .9em; background: var(--code-bg); border-radius: 4px; padding: 0 3px; }
+.body mark { background: light-dark(rgba(255,214,10,.45), rgba(255,214,10,.35)); color: inherit; border-radius: 3px; }
+.body .link { text-decoration: underline; text-decoration-color: var(--text3); text-underline-offset: 2px; }
+.body .attachment { color: var(--text2); font-style: italic; }
+.body table { border-collapse: collapse; margin: 6px 0; font-size: 14px; width: 100%; }
+.body th, .body td { border: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: top; }
+.body th { background: var(--panel); font-weight: 600; }
+.more {
+  display: none; margin: 6px 0 0; padding: 4px 0; font: inherit; font-size: 13px; font-weight: 600;
+  color: light-dark(#7a5900, #ffd60a); background: none; border: 0; cursor: pointer;
+}
+.note[data-long] .more { display: block; }
+.foot { display: flex; align-items: center; gap: 7px; padding: 10px 24px 16px; font-size: 13.5px; color: var(--text2); }
+.foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { padding: 18px; font-size: 13px; color: var(--text2); text-align: center; }
+@media (max-width: 420px) {
+  .sheet { padding: 14px 18px 4px; }
+  .foot { padding: 10px 18px 14px; }
+  .title { font-size: 23px; }
+}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+(() => {
+  "use strict";
+  // Renders a note that an iMCP tool read or changed. The tool puts the note in its
+  // result's _meta under NOTE_KEY; nothing here reaches the network or the note itself.
+  const NOTE_KEY = "imcp/note";
+  const root = document.getElementById("root");
+
+  const el = (tag, cls, ...kids) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    for (const kid of kids) if (kid != null) node.append(kid);
+    return node;
+  };
+  const svg = (markup) => {
+    const t = document.createElement("template");
+    t.innerHTML = markup.trim();
+    return t.content.firstChild;
+  };
+  const checkIcon = (color) => svg(
+    '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6.3 5 8.8l4.5-5.5" stroke="' +
+    color + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+  const folderIcon = () => svg(
+    '<svg width="17" height="14" viewBox="0 0 17 14" fill="none" aria-hidden="true"><path d="M1.5 3.2A1.7 1.7 0 0 1 3.2 1.5h3.3l1.6 1.7h5.7a1.7 1.7 0 0 1 1.7 1.7v6.4a1.7 1.7 0 0 1-1.7 1.7H3.2a1.7 1.7 0 0 1-1.7-1.7z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 5.2h14" stroke="currentColor" stroke-width="1.3"/></svg>');
+  const text = (value, max) => typeof value === "string" ? value.slice(0, max || 200) : "";
+
+  // Inline Markdown as text nodes and elements, never as HTML.
+  function inline(source) {
+    const out = [];
+    const pattern = /\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|`([^`]+)`|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\([^)]*\)|\\([\\`*_{}\[\]()#+\-.!~=>|])/g;
+    let last = 0, m;
+    while ((m = pattern.exec(source))) {
+      if (m.index > last) out.push(source.slice(last, m.index));
+      if (m[1] != null || m[2] != null) out.push(el("strong", null, ...inline(m[1] ?? m[2])));
+      else if (m[3] != null) out.push(el("s", null, ...inline(m[3])));
+      else if (m[4] != null) out.push(el("mark", null, ...inline(m[4])));
+      else if (m[5] != null) out.push(el("code", null, m[5]));
+      else if (m[6] != null || m[7] != null) out.push(el("em", null, ...inline(m[6] ?? m[7])));
+      else if (m[8] != null) out.push(el("span", "attachment", m[8] || "Image"));
+      else if (m[9] != null) out.push(el("span", "link", ...inline(m[9])));
+      else out.push(m[10]);
+      last = pattern.lastIndex;
+    }
+    if (last < source.length) out.push(source.slice(last));
+    return out;
+  }
+
+  function cells(line) {
+    return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  }
+
+  function table(lines) {
+    const node = el("table");
+    const rows = lines.filter((l) => !/^\|?\s*:?-{2,}/.test(l.trim()));
+    const hasHeader = lines.length > 1 && /^\|?\s*:?-{2,}/.test(lines[1].trim());
+    rows.forEach((line, index) => {
+      const tr = el("tr");
+      for (const cell of cells(line)) tr.append(el(index === 0 && hasHeader ? "th" : "td", null, ...inline(cell)));
+      node.append(tr);
+    });
+    return node;
+  }
+
+  function body(markdown, title) {
+    const box = el("div", "body");
+    let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+    // The first heading is the title, which the card shows above.
+    const first = lines.findIndex((l) => l.trim());
+    if (first >= 0) {
+      const heading = lines[first].match(/^#\s+(.+)$/);
+      if (heading && heading[1].trim() === title) lines = lines.slice(first + 1);
+    }
+    let list = null, kind = null, code = null, rows = null, afterHeading = false;
+    const flush = () => { if (list) { box.append(list); list = null; kind = null; } };
+    const flushRows = () => { if (rows) { box.append(table(rows)); rows = null; } };
+    const open = (tag, cls, k, start) => {
+      if (kind === k) return;
+      flush();
+      list = el(tag, cls);
+      if (start && start !== 1) list.start = start;
+      kind = k;
+    };
+    for (const raw of lines) {
+      const line = raw.replace(/\s+$/, "");
+      if (/^\s*```/.test(line)) {
+        flush(); flushRows();
+        if (code) { box.append(el("pre", null, code.join("\n"))); code = null; } else code = [];
+        continue;
+      }
+      if (code) { code.push(raw); continue; }
+      if (/^\s*\|/.test(line)) { flush(); (rows = rows || []).push(line); afterHeading = false; continue; }
+      flushRows();
+      if (!line.trim()) {
+        flush();
+        if (!afterHeading && box.lastChild && box.lastChild.className !== "gap") box.append(el("div", "gap"));
+        continue;
+      }
+      const indent = Math.floor((line.match(/^\s*/)[0].replace(/\t/g, "  ").length) / 2);
+      const content = line.trim();
+      const heading = content.match(/^(#{1,6})\s+(.+)$/);
+      afterHeading = false;
+      if (heading) {
+        flush();
+        box.append(el(heading[1].length <= 2 ? "h2" : "h3", null, ...inline(heading[2])));
+        afterHeading = true;
+        continue;
+      }
+      const quote = content.match(/^>\s?(.*)$/);
+      if (quote) { flush(); box.append(el("blockquote", null, ...inline(quote[1]))); continue; }
+      const check = content.match(/^[-*+]\s+\[([ xX])\]\s+(.*)$/);
+      const numbered = content.match(/^(\d+)[.)]\s+(.*)$/);
+      const dashed = content.match(/^[–—]\s+(.*)$/);
+      const bullet = content.match(/^[-*+•]\s+(.*)$/);
+      let item = null;
+      if (check) {
+        open("ul", "checks", "check");
+        const done = /[xX]/.test(check[1]);
+        const circle = el("span", "circle");
+        if (done) circle.append(checkIcon("#fff"));
+        item = el("li", "check" + (done ? " done" : ""), circle, el("span", "text", ...inline(check[2])));
+      } else if (numbered) {
+        open("ol", null, "number", Number(numbered[1]));
+        item = el("li", null, ...inline(numbered[2]));
+      } else if (dashed) {
+        open("ul", "dashed", "dash");
+        item = el("li", null, ...inline(dashed[1]));
+      } else if (bullet) {
+        open("ul", null, "bullet");
+        item = el("li", null, ...inline(bullet[1]));
+      }
+      if (item) {
+        if (indent) item.style.marginLeft = (indent * 22) + "px";
+        list.append(item);
+        continue;
+      }
+      flush();
+      box.append(el("p", null, ...inline(content)));
+    }
+    flush(); flushRows();
+    if (code) box.append(el("pre", null, code.join("\n")));
+    while (box.lastChild && box.lastChild.className === "gap") box.lastChild.remove();
+    return box;
+  }
+
+  function render(note) {
+    root.textContent = "";
+    if (!note || typeof note.markdown !== "string") {
+      root.append(el("div", "empty", "This note can't be shown here."));
+      return;
+    }
+    const title = text(note.title) || "New Note";
+    const card = el("article", "note");
+    card.setAttribute("aria-label", "Note: " + title);
+    card.append(el("div", "band"), el("div", "perf"));
+    const status = text(note.status, 60);
+    if (status) {
+      card.dataset.status = "";
+      card.append(el("span", "status", checkIcon("currentColor"), status));
+    }
+    const clip = el("div", "clip", el("h1", "title", title), body(note.markdown.slice(0, 40000), title));
+    const more = el("button", "more", "Show more");
+    more.type = "button";
+    more.addEventListener("click", () => {
+      const expanded = card.hasAttribute("data-expanded");
+      card.toggleAttribute("data-expanded", !expanded);
+      more.textContent = expanded ? "Show more" : "Show less";
+    });
+    card.append(el("div", "sheet", clip, more));
+    const place = [text(note.folder, 120), text(note.account, 120)].filter(Boolean).join(" — ");
+    if (place) card.append(el("div", "foot", folderIcon(), el("span", null, place)));
+    root.append(card);
+    if (clip.scrollHeight > 400) card.dataset.long = "";
+  }
+
+  // MCP Apps bridge: JSON-RPC 2.0 over postMessage with the host.
+  let nextId = 1, ready = false, lastSize = "";
+  const waiting = new Map();
+  const post = (message) => window.parent.postMessage(message, "*");
+  const notify = (method, params) => post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
+
+  function applyContext(context) {
+    if (!context || typeof context !== "object") return;
+    if (context.theme === "light" || context.theme === "dark") document.documentElement.dataset.theme = context.theme;
+    const variables = context.styles && context.styles.variables;
+    if (variables && typeof variables === "object") {
+      for (const [name, value] of Object.entries(variables)) {
+        if (/^--[a-z0-9-]+$/.test(name) && typeof value === "string" && !/[;{}<>]/.test(value)) {
+          document.documentElement.style.setProperty(name, value);
+        }
+      }
+    }
+  }
+
+  function showResult(result) {
+    const meta = result && result._meta;
+    render(meta && typeof meta === "object" ? meta[NOTE_KEY] : null);
+    reportSize();
+  }
+
+  function reportSize() {
+    if (!ready) return;
+    const rect = document.documentElement.getBoundingClientRect();
+    const width = Math.ceil(rect.width), height = Math.ceil(rect.height);
+    if (!(width > 0 && height > 0)) return;
+    const size = width + "x" + height;
+    if (size === lastSize) return;
+    lastSize = size;
+    notify("ui/notifications/size-changed", { width, height });
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const message = event.data;
+    if (!message || message.jsonrpc !== "2.0") return;
+    if (message.id != null && waiting.has(message.id) && ("result" in message || "error" in message)) {
+      const done = waiting.get(message.id);
+      waiting.delete(message.id);
+      done(message.result || null);
+      return;
+    }
+    switch (message.method) {
+      case "ui/notifications/tool-result": showResult(message.params); break;
+      case "ui/notifications/host-context-changed": applyContext(message.params); break;
+      case "ui/resource-teardown":
+        if (message.id != null) post({ jsonrpc: "2.0", id: message.id, result: {} });
+        break;
+    }
+  });
+
+  const id = nextId++;
+  waiting.set(id, (result) => {
+    if (result) applyContext(result.hostContext);
+    ready = true;
+    notify("ui/notifications/initialized");
+    reportSize();
+  });
+  post({
+    jsonrpc: "2.0", id, method: "ui/initialize",
+    params: { appInfo: { name: "iMCP Note", version: "1.0.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" }
+  });
+  new ResizeObserver(reportSize).observe(document.body);
+  // For a page opened by itself, such as a preview: window.iMCPNote({ title, folder, account, markdown }).
+  window.iMCPNote = render;
+})();
+</script>
+</body>
+</html>
