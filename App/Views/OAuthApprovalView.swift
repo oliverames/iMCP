@@ -90,14 +90,7 @@ struct OAuthApprovalView: View {
 
             VStack(spacing: 4) {
                 if request.canGrantFullAccess {
-                    Picker("Access", selection: $readOnly) {
-                        Text("Read and write").tag(false)
-                        Text("Read only").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityLabel("Access")
+                    AccessChoice(readOnly: $readOnly)
                 }
                 Text(readOnlyNote)
                     .font(.caption)
@@ -186,6 +179,43 @@ struct OAuthApprovalView: View {
         case 1: "It can use 1 service:"
         default: "It can use \(enabledServiceNames.count) services:"
         }
+    }
+}
+
+/// Read and write or read only, as two capsules shaped like the alert's buttons below them.
+/// The chosen one is tinted and outlined in the accent color.
+private struct AccessChoice: View {
+    @Binding var readOnly: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            option("Read and write", symbol: "square.and.pencil", isReadOnly: false)
+            option("Read only", symbol: "eye", isReadOnly: true)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Access")
+    }
+
+    private func option(_ title: String, symbol: String, isReadOnly: Bool) -> some View {
+        let isSelected = readOnly == isReadOnly
+        return Button {
+            readOnly = isReadOnly
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.callout.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05)))
+                .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .animation(.snappy(duration: 0.15), value: isSelected)
     }
 }
 
