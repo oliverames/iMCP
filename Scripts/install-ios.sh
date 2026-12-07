@@ -14,7 +14,8 @@ certificate, and installs it on a connected or paired iPhone or iPad.
   --team TEAM_ID      Apple Developer team ID.
                       Default: your team, if your keychain has Apple Development
                       identities for exactly one team; otherwise required.
-  --bundle-id ID      App bundle ID. Default: local.imcp.ios.<team ID>.
+  --bundle-id ID      App bundle ID. Default: the project's ID for the project's own team,
+                      otherwise local.imcp.ios.<team ID>.
   --device NAME_OR_ID iPhone or iPad to install on, by name, UDID, or identifier.
                       Default: the only available iPhone or iPad.
   --build-only        Build and check the app without installing it.
@@ -103,7 +104,15 @@ if [[ -z "$team" ]]; then
     team="${teams%%$'\t'*}"
 fi
 if [[ -z "$bundle_id" ]]; then
-    bundle_id="local.imcp.ios.$(printf '%s' "$team" | tr '[:upper:]' '[:lower:]')"
+    # The team that owns the project's bundle ID updates that app in place. A second copy under another
+    # ID shows up to Siri as another "iMCP" that isn't paired, and Siri sends it some requests.
+    project_team="$(grep -m1 -o 'DEVELOPMENT_TEAM = [A-Z0-9]\{10\}' "$(dirname "$0")/../iMCP.xcodeproj/project.pbxproj" | awk '{print $3}')"
+    project_bundle_id="$(grep -m1 -o 'IOS_BUNDLE_IDENTIFIER = [^;]*' "$(dirname "$0")/../iMCP.xcodeproj/project.pbxproj" | awk '{print $3}')"
+    if [[ "$team" == "$project_team" && -n "$project_bundle_id" ]]; then
+        bundle_id="$project_bundle_id"
+    else
+        bundle_id="local.imcp.ios.$(printf '%s' "$team" | tr '[:upper:]' '[:lower:]')"
+    fi
 fi
 
 work_dir="$(mktemp -d)"
