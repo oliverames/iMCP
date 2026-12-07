@@ -3,8 +3,10 @@
 # SIP and AMFI are off, so macOS neither registers third-party background items nor
 # shows their consent prompts. Run it by hand from a Terminal with Full Disk Access:
 #
-#   zsh ~/imcp-helper-setup.sh   (copy of Scripts/home-server-helper-setup.sh)           # load the helper and write its grants
-#   zsh ~/imcp-helper-setup.sh   (copy of Scripts/home-server-helper-setup.sh) --check   # list the helper's grants only
+#   zsh ~/imcp-helper-setup.sh           # load the helper and write its grants
+#   zsh ~/imcp-helper-setup.sh --check   # list the helper's grants only
+#
+# Copy this file to Home Server as ~/imcp-helper-setup.sh.
 #
 # Same procedure as ~/grant_tcc_permissions.sh. Run it again after an iMCP install that
 # changes the helper's signature; it replaces its own rows.
