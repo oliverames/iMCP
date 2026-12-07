@@ -384,7 +384,8 @@ body {
     // The first line is the note's title, as a heading of any level or plain text, which the card already shows.
     if (first >= 0) {
       const line = lines[first].match(/^(#{1,6}\s+)?(.+)$/);
-      const bare = line ? line[2].replace(/^[*_]+|[*_]+$/g, "").trim() : "";
+      // Markdown escapes such as \& or \- aren't part of the title.
+      const bare = line ? line[2].replace(/^[*_]+|[*_]+$/g, "").replace(/\\(.)/g, "$1").trim() : "";
       if (line && bare === String(title).trim()) lines = lines.slice(first + 1);
     }
     let listNode = null, kind = null, code = null, rows = null, afterHeading = false;
@@ -508,7 +509,9 @@ body {
     card.append(el("div", "sheet", clip, more));
     const place = [str(note.folder, 120), str(note.account, 120)].filter(Boolean).join(" — ");
     if (place) card.append(el("div", "foot", folderIcon(), el("span", null, place)));
-    card.afterMount = () => { if (clip.scrollHeight > 176) card.dataset.long = ""; };
+    // Measured again when the width changes, since the text then wraps differently.
+    const measure = () => { if (clip.scrollHeight > 176) card.dataset.long = ""; else delete card.dataset.long; };
+    card.afterMount = () => { measure(); window.addEventListener("resize", measure); };
     return card;
   }
 
