@@ -166,13 +166,13 @@ struct IMCPSiriEvaluationTests {
     // or Run Mac Tool with the same tool, so these check the answer, not which action ran.
     static let safariTabs = SiriScenario {
         UserTurn("In iMCP, what tabs are open in Safari on my Mac?") {
-            SiriResponse(.contains("tab"), caseSensitive: false)
+            SiriResponse(.contains("tab", caseSensitive: false))
         }
     }
 
     static let remindersDue = SiriScenario {
         UserTurn("In iMCP, which reminders are due today on my Mac?") {
-            SiriResponse(.contains("remind"), caseSensitive: false)
+            SiriResponse(.contains("remind", caseSensitive: false))
         }
     }
 
