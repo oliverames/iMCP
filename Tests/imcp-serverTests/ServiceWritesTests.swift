@@ -411,7 +411,26 @@ final class ResultCardsTests: XCTestCase {
         // A tool's own widget, as Notes and Calendar reads carry, goes too.
         XCTAssertFalse(try hasWidget(tool("notes_get", readOnly: true, meta: AppWidget.view.toolMeta(kind: "note"))))
         XCTAssertTrue(try hasWidget(tool("messages_send", readOnly: false)))
+        XCTAssertTrue(try hasWidget(tool("notes_create", readOnly: false)))
         // A tool that doesn't say it only reads counts as a change.
-        XCTAssertTrue(try hasWidget(tool("unmarked", readOnly: nil)))
+        XCTAssertTrue(try hasWidget(tool("unmarked", readOnly: nil, meta: AppWidget.view.toolMeta(kind: "note"))))
+        // A change that the card could only list as fields comes back as text.
+        XCTAssertFalse(try hasWidget(tool("files_write", readOnly: false)))
+        XCTAssertFalse(try hasWidget(tool("unmarked", readOnly: nil)))
+    }
+
+    func testAResultWithoutACardTellsTheViewToDrawNothing() throws {
+        defaults.set(true, forKey: AppWidget.changesOnlyKey)
+        let meta = AppWidget.resultMeta(for: tool("files_write", readOnly: false), defaults: defaults)
+        XCTAssertEqual(meta?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
+        let shown = AppWidget.resultMeta(for: tool("notes_create", readOnly: false), defaults: defaults)
+        XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
+    }
+
+    func testTheNoteCardLeavesOutATitleLineThatRepeatsTheTitle() {
+        let html = "<div><h1>Plan</h1></div><div>First line</div>"
+        XCTAssertEqual(NoteCard.markdown(fromHTML: html, title: "Plan").trimmingCharacters(in: .whitespacesAndNewlines), "First line")
+        let bold = "<div><b>Plan</b></div><div>Body</div>"
+        XCTAssertFalse(NoteCard.markdown(fromHTML: bold, title: "Plan").contains("Plan"))
     }
 }

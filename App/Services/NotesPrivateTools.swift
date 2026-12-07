@@ -80,6 +80,15 @@ enum NotesPrivateTools {
                 editor: editor,
                 attachmentGuard: attachmentGuard
             )
+            if name == "notes_create_markdown", let markdown = plain["markdown"] as? String {
+                NoteCard.showMarkdown(
+                    markdown,
+                    title: plain["title"] as? String,
+                    folder: plain["folder"] as? String,
+                    account: plain["account"] as? String,
+                    status: "Created"
+                )
+            }
             if NotesPrivate.isWrite(tool: name, arguments: plain) {
                 NotesUploadNudge.shared.noteWritten(
                     ids: NotesUploadNudge.noteIDs(in: [plain, result] as [Any], keys: NotesUploadNudge.privateNoteKeys)

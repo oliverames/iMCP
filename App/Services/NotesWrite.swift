@@ -21,8 +21,8 @@ import TopoText
 extension NotesService {
     var tools: [Tool] {
         let attachmentGuard = NotesAttachmentGuard.live(reader: attachmentReader)
-        // `return` turns off the protocol's result builder.
-        return readTools
+        // An explicit `return` below turns off the protocol's result builder.
+        let own: [Tool] = readTools
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper
@@ -41,6 +41,8 @@ extension NotesService {
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
+        let mapper = idMapper
+        return own.map { NoteCard.readingBack($0, runner: AppleNotesScriptRunner(), mapper: mapper) }
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 

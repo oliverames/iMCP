@@ -152,6 +152,9 @@ enum NotesWriteTools {
                 if object["identifier"] == nil {
                     object["description"] = .string(Self.unresolvedNote)
                 }
+                NoteCard.show(
+                    title: result[1], html: request.bodyHTML, folder: result[2], account: result[3], status: "Created"
+                )
                 return Value.object(object)
             },
 

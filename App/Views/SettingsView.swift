@@ -175,7 +175,7 @@ struct GeneralSettingsView: View {
                     RowLabel(
                         title: "Show cards only for changes",
                         subtitle: cardsForChangesOnly
-                            ? "Edits, sends, and other changes show a card. Lookups come back as text."
+                            ? "Changes a card can show, such as a new or edited note or a sent message, get one. Lookups and other results come back as text."
                             : "Every result that iMCP can draw shows a card."
                     ) {
                         SettingsIcon(symbol: "rectangle.on.rectangle", color: .teal)

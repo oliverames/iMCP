@@ -91,7 +91,12 @@ enum NotesOrganizeTools {
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let note = try await fetchNote(resolved.scriptID, runner: runner)
                 var object = noteValue(note, uuids: await mapper.uuids(forResultIDs: [note.id, note.folderID]))
-                if try bool("includeHTML", in: arguments) ?? false { object["html"] = .string(note.bodyHTML) }
+                if try bool("includeHTML", in: arguments) ?? false {
+                    object["html"] = .string(note.bodyHTML)
+                }
+                if !note.isPasswordProtected {
+                    NoteCard.show(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
+                }
                 return Value.object(object)
             },
 

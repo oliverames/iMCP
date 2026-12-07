@@ -61,6 +61,9 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "messages_chats": return "messages-chats"
         case "messages_fetch": return "messages-thread"
         case "messages_send": return "messages-sent"
+        case "notes_get", "notes_create", "notes_create_markdown", "notes_update", "notes_append", "notes_append_rich",
+            "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link", "notes_add_attachment":
+            return "note"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
             "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
             return "mail-list"
@@ -81,17 +84,28 @@ enum AppWidget: String, CaseIterable, Sendable {
         }
     }
 
-    /// The setting that shows result cards only for tools that make changes, such as a finished note edit
-    /// or a sent message. Reads, which the model often makes for itself while researching, then come back
-    /// as text alone. Off unless the person turns it on.
+    /// The setting that shows result cards only for changes the card draws, such as a new note
+    /// or a sent message. Reads, which the model often makes for itself while researching, come back
+    /// as text alone, and so do changes the card could only list as fields, such as a file written.
+    /// Off unless the person turns it on.
     static let changesOnlyKey = "resultCardsChangesOnly"
+
+    /// The kind of view for a result that gets no card. The view draws nothing for it,
+    /// for a client that still has a tool list from before the setting changed.
+    static let hiddenKind = "none"
 
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
 
-    /// Whether clients get a card for `tool`'s results. A tool that doesn't say it only reads counts as a change.
+    /// Whether clients get a card for `tool`'s results. With cards for changes only, a tool gets one when it
+    /// changes something (a tool that doesn't say it only reads counts as a change) and its card draws the change
+    /// itself: a kind of its own, or a widget of its own. The general field list (`auto`) isn't one.
     static func showsCard(for tool: Tool, defaults: UserDefaults = .standard) -> Bool {
-        !defaults.bool(forKey: changesOnlyKey) || tool.annotations.readOnlyHint != true
+        guard defaults.bool(forKey: changesOnlyKey) else { return true }
+        guard tool.annotations.readOnlyHint != true else { return false }
+        if tool.meta?["ui"] != nil, tool.meta?[viewKey] == nil { return true }
+        let kind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
+        return kind != nil && kind != "auto"
     }
 
     /// The tool's `tools/list` entry: with the view's `_meta` when its results get a card, without any widget otherwise.
@@ -109,7 +123,15 @@ enum AppWidget: String, CaseIterable, Sendable {
     }
 
     /// The `_meta` of a result of `tool`: what kind of result it is, and any data the tool left for the view.
-    static func resultMeta(for tool: Tool, viewData: [String: Value] = [:]) -> Metadata? {
+    static func resultMeta(
+        for tool: Tool,
+        viewData: [String: Value] = [:],
+        defaults: UserDefaults = .standard
+    ) -> Metadata? {
+        guard showsCard(for: tool, defaults: defaults) else {
+            return tool.meta?["ui"] != nil || defaultToolMeta(for: tool)[viewKey] != nil
+                ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
+        }
         guard let kind = tool.meta?[viewKey] ?? defaultToolMeta(for: tool)[viewKey] else { return nil }
         var fields: [String: Value] = [viewKey: kind]
         if !viewData.isEmpty { fields[viewDataKey] = .object(viewData) }

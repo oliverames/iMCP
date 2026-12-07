@@ -9,6 +9,7 @@
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 html, body { margin: 0; padding: 0; background: transparent; }
+:root[data-hidden], :root[data-hidden] body { display: none; height: 0; }
 * { box-sizing: border-box; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans, system-ui), sans-serif;
@@ -52,9 +53,10 @@ body {
 .note .title { font-size: 26px; line-height: 1.18; font-weight: 700; letter-spacing: -.015em; margin: 0 0 14px; overflow-wrap: anywhere; }
 .note[data-status] .title { padding-right: 96px; }
 .note .clip { position: relative; }
-.note[data-long]:not([data-expanded]) .clip { max-height: 340px; overflow: hidden; }
+/* Collapsed, the card stays under the height at which Claude cuts a card off with its own Show more. */
+.note[data-long]:not([data-expanded]) .clip { max-height: 136px; overflow: hidden; }
 .note[data-long]:not([data-expanded]) .clip::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 84px;
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 48px;
   background: linear-gradient(180deg, transparent, var(--bg)); pointer-events: none;
 }
 .note .body { font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -378,9 +380,11 @@ body {
     const box = el("div", "body");
     let lines = markdown.replace(/\r\n?/g, "\n").split("\n");
     const first = lines.findIndex((l) => l.trim());
+    // The first line is the note's title, as a heading of any level or plain text, which the card already shows.
     if (first >= 0) {
-      const heading = lines[first].match(/^#\s+(.+)$/);
-      if (heading && heading[1].trim() === title) lines = lines.slice(first + 1);
+      const line = lines[first].match(/^(#{1,6}\s+)?(.+)$/);
+      const bare = line ? line[2].replace(/^[*_]+|[*_]+$/g, "").trim() : "";
+      if (line && bare === String(title).trim()) lines = lines.slice(first + 1);
     }
     let listNode = null, kind = null, code = null, rows = null, afterHeading = false;
     const flush = () => { if (listNode) { box.append(listNode); listNode = null; kind = null; } };
@@ -454,15 +458,35 @@ body {
     return box;
   }
 
-  // A note as notes_read returns it, or { title, folder, account, markdown, status }.
-  function renderNote(data) {
-    const note = data && typeof data.markdown === "string" ? data : {
-      title: data && data.name,
-      folder: data && data.isPartOf && data.isPartOf.name,
-      account: data && data.isPartOf && data.isPartOf.account,
-      markdown: data && data.text
+  // The note a card shows: one that the view's data describes ({ title, folder, account, markdown, status }),
+  // or a result of notes_read or notes_get.
+  function noteFrom(data) {
+    if (viewNote && typeof viewNote.markdown === "string") return viewNote;
+    if (data && typeof data.markdown === "string") return data;
+    // Only a note itself; a change's own result, such as an edit's summary, is not one.
+    if (!data || typeof data !== "object" || !(data["@type"] === "NoteDigitalDocument" || data.isPartOf)) return null;
+    const place = data.isPartOf && typeof data.isPartOf === "object" ? data.isPartOf : {};
+    const title = data.name || data.title;
+    let markdown = null;
+    if (typeof data.text === "string") {
+      // Plain text starts with the title; the card shows it as the title already.
+      const lines = data.text.split(/\r\n?|\n/);
+      const first = lines.findIndex((l) => l.trim());
+      markdown = first >= 0 && title && lines[first].trim() === String(title).trim()
+        ? lines.slice(first + 1).join("\n") : data.text;
+    }
+    if (typeof markdown !== "string") return null;
+    return {
+      title,
+      folder: typeof data.folder === "string" ? data.folder : place.name,
+      account: typeof data.account === "string" ? data.account : place.account,
+      markdown
     };
-    if (typeof note.markdown !== "string") return null;
+  }
+
+  function renderNote(data) {
+    const note = noteFrom(data);
+    if (!note) return null;
     const title = str(note.title, 200) || "New Note";
     const card = el("article", "card note");
     card.setAttribute("aria-label", "Note: " + title);
@@ -483,7 +507,7 @@ body {
     card.append(el("div", "sheet", clip, more));
     const place = [str(note.folder, 120), str(note.account, 120)].filter(Boolean).join(" — ");
     if (place) card.append(el("div", "foot", folderIcon(), el("span", null, place)));
-    card.afterMount = () => { if (clip.scrollHeight > 400) card.dataset.long = ""; };
+    card.afterMount = () => { if (clip.scrollHeight > 176) card.dataset.long = ""; };
     return card;
   }
 
@@ -492,6 +516,8 @@ body {
   let calendarColors = {};
   // The arguments of the call this card shows, when the host sends them.
   let toolArgs = {};
+  // A note that only the view gets, drawn from Notes' own HTML: a new note, or one the model read as plain text.
+  let viewNote = null;
   function calendarColor(name) {
     const known = calendarColors[name];
     if (typeof known === "string" && /^#[0-9a-f]{6}$/i.test(known)) return known;
@@ -1452,6 +1478,9 @@ body {
 
   function show(kind, data) {
     root.textContent = "";
+    // A result that gets no card, for a host that still has the tools from before cards were limited.
+    if (kind === "none") { document.documentElement.dataset.hidden = ""; return; }
+    delete document.documentElement.dataset.hidden;
     let node = null;
     try { node = data != null ? (RENDERERS[kind] || renderAuto)(data) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
@@ -1474,8 +1503,9 @@ body {
   function reportSize() {
     if (!ready) return;
     const rect = document.documentElement.getBoundingClientRect();
-    const width = Math.ceil(rect.width), height = Math.ceil(rect.height);
-    if (!(width > 0 && height > 0)) return;
+    const hidden = document.documentElement.hasAttribute("data-hidden");
+    const width = Math.ceil(rect.width) || (hidden ? Math.ceil(window.innerWidth) || 1 : 0), height = hidden ? 0 : Math.ceil(rect.height);
+    if (!(width > 0 && (height > 0 || hidden))) return;
     const size = width + "x" + height;
     if (size === lastSize) return;
     lastSize = size;
@@ -1502,6 +1532,7 @@ body {
         const meta = result._meta && typeof result._meta === "object" ? result._meta : {};
         const viewData = meta["imcp/viewData"] && typeof meta["imcp/viewData"] === "object" ? meta["imcp/viewData"] : {};
         calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
+        viewNote = viewData.note && typeof viewData.note === "object" ? viewData.note : null;
         shown = { kind: meta[VIEW_KEY], data: dataFrom(result) };
         show(shown.kind, shown.data);
         reportSize();
