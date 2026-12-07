@@ -9,6 +9,17 @@
 - Trimmed the List and Run Mac Tool descriptions under the analyzer's 60-word limit (SMA204). Analyzer: 19 tools, 0 findings, exit 0.
 
 **Verified**: `iMCP iOS` Debug builds for Chickadee (warnings as errors); `swift format lint --strict` clean on changed files. Not verified yet: on-device evaluations (waiting on the Phase 1 Mac build).
+## 2026-12-07 - Siri pairing hardening (branch `feat/shared-services`, oliverames/iMCP#35)
+
+**What changed**:
+- A paired phone's Siri tools follow `SiriToolPolicy`: read tools only, never `capture_*` or `photos_*`.
+- Local only, on the phone or the Mac, never falls back to the baked internet routes. Automatic falls back only when the Mac offers no remote route, and never to a route the owner turned off (`MobileConfiguration.disabledRoutes`, new optional field).
+- Client-role connections are tracked per device, capped at 4, closed after 120 s, and closed when the device is unpaired.
+- A paired hello's proof covers its role (`connect:client`), so a phone and Mac must both have this change.
+- The tools/list note for Siri follows `ToolCallClient.isPairedPhone`, not a "Siri on " name.
+- `imcp-serverTests` 1792/1792; `swift format lint --strict` clean on changed files.
+
+**Not verified**: on-device Siri runs with this Mac build (Phase 2 session reinstalls and re-runs).
 
 ---
 ## 2026-12-06 - iOS 27.3 Siri + shared services (branches `feat/shared-services`, `feat/siri-ios`)

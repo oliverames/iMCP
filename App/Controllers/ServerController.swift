@@ -1828,10 +1828,10 @@ actor ServerNetworkManager {
         await registerHandlers(
             for: server,
             connectionID: UUID(),
-            client: ToolCallClient(name: clientName, isVerified: false),
+            client: ToolCallClient(name: clientName, isVerified: false, isPairedPhone: true),
             gate: gate,
             isRemote: true,
-            isToolAllowed: { tool in ToolPermissions.readOnly.allows(tool) },
+            isToolAllowed: { tool in SiriToolPolicy.allows(tool) },
             notAllowedMessage: { tool in
                 "Siri on this iPhone only reads from the Mac through its pairing, so it can't run \(tool). "
                     + "To change things from Siri, enter an access token in iMCP's Mac Connection settings on the iPhone."
@@ -2273,7 +2273,7 @@ actor ServerNetworkManager {
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             // A phone that dialed in as a client asked for the live list to show its person. The hint
             // travels with the list itself, which is where Siri reads it, not only in initialize.
-            let isPhoneClient = client.name?.hasPrefix("Siri on ") == true
+            let isPhoneClient = client.isPairedPhone
             return ListTools.Result(
                 tools: tools,
                 _meta: isPhoneClient

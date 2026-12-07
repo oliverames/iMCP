@@ -172,6 +172,8 @@ struct ToolCallClient: Equatable, Sendable {
     /// Whether `name` is the signing identifier of a client
     /// that a verified code signature admitted.
     var isVerified: Bool
+    /// Whether this is a paired iPhone or iPad calling for Siri, admitted by its pairing.
+    var isPairedPhone = false
 }
 
 extension ToolCallContext {

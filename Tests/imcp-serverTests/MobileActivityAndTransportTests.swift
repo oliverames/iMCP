@@ -470,6 +470,20 @@ final class MobileActivityAndTransportTests: XCTestCase {
         XCTAssertFalse(connected)
         let servedNames = await served.names
         XCTAssertEqual(servedNames, ["WS iPhone"])
+
+        // Unpairing the phone ends its open tool connection.
+        await service.unpair("phone-ws")
+        let answered = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { (try? await client.callTool(name: "mac_read", arguments: [:])) != nil }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(3))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        XCTAssertFalse(answered, "An unpaired phone's tool connection kept working.")
         await client.disconnect()
         await service.stop()
     }
