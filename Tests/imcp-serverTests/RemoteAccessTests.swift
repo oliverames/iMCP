@@ -1236,7 +1236,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         HTTPRequestMessage(method: method, path: path, headers: ["Host": host], body: Data(), keepAlive: false)
     }
 
-    func testPeerAndIconPathsNeedAServedHostButNoToken() async throws {
+    func testIconPathsNeedAServedHostButNoToken() async throws {
         let node = FakeTailnetNode(state: .running(me), peers: [:])
         let (store, _) = try makeStore()
         let local = FakeLocalListener()
@@ -1253,7 +1253,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         )
         try await waitUntil { await server.publicHosts.count == 2 }
 
-        for path in [FailoverPeerService.statusPath, FailoverPeerService.grantsPath, "/favicon.ico", "/"] {
+        for path in ["/favicon.ico", "/"] {
             let wrong = await server.respondPublic(to: publicMessage(path, host: "evil.example.com"))
             XCTAssertEqual(wrong.statusCode, 421, path)
         }
@@ -1263,9 +1263,11 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
         XCTAssertTrue([200, 404].contains(icon.statusCode), "\(icon.statusCode)")
         let home = await server.respondPublic(to: publicMessage("/", host: "mac-a.imcp.dev"))
         XCTAssertEqual(home.statusCode, 200)
-        // Failover is off by default, so the peer path shows nothing even on a served host.
-        let peer = await server.respondPublic(to: publicMessage(FailoverPeerService.statusPath, host: "mac-a.imcp.dev"))
-        XCTAssertEqual(peer.statusCode, 404)
+        // The old Mac-to-Mac peer path is gone: it gets the token challenge like any other path.
+        let peer = await server.respondPublic(
+            to: publicMessage("/.well-known/imcp-peer/status", host: "mac-a.imcp.dev")
+        )
+        XCTAssertEqual(peer.statusCode, 401)
         await server.stop()
     }
 
@@ -1340,46 +1342,6 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
             XCTAssertTrue([401, 403].contains(response.statusCode), "\(method) /mcp: \(response.statusCode)")
             XCTAssertNil(allowOrigin(response), "\(method) /mcp")
         }
-        await server.stop()
-    }
-
-    func testAliasHostAnswersSignedPeerRequestsThroughTheServer() async throws {
-        let node = FakeTailnetNode(state: .running(me), peers: [:])
-        let (store, _) = try makeStore()
-        let local = FakeLocalListener()
-        let key = SymmetricKey(data: Data(repeating: 3, count: 32))
-        let service = FailoverPeerService(oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()))
-        service.update(.init(key: key, node: "mac-a", role: .primary, servingShared: true))
-        let server = RemoteAccessServer(
-            tokenStore: store,
-            stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
-            makeNode: { _ in node },
-            makeSessionServer: { _ in MCP.Server(name: "test", version: "1") },
-            makeLocalListener: { local },
-            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
-            failoverPeer: service
-        )
-        await server.configure(
-            .init(
-                isEnabled: false,
-                port: 4627,
-                hostname: "mac-imcp",
-                cloudflareHostname: "imcp.amesvt.com",
-                cloudflareAliasHostnames: ["mac-a.imcp.dev"]
-            )
-        )
-        try await waitUntil { await server.publicHosts.count == 2 }
-
-        let path = FailoverPeerService.statusPath
-        let headers = FailoverPeerAuth.requestHeaders(method: "GET", path: path, node: "mac-b", key: key, now: Date())
-        var signed = publicMessage(path, host: "mac-a.imcp.dev")
-        signed.headers.merge(headers) { $1 }
-        let ok = await server.respondPublic(to: signed)
-        XCTAssertEqual(ok.statusCode, 200)
-        var wrongHost = signed
-        wrongHost.headers["Host"] = "evil.example.com"
-        let refused = await server.respondPublic(to: wrongHost)
-        XCTAssertEqual(refused.statusCode, 421)
         await server.stop()
     }
 
@@ -2549,45 +2511,11 @@ final class CloudflareTunnelTests: XCTestCase {
         }
     }
 
-    func testEnsureProxiedCNAMETakesOverAnotherTunnelsRecordWhenAsked() async throws {
-        let recorder = dnsRecordTransport(existingContent: "tun_other.cfargotunnel.com")
-        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
-        let record = try await client.ensureProxiedCNAME(
-            zoneID: "zone_1",
-            hostname: "imcp.amesvt.com",
-            tunnelID: "tun_mine",
-            takeOverTunnelTarget: true
-        )
-        XCTAssertEqual(record.content, "tun_mine.cfargotunnel.com")
-        let put = try XCTUnwrap(recorder.calls.first { $0.method == "PUT" })
-        XCTAssertEqual(put.jsonBody?["content"] as? String, "tun_mine.cfargotunnel.com")
-        XCTAssertEqual(put.jsonBody?["proxied"] as? Bool, true)
-    }
-
-    func testEnsureProxiedCNAMEWithoutTakeoverRefusesAnotherTunnelsRecord() async {
+    func testEnsureProxiedCNAMERefusesAnotherTunnelsRecord() async {
         let recorder = dnsRecordTransport(existingContent: "tun_other.cfargotunnel.com")
         let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
         do {
             _ = try await client.ensureProxiedCNAME(zoneID: "zone_1", hostname: "imcp.amesvt.com", tunnelID: "tun_mine")
-            XCTFail("Expected conflictingDNSRecord")
-        } catch let error as CloudflareError {
-            guard case .conflictingDNSRecord = error else { return XCTFail("Got \(error)") }
-        } catch {
-            XCTFail("Got \(error)")
-        }
-        XCTAssertFalse(recorder.calls.contains { $0.method == "PUT" })
-    }
-
-    func testEnsureProxiedCNAMETakeoverStillRefusesANonTunnelTarget() async {
-        let recorder = dnsRecordTransport(existingContent: "www.example.com")
-        let client = CloudflareAPIClient(apiToken: "cf_secret", transport: recorder.transport)
-        do {
-            _ = try await client.ensureProxiedCNAME(
-                zoneID: "zone_1",
-                hostname: "imcp.amesvt.com",
-                tunnelID: "tun_mine",
-                takeOverTunnelTarget: true
-            )
             XCTFail("Expected conflictingDNSRecord")
         } catch let error as CloudflareError {
             guard case .conflictingDNSRecord = error else { return XCTFail("Got \(error)") }

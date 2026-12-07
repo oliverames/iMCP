@@ -410,8 +410,8 @@ final class ServerController: ObservableObject {
     let oauthConnections = OAuthConnectionsModel()
     /// Manages Cloudflare Tunnel login, API provisioning, and `cloudflared` process lifecycle.
     let cloudflareTunnel = CloudflareTunnelController()
-    /// Primary and fallback Macs that share one public Cloudflare hostname.
-    private(set) lazy var failover = FailoverController(tunnel: cloudflareTunnel)
+    /// The hub Worker at the shared address: this Mac's heartbeats, shared settings and shared OAuth grants.
+    private(set) lazy var hub = HubController(tunnel: cloudflareTunnel)
     private var cloudflareCancellables: Set<AnyCancellable> = []
     /// Applies remote access settings in the order that they change.
     private var remoteAccessConfigurationTask: Task<Void, Never>?
@@ -1176,7 +1176,7 @@ final class ServerController: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cloudflareCancellables)
-        failover.objectWillChange
+        hub.objectWillChange
             .sink { [weak self] _ in
                 self?.objectWillChange.send()
             }
@@ -1342,6 +1342,34 @@ final class ServerController: ObservableObject {
                 Task { await self.networkManager.remoteAccess.notifyToolListChanged(forToken: id) }
             }
             self.applyRemoteAccessConfiguration()
+            self.hub.onSettingsApplied = { [weak self] keys in self?.applySyncedSettings(keys) }
+            self.hub.start()
+        }
+    }
+
+    /// Picks up settings that another Mac changed, which the hub just wrote to `UserDefaults`.
+    ///
+    /// A service turned on elsewhere is activated here without asking for anything: a permission prompt on a Mac
+    /// nobody is watching must not turn the service back off for every Mac.
+    private func applySyncedSettings(_ keys: Set<String>) {
+        objectWillChange.send()
+        let serviceKeys = Set(SyncedSettings.serviceKeys)
+        let servicesChanged = keys.contains { serviceKeys.contains($0) }
+        if servicesChanged {
+            for config in computedServiceConfigs where config.binding.wrappedValue && !(config.service is HomeService) {
+                Task {
+                    if await !config.isActivated { try? await config.service.activate() }
+                }
+            }
+        }
+        disabledToolsGeneration += 1
+        let generation = disabledToolsGeneration
+        let tools = disabledTools
+        Task {
+            if servicesChanged { await MobileService.shared.servicesChanged() }
+            await networkManager.updateDisabledTools(tools, generation: generation)
+            await networkManager.updateServiceBindings(self.currentServiceBindings)
+            self.refreshEngineTools()
         }
     }
 

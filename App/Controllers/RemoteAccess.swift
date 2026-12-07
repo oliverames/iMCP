@@ -259,7 +259,7 @@ actor RemoteAccessServer {
         var funnelEnabled = false
         /// The public hostname served through Cloudflare Tunnel, when Cloudflare Tunnel is enabled.
         var cloudflareHostname: String? = nil
-        /// More hostnames that the same Cloudflare tunnel serves, such as this Mac's own failover address.
+        /// More hostnames that the same Cloudflare tunnel serves, such as this Mac's own hub address.
         var cloudflareAliasHostnames: [String] = []
         /// Optional TCP port on the tailnet address for direct iPhone/iPad connections.
         var mobilePort: UInt16? = nil
@@ -295,8 +295,6 @@ actor RemoteAccessServer {
     private let makeLocalListener: @Sendable () async throws -> any LocalForwardListener
     /// The OAuth authorization server for public access.
     private let oauthEndpoints: OAuthEndpoints
-    /// Answers the failover peer Mac.
-    private let failoverPeer: FailoverPeerService
 
     private var configuration = Configuration(isEnabled: false, port: defaultPort, hostname: "")
     private var stateHandler: (@Sendable (State) -> Void)?
@@ -364,11 +362,9 @@ actor RemoteAccessServer {
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
             try await LoopbackListener.start()
         },
-        oauth: OAuthAuthority = .shared,
-        failoverPeer: FailoverPeerService = .shared
+        oauth: OAuthAuthority = .shared
     ) {
         self.oauthEndpoints = OAuthEndpoints(authority: oauth)
-        self.failoverPeer = failoverPeer
         self.tokenStore = tokenStore
         self.stateDirectory = stateDirectory
         self.makeNode = makeNode
@@ -1234,13 +1230,10 @@ actor RemoteAccessServer {
         guard !hosts.isEmpty else { return (.mcp(Self.unavailableResponse), false) }
         let validator = FunnelPolicy.originValidator(hosts: hosts)
 
-        // The icon and the peer Mac's signed requests need no token, but still need a host that iMCP serves.
-        if PublicSite.handles(path: message.path) || FailoverPeerService.handles(path: message.path) {
+        // The icon needs no token, but still needs a host that iMCP serves.
+        if PublicSite.handles(path: message.path) {
             guard FunnelPolicy.matchedHost(in: message.header("Host"), allowedHosts: hosts) != nil else {
                 return (.mcp(.error(statusCode: 421, .invalidRequest("Misdirected Request"))), false)
-            }
-            if FailoverPeerService.handles(path: message.path) {
-                return (failoverPeer.respond(to: message), false)
             }
             if let site = PublicSite.response(for: message) { return (site, false) }
         }

@@ -29,49 +29,11 @@ struct RemoteAccessSettingsView: View {
     }
 
     var body: some View {
-        let selection = remote.remoteSelection
-
         Form {
-            Section {
-                Picker(
-                    selection: Binding(get: { remote.remoteSelection }, set: { remote.choose($0) })
-                ) {
-                    ForEach(RemoteChoice.allCases, id: \.self) { choice in
-                        Label(choice.summaryName, systemImage: choice.settingsSymbol).tag(choice)
-                    }
-                } label: {
-                    RowLabel(title: "Reach this Mac", subtitle: selection.settingsCaption) {
-                        SettingsIcon(symbol: selection.settingsSymbol, color: .blue)
-                    }
-                }
-                .pickerStyle(.menu)
-            } header: {
-                Text("Access")
-            }
-
-            switch selection {
-            case .local:
-                EmptyView()
-            case .tailscale, .funnel:
-                tailscaleSection(selection)
-            case .cloudflare:
-                cloudflareSection
-                FailoverSettingsSection(failover: serverController.failover, cloudflare: cloudflare)
-            }
-
-            if let url = serverController.activePublicURLs.first?.url {
-                Section {
-                    LabeledContent {
-                        Button("Copy") { copyToSettingsPasteboard(url) }
-                    } label: {
-                        RowLabel(title: "Connector address", subtitle: url) {
-                            SettingsIcon(symbol: "link", color: .teal)
-                        }
-                    }
-                } header: {
-                    Text("Public address")
-                }
-            }
+            // The hub is how AI apps and the iPhone reach iMCP: it is always on and needs no choices.
+            // Tailscale, Funnel and a custom Cloudflare address are set aside for now (Oliver, 2026-12-07);
+            // their sections are commented out below, and their settings stay as they were.
+            HubSettingsSection(hub: serverController.hub, cloudflare: cloudflare)
         }
         .formStyle(.grouped)
         .navigationTitle("Remote Access")
@@ -106,6 +68,7 @@ struct RemoteAccessSettingsView: View {
         }
     }
 
+    /* Set aside while the hub is the only way in (2026-12-07).
     // MARK: Tailscale
 
     private func tailscaleSection(_ choice: RemoteChoice) -> some View {
@@ -227,6 +190,9 @@ struct RemoteAccessSettingsView: View {
     }
 }
 
+    */
+}
+
 extension RemoteAccessServer.State {
     var endpoint: String? {
         if case .running(let endpoint) = self { endpoint.url } else { nil }
@@ -262,117 +228,77 @@ private struct FunnelACLGuidanceView: View {
     }
 }
 
-/// Primary and fallback Macs that share the Cloudflare hostname.
-/// At most three rows: this Mac's role, the other Mac's state, and Set Up Failover, which opens
-/// a sheet for the names and the shared key.
-private struct FailoverSettingsSection: View {
-    @ObservedObject var failover: FailoverController
+/// The hub at the shared address: where connectors and the iPhone connect, which Mac serves them now,
+/// and when each Mac last checked in. Nothing to set: every row only reports.
+private struct HubSettingsSection: View {
+    @ObservedObject var hub: HubController
     @ObservedObject var cloudflare: CloudflareTunnelController
-    @State private var setup: SetupRequest?
-
-    private struct SetupRequest: Identifiable {
-        let id = UUID()
-        var role: FailoverRole?
-    }
 
     var body: some View {
         Section {
-            Picker(selection: Binding(get: { failover.role }, set: choose)) {
-                ForEach(FailoverRole.allCases) { role in
-                    Text(role.title).tag(role)
-                }
-            } label: {
-                RowLabel(title: "This Mac", subtitle: roleCaption) {
-                    SettingsIcon(symbol: "server.rack", color: .indigo)
-                }
-            }
-            .pickerStyle(.menu)
-
-            if failover.role != .off {
+            if let identity = hub.identity {
+                let address = FunnelPolicy.publicURL(host: identity.hubHost)
                 LabeledContent {
-                    // Until failover is set up there is nothing to check; Set Up Failover below is the next step.
-                    if failover.isReady {
-                        Button("Check Now") { failover.checkNow() }
-                    }
+                    Button("Copy") { copyToSettingsPasteboard(address) }
                 } label: {
-                    RowLabel(title: peerTitle, subtitle: peerSummary) {
-                        SettingsIcon(symbol: "desktopcomputer", color: peerColor)
+                    RowLabel(title: "Connector address", subtitle: address) {
+                        SettingsIcon(symbol: "link", color: .teal)
+                    }
+                }
+                RowLabel(title: "Serving now", subtitle: servingText(identity)) {
+                    SettingsIcon(symbol: "arrow.triangle.branch", color: .blue)
+                }
+                RowLabel(title: "This Mac", subtitle: thisMacText(identity)) {
+                    SettingsIcon(symbol: "laptopcomputer", color: thisMacHealthy ? .green : .orange)
+                }
+                ForEach(hub.peers) { peer in
+                    RowLabel(title: peer.node, subtitle: seenText(peer.lastSeen)) {
+                        SettingsIcon(symbol: "desktopcomputer", color: isRecent(peer.lastSeen) ? .green : .gray)
                     }
                 }
             }
-
-            LabeledContent {
-                Button("Set Up Failover…") { setup = SetupRequest(role: nil) }
-            } label: {
-                RowLabel(title: "Setup", subtitle: setupSummary) {
-                    SettingsIcon(symbol: "key", color: failover.hasKey ? .gray : .orange)
-                }
-            }
-
-            if let error = failover.lastError {
-                Text(error).font(.caption).foregroundStyle(.red)
+            if let error = hub.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
             }
         } header: {
-            Text("Failover")
+            Text(hub.identity?.hubHost ?? "Hub")
         } footer: {
-            Text("A fallback Mac takes over the address when the primary stops answering, and hands it back.")
-        }
-        .sheet(item: $setup) { request in
-            FailoverSetupSheet(failover: failover, cloudflare: cloudflare, role: request.role)
-        }
-    }
-
-    /// Picking a role on a Mac that isn't set up yet opens the setup sheet with that role chosen.
-    private func choose(_ role: FailoverRole) {
-        if role != .off, !failover.hasKey || failover.peerNode.isEmpty || failover.nodeDomain.isEmpty {
-            setup = SetupRequest(role: role)
-        } else {
-            failover.setRole(role)
+            Text(
+                "AI apps and your iPhone connect to this address. Whichever of your Macs answers serves them, "
+                    + "and the Macs share settings and app approvals."
+            )
         }
     }
 
-    private var setupSummary: String {
-        guard let own = failover.ownHost else { return "Names and shared key" }
-        return failover.hasKey ? own : "\(own) · no shared key yet"
+    private var thisMacHealthy: Bool {
+        hub.lastError == nil && cloudflare.state.activeURL != nil
     }
 
-    private var address: String {
-        cloudflare.configuredHostname.isEmpty ? "the address" : cloudflare.configuredHostname
+    private func servingText(_ identity: HubIdentity) -> String {
+        guard let serving = hub.serving else { return "Not known yet" }
+        return serving == identity.node ? "This Mac (\(serving))" : serving
     }
 
-    /// The role, and who serves the address right now, in one line.
-    private var roleCaption: String {
-        switch failover.role {
-        case .off:
-            return "Only this Mac serves \(address)"
-        case .primary:
-            return failover.isServingShared ? "Serving \(address)" : "Primary; the other Mac is serving"
-        case .fallback:
-            return failover.isServingShared ? "Serving \(address) while the primary is away" : "Standing by"
-        }
+    private func thisMacText(_ identity: HubIdentity) -> String {
+        let tunnel: String =
+            switch cloudflare.state {
+            case .connected: "tunnel up"
+            case .failed(let reason): "tunnel failed: \(reason)"
+            case .off: "tunnel off"
+            default: "tunnel starting"
+            }
+        guard let synced = hub.lastSync else { return "\(identity.nodeHost), \(tunnel)" }
+        return "\(identity.nodeHost), \(tunnel), synced \(synced.formatted(.relative(presentation: .named)))"
     }
 
-    private var peerTitle: String {
-        failover.peerNode.isEmpty ? "Other Mac" : failover.peerNode
+    private func isRecent(_ date: Date?) -> Bool {
+        guard let date else { return false }
+        return Date().timeIntervalSince(date) < 30
     }
 
-    private var peerSummary: String {
-        switch failover.peerState {
-        case .unknown:
-            return failover.isReady ? "Checking…" : "Not set up"
-        case .reachable:
-            guard let synced = failover.lastGrantSync else { return "Answering" }
-            return "Answering; connected apps shared at \(synced.formatted(date: .omitted, time: .shortened))"
-        case .unreachable(_, let since, _):
-            return "Not answering since \(since.formatted(date: .omitted, time: .shortened))"
-        }
-    }
-
-    private var peerColor: Color {
-        switch failover.peerState {
-        case .unknown: .gray
-        case .reachable: .green
-        case .unreachable: .orange
-        }
+    private func seenText(_ date: Date?) -> String {
+        guard let date else { return "Not seen" }
+        return isRecent(date) ? "Up" : "Last seen \(date.formatted(.relative(presentation: .named)))"
     }
 }

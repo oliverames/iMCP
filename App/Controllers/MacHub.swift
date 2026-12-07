@@ -1,0 +1,632 @@
+import Combine
+import CryptoKit
+import EventKit
+import Foundation
+import OSLog
+import Security
+
+private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "me.mattt.iMCP", category: "hub")
+
+// The hub is a Cloudflare Worker at the shared address (kept outside this repository). It forwards every
+// connector, OAuth and iPhone request to whichever Mac answers, preferring the primary, so the address never moves.
+// Each Mac keeps its own tunnel at `<node>.<domain>` and talks only to the hub: one signed-in sync call every
+// few seconds carries its heartbeat, the settings that changed here, and its OAuth grants, and brings back the
+// shared settings and the other Macs' grants. There is nothing to set up: a Mac with the hub key joins.
+
+// MARK: - Identity
+
+/// Which Mac the hub sends requests to first while both answer.
+enum HubRole: String, Codable, Sendable {
+    case primary
+    case fallback
+}
+
+/// How the hub knows this Mac. Per-Mac, never synced.
+struct HubIdentity: Equatable, Sendable {
+    var node: String
+    var domain: String
+    var role: HubRole
+
+    /// The shared address, where the hub answers.
+    var hubHost: String { domain }
+    /// This Mac's own address, which only the hub uses.
+    var nodeHost: String { "\(node).\(domain)" }
+
+    /// The keys keep their failover-era names, so Macs that were set up for failover keep their names.
+    enum DefaultsKey {
+        static let role = "failoverRole"
+        static let ownNode = "failoverOwnNode"
+        static let nodeDomain = "failoverNodeDomain"
+    }
+
+    /// This Mac's identity: its stored name or its computer name, the stored or bootstrapped domain, and its role.
+    /// Without a domain there is no hub, and the Mac serves on its own as before.
+    static func resolve(defaults: UserDefaults, computerName: String?) -> HubIdentity? {
+        let name = defaults.string(forKey: DefaultsKey.ownNode) ?? computerName ?? ""
+        guard let node = RemoteAccessServer.sanitizedHostname(name), !node.isEmpty else { return nil }
+        let domain = FunnelPolicy.normalizedHost(
+            defaults.string(forKey: DefaultsKey.nodeDomain) ?? DevBootstrap.cloudflareNodeDomain ?? ""
+        )
+        guard !domain.isEmpty else { return nil }
+        let role = HubRole(rawValue: defaults.string(forKey: DefaultsKey.role) ?? "") ?? .fallback
+        return HubIdentity(node: node, domain: domain, role: role)
+    }
+}
+
+// MARK: - Key
+
+/// The key that a Mac presents to the hub, kept in the Keychain. The Worker holds the same value as `HUB_TOKEN`.
+enum HubKeyStore {
+    private static var query: [CFString: Any] {
+        // The item keeps its failover-era name, so a Mac that already has the key keeps it.
+        var query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "\(Bundle.main.bundleIdentifier ?? LocalSocket.appBundleIdentifier).failover",
+            kSecAttrAccount: "peer-key",
+        ]
+        if KeychainClientRecordStorage.usesDataProtectionKeychain {
+            query[kSecUseDataProtectionKeychain] = true
+        }
+        return query
+    }
+
+    /// A key needs at least 16 bytes.
+    static func key(fromBase64 text: String) -> Data? {
+        guard let data = Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)), data.count >= 16
+        else { return nil }
+        return data
+    }
+
+    /// The key as the hub expects it in the `Authorization` header.
+    static func token(for key: Data) -> String { key.base64EncodedString() }
+
+    static func load() -> Data? {
+        var request = query
+        request[kSecMatchLimit] = kSecMatchLimitOne
+        request[kSecReturnData] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data,
+            data.count >= 16
+        else { return nil }
+        return data
+    }
+
+    static func save(_ key: Data) throws {
+        let attributes: [CFString: Any] = [kSecValueData: key]
+        var item = query
+        var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            item.merge(attributes) { $1 }
+            if KeychainClientRecordStorage.usesDataProtectionKeychain {
+                item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            }
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+}
+
+// MARK: - Synced settings
+
+/// The settings that every Mac shares through the hub.
+///
+/// In: services on or off, tool switches, each service's "Allow tools that make changes", Approve automatically,
+/// Show cards only for changes, connection notifications and muted apps, and the calendar and reminder list choices.
+/// Out (per Mac): the hub identity, the tunnel, shared Files folders, and Terminal.
+enum SyncedSettings {
+    static let serviceKeys: [String] = [
+        "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "filesEnabled", "healthEnabled",
+        "homeEnabled", "locationEnabled", "mapsEnabled", "mailEnabled", "messagesEnabled", "musicEnabled",
+        "notesEnabled", "phoneEnabled", "photosEnabled", "remindersEnabled", "safariEnabled", "shortcutsEnabled",
+        "utilitiesEnabled", "voiceMemosEnabled", "voicemailEnabled", "weatherEnabled",
+    ]
+
+    /// Calendar and reminder list choices name calendars by identifier, which differs between Macs,
+    /// so they travel by account and title instead (see ``CalendarPortability``).
+    static let calendarKeys: Set<String> = [CalendarSelectionStore.key, CalendarSelectionStore.reminderListsKey]
+
+    static let keys: Set<String> = Set(serviceKeys).union([
+        "notesPrivateEnabled",
+        "remindersPrivateEnabled",
+        "disabledTools",
+        Unattended.defaultsKey,
+        AppWidget.changesOnlyKey,
+        ConnectionNotificationMode.defaultsKey,
+        MutedConnectionApps.defaultsKey,
+    ]).union(calendarKeys)
+
+    static let prefixes = [ServiceWrites.settingKey(forService: "")]
+    /// Terminal's settings stay on each Mac, including its "Allow tools that make changes".
+    static let excluded: Set<String> = [ServiceWrites.settingKey(forService: String(describing: TerminalService.self))]
+
+    static func isSynced(_ key: String) -> Bool {
+        guard !excluded.contains(key) else { return false }
+        return keys.contains(key) || prefixes.contains { key.hasPrefix($0) && key.count > $0.count }
+    }
+
+    /// The synced keys that `defaults` holds a value for, plus the fixed ones.
+    static func candidateKeys(in defaults: UserDefaults) -> Set<String> {
+        keys.union(defaults.dictionaryRepresentation().keys.filter(isSynced))
+    }
+
+    /// A value as the hub carries it: a base64 binary property list, so every property-list type survives.
+    static func encode(_ object: Any?) -> String? {
+        guard let object,
+            let data = try? PropertyListSerialization.data(fromPropertyList: ["v": object], format: .binary, options: 0)
+        else { return nil }
+        return data.base64EncodedString()
+    }
+
+    static func decode(_ text: String) -> Any? {
+        guard let data = Data(base64Encoded: text),
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return nil }
+        return plist["v"]
+    }
+}
+
+/// Calendars and reminder lists named by account and title, which match across Macs, in place of identifiers.
+struct CalendarNames: Equatable, Sendable {
+    var nameForID: [String: String] = [:]
+    var idForName: [String: String] = [:]
+
+    init(_ pairs: [(id: String, name: String)]) {
+        for pair in pairs {
+            nameForID[pair.id] = pair.name
+            if idForName[pair.name] == nil { idForName[pair.name] = pair.id }
+        }
+    }
+
+    static func name(account: String, title: String) -> String { "\(account)\u{1F}\(title)" }
+}
+
+enum CalendarPortability {
+    private struct Portable: Codable {
+        var showsNewCalendars: Bool
+        var selected: [String]
+        var deselected: [String]
+    }
+
+    /// The stored selection with names in place of identifiers. A calendar this Mac no longer has is left out.
+    static func portable(_ data: Data, names: CalendarNames) -> Data? {
+        guard let selection = try? JSONDecoder().decode(CalendarSelection.self, from: data) else { return nil }
+        let portable = Portable(
+            showsNewCalendars: selection.showsNewCalendars,
+            selected: selection.selected.compactMap { names.nameForID[$0] }.sorted(),
+            deselected: selection.deselected.compactMap { names.nameForID[$0] }.sorted()
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(portable)
+    }
+
+    /// A selection from another Mac with this Mac's identifiers. A calendar this Mac doesn't have is left out.
+    static func local(_ data: Data, names: CalendarNames) -> Data? {
+        guard let portable = try? JSONDecoder().decode(Portable.self, from: data) else { return nil }
+        let selection = CalendarSelection(
+            showsNewCalendars: portable.showsNewCalendars,
+            selected: Set(portable.selected.compactMap { names.idForName[$0] }),
+            deselected: Set(portable.deselected.compactMap { names.idForName[$0] })
+        )
+        return try? JSONEncoder().encode(selection)
+    }
+
+    /// This Mac's calendars and reminder lists, or `nil` for a kind iMCP can't read, whose choice then isn't synced.
+    static func currentNames(store: EKEventStore = EKEventStore()) -> [String: CalendarNames] {
+        var result: [String: CalendarNames] = [:]
+        let kinds: [(String, EKEntityType)] = [
+            (CalendarSelectionStore.key, .event),
+            (CalendarSelectionStore.reminderListsKey, .reminder),
+        ]
+        for (key, type) in kinds
+        where EKEventStore.authorizationStatus(for: type) == .fullAccess {
+            result[key] = CalendarNames(
+                store.calendars(for: type).map {
+                    (id: $0.calendarIdentifier, name: CalendarNames.name(account: $0.source.title, title: $0.title))
+                }
+            )
+        }
+        return result
+    }
+}
+
+/// One setting as this Mac reports it: its encoded value, or `nil` once it was removed.
+struct HubSettingChange: Codable, Equatable, Sendable {
+    var key: String
+    var value: String?
+    /// Milliseconds since 1970.
+    var updatedAt: Double
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(key, forKey: .key)
+        try container.encode(value, forKey: .value)  // null, not left out: the hub reads null as a removal
+        try container.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+/// One setting as the hub holds it.
+struct HubSettingEntry: Codable, Equatable, Sendable {
+    var value: String?
+    var updatedAt: Double
+    var node: String?
+}
+
+/// What this Mac knows about the shared settings, kept between launches (not synced).
+///
+/// Each synced key has the value this Mac last reported or took, and the time of that change.
+/// The latest change wins, here and in the hub.
+struct HubSettingsState: Codable, Equatable, Sendable {
+    var values: [String: String?] = [:]
+    var stamps: [String: Double] = [:]
+    /// Keys changed here that the hub hasn't acknowledged.
+    var unsent: Set<String> = []
+    var hasSynced = false
+
+    static let defaultsKey = "hubSettingsState"
+
+    /// Records the keys whose local value changed since the last look.
+    ///
+    /// On a Mac's first sync its existing values get an old stamp (`firstStamp`), so the values that the other
+    /// Macs already share win over a Mac that just joined.
+    mutating func recordLocal(_ local: [String: String?], now: Double, firstStamp: Double) {
+        for key in Set(local.keys).union(values.keys) {
+            let current = local[key] ?? nil
+            if let known = values[key] {
+                guard known != current else { continue }
+                values[key] = .some(current)
+                stamps[key] = now
+                unsent.insert(key)
+            } else if current != nil {
+                values[key] = .some(current)
+                stamps[key] = hasSynced ? now : firstStamp
+                unsent.insert(key)
+            }
+        }
+    }
+
+    /// The changes to send.
+    var pendingChanges: [HubSettingChange] {
+        unsent.sorted().map { HubSettingChange(key: $0, value: values[$0] ?? nil, updatedAt: stamps[$0] ?? 0) }
+    }
+
+    mutating func markSent(_ keys: [String]) {
+        unsent.subtract(keys)
+        hasSynced = true
+    }
+
+    /// Takes each shared value that is newer than this Mac's. Returns the values to write here, `nil` to remove.
+    mutating func takeRemote(_ remote: [String: HubSettingEntry], isSynced: (String) -> Bool) -> [String: String?] {
+        var writes: [String: String?] = [:]
+        for (key, entry) in remote where isSynced(key) {
+            guard entry.updatedAt > (stamps[key] ?? -1) else { continue }
+            stamps[key] = entry.updatedAt
+            unsent.remove(key)
+            let known = values[key] ?? nil
+            if values[key] == nil || known != entry.value {
+                values[key] = .some(entry.value)
+                writes[key] = .some(entry.value)
+            }
+        }
+        return writes
+    }
+
+    /// After shared values were written, notes what the keys read back as here, so that a value that reads back
+    /// differently (a calendar this Mac doesn't have, say) isn't mistaken for a change made here.
+    mutating func settle(_ local: [String: String?], keys: some Sequence<String>) {
+        for key in keys { values[key] = .some(local[key] ?? nil) }
+    }
+}
+
+// MARK: - Hub protocol
+
+struct HubSyncRequest: Encodable, Sendable {
+    var node: String
+    var role: HubRole
+    var build: String
+    var settings: [HubSettingChange]
+    /// This Mac's OAuth snapshot as JSON, only when it changed since the hub last took it.
+    var grants: String?
+    var grantsHash: String?
+    /// The grant hash of each other Mac that this Mac already merged, so the hub leaves those out.
+    var knownGrants: [String: String]
+}
+
+struct HubPeer: Decodable, Equatable, Sendable {
+    var node: String
+    var role: String?
+    /// Milliseconds since 1970.
+    var lastSeen: Double?
+    var grantsHash: String?
+    var grants: String?
+}
+
+struct HubSyncResponse: Decodable, Sendable {
+    var now: Double
+    var settings: [String: HubSettingEntry]
+    var peers: [HubPeer]
+    /// The Mac that the hub sends requests to now.
+    var serving: String?
+}
+
+struct HubClient: Sendable {
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    enum HubError: LocalizedError, Equatable {
+        case badStatus(Int)
+        case tooLarge
+
+        var errorDescription: String? {
+            switch self {
+            case .badStatus(401), .badStatus(404): "The hub didn't accept this Mac's key."
+            case .badStatus(let code): "The hub answered with HTTP \(code)."
+            case .tooLarge: "The hub's answer was larger than iMCP reads."
+            }
+        }
+    }
+
+    static let path = "/.well-known/imcp-hub/sync"
+    static let timeout: TimeInterval = 10
+    static let maximumResponseBytes = 8 * 1024 * 1024
+
+    var host: String
+    var token: String
+    var transport: Transport
+
+    static func defaultTransport() -> Transport {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = timeout * 2
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: configuration)
+        return { request in
+            let (bytes, response) = try await session.bytes(for: request)
+            if response.expectedContentLength > Int64(maximumResponseBytes) { throw HubError.tooLarge }
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > maximumResponseBytes { throw HubError.tooLarge }
+            }
+            return (data, response)
+        }
+    }
+
+    func sync(_ body: HubSyncRequest) async throws -> HubSyncResponse {
+        guard let url = URL(string: "https://\(host)\(Self.path)") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, timeoutInterval: Self.timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await transport(request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else { throw HubError.badStatus(http.statusCode) }
+        return try JSONDecoder().decode(HubSyncResponse.self, from: data)
+    }
+}
+
+// MARK: - Controller
+
+/// Keeps this Mac in the hub: heartbeats, shared settings and shared OAuth grants. Always on; it needs only the key.
+@MainActor
+final class HubController: ObservableObject {
+    struct PeerStatus: Equatable, Identifiable {
+        var node: String
+        var lastSeen: Date?
+        var id: String { node }
+    }
+
+    static let syncInterval: Duration = .seconds(10)
+
+    @Published private(set) var identity: HubIdentity?
+    @Published private(set) var hasKey: Bool
+    @Published private(set) var lastSync: Date?
+    @Published private(set) var serving: String?
+    @Published private(set) var peers: [PeerStatus] = []
+    @Published private(set) var lastError: String?
+
+    /// Called with the keys of shared settings that were written here, so that the server picks them up.
+    var onSettingsApplied: ((Set<String>) -> Void)?
+
+    private let defaults: UserDefaults
+    private let tunnel: CloudflareTunnelController
+    private let oauth: OAuthAuthority
+    private let transport: HubClient.Transport
+    private let calendarNames: @MainActor () -> [String: CalendarNames]
+    private let publicResources: (@MainActor () -> Set<String>)?
+    private var key: Data?
+    private var state: HubSettingsState
+    private var lastUploadedGrantsHash: String?
+    private var knownGrants: [String: String] = [:]
+    private var loop: Task<Void, Never>?
+    private var isSyncing = false
+
+    init(
+        tunnel: CloudflareTunnelController,
+        defaults: UserDefaults = .standard,
+        oauth: OAuthAuthority = .shared,
+        transport: @escaping HubClient.Transport = HubClient.defaultTransport(),
+        computerName: String? = Host.current().localizedName,
+        calendarNames: @escaping @MainActor () -> [String: CalendarNames] = { CalendarPortability.currentNames() },
+        publicResources: (@MainActor () -> Set<String>)? = nil
+    ) {
+        self.publicResources = publicResources
+        self.tunnel = tunnel
+        self.defaults = defaults
+        self.oauth = oauth
+        self.transport = transport
+        self.calendarNames = calendarNames
+
+        if defaults === UserDefaults.standard {
+            DevBootstrap.seedHubIfNeeded(defaults: defaults, computerName: computerName) { secret in
+                if HubKeyStore.load() == nil, let key = HubKeyStore.key(fromBase64: secret) {
+                    try? HubKeyStore.save(key)
+                }
+            }
+        }
+        let storedKey = defaults === UserDefaults.standard ? HubKeyStore.load() : nil
+        self.key = storedKey
+        self.hasKey = storedKey != nil
+        self.identity = HubIdentity.resolve(defaults: defaults, computerName: computerName)
+        self.state =
+            defaults.data(forKey: HubSettingsState.defaultsKey)
+            .flatMap { try? JSONDecoder().decode(HubSettingsState.self, from: $0) } ?? HubSettingsState()
+        tunnel.configureHub(nodeHostname: identity?.nodeHost)
+    }
+
+    /// For tests: a key that isn't in the Keychain.
+    func useKey(_ key: Data) {
+        self.key = key
+        hasKey = true
+    }
+
+    /// Starts the sync loop. Called once the server is up.
+    func start() {
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.syncNow()
+                try? await Task.sleep(for: Self.syncInterval)
+            }
+        }
+    }
+
+    func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    /// One sync with the hub.
+    func syncNow() async {
+        guard !isSyncing, let identity, let key else {
+            if key == nil { lastError = "This Mac has no hub key." }
+            return
+        }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let names = calendarNames()
+        let now = Date().timeIntervalSince1970 * 1000
+        state.recordLocal(localValues(names: names), now: now, firstStamp: identity.role == .primary ? 1 : 0)
+        let changes = state.pendingChanges
+        saveState()
+
+        let snapshot = Self.encodedSnapshot(oauth.peerSnapshot())
+        let sendsGrants = snapshot != nil && snapshot?.hash != lastUploadedGrantsHash
+        let request = HubSyncRequest(
+            node: identity.node,
+            role: identity.role,
+            build: Self.build,
+            settings: changes,
+            grants: sendsGrants ? snapshot?.json : nil,
+            grantsHash: sendsGrants ? snapshot?.hash : nil,
+            knownGrants: knownGrants
+        )
+        let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
+        let response: HubSyncResponse
+        do {
+            response = try await client.sync(request)
+        } catch {
+            lastError = error.localizedDescription
+            log.notice("Hub sync failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        lastError = nil
+        lastSync = Date()
+        serving = response.serving
+        state.markSent(changes.map(\.key))
+        if sendsGrants { lastUploadedGrantsHash = snapshot?.hash }
+
+        applySettings(response.settings, names: names)
+        mergeGrants(from: response.peers)
+        peers = response.peers.map {
+            PeerStatus(node: $0.node, lastSeen: $0.lastSeen.map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
+        .sorted { $0.node < $1.node }
+        saveState()
+    }
+
+    static var build: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let number = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(number))"
+    }
+
+    // MARK: Settings
+
+    /// Every synced key's value here, as the hub carries it. A calendar choice that iMCP can't translate is left
+    /// out, so it neither goes to the hub nor gets replaced.
+    private func localValues(names: [String: CalendarNames]) -> [String: String?] {
+        var values: [String: String?] = [:]
+        for key in SyncedSettings.candidateKeys(in: defaults) {
+            if SyncedSettings.calendarKeys.contains(key) {
+                guard let calendarNames = names[key] else { continue }
+                let data = defaults.data(forKey: key).flatMap { CalendarPortability.portable($0, names: calendarNames) }
+                values[key] = .some(data.flatMap { SyncedSettings.encode($0) })
+            } else {
+                values[key] = .some(SyncedSettings.encode(defaults.object(forKey: key)))
+            }
+        }
+        return values
+    }
+
+    private func applySettings(_ remote: [String: HubSettingEntry], names: [String: CalendarNames]) {
+        let writes = state.takeRemote(remote) { key in
+            SyncedSettings.isSynced(key) && (!SyncedSettings.calendarKeys.contains(key) || names[key] != nil)
+        }
+        guard !writes.isEmpty else { return }
+        for (key, value) in writes {
+            let object = value.flatMap(SyncedSettings.decode)
+            if SyncedSettings.calendarKeys.contains(key) {
+                guard let names = names[key], let portable = object as? Data,
+                    let local = CalendarPortability.local(portable, names: names)
+                else { continue }
+                defaults.set(local, forKey: key)
+            } else if let object {
+                defaults.set(object, forKey: key)
+            } else {
+                defaults.removeObject(forKey: key)
+            }
+        }
+        state.settle(localValues(names: names), keys: writes.keys)
+        log.notice("Took \(writes.count, privacy: .public) shared setting(s) from the hub")
+        onSettingsApplied?(Set(writes.keys))
+    }
+
+    private func saveState() {
+        if let data = try? JSONEncoder().encode(state) { defaults.set(data, forKey: HubSettingsState.defaultsKey) }
+    }
+
+    // MARK: Grants
+
+    static func encodedSnapshot(_ snapshot: OAuthPeerSnapshot) -> (json: String, hash: String)? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(snapshot), let json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return (json, hash)
+    }
+
+    private func mergeGrants(from peers: [HubPeer]) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let hosts = [tunnel.activeHostname].compactMap { $0 } + tunnel.activeAliasHostnames
+        let resources = publicResources?() ?? Set(hosts.map(FunnelPolicy.publicURL(host:)))
+        for peer in peers {
+            guard let json = peer.grants, let hash = peer.grantsHash else { continue }
+            do {
+                let snapshot = try decoder.decode(OAuthPeerSnapshot.self, from: Data(json.utf8))
+                try oauth.mergePeerSnapshot(snapshot, publicResources: resources)
+                knownGrants[peer.node] = hash
+            } catch {
+                log.error(
+                    "Merging \(peer.node, privacy: .public)'s grants failed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+    }
+}

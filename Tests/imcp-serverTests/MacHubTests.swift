@@ -1,0 +1,860 @@
+import CryptoKit
+import Foundation
+import MCP
+import XCTest
+
+private let testNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+private func message(
+    method: String = "GET",
+    path: String,
+    headers: [String: String] = [:]
+) -> HTTPRequestMessage {
+    HTTPRequestMessage(method: method, path: path, headers: headers, body: Data(), keepAlive: false)
+}
+
+private func makeGrant(
+    id: UUID = UUID(),
+    clientID: String = "client-1",
+    created: TimeInterval = 100,
+    rotated: TimeInterval? = nil,
+    hash: UInt8 = 1,
+    retired: [UInt8] = []
+) -> OAuthGrant {
+    OAuthGrant(
+        id: id,
+        clientID: clientID,
+        clientName: "Claude",
+        redirectHost: "claude.ai",
+        resource: "https://mac.example.com/mcp",
+        permissions: .readOnly,
+        createdAt: Date(timeIntervalSince1970: created),
+        lastUsedAt: nil,
+        refreshHash: Data([hash]),
+        retiredRefreshHashes: retired.map { Data([$0]) },
+        rotatedAt: rotated.map { Date(timeIntervalSince1970: $0) }
+    )
+}
+
+final class OAuthPeerMergeTests: XCTestCase {
+    private let host = "mac-imcp.example.ts.net"
+    private var resource: String { "https://\(host)/mcp" }
+    private let redirect = "https://claude.ai/api/mcp/auth_callback"
+    private let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    private let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date = testNow
+        var now: Date { lock.withLock { date } }
+        func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
+    }
+
+    private func makeAuthority(
+        storage: InMemoryOAuthGrantStorage = InMemoryOAuthGrantStorage(),
+        clock: Clock
+    ) -> OAuthAuthority {
+        OAuthAuthority(storage: storage, fetchMetadata: { _ in throw URLError(.cannotFindHost) }, now: { clock.now })
+    }
+
+    /// Registers an app, approves it, and exchanges the code, as one Mac would.
+    private func connect(_ authority: OAuthAuthority, client existing: OAuthClient? = nil) throws -> (
+        OAuthClient, OAuthTokens
+    ) {
+        let client = try existing ?? authority.register(name: "Claude", redirectURIs: [redirect])
+        let request = try XCTUnwrap(
+            authority.beginPending(
+                client: client,
+                redirectURI: redirect,
+                state: "s",
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        let secret = authority.takePollSecret(forPending: request.id)
+        authority.setDecision(.approved(readOnly: true), for: request.id)
+        guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+            throw XCTSkip("Not approved")
+        }
+        let tokens = try authority.exchange(
+            code: code,
+            clientID: client.id,
+            redirectURI: redirect,
+            verifier: verifier,
+            resource: nil,
+            host: host
+        )
+        return (client, tokens)
+    }
+
+    // MARK: Screening a peer's grants
+
+    private func peerGrant(
+        resource: String,
+        name: String = "Claude",
+        id: UUID = UUID()
+    ) -> OAuthGrant {
+        var grant = makeGrant(id: id)
+        grant.resource = resource
+        grant.clientName = name
+        return grant
+    }
+
+    func testPeerGrantsForAnotherResourceAreDropped() throws {
+        let clock = Clock()
+        let macB = makeAuthority(clock: clock)
+        let ours = peerGrant(resource: resource)
+        let snapshot = OAuthPeerSnapshot(
+            grants: [ours, peerGrant(resource: "https://evil.example/mcp"), peerGrant(resource: "https://other/mcp")],
+            tombstones: [:]
+        )
+        XCTAssertTrue(try macB.mergePeerSnapshot(snapshot, publicResources: [resource]))
+        XCTAssertEqual(macB.peerSnapshot().grants.map(\.id), [ours.id])
+        // With no public address of its own, this Mac takes none.
+        let macC = makeAuthority(clock: clock)
+        XCTAssertFalse(try macC.mergePeerSnapshot(snapshot, publicResources: []))
+        XCTAssertTrue(macC.peerSnapshot().grants.isEmpty)
+    }
+
+    func testPeerGrantNamesAreCleanedLikeRegisteredOnes() throws {
+        let macB = makeAuthority(clock: Clock())
+        let spoof = "Approve\u{202E}\n\tiMCP Admin " + String(repeating: "x", count: 200)
+        let snapshot = OAuthPeerSnapshot(grants: [peerGrant(resource: resource, name: spoof)], tombstones: [:])
+        try macB.mergePeerSnapshot(snapshot, publicResources: [resource])
+        let name = try XCTUnwrap(macB.peerSnapshot().grants.first?.clientName)
+        XCTAssertEqual(name, ClientName.sanitized(spoof))
+        XCTAssertLessThanOrEqual(name.count, ClientName.maximumLength)
+        XCTAssertFalse(name.contains("\n"))
+        XCTAssertFalse(name.unicodeScalars.contains("\u{202E}"))
+    }
+
+    func testOnlyTheFirstPeerGrantsUpToTheCapAreRead() throws {
+        let macB = makeAuthority(clock: Clock())
+        let grants = (0 ..< OAuthAuthority.maximumPeerGrants + 25).map { _ in peerGrant(resource: resource) }
+        try macB.mergePeerSnapshot(
+            OAuthPeerSnapshot(grants: grants, tombstones: [:]),
+            publicResources: [resource]
+        )
+        XCTAssertEqual(macB.peerSnapshot().grants.map(\.id), grants.prefix(OAuthAuthority.maximumPeerGrants).map(\.id))
+    }
+
+    // MARK: Pure merge rule
+
+    func testPeerGrantThisMacLacksIsAdded() {
+        let theirs = makeGrant()
+        let merged = OAuthAuthority.mergeGrants(local: [], peer: [theirs], tombstones: [:])
+        XCTAssertEqual(merged.grants, [theirs])
+        XCTAssertTrue(merged.forked.isEmpty)
+    }
+
+    func testSharedGrantTakesTheCopyFurtherAlongTheChain() {
+        let id = UUID()
+        let behind = makeGrant(id: id, rotated: 200, hash: 1)
+        let ahead = makeGrant(id: id, rotated: 300, hash: 2, retired: [1])
+        for (local, peer) in [(behind, ahead), (ahead, behind)] {
+            let merged = OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: [:])
+            XCTAssertEqual(merged.grants.map(\.refreshHash), [Data([2])])
+            XCTAssertEqual(merged.grants.first?.retiredRefreshHashes, [Data([1])])
+            XCTAssertTrue(merged.forked.isEmpty)
+        }
+    }
+
+    func testTheNewerAccessChoiceWinsOnEitherMac() {
+        let id = UUID()
+        var readOnly = makeGrant(id: id, rotated: 200, hash: 1)
+        readOnly.permissions = .readOnly
+        var widened = readOnly
+        widened.permissions = .allTools
+        widened.scope = "mcp mcp:write"
+        widened.accessChangedAt = Date(timeIntervalSince1970: 500)
+        // The same token on both Macs, and further along the chain on the one that didn't change access.
+        var ahead = makeGrant(id: id, rotated: 300, hash: 2, retired: [1])
+        ahead.permissions = .readOnly
+        for (local, peer) in [(readOnly, widened), (widened, readOnly), (ahead, widened), (widened, ahead)] {
+            let merged = OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: [:])
+            XCTAssertEqual(merged.grants.first?.permissions, .allTools)
+            XCTAssertEqual(merged.grants.first?.accessChangedAt, widened.accessChangedAt)
+        }
+    }
+
+    func testGrantThatRotatedOnBothMacsIsForked() {
+        // Both Macs rotated from token 1: one of them took a token the other had replaced.
+        let id = UUID()
+        let ours = makeGrant(id: id, rotated: 200, hash: 2, retired: [1])
+        let theirs = makeGrant(id: id, rotated: 300, hash: 3, retired: [1])
+        let merged = OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:])
+        XCTAssertTrue(merged.grants.isEmpty)
+        XCTAssertEqual(merged.forked, [id])
+    }
+
+    func testChainsTooFarApartToCompareAreForked() {
+        let id = UUID()
+        let behind = makeGrant(id: id, hash: 1)
+        let ahead = makeGrant(id: id, hash: 9, retired: [4, 5, 6, 7, 8])
+        let merged = OAuthAuthority.mergeGrants(local: [behind], peer: [ahead], tombstones: [:])
+        XCTAssertTrue(merged.grants.isEmpty)
+        XCTAssertEqual(merged.forked, [id])
+    }
+
+    func testFailedSaveDuringAMergeStillEndsTheGrant() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let storageB = InMemoryOAuthGrantStorage()
+        let macB = makeAuthority(storage: storageB, clock: clock)
+        let (client, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+
+        try macA.revoke(id: try XCTUnwrap(macA.allGrants.first).id)
+        storageB.failsToSave = true
+        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        XCTAssertThrowsError(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+    }
+
+    func testTombstoneOnEitherSideRemovesTheGrant() {
+        let local = makeGrant()
+        let peer = makeGrant()
+        let tombstones = [local.id: testNow, peer.id: testNow]
+        XCTAssertTrue(
+            OAuthAuthority.mergeGrants(local: [local], peer: [peer], tombstones: tombstones).grants.isEmpty
+        )
+    }
+
+    func testSameIDForAnotherClientIsNotAdopted() {
+        let id = UUID()
+        let ours = makeGrant(id: id, clientID: "a", rotated: 200, hash: 1)
+        let theirs = makeGrant(id: id, clientID: "b", rotated: 900, hash: 2)
+        XCTAssertEqual(OAuthAuthority.mergeGrants(local: [ours], peer: [theirs], tombstones: [:]).grants, [ours])
+    }
+
+    // MARK: Tombstones
+
+    func testRevokeRecordsATombstoneInThePeerSnapshot() throws {
+        let clock = Clock()
+        let storage = InMemoryOAuthGrantStorage()
+        let authority = makeAuthority(storage: storage, clock: clock)
+        _ = try connect(authority)
+        let id = try XCTUnwrap(authority.allGrants.first).id
+        XCTAssertTrue(authority.peerSnapshot().tombstones.isEmpty)
+
+        clock.advance(10)
+        try authority.revoke(id: id)
+        let snapshot = authority.peerSnapshot()
+        XCTAssertEqual(snapshot.tombstones[id], clock.now)
+        XCTAssertTrue(snapshot.grants.isEmpty)
+        XCTAssertEqual(storage.tombstones[id], clock.now)
+    }
+
+    func testReconnectingAppTombstonesItsEarlierGrant() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        let (client, _) = try connect(authority)
+        let first = try XCTUnwrap(authority.allGrants.first).id
+        clock.advance(10)
+        _ = try connect(authority, client: client)
+
+        let snapshot = authority.peerSnapshot()
+        XCTAssertEqual(snapshot.grants.count, 1)
+        XCTAssertNotEqual(snapshot.grants.first?.id, first)
+        XCTAssertEqual(snapshot.tombstones[first], clock.now)
+    }
+
+    func testTombstonesDoNotExpire() throws {
+        let clock = Clock()
+        let authority = makeAuthority(clock: clock)
+        _ = try connect(authority)
+        let id = try XCTUnwrap(authority.allGrants.first).id
+        try authority.revoke(id: id)
+        clock.advance(60 * 60 * 24 * 400)
+        XCTAssertNotNil(authority.peerSnapshot().tombstones[id])
+    }
+
+    func testRevocationThatFailedToSaveStillReachesThePeer() throws {
+        let clock = Clock()
+        let storageA = InMemoryOAuthGrantStorage()
+        let macA = makeAuthority(storage: storageA, clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        let id = try XCTUnwrap(macA.allGrants.first).id
+
+        storageA.failsToSave = true
+        XCTAssertThrowsError(try macA.revoke(id: id))
+        XCTAssertNotNil(macA.peerSnapshot().tombstones[id])
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        XCTAssertThrowsError(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+    }
+
+    func testMergeRefusesWhenTombstonesAreUnreadable() throws {
+        final class UnreadableTombstones: OAuthGrantStorage {
+            func load() throws -> [OAuthGrant] { [] }
+            func save(_ grants: [OAuthGrant]) throws {}
+            func loadTombstones() throws -> [UUID: Date] { throw URLError(.cannotDecodeContentData) }
+            func saveTombstones(_ tombstones: [UUID: Date]) throws {}
+        }
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        _ = try connect(macA)
+        let macB = OAuthAuthority(
+            storage: UnreadableTombstones(),
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now }
+        )
+        XCTAssertThrowsError(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        XCTAssertTrue(macB.allGrants.isEmpty)
+    }
+
+    func testReusedTokenOnTheOtherMacEndsTheGrantOnBoth() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, first) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+
+        // The client rotates on A; someone holding the old token uses it on B before the Macs sync.
+        clock.advance(10)
+        _ = try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+        _ = try macB.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+
+        clock.advance(10)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        try macA.mergePeerSnapshot(macB.peerSnapshot(), publicResources: [resource])
+        XCTAssertTrue(macA.allGrants.isEmpty)
+    }
+
+    // MARK: Between two Macs
+
+    func testGrantApprovedOnOneMacWorksOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        // Merging the same snapshot again changes nothing.
+        XCTAssertFalse(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        let onB = try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
+    }
+
+    func testRefreshOnOneMacLetsTheOtherAcceptTheRotatedToken() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, first) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+
+        clock.advance(60)
+        let rotated = try macA.refresh(refreshToken: first.refreshToken, clientID: client.id, resource: nil, host: host)
+        XCTAssertEqual(macA.allGrants.first?.rotatedAt, clock.now)
+
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        let onB = try macB.refresh(
+            refreshToken: rotated.refreshToken,
+            clientID: client.id,
+            resource: nil,
+            host: host
+        )
+        XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
+    }
+
+    func testRevokeOnOneMacEndsTheGrantOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertEqual(macB.allGrants.count, 1)
+
+        clock.advance(5)
+        try macA.revoke(id: try XCTUnwrap(macA.allGrants.first).id)
+        XCTAssertTrue(try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource]))
+        XCTAssertTrue(macB.allGrants.isEmpty)
+        XCTAssertThrowsError(
+            try macB.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host)
+        )
+        // The revoked grant doesn't come back when B's snapshot returns to A, or A's again to B.
+        try macA.mergePeerSnapshot(macB.peerSnapshot(), publicResources: [resource])
+        XCTAssertTrue(macA.allGrants.isEmpty)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertTrue(macB.allGrants.isEmpty)
+    }
+
+    func testReconnectOnOneMacReplacesTheGrantOnTheOther() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (client, _) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        let old = try XCTUnwrap(macB.allGrants.first).id
+
+        clock.advance(30)
+        _ = try connect(macA, client: client)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertEqual(macB.allGrants.count, 1)
+        XCTAssertNotEqual(macB.allGrants.first?.id, old)
+    }
+}
+
+final class PublicSiteTests: XCTestCase {
+    /// The test bundle doesn't hold the app icons, which belong to the app bundle.
+    private var bundleWithoutIcons: Bundle { Bundle(for: PublicSiteTests.self) }
+
+    private func body(_ served: ServedResponse?) -> (status: Int, headers: [String: String], body: Data)? {
+        guard case .raw(let status, let headers, let body)? = served else { return nil }
+        return (status, headers, body)
+    }
+
+    func testHomePageIsHTMLThatLinksTheFavicon() throws {
+        let served = try XCTUnwrap(
+            body(PublicSite.response(for: message(path: "/"), bundle: bundleWithoutIcons))
+        )
+        XCTAssertEqual(served.status, 200)
+        XCTAssertTrue(try XCTUnwrap(served.headers["Content-Type"]).hasPrefix("text/html"))
+        let html = String(decoding: served.body, as: UTF8.self)
+        XCTAssertTrue(html.contains(#"href="/favicon.ico""#))
+    }
+
+    func testHeadReturnsHeadersWithoutABody() throws {
+        let served = try XCTUnwrap(
+            body(PublicSite.response(for: message(method: "HEAD", path: "/"), bundle: bundleWithoutIcons))
+        )
+        XCTAssertEqual(served.status, 200)
+        XCTAssertTrue(served.body.isEmpty)
+    }
+
+    func testOtherMethodsGet405() throws {
+        for path in ["/", "/favicon.ico"] {
+            let served = try XCTUnwrap(
+                body(PublicSite.response(for: message(method: "POST", path: path), bundle: bundleWithoutIcons))
+            )
+            XCTAssertEqual(served.status, 405, path)
+            XCTAssertEqual(served.headers["Allow"], "GET, HEAD")
+        }
+    }
+
+    func testIconPathsAnswer404WhenTheBundleLacksTheFile() throws {
+        XCTAssertNil(bundleWithoutIcons.url(forResource: "imcp-favicon", withExtension: "ico"))
+        for path in PublicSite.iconFiles.keys {
+            let served = try XCTUnwrap(
+                body(PublicSite.response(for: message(path: path), bundle: bundleWithoutIcons)),
+                path
+            )
+            XCTAssertEqual(served.status, 404, path)
+        }
+    }
+
+    /// A bundle that holds the app's real public icon files, as the app bundle does.
+    private func bundleWithIcons() throws -> Bundle {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "App/PublicIcons", directoryHint: .isDirectory)
+        let root = FileManager.default.temporaryDirectory.appending(path: "PublicSiteTests-\(UUID().uuidString).bundle")
+        let resources = root.appending(path: "Contents/Resources", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for name in try FileManager.default.contentsOfDirectory(atPath: source.path) {
+            try FileManager.default.copyItem(at: source.appending(path: name), to: resources.appending(path: name))
+        }
+        return try XCTUnwrap(Bundle(url: root))
+    }
+
+    func testIconFilesAreServedWithTheirContentType() throws {
+        let bundle = try bundleWithIcons()
+        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47])
+        let icoSignature = Data([0x00, 0x00, 0x01, 0x00])
+        for (path, file) in PublicSite.iconFiles {
+            let served = try XCTUnwrap(body(PublicSite.response(for: message(path: path), bundle: bundle)), path)
+            XCTAssertEqual(served.status, 200, path)
+            XCTAssertEqual(served.headers["Content-Type"], file.contentType, path)
+            XCTAssertEqual(served.body.prefix(4), file.ext == "ico" ? icoSignature : pngSignature, path)
+        }
+    }
+
+    func testTheIconsAreTheSizesThatTheServerInfoNames() throws {
+        let bundle = try bundleWithIcons()
+        for icon in ServerIdentity.iconPaths {
+            let served = try XCTUnwrap(body(PublicSite.response(for: message(path: icon.path), bundle: bundle)))
+            // A PNG's width and height are the two big-endian integers after the "IHDR" tag.
+            let width = served.body[16 ..< 20].reduce(0) { $0 << 8 | Int($1) }
+            let height = served.body[20 ..< 24].reduce(0) { $0 << 8 | Int($1) }
+            XCTAssertEqual([width, height], [icon.size, icon.size], icon.path)
+        }
+    }
+
+    func testOtherPathsAreNotHandled() {
+        XCTAssertFalse(PublicSite.handles(path: "/mcp"))
+        XCTAssertNil(PublicSite.response(for: message(path: "/mcp"), bundle: bundleWithoutIcons))
+    }
+}
+
+final class ServerIdentityTests: XCTestCase {
+    private func serverInfo(_ data: Data) throws -> [String: Any] {
+        let message = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let result = try XCTUnwrap(message["result"] as? [String: Any])
+        return try XCTUnwrap(result["serverInfo"] as? [String: Any])
+    }
+
+    func testOriginAcceptsOnlyPlainHostNames() {
+        XCTAssertEqual(ServerIdentity.origin(forHost: "Mac-A.imcp.dev"), "https://mac-a.imcp.dev")
+        for host in [nil, "", "evil.com/x", "a b", "host:443", "user@host", "?x"] as [String?] {
+            XCTAssertNil(ServerIdentity.origin(forHost: host), host ?? "nil")
+        }
+    }
+
+    func testInitializeResultGetsTitleWebsiteAndIconsOnTheRequestedHost() throws {
+        let result = Data(
+            #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"iMCP","version":"1.0"}}}"#
+                .utf8
+        )
+        let info = try serverInfo(ServerIdentity.decorate(result, origin: "https://mac-a.imcp.dev"))
+        XCTAssertEqual(info["name"] as? String, "iMCP")
+        XCTAssertEqual(info["title"] as? String, "iMCP")
+        XCTAssertEqual(info["websiteUrl"] as? String, "https://mac-a.imcp.dev")
+        let icons = try XCTUnwrap(info["icons"] as? [[String: Any]])
+        XCTAssertEqual(
+            icons.compactMap { $0["src"] as? String },
+            ["https://mac-a.imcp.dev/icon-512.png", "https://mac-a.imcp.dev/icon-192.png"]
+        )
+        XCTAssertEqual(icons.compactMap { $0["mimeType"] as? String }, ["image/png", "image/png"])
+        XCTAssertEqual(icons.compactMap { ($0["sizes"] as? [String])?.first }, ["512x512", "192x192"])
+    }
+
+    func testWithoutAHostOnlyTheTitleIsAdded() throws {
+        let result = Data(#"{"id":1,"result":{"serverInfo":{"name":"iMCP","version":"1"}}}"#.utf8)
+        let info = try serverInfo(ServerIdentity.decorate(result, origin: nil))
+        XCTAssertEqual(info["title"] as? String, "iMCP")
+        XCTAssertNil(info["icons"])
+        XCTAssertNil(info["websiteUrl"])
+    }
+
+    func testOtherMessagesPassThroughUnchanged() {
+        let messages = [
+            #"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#,
+            #"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"serverInfo"}]}}"#,
+        ].map { Data($0.utf8) }
+        for message in messages {
+            XCTAssertEqual(ServerIdentity.decorate(message, origin: "https://imcp.dev"), message)
+        }
+    }
+
+    func testAClientSeesTheIdentityInTheInitializeResult() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = MCP.Server(name: "iMCP", version: "1")
+        try await server.start(transport: IdentityTransport(serverTransport, origin: "https://imcp.dev"))
+        let client = MCP.Client(name: "test", version: "1")
+        let result = try await client.connect(transport: clientTransport)
+
+        XCTAssertEqual(result.serverInfo.title, "iMCP")
+        XCTAssertEqual(result.serverInfo.websiteUrl, "https://imcp.dev")
+        XCTAssertEqual(result.serverInfo.icons?.first?.src, "https://imcp.dev/icon-512.png")
+        XCTAssertEqual(result.serverInfo.icons?.first?.mimeType, "image/png")
+        XCTAssertEqual(result.serverInfo.icons?.first?.sizes, ["512x512"])
+        await client.disconnect()
+        await server.stop()
+    }
+}
+
+// MARK: - Hub
+
+final class SyncedSettingsTests: XCTestCase {
+    func testSharedAndPerMacKeys() {
+        for key in [
+            "calendarEnabled", "disabledTools", "writesEnabled.NotesService", "unattendedAutoApprove",
+            "resultCardsChangesOnly", "connectionNotificationMode", "mutedConnectionNotificationApps",
+            "calendarSelection", "reminderListSelection",
+        ] {
+            XCTAssertTrue(SyncedSettings.isSynced(key), key)
+        }
+        for key in [
+            "terminalEnabled", "terminalTools", "failoverRole", "failoverOwnNode", "cloudflareTunnelHostname",
+            "me.mattt.iMCP.filesRoots", "writesEnabled.", "writesEnabled.TerminalService", "hubSettingsState",
+        ] {
+            XCTAssertFalse(SyncedSettings.isSynced(key), key)
+        }
+    }
+
+    func testValuesRoundTripThroughTheHubEncoding() throws {
+        let values: [Any] = [true, false, Data([1, 2, 3]), "firstConnection", ["a", "b"], ["app": "Claude"], 7]
+        for value in values {
+            let text = try XCTUnwrap(SyncedSettings.encode(value))
+            let back = try XCTUnwrap(SyncedSettings.decode(text))
+            XCTAssertEqual(back as? NSObject, value as? NSObject, "\(value)")
+        }
+        XCTAssertNil(SyncedSettings.encode(nil))
+        XCTAssertNil(SyncedSettings.decode("not base64"))
+    }
+}
+
+final class HubSettingsStateTests: XCTestCase {
+    private func entry(_ value: String?, _ at: Double, _ node: String = "other") -> HubSettingEntry {
+        HubSettingEntry(value: value, updatedAt: at, node: node)
+    }
+
+    func testFirstSyncGivesExistingValuesAnOldStampSoTheSharedOnesWin() {
+        var state = HubSettingsState()
+        let local: [String: String?] = ["a": "local", "unset": String?.none]
+        state.recordLocal(local, now: 5_000, firstStamp: 0)
+        XCTAssertEqual(state.pendingChanges, [HubSettingChange(key: "a", value: "local", updatedAt: 0)])
+        state.markSent(["a"])
+        let writes = state.takeRemote(["a": entry("shared", 10)]) { _ in true }
+        XCTAssertEqual(writes, ["a": "shared"])
+        XCTAssertTrue(state.pendingChanges.isEmpty)
+    }
+
+    func testALocalChangeAfterTheFirstSyncIsStampedNowAndBeatsOlderSharedValues() {
+        var state = HubSettingsState()
+        state.recordLocal(["a": "one"], now: 1_000, firstStamp: 0)
+        state.markSent(["a"])
+        state.recordLocal(["a": "two"], now: 2_000, firstStamp: 0)
+        XCTAssertEqual(state.pendingChanges, [HubSettingChange(key: "a", value: "two", updatedAt: 2_000)])
+        XCTAssertEqual(state.takeRemote(["a": entry("older", 1_500)]) { _ in true }, [:])
+        XCTAssertEqual(state.pendingChanges.map(\.value), ["two"])
+    }
+
+    func testANewerSharedValueReplacesAnUnsentOlderLocalChange() {
+        var state = HubSettingsState(hasSynced: true)
+        state.recordLocal(["a": "mine"], now: 1_000, firstStamp: 0)
+        XCTAssertEqual(state.takeRemote(["a": entry("theirs", 3_000)]) { _ in true }, ["a": "theirs"])
+        XCTAssertTrue(state.pendingChanges.isEmpty)
+    }
+
+    func testRemovalsTravelBothWays() {
+        var state = HubSettingsState(hasSynced: true)
+        state.recordLocal(["a": "x"], now: 1_000, firstStamp: 0)
+        state.markSent(["a"])
+        state.recordLocal([:], now: 2_000, firstStamp: 0)
+        XCTAssertEqual(state.pendingChanges, [HubSettingChange(key: "a", value: nil, updatedAt: 2_000)])
+        state.markSent(["a"])
+        XCTAssertEqual(state.takeRemote(["a": entry("back", 3_000)]) { _ in true }, ["a": "back"])
+        let removal: [String: String?] = ["a": String?.none]
+        XCTAssertEqual(state.takeRemote(["a": entry(nil, 4_000)]) { _ in true }, removal)
+    }
+
+    func testSettlingStopsAValueThatReadsBackDifferentlyFromEchoing() {
+        var state = HubSettingsState(hasSynced: true)
+        _ = state.takeRemote(["cal": entry("with-a-calendar-this-mac-lacks", 10)]) { _ in true }
+        state.settle(["cal": "without-it"], keys: ["cal"])
+        state.recordLocal(["cal": "without-it"], now: 20, firstStamp: 0)
+        XCTAssertTrue(state.pendingChanges.isEmpty)
+    }
+
+    func testUnsyncedKeysFromTheHubAreIgnored() {
+        var state = HubSettingsState()
+        XCTAssertEqual(state.takeRemote(["failoverRole": entry("primary", 10)]) { SyncedSettings.isSynced($0) }, [:])
+    }
+
+    func testAChangeIsSentWithANullValueNotLeftOut() throws {
+        let data = try JSONEncoder().encode(HubSettingChange(key: "a", value: nil, updatedAt: 1))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertTrue(object["value"] is NSNull)
+    }
+}
+
+final class CalendarPortabilityTests: XCTestCase {
+    func testAChoiceTravelsByAccountAndTitleBetweenMacsWithOtherIdentifiers() throws {
+        let work = CalendarNames.name(account: "iCloud", title: "Work")
+        let home = CalendarNames.name(account: "iCloud", title: "Home")
+        let only = CalendarNames.name(account: "Google", title: "Only here")
+        let macA = CalendarNames([(id: "A-work", name: work), (id: "A-home", name: home), (id: "A-only", name: only)])
+        let macB = CalendarNames([(id: "B-work", name: work), (id: "B-home", name: home)])
+        let selection = CalendarSelection(
+            showsNewCalendars: false,
+            selected: ["A-work", "A-only", "A-gone"],
+            deselected: ["A-home"]
+        )
+        let portable = try XCTUnwrap(CalendarPortability.portable(try JSONEncoder().encode(selection), names: macA))
+        let local = try XCTUnwrap(CalendarPortability.local(portable, names: macB))
+        let onB = try JSONDecoder().decode(CalendarSelection.self, from: local)
+        XCTAssertFalse(onB.showsNewCalendars)
+        XCTAssertEqual(onB.selected, ["B-work"])
+        XCTAssertEqual(onB.deselected, ["B-home"])
+    }
+
+    func testThePortableFormIsStableSoAnUnchangedChoiceIsNotResent() throws {
+        let names = CalendarNames((0 ..< 20).map { (id: "id\($0)", name: "acct\u{1F}cal\($0)") })
+        let selection = CalendarSelection(selected: Set((0 ..< 20).map { "id\($0)" }))
+        let first = CalendarPortability.portable(try JSONEncoder().encode(selection), names: names)
+        let second = CalendarPortability.portable(try JSONEncoder().encode(selection), names: names)
+        XCTAssertEqual(first, second)
+    }
+}
+
+/// A stand-in for the Worker's hub (`Worker/src/hub.js`): the latest change wins, grants are kept per Mac.
+private final class FakeHub: @unchecked Sendable {
+    private let lock = NSLock()
+    private var settings: [String: [String: Any]] = [:]
+    private var grants: [String: (hash: String, json: String)] = [:]
+    private var seen: [String: Double] = [:]
+    private(set) var tokens: [String] = []
+    var now: Double = 1_000_000
+
+    /// The Mac whose change the hub holds for `key`.
+    func node(of key: String) -> String? { lock.withLock { settings[key]?["node"] as? String } }
+
+    var transport: HubClient.Transport {
+        { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let answer = self.lock.withLock {
+                self.sync(object, token: request.value(forHTTPHeaderField: "Authorization"))
+            }
+            let data = try JSONSerialization.data(withJSONObject: answer)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (data, response)
+        }
+    }
+
+    private func sync(_ body: [String: Any], token: String?) -> [String: Any] {
+        tokens.append(token ?? "")
+        now += 1
+        let node = body["node"] as? String ?? ""
+        seen[node] = now
+        for change in body["settings"] as? [[String: Any]] ?? [] {
+            guard let key = change["key"] as? String, let at = change["updatedAt"] as? Double else { continue }
+            if let existing = settings[key]?["updatedAt"] as? Double, at <= existing { continue }
+            settings[key] = ["value": change["value"] ?? NSNull(), "updatedAt": at, "node": node]
+        }
+        if let json = body["grants"] as? String, let hash = body["grantsHash"] as? String {
+            grants[node] = (hash, json)
+        }
+        let known = body["knownGrants"] as? [String: String] ?? [:]
+        let peers: [[String: Any]] = grants.filter { $0.key != node }.map { peer, stored in
+            var entry: [String: Any] = ["node": peer, "grantsHash": stored.hash, "lastSeen": seen[peer] ?? NSNull()]
+            if known[peer] != stored.hash { entry["grants"] = stored.json }
+            return entry
+        }
+        return ["now": now, "settings": settings, "peers": peers, "serving": "mac-a"]
+    }
+}
+
+@MainActor
+final class HubControllerTests: XCTestCase {
+    private var suites: [String] = []
+
+    override func tearDown() {
+        for suite in suites { UserDefaults().removePersistentDomain(forName: suite) }
+        super.tearDown()
+    }
+
+    private func makeMac(
+        _ node: String,
+        role: HubRole,
+        hub: FakeHub,
+        oauth: OAuthAuthority,
+        resources: Set<String>? = nil
+    ) throws -> (
+        HubController, UserDefaults
+    ) {
+        let suite = "HubControllerTests-\(node)-\(UUID().uuidString)"
+        suites.append(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(node, forKey: HubIdentity.DefaultsKey.ownNode)
+        defaults.set("imcp.test", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.set(role.rawValue, forKey: HubIdentity.DefaultsKey.role)
+        let tunnel = CloudflareTunnelController(
+            secretStorage: InMemoryCloudflareSecretStorage(),
+            defaults: defaults,
+            containerCertURL: URL(fileURLWithPath: "/nonexistent/cert.pem"),
+            certSearchURLs: [],
+            computerName: node
+        )
+        let controller = HubController(
+            tunnel: tunnel,
+            defaults: defaults,
+            oauth: oauth,
+            transport: hub.transport,
+            computerName: node,
+            calendarNames: { [:] },
+            publicResources: resources.map { set in { set } }
+        )
+        controller.useKey(Data(repeating: 4, count: 32))
+        return (controller, defaults)
+    }
+
+    func testIdentityComesFromThisMacAndTheTunnelServesItsOwnAddress() throws {
+        let hub = FakeHub()
+        let (mac, _) = try makeMac(
+            "home-server",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        XCTAssertEqual(mac.identity, HubIdentity(node: "home-server", domain: "imcp.test", role: .fallback))
+        XCTAssertEqual(mac.identity?.nodeHost, "home-server.imcp.test")
+    }
+
+    func testASettingChangedOnOneMacReachesTheOther() async throws {
+        let hub = FakeHub()
+        let (macA, defaultsA) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, defaultsB) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        defaultsA.set(true, forKey: "calendarEnabled")
+        defaultsB.set(false, forKey: "calendarEnabled")
+        defaultsB.set(true, forKey: "terminalEnabled")
+
+        // The primary joined first and the fallback's earlier values lose to the shared ones.
+        await macA.syncNow()
+        await macB.syncNow()
+        XCTAssertTrue(defaultsB.bool(forKey: "calendarEnabled"))
+        XCTAssertTrue(defaultsB.bool(forKey: "terminalEnabled"), "Terminal stays per Mac")
+        XCTAssertNil(macA.lastError)
+        XCTAssertEqual(hub.tokens.first, "Bearer \(Data(repeating: 4, count: 32).base64EncodedString())")
+
+        var applied: Set<String> = []
+        macA.onSettingsApplied = { applied.formUnion($0) }
+        defaultsB.set(true, forKey: "resultCardsChangesOnly")
+        ServiceWrites.setEnabled(false, serviceID: "NotesService", defaults: defaultsB)
+        await macB.syncNow()
+        await macA.syncNow()
+        XCTAssertTrue(defaultsA.bool(forKey: "resultCardsChangesOnly"))
+        XCTAssertFalse(ServiceWrites.isEnabled(serviceID: "NotesService", defaultValue: true, defaults: defaultsA))
+        XCTAssertEqual(applied, ["resultCardsChangesOnly", "writesEnabled.NotesService"])
+        XCTAssertNil(defaultsA.object(forKey: "terminalEnabled"))
+
+        // Taking a value doesn't send it back as a change of its own.
+        await macA.syncNow()
+        XCTAssertEqual(hub.node(of: "resultCardsChangesOnly"), "mac-b")
+        XCTAssertEqual(hub.node(of: "calendarEnabled"), "mac-a")
+    }
+
+    func testGrantsReachTheOtherMacThroughTheHub() async throws {
+        let hub = FakeHub()
+        let resource = "https://mac.example.com/mcp"
+        let oauthA = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let oauthB = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let oauthC = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let (macA, _) = try makeMac("mac-a", role: .primary, hub: hub, oauth: oauthA, resources: [resource])
+        let (macB, _) = try makeMac("mac-b", role: .fallback, hub: hub, oauth: oauthB, resources: [resource])
+        let (macC, _) = try makeMac("mac-c", role: .fallback, hub: hub, oauth: oauthC, resources: [])
+        let grant = makeGrant()
+        try oauthA.mergePeerSnapshot(OAuthPeerSnapshot(grants: [grant], tombstones: [:]), publicResources: [resource])
+        await macA.syncNow()
+        await macB.syncNow()
+        await macC.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [grant.id])
+        XCTAssertEqual(macB.peers.map(\.node), ["mac-a"])
+        XCTAssertTrue(oauthC.peerSnapshot().grants.isEmpty, "A grant for another Mac's address is dropped")
+
+        // A revocation on B reaches A the same way.
+        try oauthB.revoke(id: grant.id)
+        await macB.syncNow()
+        await macA.syncNow()
+        XCTAssertTrue(oauthA.peerSnapshot().grants.isEmpty)
+    }
+}

@@ -257,9 +257,9 @@
 		F8D8C48E2DCE0E6800369E5C /* JSONSchema in Frameworks */ = {isa = PBXBuildFile; productRef = F8D8C48D2DCE0E6800369E5C /* JSONSchema */; };
 		F8F1D2F82D6F9E0C00F6323D /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = F8F44E9C2D5903F70075D79C /* MCP */; };
 		F9E9902DC72D90F6C423EFE2 /* Logging in Frameworks */ = {isa = PBXBuildFile; productRef = 48ABEE9E6903427DD79096A1 /* Logging */; };
-		FA1100000000000000000011 /* ../../App/Controllers/MacFailover.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */; };
+		FA1100000000000000000011 /* ../../App/Controllers/MacHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */; };
 		FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */; };
-		FA1100000000000000000F12 /* MacFailoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacFailoverTests.swift */; };
+		FA1100000000000000000F12 /* MacHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1100000000000000000F02 /* MacHubTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -543,9 +543,9 @@
 		F5C100000000000000000050 /* ../../Shared/Shortcuts/ShortcutSigningModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Shortcuts/ShortcutSigningModels.swift; sourceTree = "<group>"; };
 		F8F44E6D2D59038D0075D79C /* iMCP.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iMCP.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F8F44EB62D5908D00075D79C /* imcp-server */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "imcp-server"; sourceTree = BUILT_PRODUCTS_DIR; };
-		FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/MacFailover.swift; sourceTree = "<group>"; };
+		FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/MacHub.swift; sourceTree = "<group>"; };
 		FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/PublicSite.swift; sourceTree = "<group>"; };
-		FA1100000000000000000F02 /* MacFailoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFailoverTests.swift; sourceTree = "<group>"; };
+		FA1100000000000000000F02 /* MacHubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHubTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -1017,10 +1017,10 @@
 				485454500000000000000031 /* ../../App/Controllers/OAuthAuthority.swift */,
 				485454500000000000000032 /* ../../App/Controllers/OAuthEndpoints.swift */,
 				485454500000000000000033 /* ../../App/Controllers/ClientMetadataFetcher.swift */,
-				FA1100000000000000000F02 /* MacFailoverTests.swift */,
+				FA1100000000000000000F02 /* MacHubTests.swift */,
 				485454500000000000000034 /* OAuthTests.swift */,
 				485454500000000000000035 /* ../../App/Controllers/CloudflareTunnel.swift */,
-				FA1100000000000000000001 /* ../../App/Controllers/MacFailover.swift */,
+				FA1100000000000000000001 /* ../../App/Controllers/MacHub.swift */,
 				FA1100000000000000000002 /* ../../App/Controllers/PublicSite.swift */,
 				B0D1DEADBEEF000000000005 /* MCPServiceLoop.swift */,
 				5EC5A1E70000000000000001 /* LocalSocket.swift */,
@@ -1665,10 +1665,10 @@
 				485454500000000000000051 /* ../../App/Controllers/OAuthAuthority.swift in Sources */,
 				485454500000000000000052 /* ../../App/Controllers/OAuthEndpoints.swift in Sources */,
 				485454500000000000000053 /* ../../App/Controllers/ClientMetadataFetcher.swift in Sources */,
-				FA1100000000000000000F12 /* MacFailoverTests.swift in Sources */,
+				FA1100000000000000000F12 /* MacHubTests.swift in Sources */,
 				485454500000000000000054 /* OAuthTests.swift in Sources */,
 				485454500000000000000055 /* ../../App/Controllers/CloudflareTunnel.swift in Sources */,
-				FA1100000000000000000011 /* ../../App/Controllers/MacFailover.swift in Sources */,
+				FA1100000000000000000011 /* ../../App/Controllers/MacHub.swift in Sources */,
 				FA1100000000000000000012 /* ../../App/Controllers/PublicSite.swift in Sources */,
 				5EC5A1E70000000000000002 /* LocalSocket.swift in Sources */,
 				5EC5A1E70000000000000005 /* LocalSocketTests.swift in Sources */,

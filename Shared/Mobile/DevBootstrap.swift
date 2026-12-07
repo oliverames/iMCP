@@ -120,7 +120,7 @@ enum DevBootstrap {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// The domain under which each Mac gets its own address for failover, such as `imcp.dev`.
+    /// The hub's domain, under which each Mac also gets its own address, such as `imcp.dev`.
     static var cloudflareNodeDomain: String? {
         let trimmed = DevBootstrapSecrets.cloudflareNodeDomain.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
@@ -368,19 +368,20 @@ enum DevBootstrap {
             }
         }
 
-        /// Seeds this Mac's failover role, peer, address domain, and shared key from the bootstrap, once.
-        static func seedFailoverIfNeeded(defaults: UserDefaults, computerName: String?, saveKey: (String) -> Void) {
+        /// Seeds this Mac's hub role, name, address domain, and hub key from the bootstrap, once.
+        static func seedHubIfNeeded(defaults: UserDefaults, computerName: String?, saveKey: (String) -> Void) {
             guard isConfigured, !defaults.bool(forKey: macFailoverSeededKey) else { return }
             defer { defaults.set(true, forKey: macFailoverSeededKey) }
             guard let domain = cloudflareNodeDomain,
                 let node = computerName.flatMap(RemoteAccessServer.sanitizedHostname),
                 let assignment = failoverAssignment(node: node)
             else { return }
-            if defaults.string(forKey: "failoverRole") == nil { defaults.set(assignment.role, forKey: "failoverRole") }
-            if defaults.string(forKey: "failoverPeerNode") == nil {
-                defaults.set(assignment.peer, forKey: "failoverPeerNode")
+            if defaults.string(forKey: "failoverRole") == nil {
+                defaults.set(assignment.role, forKey: "failoverRole")
             }
-            if defaults.string(forKey: "failoverOwnNode") == nil { defaults.set(node, forKey: "failoverOwnNode") }
+            if defaults.string(forKey: "failoverOwnNode") == nil {
+                defaults.set(node, forKey: "failoverOwnNode")
+            }
             if defaults.string(forKey: "failoverNodeDomain") == nil {
                 defaults.set(domain, forKey: "failoverNodeDomain")
             }
