@@ -50,6 +50,9 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
             )
             return lastLoaded.withLock { $0 }
         }
+        // Only `delete()` forgets a pairing this process has held, so a missing item here means
+        // another one was removed outside the app: keep using the pairing already in hand.
+        if let held = lastLoaded.withLock({ $0 }) { return held }
         guard !MobileAppGroup.defaults.bool(forKey: DevBootstrap.iosUnpairedDefaultsKey),
             DevBootstrap.isConfigured,
             let keyData = DevBootstrap.deviceKeyData
@@ -67,17 +70,24 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
         )
     }
 
+    /// Updates the saved pairing in place, so a read at the same moment never finds it missing:
+    /// a phone that found none would dial as the built-in device, which the Mac refuses as unpaired.
     func save() throws {
-        Self.delete()
-        let item: [String: Any] = [
+        let data = try JSONEncoder().encode(self)
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
             kSecAttrAccount as String: Self.account,
-            // Background delivery can run while the phone is locked after its first unlock.
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: try JSONEncoder().encode(self),
         ]
-        let status = SecItemAdd(item as CFDictionary, nil)
+        // Background delivery can run while the phone is locked after its first unlock.
+        let attributes: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw MobileError("The Keychain refused the pairing (\(status)).")
         }

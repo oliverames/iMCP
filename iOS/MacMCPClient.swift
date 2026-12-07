@@ -31,16 +31,21 @@ struct MacEndpoint: Codable, Equatable, Sendable {
         return stored
     }
 
+    /// Updates the saved endpoint in place, so a read at the same moment never finds it missing.
     func save() throws {
-        Self.delete()
-        let item: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
             kSecAttrAccount as String: Self.account,
+        ]
+        let attributes: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
             kSecValueData as String: try JSONEncoder().encode(self),
         ]
-        let status = SecItemAdd(item as CFDictionary, nil)
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw MacClientError.keychain("The Keychain refused the Mac endpoint (\(status)).")
         }
