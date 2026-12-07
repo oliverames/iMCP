@@ -194,6 +194,74 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(imageText[0]["handwritingText"], "buy milk")
     }
 
+    // MARK: - Where a query matched
+
+    private var matchFixture: Content {
+        Content(paragraphs: [
+            Paragraph(runs: [Run(text: "Road trip")]),
+            Paragraph(runs: [
+                Run(text: "Pack the "),
+                attachment("T1", type: "com.apple.notes.inlinetextattachment.hashtag", text: "#Café"),
+            ]),
+            Paragraph(runs: [scan("I1", type: "public.jpeg", recognized: "Invoice total\n\tInvoice tota1")]),
+        ])
+    }
+
+    func testMatchedInReportsTheTitle() {
+        XCTAssertEqual(noteMatchFields(query: "road", title: "Road trip", content: nil), [.title])
+        // Without readable contents only the title can be checked.
+        XCTAssertEqual(noteMatchFields(query: "pack", title: "Road trip", content: nil), [])
+    }
+
+    func testMatchedInReportsTheBodyIncludingTags() {
+        XCTAssertEqual(noteMatchFields(query: "pack the", title: "Trip", content: matchFixture), [.text])
+        XCTAssertEqual(noteMatchFields(query: "#café", title: "Trip", content: matchFixture), [.text])
+    }
+
+    func testMatchedInReportsTextThatOnlyAnImageHolds() {
+        XCTAssertEqual(noteMatchFields(query: "invoice", title: "Trip", content: matchFixture), [.imageText])
+        // Every reading counts, not only the first.
+        XCTAssertEqual(noteMatchFields(query: "tota1", title: "Trip", content: matchFixture), [.imageText])
+        // Nothing explains it: text that spans the body and the image is no field's alone.
+        XCTAssertEqual(noteMatchFields(query: "café invoice", title: "Trip", content: matchFixture), [])
+    }
+
+    func testMatchedInReportsHandwritingOverEveryReading() {
+        let drawing = Run(
+            text: "\u{FFFC}",
+            attachment: Attachment(
+                id: Attachment.ID("D1")!,
+                typeIdentifier: "com.apple.paper",
+                handwritingText: "buy milk\n\tbuy m1lk"
+            )
+        )
+        let content = Content(paragraphs: [Paragraph(runs: [Run(text: "Groceries")]), Paragraph(runs: [drawing])])
+        XCTAssertEqual(noteMatchFields(query: "milk", title: "List", content: content), [.handwriting])
+        XCTAssertEqual(noteMatchFields(query: "m1lk", title: "List", content: content), [.handwriting])
+        XCTAssertEqual(noteMatchFields(query: "grocer", title: "List", content: content), [.text])
+        XCTAssertEqual(noteMatchFields(query: "milk", title: "Milk", content: content), [.title, .handwriting])
+    }
+
+    func testMatchedInFoldsCaseAndDiacriticsAndTrimsTheQuery() {
+        XCTAssertEqual(noteMatchFields(query: "  CAFE ", title: "Trip", content: matchFixture), [.text])
+        XCTAssertEqual(noteMatchFields(query: "Ínvoice", title: "Café", content: matchFixture), [.imageText])
+        XCTAssertEqual(noteMatchFields(query: "cafe", title: "Café", content: matchFixture), [.title, .text])
+        XCTAssertEqual(noteMatchFields(query: " ", title: "Café", content: matchFixture), [])
+    }
+
+    func testSearchKeepsTheContentsItReadForTheReturnedNotes() throws {
+        let source = FakeSource(count: 3, matchEvery: 1)
+        source.contentForNotes = matchFixture
+        let page = try searchNotes(
+            TopoText.Note.FetchRequest(query: "x", limit: 2),
+            filter: NoteFilter(features: [.image]),
+            scanLimit: 100,
+            contentReadLimit: 100,
+            in: source
+        )
+        XCTAssertEqual(Set(page.contents.keys), Set(page.notes.map(\.id)))
+    }
+
     func testFolderPathStopsAtUnknownParentsAndLoops() {
         let a = TopoText.Folder.ID("A")!
         let b = TopoText.Folder.ID("B")!
@@ -269,6 +337,7 @@ final class NotesTests: XCTestCase {
         let matchEvery: Int
         var unreadable: Set<Int> = []
         var tagsAvailable = true
+        var contentForNotes: TopoText.Note.Content?
         var requests: [TopoText.Note.FetchRequest] = []
         var scanned = 0
 
@@ -310,6 +379,7 @@ final class NotesTests: XCTestCase {
         }
 
         func content(for id: TopoText.Note.ID) throws -> TopoText.Note.Content {
+            if let contentForNotes { return contentForNotes }
             throw NotesError.noteNotFound(id)
         }
     }

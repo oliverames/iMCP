@@ -487,8 +487,114 @@ struct NotesPage<Note: FilterableNote>: Sendable {
     var unreadableNoteIDs: [TopoText.Note.ID] = []
     /// What the contents of each note hold, for the notes whose contents were read.
     var traits: [TopoText.Note.ID: NoteTraits] = [:]
+    /// The contents of the returned notes that the filters already read, so `matchedIn` doesn't read them again.
+    var contents: [TopoText.Note.ID: TopoText.Note.Content] = [:]
     /// Whether the search hit a scan limit before filling the page.
     var stoppedEarly: StoppedEarly?
+}
+
+// MARK: - Where a query matched
+
+/// Where a text query matched in a note, for `matchedIn` in `notes_fetch`.
+enum NoteMatchField: String, Sendable {
+    case title
+    /// The body, with its tags, table cells, link cards, and attachment titles and file names.
+    case text
+    /// The text Notes recognized in images and scans.
+    case imageText
+    /// The text Notes recognized in handwriting in drawings.
+    case handwriting
+}
+
+/// The text of a note that a query is matched against, split as `matchedIn` reports it.
+///
+/// This mirrors TopoText's `Note.Content.searchableText`, which is internal to TopoText
+/// (`Sources/TopoText/Store/SearchText.swift`): one line per paragraph, an attachment's text in place of its
+/// object replacement character, and a non-inline attachment on lines of its own. TopoText appends an
+/// attachment's recognized and handwriting text to the same string; here they are kept apart
+/// as `imageText` and `handwriting`, one entry per attachment, so a match can be placed.
+struct NoteSearchTexts: Sendable, Equatable {
+    var text: String
+    var imageText: [String]
+    var handwriting: [String]
+
+    init(content: TopoText.Note.Content) {
+        var images: [String] = []
+        var handwriting: [String] = []
+        text = Self.text(of: content, images: &images, handwriting: &handwriting)
+        imageText = images
+        self.handwriting = handwriting
+    }
+
+    private static func text(
+        of content: TopoText.Note.Content,
+        images: inout [String],
+        handwriting: inout [String]
+    ) -> String {
+        content.paragraphs.map { paragraph in
+            paragraph.runs.map { run in
+                guard let attachment = run.attachment else {
+                    return run.text.replacingOccurrences(of: "\u{FFFC}", with: "")
+                        .replacingOccurrences(of: "\u{2028}", with: "\n")
+                }
+                let text = text(of: attachment, images: &images, handwriting: &handwriting)
+                return attachment.kind.isInline || text.isEmpty ? text : "\n\(text)\n"
+            }.joined()
+        }.joined(separator: "\n")
+    }
+
+    /// The attachment's text without its recognized text, which goes to `images`,
+    /// and its handwriting text, which goes to `handwriting`.
+    private static func text(
+        of attachment: TopoText.Note.Attachment,
+        images: inout [String],
+        handwriting: inout [String]
+    ) -> String {
+        if let recognized = attachment.recognizedText, !recognized.isEmpty { images.append(recognized) }
+        if let written = attachment.handwritingText, !written.isEmpty { handwriting.append(written) }
+        let parts: [String?]
+        switch attachment.kind {
+        case .hashtag, .mention, .noteLink, .calculation, .inlineText:
+            parts = [attachment.displayText]
+        case .table:
+            let cells = attachment.table?.rows.map { row in
+                row.map { text(of: $0, images: &images, handwriting: &handwriting) }.joined(separator: "\t")
+            }.joined(separator: "\n")
+            parts = [cells ?? attachment.summary]
+        case .webLink:
+            parts = [attachment.title, attachment.url?.absoluteString]
+        default:
+            parts = [attachment.title, attachment.fileName]
+        }
+        return parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
+/// The fields of a note that contain a text query, matched as TopoText matches
+/// (`Database.match(_:in:)` in `Sources/TopoText/Store/Database+Notes.swift`):
+/// the query trimmed of surrounding white space, found as a substring ignoring case and diacritics.
+///
+/// A note's preview isn't a field here, and neither is a match that spans fields,
+/// so the result can be empty for a note that TopoText matched.
+/// - Parameters:
+///   - content: The note's contents, or `nil` if they can't be read (a locked note, for one),
+///     in which case only the title is checked.
+/// - Returns: The matching fields in the order title, text, imageText, handwriting; empty if the query is blank.
+func noteMatchFields(query: String, title: String, content: TopoText.Note.Content?) -> [NoteMatchField] {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return [] }
+    func matches(_ text: String) -> Bool {
+        text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+    var fields: [NoteMatchField] = []
+    if matches(title) { fields.append(.title) }
+    if let content {
+        let texts = NoteSearchTexts(content: content)
+        if matches(texts.text) { fields.append(.text) }
+        if texts.imageText.contains(where: matches) { fields.append(.imageText) }
+        if texts.handwriting.contains(where: matches) { fields.append(.handwriting) }
+    }
+    return fields
 }
 
 /// Searches the notes, then keeps those that pass the filter.
@@ -547,9 +653,11 @@ func searchNotes<Source: NoteSearchSource>(
             }
             read += 1
             do {
-                let traits = NoteTraits(content: try source.content(for: note.id))
+                let content = try source.content(for: note.id)
+                let traits = NoteTraits(content: content)
                 guard filter.matches(traits) else { continue }
                 page.traits[note.id] = traits
+                page.contents[note.id] = content
                 page.notes.append(note)
             } catch is TopoText.NotesError {
                 // A locked note or a damaged one can't be checked against the filter.
