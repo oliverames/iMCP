@@ -520,6 +520,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             description:
                 """
                 Send a text message with the Messages app. \
+                Calling this tool is what sends: iMCP has no separate draft or Send button. \
+                To show a draft first, write it in your reply, naming the person rather than only their number; \
+                a message draft card from the client can't send through iMCP. \
+                Once the user has agreed to the text, call this tool rather than asking them to send it themselves. \
                 Give exactly one destination: recipient (phone number or email) with an optional service, \
                 or chatId (a conversation @id from messages_chats or messages_fetch, including a group chat) without service. \
                 Unless the user has turned on Approve automatically, they must confirm the recipient, service, and full text in iMCP. \
@@ -1860,7 +1864,10 @@ extension MessageService {
         /// What `messages_send` returns once Messages accepts the message.
         /// The sent message's @id, date, and conversation are included
         /// when it was found in chat.db.
-        func result(sentMessage: OutgoingMessage?) -> [String: Value] {
+        func result(
+            sentMessage: OutgoingMessage?,
+            names: MessagesContactNames? = MessagesContactNames.isAuthorized ? .shared : nil
+        ) -> [String: Value] {
             var object: [String: Value] = [
                 "@type": "Message",
                 "text": .string(text),
@@ -1886,10 +1893,18 @@ extension MessageService {
             }
             switch destination {
             case .recipient(let handle, let service):
-                result["recipient"] = ["@id": .string(handle)]
+                var recipient: [String: Value] = ["@id": .string(handle)]
+                if let name = names?.name(for: handle) { recipient["name"] = .string(name) }
+                result["recipient"] = .object(recipient)
                 result["instrument"] = ["name": .string(service.rawValue)]
             case .chat(let id):
-                result["recipient"] = ["@type": "Conversation", "@id": .string(id)]
+                var recipient: [String: Value] = ["@type": "Conversation", "@id": .string(id)]
+                // A one-to-one conversation's id ends with the other person's handle, as in any;-;+15555550123.
+                let parts = id.split(separator: ";", maxSplits: 2, omittingEmptySubsequences: false)
+                if parts.count == 3, parts[1] == "-", let name = names?.name(for: String(parts[2])) {
+                    recipient["name"] = .string(name)
+                }
+                result["recipient"] = .object(recipient)
             }
             return result
         }

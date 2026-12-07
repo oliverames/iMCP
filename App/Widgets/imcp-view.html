@@ -924,8 +924,29 @@ body {
     return card;
   }
 
+  // A message that was just sent: the thread view with that one bubble, addressed to the person.
+  function handleText(handle) {
+    const h = String(handle || "").replace(/^[^;]*;[-+];/, "");
+    return /^\+?\d[\d\s()-]{6,}$/.test(h) ? phoneText(h) : h;
+  }
+  function renderMessageSent(data) {
+    const sent = data && data.object && typeof data.object === "object" ? data.object : {};
+    const to = data && data.recipient && typeof data.recipient === "object" ? data.recipient : {};
+    const service = str(data && data.instrument && data.instrument.name, 20);
+    const card = el("article", "card thread");
+    const name = oneLine(to.name, 120) || handleText(to["@id"]);
+    if (name) card.append(el("div", "to", "To: ", el("b", null, name)));
+    const when = new Date(sent.createdAt || Date.now());
+    card.append(el("div", "stamp", el("b", null, "Today"), " " + timeText(isNaN(when) ? new Date() : when)));
+    const box = el("div", "msg me" + (/sms|rcs/i.test(service) ? " sms" : ""));
+    box.append(el("div", "bubble", str(sent.text, 4000) || " "));
+    box.append(el("div", "status", "Sent"));
+    card.append(box);
+    return card;
+  }
+
   /* ════════ Everything else ════════ */
-  const HIDDEN = /^(@context|@type|@id|id|identifier|scriptIdentifier|deepLink|url|uri|.*Identifier|.*Id|.*Hash|meta|raw|schema|emlx|storeUUID|writeGeneration|durationSeconds|exitCode|stderr|stdout|tool|truncated|succeeded)$/;
+  const HIDDEN = /^(@context|@type|@id|actionStatus|id|identifier|scriptIdentifier|deepLink|url|uri|.*Identifier|.*Id|.*Hash|meta|raw|schema|emlx|storeUUID|writeGeneration|durationSeconds|exitCode|stderr|stdout|tool|truncated|succeeded)$/;
   const TITLE_KEYS = ["name", "title", "subject", "displayName", "label", "headline", "text", "summary", "path", "@id"];
   const DATE_KEYS = ["dateModified", "modified", "dateCreated", "created", "createdAt", "startDate", "dateReceived", "date", "dateTime", "timestamp", "uploadDate"];
   const humanize = (key) => String(key).replace(/^@/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")
@@ -950,6 +971,7 @@ body {
         return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s).padStart(2, "0");
       }
       if (/^[a-z]+$/.test(value) && value.length < 24) return value[0].toUpperCase() + value.slice(1);
+      if (/^[A-Za-z]+;-;\S+$/.test(value)) return handleText(value);
       if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
         const d = new Date(value);
         if (!isNaN(d)) return d.toLocaleString(locale, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
@@ -1047,9 +1069,9 @@ body {
     }
     if (data && typeof data === "object") {
       const status = scalarText(data.status || data.result || data.action);
-      const done = DONE.test(status) || data.success === true || data.ok === true;
+      const done = DONE.test(status) || data.success === true || data.ok === true || data.actionStatus === "CompletedActionStatus";
       const title = itemTitle(data);
-      const sub = data["@type"] ? humanize(String(data["@type"]).replace(/^.*[\/#]/, "")) : "";
+      const sub = data["@type"] ? humanize(String(data["@type"]).replace(/^.*[\/#]/, "").replace(/(.)Action$/, "$1")) : "";
       card.append(el("div", "ahead", done ? el("div", "ok", okIcon()) : (glyphFor(data) ? el("div", "glyph", glyphFor(data)) : null),
         el("div", null, el("div", "atitle", done && title === "Item" ? humanize(status || "Done") : title), sub ? el("div", "asub", sub) : null)));
       const titleKey = TITLE_KEYS.find((k) => scalarText(data[k]));
@@ -1372,6 +1394,7 @@ body {
     "mail-message": renderMailMessage,
     "messages-chats": renderMessagesChats,
     "messages-thread": renderMessagesThread,
+    "messages-sent": renderMessageSent,
     "maps-places": renderPlaces,
     "maps-trip": renderTrip,
     location: renderLocation,

@@ -60,6 +60,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         switch name {
         case "messages_chats": return "messages-chats"
         case "messages_fetch": return "messages-thread"
+        case "messages_send": return "messages-sent"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
             "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
             return "mail-list"
