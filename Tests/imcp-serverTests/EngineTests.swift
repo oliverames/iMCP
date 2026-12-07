@@ -276,6 +276,16 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(EngineCatalog(bundled: [], defaults: defaults).tools(for: "fake").isEmpty)
     }
 
+    func testAnEarlierAddressOfAnOfferedWidgetReachesTheEngine() {
+        var surface = EngineSurface()
+        let current = "ui://notesctl/widget-b3a70ff25440.html"
+        surface.resources = [EngineOffer(key: current, entry: ["uri": .string(current)], tools: [])]
+        XCTAssertEqual(surface.requirement(forResource: "ui://notesctl/widget-64d946f001a5.html"), [])
+        XCTAssertNil(surface.requirement(forResource: "ui://notesctl/workspace-64d946f001a5.html"))
+        XCTAssertNil(surface.requirement(forResource: "ui://other/widget-64d946f001a5.html"))
+        XCTAssertNil(surface.requirement(forResource: "ui://notesctl/widget-../secret.html"))
+    }
+
     func testAWidgetAtAnAddressTheSavedSurfaceDoesNotKnowIsFoundByAskingTheHelperAgain() async throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         @Sendable func surface(_ uri: String) -> EngineSurface {
