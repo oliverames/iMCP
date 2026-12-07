@@ -41,6 +41,14 @@ Upstream pull request for the result cards: https://github.com/mattt/iMCP/pull/4
 - The Mac runs a Release build of 6911c05.
 
 ---
+## 2026-12-07 - Home Server helper loaded by hand (67da0eb)
+
+- Home Server boots with SIP and AMFI off (`amfi_get_out_of_my_way=1`, for BlueBubbles), so macOS denies `SMAppService.register()` for iMCP Helper (EPERM; background task management has no record for the agent) and tccd shows no consent prompts. That's why Settings' Allow buttons do nothing there.
+- `67da0eb`: when registering fails, `HomeService` tries the helper's Mach service (`com.amesconsulting.imcp.mac.home-xpc`) for 5 s before giving up, and Settings shows a helper that answered that way as on.
+- `~/imcp-helper-setup.sh` on Home Server (Oliver runs it from a Terminal with Full Disk Access): loads `~/Library/LaunchAgents/com.amesconsulting.imcp.mac.home-helper.plist` with launchctl, backs up TCC.db, then writes the helper's (`com.amesconsulting.imcp.mac.helper`) grants for Reminders, Speech Recognition, Home (`kTCCServiceWillow`), and Automation of Notes, Reminders and Mail, as `~/grant_tcc_permissions.sh` does. Run it again after an install that changes the helper's signature.
+- **Verified**: `HomeServiceRegistrationTests` and `HomeHelperLocatorTests` pass (10). Signed Release of `67da0eb` installed on both Macs (old apps in `iMCP-backups/iMCP-before-helper-fallback-2026-12-07.app` on each); helper and engines running on the MacBook Pro; imcp.dev `/` 200, `/mcp` 401 on all three hosts; no failover errors after install.
+- **Not verified**: the script run and the helper on Home Server (waiting on Oliver).
+
 ## 2026-12-07 - Result cards setting; Messages card filters; both Macs on 39548f1
 
 - `7478b47`, `327e7ce`, `39548f1`: Settings → General → Result Cards → "Show cards only for changes". When on, a tool whose `readOnlyHint` is true is listed without the widget `_meta` (`ui`, `ui/resourceUri`, `openai/outputTemplate`), so only changes such as a note edit or a sent message get a card. Off by default (Oliver tried it off first). Flipping it sends `tools/list_changed`. `AppWidget.listing(of:)` builds each listing; `AppWidgets.swift` is now in the test target.
