@@ -199,7 +199,7 @@ final class HelperAccessModel {
         case .notBundled:
             return Note(text: "This build of iMCP doesn't include iMCP Helper.")
         case .notRegistered:
-            return Note(text: "iMCP Helper isn't registered, so its tools can't run.")
+            return Note(text: "iMCP Helper is off, so its tools can't run.")
         case .needsApproval:
             return Note(text: "Allow iMCP in System Settings > General > Login Items & Extensions.")
         case .registered, nil:
@@ -295,7 +295,7 @@ final class HelperAccessModel {
         switch error as? HomeService.SetupError {
         case .notReady, .notAnswering: "iMCP Helper isn't answering."
         case .outdatedHelper:
-            "iMCP Helper is from another version of iMCP, even after iMCP registered it again. Reinstall iMCP."
+            "iMCP Helper is from another version of iMCP, even after iMCP restarted it. Reinstall iMCP."
         case .unsignedBuild: "This build of iMCP isn't signed with a developer team, so it can't use iMCP Helper."
         default: error.localizedDescription
         }

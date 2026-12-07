@@ -176,11 +176,11 @@ struct AdvancedSettingsView: View {
             )
         }
         .alert(
-            "Re-roll “\(tokenToReroll?.name ?? "")”?",
+            "Replace “\(tokenToReroll?.name ?? "")”?",
             isPresented: isPresented($tokenToReroll),
             presenting: tokenToReroll
         ) { token in
-            Button("Re-roll", role: .destructive) {
+            Button("Replace", role: .destructive) {
                 reportingTokenError {
                     if let secret = try serverController.rerollAccessToken(id: token.id) {
                         revealedSecret = RevealedSecret(name: token.name, secret: secret)
@@ -189,7 +189,7 @@ struct AdvancedSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Clients that use the current token lose access right away. iMCP shows the new token once.")
+            Text("Apps that use the current token lose access right away. iMCP shows the new token once.")
         }
         .alert(
             "Delete “\(tokenToDelete?.name ?? "")”?",
@@ -201,7 +201,7 @@ struct AdvancedSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Clients that use this token lose access right away.")
+            Text("Apps that use this token lose access right away.")
         }
         .alert(
             "Couldn't save access tokens",
@@ -482,7 +482,7 @@ private struct AccessTokenRow: View {
             HStack {
                 Button("Edit…", action: edit)
                 Menu {
-                    Button("Re-roll…", action: reroll)
+                    Button("Replace…", action: reroll)
                     Button("Delete…", role: .destructive, action: delete)
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -516,7 +516,7 @@ private struct AccessTokenRow: View {
 
     private var usageSummary: String {
         guard let lastUsedAt = token.lastUsedAt else {
-            return token.rolledAt == nil ? "Not used yet" : "Not used since it was re-rolled"
+            return token.rolledAt == nil ? "Not used yet" : "Not used since it was replaced"
         }
         let date = lastUsedAt.formatted(.relative(presentation: .named))
         if let device = token.lastUsedDevice {
@@ -585,7 +585,7 @@ private struct AccessTokenEditor: View {
                 Section {
                     TextField("Name", text: $name, prompt: Text("MacBook Pro"))
                 } footer: {
-                    Text("Use a name that helps you recognize the client, such as its device or app.")
+                    Text("Use a name that helps you recognize the app or device.")
                 }
 
                 Section("Access") {
@@ -715,7 +715,7 @@ private struct AccessTokenSecretView: View {
             Text("Copy the Token for \"\(name)\"")
                 .font(.headline)
             Text(
-                "iMCP doesn't keep a copy of this token, so you can't see it again. If you lose it, re-roll the token to get a new one."
+                "iMCP doesn't keep a copy of this token, so you can't see it again. If you lose it, replace the token to get a new one."
             )
             .fixedSize(horizontal: false, vertical: true)
 
@@ -732,7 +732,7 @@ private struct AccessTokenSecretView: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Client Setup")
+                Text("Set Up the App")
                     .font(.subheadline.weight(.semibold))
                 LabeledContent("URL") {
                     Text(endpoint ?? "Turn on remote access to see the URL.")

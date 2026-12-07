@@ -91,9 +91,9 @@ struct ContentView: View {
         switch section {
         case .server(_, let status):
             HStack {
-                Text("Enable MCP Server")
+                Text("Let AI Apps Connect")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Toggle("Enable MCP Server", isOn: $isEnabled)
+                Toggle("Let AI Apps Connect", isOn: $isEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
@@ -596,8 +596,9 @@ private struct ActivityEventRow: View {
                     .foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(event.serviceName)
-                Text("\(event.clientName) · \(event.toolName)")
+                Text(event.displayTitle)
+                    .lineLimit(1)
+                Text("\(event.clientName) · \(event.serviceName)")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }

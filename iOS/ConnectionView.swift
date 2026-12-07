@@ -36,9 +36,6 @@ struct ConnectionView: View {
                 if let detail = connection.statusDetail {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let configuration = connection.credentials?.configuration {
-                    LabeledContent("Settings revision", value: String(configuration.revision))
-                }
             }
 
             routesSection
@@ -57,7 +54,7 @@ struct ConnectionView: View {
             } footer: {
                 Text(
                     connection.transportMode == .automatic
-                        ? "Automatic tries each route in the order your Mac lists them."
+                        ? "Tries each route in your Mac's order."
                         : "Uses \(connection.transportMode.routeName) only."
                 )
             }
@@ -127,10 +124,10 @@ struct ConnectionView: View {
             if let refreshMessage {
                 Text(refreshMessage)
             } else if connection.credentials?.configuration == nil {
-                Text("This device hasn't received routes from your Mac yet, so it uses the addresses below.")
+                Text("Your Mac hasn't sent its routes yet, so this \(UIDevice.current.model) uses the addresses below.")
             } else {
                 Text(
-                    "Your Mac chooses the routes and their order, in iMCP Settings > iPhone & iPad. This device picks up changes when it connects."
+                    "Your Mac chooses these in iMCP Settings > iPhone & iPad."
                 )
             }
         }

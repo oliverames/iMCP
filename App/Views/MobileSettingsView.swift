@@ -174,7 +174,7 @@ struct MobileSettingsView: View {
         let isConnected = connected?.id == device.id
         return LabeledContent {
             Menu {
-                Button("Refresh Configuration") { applyTransportSettings() }
+                Button("Send Settings Again") { applyTransportSettings() }
                 Button("Unpair…", role: .destructive) { removing = device }
             } label: {
                 Image(systemName: "ellipsis.circle")

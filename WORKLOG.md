@@ -1,3 +1,14 @@
+## 2026-12-07 - Plainer words and tool names on Mac and iPhone
+
+**What changed**:
+- Activity events carry the tool's title (`toolTitle`, optional, so older Macs and phones still work). The Mac's Recent Activity menu and the iPhone's Activity show "Create Note" in place of `notes_create`; events without a title get one from the identifier ("Notes Apply Edit"). The iPhone's detail page shows the identifier only in a footer.
+- Mac: Clients tab → AI Apps; "Enable MCP Server" → "Let AI Apps Connect"; "Clients can…" → "AI apps can…"; Helper "Register/Unregister" → "Turn On/Off", statuses On/Off, engine rows describe what they add; token "Re-roll" → "Replace"; "Refresh Configuration" → "Send Settings Again".
+- iPhone: no "Settings revision" row, no repeated "Paired" row on the Siri page, shorter footers, "Ask Siri in iMCP" in place of "Through Run Mac Tool".
+- New test: an event without a title decodes and gets a readable name. `HelperOverviewTests` and `MobileActivityAndTransportTests` pass (18); Mac and iOS apps build; lint clean.
+
+**Not verified**: on the iPhone (Chickadee was busy with Siri evaluations); the Mac Settings panes were not rendered.
+
+---
 ## 2026-12-07 - iOS app redesigned to match the Mac app (branch `feat/ios-redesign`)
 
 **What changed**:

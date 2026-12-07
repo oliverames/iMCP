@@ -88,7 +88,7 @@ struct ClientsSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Clients")
+        .navigationTitle("AI Apps")
         .alert("Remove all trusted apps?", isPresented: $isConfirmingRemoveAll) {
             Button("Remove All", role: .destructive) {
                 serverController.resetTrustedClients()

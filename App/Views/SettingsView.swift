@@ -114,7 +114,7 @@ struct GeneralSettingsView: View {
         Form {
             Section {
                 Toggle(isOn: $isEnabled) {
-                    RowLabel(title: "Server", subtitle: isEnabled ? nil : "Off. AI apps can't connect.") {
+                    RowLabel(title: "Let AI apps connect", subtitle: isEnabled ? nil : "Off. AI apps can't use this Mac.") {
                         SettingsIcon(symbol: "power", color: .green)
                     }
                 }
