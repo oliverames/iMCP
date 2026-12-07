@@ -989,6 +989,8 @@ is refused and not written through.
 - `files_copy` copies a file inside the shared folders without its bytes
   passing through the client, so it works for files of any size.
   On APFS the copy is an instant clone.
+  A full copy is refused if it would leave less than 1 GB free
+  (or 5 percent of the volume, if that is smaller).
   It never replaces a file, and it copies files, not folders.
 - `files_trash` moves a file or folder to the Trash.
   iMCP never deletes anything for good.
