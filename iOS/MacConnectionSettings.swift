@@ -50,7 +50,7 @@ struct MacConnectionSection: View {
         } footer: {
             Text(
                 isPaired
-                    ? "Siri can read from this Mac through the pairing. To let Siri change things too, replace the pairing with a Mac address and access token from iMCP on your Mac (Settings > Advanced)."
+                    ? "Siri can read from this Mac through the pairing. To let Siri change things after you confirm, turn on \"Siri can make changes\" for this iPhone in iMCP on your Mac (Settings > iPhone & iPad)."
                     : "Enter the Mac address and an access token from iMCP on your Mac (Settings > Advanced), or pair from the status screen. The token stays in the Keychain and is only sent to that Mac."
             )
         }
