@@ -402,13 +402,23 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     func resource(uri: String, access: Access) async throws -> ReadResource.Result {
-        let known = lock.withLock { surfaces }
-        guard
-            let engine = known.keys.sorted().first(where: { engine in
+        func owner() -> String? {
+            let known = lock.withLock { surfaces }
+            return known.keys.sorted().first(where: { engine in
                 guard let required = known[engine]?.requirement(forResource: uri) else { return false }
                 return Self.allows(required, access[engine])
             })
-        else { throw MCPError.invalidParams("Resource not found: \(uri)") }
+        }
+        var found = owner()
+        // An updated engine gives its widget a new address, which the saved surface doesn't know
+        // until iMCP asks the helper again, for example when the helper restarted after iMCP did.
+        if found == nil {
+            for engine in bundled.sorted() where Self.allows([], access[engine]) {
+                _ = try? await refresh(engine)
+            }
+            found = owner()
+        }
+        guard let engine = found else { throw MCPError.invalidParams("Resource not found: \(uri)") }
         let reply = try await reply(.readResource, engine: engine, params: ["uri": .string(uri)])
         return try Self.decode(ReadResource.Result.self, from: reply)
     }
@@ -575,7 +585,6 @@ final class EngineCatalog: @unchecked Sendable {
         return .string(text)
     }
 }
-
 
 /// Carries the person's per-tool switches over when an engine's tools take new names.
 ///

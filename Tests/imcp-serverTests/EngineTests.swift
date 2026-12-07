@@ -275,6 +275,35 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(EngineCatalog(bundled: ["fake"], defaults: defaults).tools(for: "fake").count, 4)
         XCTAssertTrue(EngineCatalog(bundled: [], defaults: defaults).tools(for: "fake").isEmpty)
     }
+
+    func testAWidgetAtAnAddressTheSavedSurfaceDoesNotKnowIsFoundByAskingTheHelperAgain() async throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        @Sendable func surface(_ uri: String) -> EngineSurface {
+            var surface = EngineSurface()
+            surface.resources = [EngineOffer(key: uri, entry: ["uri": .string(uri)], tools: [])]
+            return surface
+        }
+        // Saved by a launch that met the engine before its update.
+        defaults.set(try JSONEncoder().encode(surface("ui://fake/widget-old.html")), forKey: "engineSurface.fake")
+        let newURI = "ui://fake/widget-new.html"
+        let catalog = EngineCatalog(bundled: ["fake"], defaults: defaults) { request in
+            switch request.operation {
+            case .list: return EngineResponse(tools: [])
+            case .surface: return EngineResponse(surface: surface(newURI))
+            case .readResource:
+                return EngineResponse(reply: [
+                    "contents": [["uri": request.params?["uri"] ?? .null, "mimeType": "text/html", "text": "<p>"]]
+                ])
+            default: return EngineResponse(error: "unexpected")
+            }
+        }
+        let result = try await catalog.resource(uri: newURI, access: ["fake": ["fake_echo"]])
+        XCTAssertEqual(result.contents.count, 1)
+        do {
+            _ = try await catalog.resource(uri: "ui://fake/unknown.html", access: ["fake": ["fake_echo"]])
+            XCTFail("An address the helper doesn't offer either must be refused.")
+        } catch {}
+    }
 }
 
 /// What the arguments of an engine's commands may say, with the repository's own Reminders description.
@@ -574,8 +603,13 @@ final class EngineGuardTests: XCTestCase {
     func testAToolListSavedUnderOldNamesWaitsForTheHelper() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let stale = EngineTool(
-            name: "remctl_today", description: "", inputSchema: Self.plainSchema,
-            readOnly: true, destructive: false, idempotent: true, openWorld: false
+            name: "remctl_today",
+            description: "",
+            inputSchema: Self.plainSchema,
+            readOnly: true,
+            destructive: false,
+            idempotent: true,
+            openWorld: false
         )
         defaults.set(try JSONEncoder().encode([stale]), forKey: "engineTools.reminders")
         var spec = try Self.reminders()
@@ -646,7 +680,10 @@ final class EngineGuardTests: XCTestCase {
             EngineCoverage(tool: "reminders_sample_a", by: ["reminders_x"]),
             EngineCoverage(tool: "reminders_sample_b", by: ["reminders_x", "reminders_y"]),
         ])
-        XCTAssertEqual(catalog.coveredTools(by: ["reminders_x", "reminders_y"]), ["reminders_sample_a", "reminders_sample_b"])
+        XCTAssertEqual(
+            catalog.coveredTools(by: ["reminders_x", "reminders_y"]),
+            ["reminders_sample_a", "reminders_sample_b"]
+        )
         XCTAssertEqual(catalog.coveredTools(by: ["reminders_y"]), [])
         XCTAssertEqual(catalog.coveredTools(by: ["reminders_x"]), ["reminders_sample_a"])
         XCTAssertEqual(catalog.coveredTools(by: []), [])
@@ -696,7 +733,10 @@ final class EngineGuardTests: XCTestCase {
             catalog.retirementRefusal(for: "reminders_doctor"),
             "reminders_doctor was retired. Use reminders_status instead."
         )
-        XCTAssertEqual(catalog.retirementRefusal(for: "reminders_sample_gone"), "reminders_sample_gone was retired and has no replacement.")
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "reminders_sample_gone"),
+            "reminders_sample_gone was retired and has no replacement."
+        )
         XCTAssertNil(catalog.retirementRefusal(for: "reminders_today_numbered"))
         XCTAssertEqual(catalog.declaredRetirements().count, 2)
     }
@@ -1071,7 +1111,10 @@ final class EngineGuardTests: XCTestCase {
         let held = catalog.access(offered: offered, listsHidden: true)
         XCTAssertNil(held["reminders"])
         XCTAssertEqual(held["notes"], ["notes_read_command"])
-        XCTAssertEqual(catalog.withheldTools(listsHidden: true), ["reminders_today_numbered", "reminders_read", "reminders_run"])
+        XCTAssertEqual(
+            catalog.withheldTools(listsHidden: true),
+            ["reminders_today_numbered", "reminders_read", "reminders_run"]
+        )
         XCTAssertFalse(EngineCatalog.allows([], held["reminders"]))
     }
 
