@@ -312,6 +312,27 @@ actor MobileService: MobileBackend {
         } else {
             disabled.insert(.cloudflare)
         }
+        // With the hub, the phone always tries this Mac on the home network first and then the hub's address,
+        // which reaches whichever Mac answers. The route settings are set aside (Oliver, 2026-12-07).
+        if let hub = HubIdentity.joined(defaults: defaults) {
+            return MobileMacState(
+                macName: Host.current().localizedName ?? "Mac",
+                service: Self.serviceName,
+                recommendedMode: .automatic,
+                order: [.local, .cloudflare],
+                disabled: [.tailscaleVPN, .tailscaleFunnel],
+                tailnetHost: nil,
+                tailnetPort: nil,
+                funnelURL: nil,
+                cloudflareURL: MobileLink.normalizedWebSocketURL(
+                    "wss://\(hub.hubHost)\(MobileLink.mobileWebSocketPath)"
+                ),
+                features: MobileFeatures(
+                    approvals: RemoteApprovals.isEnabled(in: defaults),
+                    activityHistory: defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true
+                )
+            )
+        }
         return MobileMacState(
             macName: Host.current().localizedName ?? "Mac",
             service: Self.serviceName,

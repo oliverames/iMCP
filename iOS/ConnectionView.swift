@@ -36,8 +36,16 @@ struct ConnectionView: View {
                 if let detail = connection.statusDetail {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                 }
+                if connection.phase == .connected, let transport = connection.activeTransport {
+                    LabeledContent("Connected over", value: transport.routeName)
+                }
+            } footer: {
+                Text("Connects over your home network, or through the internet anywhere else. Nothing to set up.")
             }
 
+            // Routes, the route picker and typed addresses are set aside: the phone connects automatically through
+            // the hub (2026-12-07).
+            /*
             routesSection
 
             Section {
@@ -62,6 +70,7 @@ struct ConnectionView: View {
             if connection.credentials?.configuration == nil {
                 addressesSection
             }
+            */
 
             Section {
                 Button(role: .destructive) {

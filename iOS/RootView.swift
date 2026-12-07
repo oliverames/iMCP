@@ -307,10 +307,12 @@ extension MobileTransportMode {
     var routeName: String {
         switch self {
         case .automatic: return "Automatic"
-        case .localOnly: return "Your network"
+        // While the hub is the only way in (2026-12-07), its route is just "Internet".
+        // Before: "Your network", "Tailscale", "Tailscale public address", "Cloudflare Tunnel".
+        case .localOnly: return "Home network"
         case .tailscaleVPN: return "Tailscale"
         case .tailscaleFunnel: return "Tailscale public address"
-        case .cloudflare: return "Cloudflare Tunnel"
+        case .cloudflare: return "Internet"
         }
     }
 

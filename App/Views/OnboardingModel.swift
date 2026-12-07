@@ -51,7 +51,12 @@ final class OnboardingModel: ObservableObject {
     /// Starts over in `mode`, reading what is already set up.
     func reset(mode: OnboardingMode) {
         remoteSelection = currentRemoteChoice
-        navigator = OnboardingNavigator(mode: mode, progress: progress, remoteChoice: currentRemoteChoice)
+        navigator = OnboardingNavigator(
+            mode: mode,
+            progress: progress,
+            remoteChoice: currentRemoteChoice,
+            usesHub: HubIdentity.joined() != nil
+        )
         Task { await refreshDevices() }
         updatePolling()
     }

@@ -53,6 +53,8 @@ struct AdvancedSettingsView: View {
 
             MobileDetailsSection()
 
+            // Phone connection overrides and Tailscale are set aside while the hub is the only way in (2026-12-07).
+            /*
             Section {
                 ExpandableRow(isExpanded: $showsPhoneOverrides) {
                     RowLabel(title: "Phone connection overrides") {
@@ -125,6 +127,7 @@ struct AdvancedSettingsView: View {
             if serverController.isRemoteAccessEnabled {
                 tailscaleSection
             }
+            */
 
             Section {
                 if let storageError {

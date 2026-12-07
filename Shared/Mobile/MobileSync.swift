@@ -290,10 +290,12 @@ enum MobileTransportMode: String, Codable, CaseIterable, Sendable {
     var shortLabel: String {
         switch self {
         case .automatic: return "Automatic"
-        case .localOnly: return "Local Network"
+        // While the hub is the only way in (2026-12-07): "Home network" and "Internet".
+        // Before: "Local Network", "Tailscale VPN", "Tailscale Funnel", "Cloudflare Tunnel".
+        case .localOnly: return "Home network"
         case .tailscaleVPN: return "Tailscale VPN"
         case .tailscaleFunnel: return "Tailscale Funnel"
-        case .cloudflare: return "Cloudflare Tunnel"
+        case .cloudflare: return "Internet"
         }
     }
 }

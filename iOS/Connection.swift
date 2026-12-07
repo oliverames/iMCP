@@ -186,10 +186,12 @@ final class PhoneConnection: ObservableObject {
     private var channel: (any MobileTransportChannel)?
 
     private init() {
-        let storedMode =
-            MobileAppGroup.defaults.string(forKey: Self.transportModeDefaultsKey)
-            .flatMap(MobileTransportMode.init(rawValue:)) ?? .automatic
-        self.transportMode = storedMode
+        // The phone always connects automatically while the hub is the only way in (2026-12-07); a choice made
+        // with the old picker is ignored but kept.
+        // let storedMode =
+        //     MobileAppGroup.defaults.string(forKey: Self.transportModeDefaultsKey)
+        //     .flatMap(MobileTransportMode.init(rawValue:)) ?? .automatic
+        self.transportMode = .automatic
         phase = credentials == nil ? .unpaired : .searching
     }
 

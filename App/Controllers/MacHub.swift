@@ -39,6 +39,13 @@ struct HubIdentity: Equatable, Sendable {
         static let nodeDomain = "failoverNodeDomain"
     }
 
+    /// This Mac's identity if it joined a hub, which stores the hub's domain (the bootstrap seeds it).
+    /// The rest of the app asks this, so that every place agrees on whether the hub is in use.
+    static func joined(defaults: UserDefaults = .standard) -> HubIdentity? {
+        guard defaults.string(forKey: DefaultsKey.nodeDomain) != nil else { return nil }
+        return resolve(defaults: defaults, computerName: Host.current().localizedName)
+    }
+
     /// This Mac's identity: its stored name or its computer name, the stored or bootstrapped domain, and its role.
     /// Without a domain there is no hub, and the Mac serves on its own as before.
     static func resolve(defaults: UserDefaults, computerName: String?) -> HubIdentity? {

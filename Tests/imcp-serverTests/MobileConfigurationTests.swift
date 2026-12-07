@@ -366,6 +366,19 @@ final class MobileConfigurationDeliveryTests: XCTestCase {
         XCTFail("Timed out waiting for \(description).")
     }
 
+    func testAMacInTheHubOffersTheHomeNetworkThenTheHubAndNothingElse() async throws {
+        defaults.set("imcp.test", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.set(MobileTransportMode.tailscaleVPN.rawValue, forKey: MobileService.transportModeKey)
+        defaults.set([MobileRouteKind.tailscaleVPN.rawValue], forKey: MobileService.routeOrderKey)
+        let code = try await service.beginPairing()
+        let first = try await connect(MobileDialer.pairing(code, device: "phone-1", name: "iPhone"))
+        let configuration = try XCTUnwrap(first.welcome.configuration)
+        XCTAssertEqual(configuration.routes.map(\.kind), [.local, .cloudflare])
+        XCTAssertEqual(configuration.routes.last?.url, "wss://imcp.test/mobile")
+        XCTAssertEqual(configuration.recommendedMode, .automatic)
+        XCTAssertNil(configuration.tailnetHost)
+    }
+
     func testPairingAndEveryReconnectCarryTheConfigurationInTheWelcome() async throws {
         let code = try await service.beginPairing()
         let first = try await connect(MobileDialer.pairing(code, device: "phone-1", name: "iPhone"))

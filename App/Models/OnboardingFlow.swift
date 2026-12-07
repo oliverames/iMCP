@@ -72,18 +72,31 @@ struct OnboardingNavigator: Equatable, Sendable {
     private(set) var remoteChoice: RemoteChoice
     /// Fixed when the window opens, so the page dots do not jump as steps complete.
     private let firstPageStep: OnboardingStep
+    /// Whether this Mac is reached through the hub, which needs no remote access setup, so both of those
+    /// screens are skipped.
+    let usesHub: Bool
 
     /// The dots: every guided step from where the window opened, without the remote setup screen
     /// while the choice is Local only, because that screen is skipped.
     var pageSteps: [OnboardingStep] {
         let start = Self.guidedSteps.firstIndex(of: firstPageStep) ?? 0
-        return Self.guidedSteps[start...].filter { $0 != .remoteSetup || remoteChoice != .local }
+        return Self.guidedSteps[start...].filter {
+            !(usesHub && Self.remoteSteps.contains($0)) && ($0 != .remoteSetup || remoteChoice != .local)
+        }
     }
 
-    init(mode: OnboardingMode, progress: OnboardingProgress, remoteChoice: RemoteChoice = .local) {
+    static let remoteSteps: Set<OnboardingStep> = [.remoteAccess, .remoteSetup]
+
+    init(
+        mode: OnboardingMode,
+        progress: OnboardingProgress,
+        remoteChoice: RemoteChoice = .local,
+        usesHub: Bool = false
+    ) {
         self.mode = mode
         self.remoteChoice = remoteChoice
-        let entry = Self.entryStep(mode: mode, progress: progress)
+        self.usesHub = usesHub
+        let entry = Self.entryStep(mode: mode, progress: progress, usesHub: usesHub)
         self.step = entry
         self.firstPageStep = mode == .firstRun ? .services : entry
     }
@@ -94,12 +107,12 @@ struct OnboardingNavigator: Equatable, Sendable {
 
     /// Where a mode starts. Set Up iMCP resumes at the first incomplete
     /// step, or at Done when everything is set up.
-    static func entryStep(mode: OnboardingMode, progress: OnboardingProgress) -> OnboardingStep {
+    static func entryStep(mode: OnboardingMode, progress: OnboardingProgress, usesHub: Bool = false) -> OnboardingStep {
         switch mode {
         case .firstRun:
             return .welcome
         case .finishSetup:
-            return guidedSteps.first { !progress.isComplete($0) } ?? .done
+            return guidedSteps.first { !progress.isComplete($0) && !(usesHub && remoteSteps.contains($0)) } ?? .done
         }
     }
 
@@ -126,6 +139,8 @@ struct OnboardingNavigator: Equatable, Sendable {
     /// Continue, or Skip on an optional step.
     mutating func advance() {
         var next = Self.step(after: step)
+        // The hub needs no remote access setup.
+        while usesHub, Self.remoteSteps.contains(next) { next = Self.step(after: next) }
         // Local only needs nothing set up, so its setup screen is skipped.
         if next == .remoteSetup, remoteChoice == .local { next = Self.step(after: .remoteSetup) }
         guard next != step else { return }

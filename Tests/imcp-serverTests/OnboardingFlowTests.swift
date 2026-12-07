@@ -155,4 +155,20 @@ final class RemoteChoiceTests: XCTestCase {
     func testOnlyCloudflareIsAdvanced() {
         XCTAssertEqual(RemoteChoice.allCases.filter(\.isAdvanced), [.cloudflare])
     }
+
+    func testWithTheHubTheRemoteAccessScreensAreSkipped() {
+        var nav = OnboardingNavigator(mode: .firstRun, progress: OnboardingProgress(), usesHub: true)
+        XCTAssertFalse(nav.pageSteps.contains(.remoteAccess))
+        XCTAssertFalse(nav.pageSteps.contains(.remoteSetup))
+        nav.advance()
+        XCTAssertEqual(nav.step, .services)
+        nav.advance()
+        XCTAssertEqual(nav.step, .connectApps)
+        nav.goBack()
+        XCTAssertEqual(nav.step, .services)
+
+        var progress = OnboardingProgress()
+        progress.hasServices = true
+        XCTAssertEqual(OnboardingNavigator(mode: .finishSetup, progress: progress, usesHub: true).step, .connectApps)
+    }
 }

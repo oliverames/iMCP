@@ -26,6 +26,11 @@ struct MobileSettingsView: View {
         )
     }
 
+    /// Where paired devices connect when they are away from home.
+    private var hubAddress: String {
+        HubIdentity.joined()?.hubHost ?? "the internet"
+    }
+
     var body: some View {
         Form {
             Section {
@@ -49,8 +54,13 @@ struct MobileSettingsView: View {
                 }
             } header: {
                 Text("Devices")
+            } footer: {
+                Text("Paired devices connect over your home network, or through \(hubAddress) anywhere else.")
             }
 
+            // The phone tries this Mac on the home network and then imcp.dev, with no routes to choose (2026-12-07).
+            // The route list is set aside while the hub is the only way in.
+            /*
             Section {
                 ForEach(routes) { entry in
                     Toggle(isOn: routeBinding(entry.kind)) {
@@ -74,7 +84,10 @@ struct MobileSettingsView: View {
                 Text("AI apps and your phone try these in order.")
             }
 
+            */
+
             Section {
+                /* Set aside with the routes: the phone always connects automatically.
                 Picker(selection: transportMode) {
                     ForEach(MobileTransportMode.allCases, id: \.self) { mode in
                         Text(mode.shortLabel).tag(mode)
@@ -85,6 +98,7 @@ struct MobileSettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                */
 
                 Toggle(
                     isOn: Binding(
