@@ -217,6 +217,36 @@ final class FilesTests: XCTestCase {
         XCTAssertTrue(store.grants().isEmpty)
     }
 
+    func testRiskyFoldersAreClassifiedForAWarning() {
+        func risk(_ path: String) -> FilesRootStore.Risk? {
+            FilesRootStore.risk(
+                ofPath: path,
+                home: "/Users/me",
+                volumeRoots: ["/", "/System/Volumes/Data", "/Volumes/Backup"]
+            )
+        }
+        XCTAssertEqual(risk("/Users/me"), .home)
+        XCTAssertEqual(risk("/users/ME"), .home, "names are compared ignoring case")
+        XCTAssertEqual(risk("/Users/me/Library"), .library)
+        XCTAssertEqual(risk("/Users/me/Library/LaunchAgents"), .library)
+        XCTAssertEqual(risk("/Users"), .containsHome)
+        XCTAssertEqual(risk("/"), .containsHome)
+        XCTAssertEqual(risk("/Volumes/Backup"), .volumeRoot("Backup"))
+        XCTAssertEqual(risk("/Volumes/USB"), .volumeRoot("USB"), "anything mounted under /Volumes")
+        XCTAssertEqual(risk("/System/Volumes/Data"), .volumeRoot("Data"))
+        XCTAssertNil(risk("/Users/me/Documents"))
+        XCTAssertNil(risk("/Users/me/Libraryish"))
+        XCTAssertNil(risk("/Users/other"))
+        XCTAssertNil(risk("/Volumes/Backup/Projects"))
+        XCTAssertNil(risk("/Users/me/Documents/Library"))
+    }
+
+    func testTheChosenFolderIsClassifiedFromTheFileSystem() throws {
+        XCTAssertNil(FilesRootStore.risk(of: shared))
+        let home = try XCTUnwrap(getpwuid(getuid())).pointee.pw_dir.map { String(cString: $0) }
+        XCTAssertEqual(FilesRootStore.risk(of: URL(fileURLWithPath: try XCTUnwrap(home))), .home)
+    }
+
     func testUniqueNamesForFoldersWithTheSameName() {
         XCTAssertEqual(FilesRootStore.uniqueName("Docs", among: []), "Docs")
         XCTAssertEqual(FilesRootStore.uniqueName("Docs", among: ["Docs"]), "Docs 2")

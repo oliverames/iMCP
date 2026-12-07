@@ -409,6 +409,18 @@ private struct FilesFoldersSection<Model: SettingsModel>: View {
         panel.prompt = "Share Folder"
         panel.message = "Choose a folder to share with the apps that use iMCP."
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // A folder that exposes more than it seems to is shared only after the person confirms it.
+        if let risk = FilesRootStore.risk(of: url) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = risk.title
+            alert.informativeText = risk.message
+            // Cancel comes first, so Return doesn't share the folder.
+            alert.addButton(withTitle: "Cancel")
+            let share = alert.addButton(withTitle: "Share Anyway")
+            share.hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         do {
             try model.shareFolder(url)
             errorMessage = nil

@@ -928,6 +928,10 @@ Click <img style="display: inline" width="20" height="16" src="/Assets/icon.svg"
 \> "Settings", click Files in the sidebar,
 and then click "Add Folder…" to choose a folder.
 Click "Remove" beside a folder to stop sharing it.
+Your home folder, `~/Library` or a folder in it, a folder that contains your home folder,
+or the top of a volume can be shared,
+but iMCP first says what that exposes (such as LaunchAgents and `~/.ssh`)
+and shares it only if you click "Share Anyway".
 iMCP keeps each folder as a security-scoped bookmark,
 which macOS ties to iMCP and which iMCP opens only while a tool runs.
 If a folder moves or stops working,
