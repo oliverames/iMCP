@@ -400,13 +400,13 @@ final class ResultCardsTests: XCTestCase {
         return fields["ui"] != nil || fields["ui/resourceUri"] != nil || fields["openai/outputTemplate"] != nil
     }
 
-    func testEveryResultGetsACardWhenTurnedOff() throws {
-        defaults.set(false, forKey: AppWidget.changesOnlyKey)
+    func testEveryResultGetsACardByDefault() throws {
         XCTAssertTrue(try hasWidget(tool("messages_fetch", readOnly: true)))
         XCTAssertTrue(try hasWidget(tool("messages_send", readOnly: false)))
     }
 
-    func testOnlyChangesGetACardByDefault() throws {
+    func testOnlyChangesGetACardWhenTurnedOn() throws {
+        defaults.set(true, forKey: AppWidget.changesOnlyKey)
         XCTAssertFalse(try hasWidget(tool("messages_fetch", readOnly: true)))
         // A tool's own widget, as Notes and Calendar reads carry, goes too.
         XCTAssertFalse(try hasWidget(tool("notes_get", readOnly: true, meta: AppWidget.view.toolMeta(kind: "note"))))
