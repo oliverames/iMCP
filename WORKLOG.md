@@ -34,7 +34,11 @@
 - each network route on its own;
 - the Messages sent card in claude.ai.
 
-An upstream pull request for the result cards was being prepared on `feat/result-cards`.
+Upstream pull request for the result cards: https://github.com/mattt/iMCP/pull/419. It's ready for review: one commit on upstream main b1975eb, from `oliverames:feat/result-cards`, with upstream tests 558 passed and 5 new. It hasn't been tried in a live MCP Apps host.
+- Porting it found two fork view bugs, fixed in 6911c05 (#42):
+  - a single geocoded place drew "No Results";
+  - playlist folders were hidden.
+- The Mac runs a Release build of 6911c05.
 
 ---
 ## 2026-12-07 - Mac panes checked, second iPhone copy removed, testing issues merged
