@@ -1637,6 +1637,7 @@ final class CloudflareTunnelController: ObservableObject {
     }
 
     private func connect(localPort: UInt16) async {
+        guard !ServerController.isCapturingSettings else { return }
         guard isEnabled, let account else { return }
         let zone = zoneForActiveHostname() ?? selectedZone
         guard let zone else {
