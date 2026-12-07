@@ -1,3 +1,17 @@
+## 2026-12-07 - Mac panes checked, second iPhone copy removed, testing issues merged
+
+**What changed**:
+- Mac: iMCP Helper's permission rows have icons in their service colors; the Cloudflare account's actions share one menu and the last setup step is a Turn On button (0ce08d4); failover's Check Now shows only once failover is set up, and the version row says "Version" once (930bf71).
+- `Scripts/install-ios.sh` now updates `com.amesconsulting.imcp` in place for the project's team (c6f37a8). Its old default, `local.imcp.ios.84m4zf255g`, had put a second, unpaired "iMCP" on Chickadee that Siri sent requests to; Oliver approved removing it, and it was uninstalled.
+- #40 and #41 were testing-only; their items moved to #13 and both closed.
+
+**Decisions made**: Mac Settings captures run from a copy with another bundle ID, signed ad hoc without the sandbox, so they can't replace the installed app's instance or open its tunnel (recorded in the apple-dev skill, personal-plugins a9bc9a66).
+
+**Verified**: Mac app builds; Mac panes rendered offline at 930bf71's parent (Helper, Remote Access, AI Apps, General, iPhone & iPad) with the installed app's PID unchanged and no tunnel process; Chickadee at c6f37a8 showed the Mac tab, Activity with the Mac's tool titles, the Siri page and the connection page with live data.
+
+**Left off at**: the on-device checks in #13 ("iOS redesign": an approval end to end, turning a service on, iPad). Chickadee still runs the c6f37a8 Debug build, which lacks the pairing-save fix in the Siri session's TestFlight build 33.
+
+---
 ## 2026-12-07 - Layout and button pass on Mac and iPhone
 
 **What changed**:
