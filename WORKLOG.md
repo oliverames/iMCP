@@ -20,7 +20,7 @@
 - Show cards only for changes: a change gets a card only when the card draws it (a kind of its own or an engine widget). `files_write` and other `auto` field lists come back as text. A client holding an older tool list gets `imcp/view: none`, which draws nothing and reports height 0.
 - Engines `7db9b43`: reviewed previews (`notes_preview_edit` and the other single-note previews) draw the note card with the Preview tag and Apply button; same title and height fixes; Show more in Notes gold.
 - **Verified**: imcp-serverTests 1788/1788; engines tests 98/98; signed Release (EMBED_HOME_HELPER=YES, engines dist at 7db9b43) passes `codesign --verify --deep --strict`; installed on the MacBook Pro (old app `iMCP-backups/iMCP-before-note-cards-2026-12-07.app`), helper restarted, all three engines running from /Applications; live `notes_get` answers without HTML in the model's copy.
-- **Not verified**: the cards in Claude itself. claude.ai ignores `tools/list_changed`, so refresh iMCP on its connector page first. Home-server still runs the earlier build.
+- **Not verified**: the cards in Claude itself. claude.ai ignores `tools/list_changed`, so refresh iMCP on its connector page first. Installed on home-server too (old app in its `~/iMCP-backups/iMCP-before-note-cards-2026-12-07.app`).
 
 ## 2026-12-07 - TestFlight 1.7.1 (35)
 
