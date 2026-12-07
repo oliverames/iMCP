@@ -159,6 +159,79 @@ body {
 .wx .range { position: relative; height: 5px; border-radius: 3px; background: rgba(0,0,0,.18); }
 .wx .range span { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #8fd3ff, #ffd60a, #ff9f0a); }
 .wx .attrib { font-size: 10.5px; opacity: .7; text-align: center; padding: 0 0 10px; }
+/* ——— macOS lists (Mail, Messages, everything else) ——— */
+.mac { font-size: 13px; line-height: 1.35; }
+.mac .head { display: flex; align-items: baseline; gap: 8px; padding: 12px 16px 8px; }
+.mac .htitle { font-size: 15px; font-weight: 700; }
+.mac .hsub { font-size: 12px; color: var(--text2); margin-left: auto; }
+.mac .rows { border-top: .5px solid var(--sep); }
+.mac .row { display: flex; gap: 10px; padding: 8px 16px 9px 10px; position: relative; }
+.mac .row + .row::before { content: ""; position: absolute; top: 0; left: var(--inset, 30px); right: 0; border-top: .5px solid var(--sep); }
+.mac .dotcol { flex: 0 0 10px; padding-top: 5px; }
+.mac .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--blue); }
+.mac .main { flex: 1; min-width: 0; }
+.mac .line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.mac .who { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac .when { margin-left: auto; flex: none; font-size: 12px; color: var(--text2); }
+.mac .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac .preview { color: var(--text2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 1px; }
+.mac .flag { color: light-dark(#ff9500, #ff9f0a); font-size: 11px; }
+.mac .glyph { flex: none; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 15px; background: var(--grouped); }
+.mac .ava { flex: none; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(180deg, #a5abb8, #848993); color: #fff; font-size: 14px; font-weight: 500; }
+.mac[data-long]:not([data-expanded]) .row.extra { display: none; }
+
+/* Mail message */
+.mailmsg .mhead { display: flex; gap: 10px; padding: 14px 16px 10px; border-bottom: .5px solid var(--sep); }
+.mailmsg .msubject { font-weight: 700; margin-top: 1px; overflow-wrap: anywhere; }
+.mailmsg .mto { font-size: 12px; color: var(--text2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mailmsg .mbody { padding: 12px 16px 14px; white-space: pre-wrap; overflow-wrap: anywhere; position: relative; }
+.mailmsg[data-long]:not([data-expanded]) .mbody { max-height: 300px; overflow: hidden; }
+.mailmsg[data-long]:not([data-expanded]) .mbody::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 70px; background: linear-gradient(180deg, transparent, var(--bg)); }
+.mailmsg .attach { padding: 0 16px 12px; font-size: 12px; color: var(--text2); }
+
+/* Messages conversation */
+.thread { padding: 10px 12px 12px; }
+.thread .to { text-align: center; font-size: 11.5px; color: var(--text2); padding: 2px 0 8px; }
+.thread .to b { color: var(--label); font-weight: 600; }
+.thread .stamp { text-align: center; font-size: 11px; color: var(--text2); margin: 10px 0 6px; }
+.thread .stamp b { font-weight: 600; }
+.thread .msg { display: flex; flex-direction: column; align-items: flex-start; margin-top: 2px; }
+.thread .msg.me { align-items: flex-end; }
+.thread .sender { font-size: 11px; color: var(--text2); margin: 6px 12px 1px; }
+.thread .bubble { max-width: 72%; padding: 6px 12px 7px; border-radius: 18px; font-size: 13px; line-height: 1.32; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: light-dark(#e9e9eb, #3b3b3d); color: var(--label); }
+.thread .me .bubble { background: #0a84ff; color: #fff; }
+.thread .me.sms .bubble { background: #30d158; }
+.thread .bubble.link { padding: 0; overflow: hidden; min-width: 220px; }
+.thread .lp-title { padding: 8px 12px 0; font-weight: 600; }
+.thread .lp-host { padding: 1px 12px 8px; font-size: 11.5px; opacity: .7; }
+.thread .bubble.link .lp-text { padding: 6px 12px; border-bottom: .5px solid rgba(127,127,127,.3); opacity: .85; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread .react { font-size: 11px; margin: 1px 10px 0; color: var(--text2); }
+.thread .status { font-size: 10.5px; color: var(--text2); margin: 2px 6px 0; }
+.thread .attachment { font-style: italic; opacity: .85; }
+
+/* Everything else: inset grouped list and info panel */
+.auto { background: var(--grouped); }
+.auto .ahead { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
+.auto .atitle { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.auto .asub { font-size: 12px; color: var(--text2); }
+.auto .group { margin: 0 12px 12px; border-radius: 10px; border: .5px solid var(--sep); }
+.auto .kv { display: flex; gap: 12px; padding: 7px 12px; align-items: baseline; }
+.auto .kv + .kv { border-top: .5px solid var(--sep); }
+.auto .k { flex: 0 0 34%; color: var(--text2); overflow-wrap: anywhere; }
+.auto .v { flex: 1; text-align: right; overflow-wrap: anywhere; white-space: pre-line; }
+.auto .v.wrap { text-align: left; }
+.auto .grouplabel { font-size: 11px; font-weight: 600; color: var(--text2); text-transform: uppercase; letter-spacing: .02em; margin: 4px 24px 5px; }
+.auto .rows { border-top: none; margin: 0 12px 12px; border-radius: 10px; border: .5px solid var(--sep); background: var(--cell); }
+.auto .row { padding: 8px 12px; }
+.auto .row + .row::before { left: 50px; }
+.auto .row.noglyph + .row.noglyph::before { left: 12px; }
+.ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
+.bad { background: #ff3b30; }
+.output { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: light-dark(#1e1e1e, #111); color: #e5e5e5;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+.plain { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: var(--cell); white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 420px) {
   .note .sheet { padding: 14px 18px 4px; }
   .note .foot { padding: 10px 18px 14px; }
@@ -618,6 +691,317 @@ body {
     return card;
   }
 
+  /* ════════ Shared macOS helpers ════════ */
+  const okIcon = () => svg('<svg width="14" height="14" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6.3 5 8.8l4.5-5.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+  const oneLine = (v, max) => str(v, max || 300).replace(/\s+/g, " ").trim();
+  function shortDate(value) {
+    const d = new Date(value);
+    if (isNaN(d)) return "";
+    const now = new Date();
+    if (dayKey(d) === dayKey(now)) return timeText(d);
+    if (dayKey(d) === dayKey(new Date(Date.now() - 864e5))) return "Yesterday";
+    if (now - d < 6 * 864e5) return d.toLocaleDateString(locale, { weekday: "long" });
+    return d.toLocaleDateString(locale, { month: "numeric", day: "numeric", year: "2-digit" });
+  }
+  function initialsOf(name) {
+    const parts = oneLine(name, 80).replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
+    return ((parts[0] || "?")[0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+  }
+  // An engine's result comes in an envelope; the view draws what is inside.
+  function unwrap(data) {
+    if (data && typeof data === "object" && !Array.isArray(data) && "succeeded" in data && ("result" in data || "stdout" in data)) {
+      return data.succeeded === false ? { __error: str(data.stderr, 2000) || str(data.result && data.result.message, 2000) || "The command failed." }
+        : (data.result != null && !(typeof data.result === "object" && !Array.isArray(data.result) && !Object.keys(data.result).length)
+          ? data.result : { __output: str(data.stdout, 20000) });
+    }
+    return data;
+  }
+  function limitRows(card, rows, max) {
+    if (rows.length <= max) return;
+    rows.forEach((row, index) => { if (index >= max) row.classList.add("extra"); });
+    card.dataset.long = "";
+    card.append(moreButton(card, "Show " + (rows.length - max) + " more"));
+  }
+
+  /* ════════ Mail ════════ */
+  const mailSender = (m) => {
+    const from = m.from || m.sender || {};
+    if (typeof from === "string") return from;
+    return oneLine(from.name, 120) || oneLine(from.address || from.email, 160) || "No Sender";
+  };
+  function mailRows(data) {
+    if (Array.isArray(data)) return data;
+    for (const key of ["messages", "itemListElement", "results", "items", "@graph", "threads"]) {
+      if (Array.isArray(data && data[key])) return data[key];
+    }
+    return [];
+  }
+  function renderMailList(raw) {
+    const data = unwrap(raw);
+    if (data && data.__error) return renderAuto(raw);
+    const messages = mailRows(data).filter((m) => m && typeof m === "object");
+    const card = el("article", "card mac");
+    const total = data && (data.count || data.total);
+    card.append(el("div", "head", el("span", "htitle", data && data.scope ? (oneLine(data.scope.mailbox, 80) || "Inbox") : "Mail"),
+      el("span", "hsub", (total || messages.length) + (Number(total || messages.length) === 1 ? " message" : " messages"))));
+    if (!messages.length) { card.append(el("div", "empty", "No Messages")); return card; }
+    const list = el("div", "rows"); const rows = [];
+    for (const m of messages) {
+      const unread = m.unread === true || m.isRead === false || m.read === false;
+      const row = el("div", "row",
+        el("div", "dotcol", unread ? el("div", "dot") : null),
+        el("div", "main",
+          el("div", "line", el("span", "who", mailSender(m)), m.flagged === true ? el("span", "flag", "⚑") : null,
+            el("span", "when", shortDate(m.dateReceived || m.dateSent || m.date || m.displayDate))),
+          el("div", "subject", oneLine(m.subject, 300) || "No Subject"),
+          m.preview || m.snippet || m.summary ? el("div", "preview", oneLine(m.preview || m.snippet || m.summary, 400)) : null));
+      rows.push(row); list.append(row);
+    }
+    card.append(list);
+    limitRows(card, rows, 12);
+    return card;
+  }
+
+  function cleanMailBody(text) {
+    return str(text, 60000)
+      .replace(/[​-‍⁠﻿͏­]/g, "")
+      .replace(/\s*<(?:https?|mailto):[^>\s]+>/g, "")
+      .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  function renderMailMessage(raw) {
+    const data = unwrap(raw);
+    if (!data || data.__error) return renderAuto(raw);
+    const headers = {};
+    if (Array.isArray(data.headers)) for (const h of data.headers) if (h && h.name) headers[String(h.name).toLowerCase()] = h.value;
+    const fromHeader = headers.from || "";
+    const fromName = mailSender(data) !== "No Sender" ? mailSender(data)
+      : (oneLine(fromHeader.replace(/<[^>]*>/, "").replace(/"/g, ""), 120) || "No Sender");
+    const to = Array.isArray(data.recipients)
+      ? data.recipients.filter((r) => !r.type || !r.type.name || r.type.name === "to").map((r) => oneLine(r.name || r.address, 80)).join(", ")
+      : oneLine(headers.to || "", 200).replace(/"/g, "");
+    const card = el("article", "card mac mailmsg");
+    card.append(el("div", "mhead", el("div", "ava", initialsOf(fromName)),
+      el("div", "main",
+        el("div", "line", el("span", "who", fromName), el("span", "when", shortDate(data.dateReceived || data.dateSent || headers.date))),
+        el("div", "msubject", oneLine(data.subject || headers.subject, 400) || "No Subject"),
+        to ? el("div", "mto", "To: " + to) : null)));
+    const body = cleanMailBody(data.body || data.text || data.plainText || "");
+    const bodyNode = el("div", "mbody", body || "This message has no text.");
+    card.append(bodyNode);
+    const files = Array.isArray(data.attachments) ? data.attachments : (Array.isArray(data.attachment) ? data.attachment : []);
+    if (files.length) card.append(el("div", "attach", "📎 " + files.map((f) => oneLine(f.name || f.filename || "Attachment", 80)).join(", ")));
+    card.afterMount = () => {
+      if (bodyNode.scrollHeight > 340) { card.dataset.long = ""; card.append(moreButton(card)); }
+    };
+    return card;
+  }
+
+  /* ════════ Messages ════════ */
+  function renderMessagesChats(data) {
+    const chats = graph(data).filter((c) => c && typeof c === "object");
+    const card = el("article", "card mac");
+    card.append(el("div", "head", el("span", "htitle", "Messages"), el("span", "hsub", chats.length + (chats.length === 1 ? " conversation" : " conversations"))));
+    const list = el("div", "rows"); list.style.setProperty("--inset", "66px"); const rows = [];
+    for (const c of chats) {
+      const name = oneLine(c.name, 120) || (Array.isArray(c.participant) ? c.participant.map((p) => p.name || p["@id"]).join(", ") : "") || "Conversation";
+      const last = c.lastMessage || {};
+      const preview = last.text ? oneLine(last.text, 300) : (last.hasAttachment ? "Attachment" : "");
+      const row = el("div", "row",
+        el("div", "dotcol", Number(c.unreadCount) > 0 ? el("div", "dot") : null),
+        el("div", "ava", c.isGroup ? "👥" : initialsOf(name)),
+        el("div", "main",
+          el("div", "line", el("span", "who", name), el("span", "when", shortDate(last.createdAt))),
+          preview ? el("div", "preview", preview) : null));
+      rows.push(row); list.append(row);
+    }
+    card.append(list);
+    limitRows(card, rows, 12);
+    return card;
+  }
+
+  function renderMessagesThread(data) {
+    const messages = (Array.isArray(data && data.hasPart) ? data.hasPart : graph(data))
+      .filter((m) => m && typeof m === "object" && (m.text != null || m.createdAt))
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    const card = el("article", "card thread");
+    if (!messages.length) { card.append(el("div", "empty", "No Messages")); return card; }
+    const convo = messages.map((m) => m.isPartOf).find((p) => p && p.name) || {};
+    const isGroup = convo.isGroup === true;
+    if (convo.name) card.append(el("div", "to", "To: ", el("b", null, oneLine(convo.name, 120))));
+    let lastTime = 0, lastSender = null;
+    const lastMine = [...messages].reverse().find((m) => m.isFromMe);
+    for (const m of messages) {
+      const when = new Date(m.createdAt);
+      if (!isNaN(when) && when - lastTime > 3600e3) {
+        const day = dayKey(when) === dayKey(new Date()) ? "Today" : when.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+        card.append(el("div", "stamp", el("b", null, day), " " + timeText(when)));
+        lastSender = null;
+      }
+      lastTime = isNaN(when) ? lastTime : when.getTime();
+      const mine = m.isFromMe === true;
+      const senderName = mine ? "" : oneLine((m.sender && (m.sender.name || m.sender["@id"])) || "", 80);
+      const box = el("div", "msg" + (mine ? " me" : "") + (/sms|rcs/i.test(m.service || "") ? " sms" : ""));
+      if (isGroup && !mine && senderName && senderName !== lastSender) box.append(el("div", "sender", senderName));
+      lastSender = mine ? null : senderName;
+      let text = str(m.text, 4000);
+      const preview = m.linkPreview && typeof m.linkPreview === "object" ? m.linkPreview : null;
+      if (preview) {
+        let host = "";
+        try { host = new URL(preview.url || (Array.isArray(m.url) ? m.url[0] : m.url)).hostname.replace(/^www\./, ""); } catch (_) {}
+        const onlyLink = /^https?:\/\/\S+$/.test(text.trim());
+        box.append(el("div", "bubble link", onlyLink ? null : el("div", "lp-text", text),
+          el("div", "lp-title", oneLine(preview.name || preview.title, 200) || host), el("div", "lp-host", host)));
+      } else {
+        const bubble = el("div", "bubble", text || (m.attachmentCount || m.hasAttachment ? el("span", "attachment", "Attachment") : " "));
+        if (m.unsent) bubble.textContent = "This message was unsent.";
+        box.append(bubble);
+      }
+      const reactions = list(m.reaction).map((r) => str(r.emoji || r.name || r.type, 8)).filter(Boolean);
+      if (reactions.length) box.append(el("div", "react", reactions.join(" ")));
+      if (m === lastMine) {
+        const status = m.dateRead ? "Read " + shortDate(m.dateRead) : (m.isDelivered ? "Delivered" : "");
+        if (status) box.append(el("div", "status", status));
+      }
+      card.append(box);
+    }
+    return card;
+  }
+
+  /* ════════ Everything else ════════ */
+  const HIDDEN = /^(@context|@type|@id|id|identifier|scriptIdentifier|deepLink|url|uri|.*Identifier|.*Id|.*Hash|meta|raw|schema|emlx|storeUUID|writeGeneration|durationSeconds|exitCode|stderr|stdout|tool|truncated|succeeded)$/;
+  const TITLE_KEYS = ["name", "title", "subject", "displayName", "label", "headline", "text", "summary", "path", "@id"];
+  const DATE_KEYS = ["dateModified", "modified", "dateCreated", "created", "createdAt", "startDate", "dateReceived", "date", "dateTime", "timestamp", "uploadDate"];
+  const humanize = (key) => String(key).replace(/^@/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")
+    .replace(/^./, (c) => c.toUpperCase());
+  function glyphFor(item) {
+    const t = String((item && (item["@type"] || item.kind || item.type)) || "").toLowerCase();
+    const table = [[/place|address|geo|location|map/, "📍"], [/music|song|track|recording|album/, "🎵"], [/playlist/, "🎶"],
+      [/shortcut|workflow/, "⚡️"], [/web|bookmark|tab|page|readinglist/, "🌐"], [/folder|directory/, "📁"], [/file|document/, "📄"],
+      [/call|phone/, "📞"], [/voicemail/, "📮"], [/memo|audio/, "🎙️"], [/home|accessory|room|scene/, "🏠"], [/person|contact/, "👤"],
+      [/event|calendar/, "📅"], [/mail|email|mailbox/, "✉️"], [/note/, "📝"], [/reminder|task/, "☑️"], [/photo|image|album/, "🖼️"]];
+    const found = table.find(([pattern]) => pattern.test(t));
+    return found ? found[1] : null;
+  }
+  function scalarText(value) {
+    if (value == null || value === "") return "";
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(Math.round(value * 100) / 100);
+    if (typeof value === "string") {
+      const iso = value.match(/^P(?:\d+D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/);
+      if (iso) {
+        const h = Number(iso[1] || 0), m = Number(iso[2] || 0), s = Math.round(Number(iso[3] || 0));
+        return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s).padStart(2, "0");
+      }
+      if (/^[a-z]+$/.test(value) && value.length < 24) return value[0].toUpperCase() + value.slice(1);
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) {
+        const d = new Date(value);
+        if (!isNaN(d)) return d.toLocaleString(locale, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+      }
+      return str(value, 600);
+    }
+    if (typeof value === "object" && !Array.isArray(value)) {
+      if ("value" in value && ("unitText" in value || "unitCode" in value)) return scalarText(value.value) + " " + str(value.unitText || value.unitCode, 20);
+      const named = value.name || value.title || value.email || value.address || value.streetAddress;
+      if (typeof named === "string") return str(named, 300);
+    }
+    if (Array.isArray(value) && value.every((v) => typeof v !== "object" || v === null)) return value.map(scalarText).filter(Boolean).join(", ");
+    return "";
+  }
+  function itemTitle(item) {
+    for (const key of TITLE_KEYS) { const v = scalarText(item[key]); if (v) return oneLine(v, 200); }
+    return "Item";
+  }
+  function itemSubtitle(item, titleKey) {
+    const parts = [];
+    for (const [key, value] of Object.entries(item)) {
+      if (parts.length >= 2 || HIDDEN.test(key) || TITLE_KEYS.slice(0, 7).includes(key) || DATE_KEYS.includes(key)) continue;
+      const text = scalarText(value);
+      if (text && text.length < 120) parts.push(text);
+    }
+    return parts.join(" · ");
+  }
+  function listOf(data) {
+    if (Array.isArray(data)) return data;
+    if (!data || typeof data !== "object") return null;
+    for (const key of ["@graph", "itemListElement", "hasPart", "items", "results", "rows", "messages"]) {
+      if (Array.isArray(data[key]) && data[key].some((v) => v && typeof v === "object")) return data[key];
+    }
+    const arrays = Object.entries(data).filter(([, v]) => Array.isArray(v) && v.length && v.every((x) => x && typeof x === "object"));
+    return arrays.length === 1 ? arrays[0][1] : null;
+  }
+  function renderList(card, items) {
+    const rows = el("div", "rows"); const nodes = [];
+    for (const item of items.slice(0, 200)) {
+      if (!item || typeof item !== "object") continue;
+      const glyph = glyphFor(item);
+      const date = DATE_KEYS.map((k) => item[k]).find((v) => typeof v === "string");
+      const sub = itemSubtitle(item);
+      const row = el("div", "row" + (glyph ? "" : " noglyph"), glyph ? el("div", "glyph", glyph) : null,
+        el("div", "main", el("div", "line", el("span", "subject", itemTitle(item)), date ? el("span", "when", shortDate(date)) : null),
+          sub ? el("div", "preview", sub) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+  }
+  function renderPanel(card, object, skip) {
+    const group = el("div", "group");
+    group.style.background = "var(--cell)";
+    const nested = [];
+    let count = 0;
+    for (const [key, value] of Object.entries(object)) {
+      if (HIDDEN.test(key) || count >= 40 || (skip && skip.includes(key))) continue;
+      if (Array.isArray(value) && value.some((v) => v && typeof v === "object")) { nested.push([key, value]); continue; }
+      const text = scalarText(value);
+      if (!text) {
+        if (value && typeof value === "object" && !Array.isArray(value)) nested.push([key, [value]]);
+        continue;
+      }
+      const long = text.length > 60 || text.includes("\n");
+      group.append(el("div", "kv", el("div", "k", humanize(key)), el("div", "v" + (long ? " wrap" : ""), text)));
+      count++;
+    }
+    if (group.childNodes.length) card.append(group);
+    for (const [key, items] of nested.slice(0, 4)) {
+      card.append(el("div", "grouplabel", humanize(key)));
+      renderList(card, items);
+    }
+  }
+  const DONE = /^(ok|success|succeeded|sent|created|updated|deleted|moved|saved|done|completed|applied|added|removed|trashed|archived|scheduled|queued|opened|closed|played|paused|renamed|copied|written)$/i;
+  function renderAuto(raw) {
+    const data = unwrap(raw);
+    const card = el("article", "card mac auto");
+    if (data && data.__error) {
+      card.append(el("div", "ahead", el("div", "ok bad", "!"), el("div", null, el("div", "atitle", "Couldn't Complete"), el("div", "asub", oneLine(data.__error, 400)))));
+      return card;
+    }
+    if (data && data.__output != null) {
+      card.append(el("div", "ahead", el("div", "atitle", "Output")));
+      card.append(el("div", "output", data.__output || "No output."));
+      return card;
+    }
+    if (typeof data === "string" || typeof data === "number") { card.append(el("div", "plain", String(data))); return card; }
+    const items = listOf(data);
+    if (items) {
+      const title = data && !Array.isArray(data) && scalarText(data.name || data.title) || "";
+      card.append(el("div", "ahead", el("div", "atitle", title || (items.length + (items.length === 1 ? " Item" : " Items")))));
+      renderList(card, items);
+      return card;
+    }
+    if (data && typeof data === "object") {
+      const status = scalarText(data.status || data.result || data.action);
+      const done = DONE.test(status) || data.success === true || data.ok === true;
+      const title = itemTitle(data);
+      const sub = data["@type"] ? humanize(String(data["@type"]).replace(/^.*[\/#]/, "")) : "";
+      card.append(el("div", "ahead", done ? el("div", "ok", okIcon()) : (glyphFor(data) ? el("div", "glyph", glyphFor(data)) : null),
+        el("div", null, el("div", "atitle", done && title === "Item" ? humanize(status || "Done") : title), sub ? el("div", "asub", sub) : null)));
+      const titleKey = TITLE_KEYS.find((k) => scalarText(data[k]));
+      renderPanel(card, data, [titleKey, done ? "status" : null].filter(Boolean));
+      return card;
+    }
+    return null;
+  }
+
   /* ════════ Result ════════ */
   const RENDERERS = {
     note: renderNote,
@@ -625,20 +1009,26 @@ body {
     contacts: renderContacts,
     "weather-current": renderWeatherCurrent,
     "weather-hourly": renderWeatherHourly,
-    "weather-daily": renderWeatherDaily
+    "weather-daily": renderWeatherDaily,
+    "mail-list": renderMailList,
+    "mail-message": renderMailMessage,
+    "messages-chats": renderMessagesChats,
+    "messages-thread": renderMessagesThread,
+    auto: renderAuto
   };
 
   function dataFrom(result) {
     if (result && result.structuredContent && typeof result.structuredContent === "object") return result.structuredContent;
     const block = result && Array.isArray(result.content) ? result.content.find((b) => b && b.type === "text") : null;
     if (!block) return null;
-    try { return JSON.parse(block.text); } catch (_) { return null; }
+    try { return JSON.parse(block.text); } catch (_) { return typeof block.text === "string" ? block.text : null; }
   }
 
   function show(kind, data) {
     root.textContent = "";
     let node = null;
-    try { node = RENDERERS[kind] && data ? RENDERERS[kind](data) : null; } catch (_) { node = null; }
+    try { node = data != null ? (RENDERERS[kind] || renderAuto)(data) : null; } catch (_) { node = null; }
+    if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
     if (node && node.afterMount) node.afterMount();
   }

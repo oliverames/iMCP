@@ -52,15 +52,19 @@ public struct Tool: Sendable {
 
 extension Tool {
     /// The tool as `tools/list` returns it to clients.
-    func listing() throws -> MCP.Tool {
-        MCP.Tool(
+    func listing() throws -> MCP.Tool { try listing(extraMeta: [:]) }
+
+    /// The tool's `tools/list` entry with `extraMeta` added to its own `_meta`, which wins where both have a key.
+    func listing(extraMeta: [String: Value]) throws -> MCP.Tool {
+        let combined = extraMeta.merging(meta ?? [:]) { _, own in own }
+        return MCP.Tool(
             name: name,
             // Clients show the top-level title in place of the name, as in "Apply Note Edit".
             title: annotations.title,
             description: description,
             inputSchema: try rawInputSchema ?? Value(inputSchema),
             annotations: annotations,
-            _meta: meta.map { Metadata(additionalFields: $0) }
+            _meta: combined.isEmpty ? nil : Metadata(additionalFields: combined)
         )
     }
 
