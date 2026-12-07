@@ -168,6 +168,19 @@ enum ToolPermissions: Codable, Hashable, Sendable {
     }
 }
 
+/// The tools a paired iPhone's Siri may call through its pairing. The pairing admits the phone
+/// without asking, so it gets only tools that read, and never ones that use the Mac's camera,
+/// microphone or screen, or read Photos.
+enum SiriToolPolicy {
+    static let excludedAreas: Set<String> = ["capture", "photos"]
+
+    static func allows(_ tool: Tool) -> Bool {
+        guard ToolPermissions.readOnly.allows(tool) else { return false }
+        let area = tool.name.prefix(while: { $0 != "_" }).lowercased()
+        return !excludedAreas.contains(area)
+    }
+}
+
 /// Storage for the complete access token list.
 protocol AccessTokenStorage {
     func load() throws -> [AccessToken]

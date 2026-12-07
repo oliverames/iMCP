@@ -84,6 +84,8 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
     var recommendedMode: MobileTransportMode
     /// The routes to try for Automatic, in order. A route the Mac doesn't offer is absent.
     var routes: [MobileRoute]
+    /// The routes the owner turned off, which the phone never falls back to.
+    var disabledRoutes: [MobileRouteKind]
     var features: MobileFeatures
 
     init(
@@ -93,6 +95,7 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
         service: String,
         recommendedMode: MobileTransportMode = .automatic,
         routes: [MobileRoute],
+        disabledRoutes: [MobileRouteKind] = [],
         features: MobileFeatures = MobileFeatures()
     ) {
         self.schema = schema
@@ -101,11 +104,12 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
         self.service = service
         self.recommendedMode = recommendedMode
         self.routes = routes
+        self.disabledRoutes = disabledRoutes
         self.features = features
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schema, revision, macName, service, recommendedMode, routes, features
+        case schema, revision, macName, service, recommendedMode, routes, disabledRoutes, features
     }
 
     /// A route from a newer Mac that this phone doesn't know decodes to nil and is skipped.
@@ -125,6 +129,9 @@ struct MobileConfiguration: Codable, Equatable, Sendable {
         let mode = try container.decodeIfPresent(String.self, forKey: .recommendedMode)
         recommendedMode = mode.flatMap(MobileTransportMode.init(rawValue:)) ?? .automatic
         routes = try container.decodeIfPresent([LossyRoute].self, forKey: .routes)?.compactMap(\.route) ?? []
+        disabledRoutes =
+            (try? container.decodeIfPresent([String].self, forKey: .disabledRoutes))?
+            .flatMap { $0 }?.compactMap(MobileRouteKind.init(rawValue:)) ?? []
         features = try container.decodeIfPresent(MobileFeatures.self, forKey: .features) ?? MobileFeatures()
     }
 
@@ -224,10 +231,10 @@ struct MobilePhoneRoutes: Equatable, Sendable {
 
     /// The endpoints to try for `mode`, in order. Once the Mac has sent a configuration, it decides the order.
     ///
-    /// A configuration that only offers the local route (for example one saved
-    /// before the remote routes were enabled) still falls back to the baked
-    /// remote endpoints, so a phone behind a firewall that blocks local
-    /// discovery can still reach the Mac through Cloudflare or Tailscale.
+    /// On Automatic, a phone with no configuration, or with one from a Mac on Automatic that
+    /// offers no remote route (for example one saved before the remote routes were set up),
+    /// falls back to the baked remote endpoints, so a phone behind a firewall that blocks
+    /// local discovery can still reach the Mac. Local only, on the phone or the Mac, stays local.
     func candidates(for mode: MobileTransportMode) -> [MobileTransportCandidate] {
         let candidates: [MobileTransportCandidate]
         if let configuration {
@@ -241,13 +248,14 @@ struct MobilePhoneRoutes: Equatable, Sendable {
                 cloudflareURL: cloudflareURL
             )
         }
-        let local =
-            (mode == .automatic || mode == .localOnly)
-            && (configuration == nil || configuration?.recommendedMode == .localOnly)
-        guard local else { return candidates }
+        guard mode == .automatic, configuration?.recommendedMode ?? .automatic == .automatic,
+            candidates.allSatisfy({ $0.mode == .localOnly })
+        else { return candidates }
         // A kind of route the phone already has isn't offered twice, so a dead one is dialed once.
         let kinds = Set(candidates.map(\.mode))
-        return candidates + fallbackRemoteCandidates().filter { !kinds.contains($0.mode) }
+        let disabled = Set((configuration?.disabledRoutes ?? []).map(\.mode))
+        return candidates
+            + fallbackRemoteCandidates().filter { !kinds.contains($0.mode) && !disabled.contains($0.mode) }
     }
 
     /// The baked remote endpoints from the dev bootstrap, when the phone has
@@ -358,6 +366,7 @@ enum MobileConfigurationBuilder {
             service: state.service,
             recommendedMode: state.recommendedMode,
             routes: routes,
+            disabledRoutes: MobileRouteKind.defaultOrder.filter { state.disabled.contains($0) },
             features: state.features
         )
     }

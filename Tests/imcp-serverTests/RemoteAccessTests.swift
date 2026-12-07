@@ -133,6 +133,15 @@ final class AccessTokenTests: XCTestCase {
         ) { _ in "" }
     }
 
+    func testSiriPairingGetsReadToolsButNotCaptureOrPhotos() {
+        XCTAssertTrue(SiriToolPolicy.allows(tool("safari_tabs_list", readOnly: true)))
+        XCTAssertFalse(SiriToolPolicy.allows(tool("messages_send", readOnly: false)))
+        XCTAssertFalse(SiriToolPolicy.allows(tool("notes_fetch", readOnly: nil)))
+        for name in ["capture_take_picture", "capture_record_audio", "capture_take_screenshot", "photos_fetch"] {
+            XCTAssertFalse(SiriToolPolicy.allows(tool(name, readOnly: true)), name)
+        }
+    }
+
     func testPermissions() {
         let read = tool("read", readOnly: true)
         let write = tool("write", readOnly: false)

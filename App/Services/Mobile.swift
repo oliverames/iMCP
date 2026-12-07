@@ -641,6 +641,7 @@ actor MobileService: MobileBackend {
             syncTask?.cancel()
             await current.close()
         }
+        await closeToolSessions(for: device)
         if pairings.devices().isEmpty {
             do {
                 try await deleteCache()
@@ -755,7 +756,7 @@ actor MobileService: MobileBackend {
             return (device, welcome, sessionKeys)
         }
 
-        let purpose = hello.revoke == true ? "revoke" : "connect"
+        let purpose = MobileLink.helloPurpose(revoke: hello.revoke == true, role: hello.role)
         let context: Data
         if requiresExchange {
             guard let phone = hello.exchange else {
@@ -967,6 +968,14 @@ actor MobileService: MobileBackend {
         MCP.Server(name: MobileLink.serverName, version: "0")
     }
 
+    /// The client-role connections open for each paired device, so unpairing can end them.
+    private var toolSessions: [String: [UUID: any MobileTransportChannel]] = [:]
+    /// The most client-role connections one device may hold open at once.
+    static let maximumToolSessionsPerDevice = 4
+    /// The longest a client-role connection stays open. A Siri call takes under a minute,
+    /// so this only ends connections that went quiet without closing.
+    static let toolSessionLimit: Duration = .seconds(120)
+
     func setMacToolServerProvider(_ provider: @escaping @Sendable (MobileDevice) async -> MCP.Server) {
         macToolServerProvider = provider
     }
@@ -978,14 +987,36 @@ actor MobileService: MobileBackend {
         channel: any MobileTransportChannel,
         transportMode: MobileTransportMode
     ) async throws {
+        guard (toolSessions[device.id]?.count ?? 0) < Self.maximumToolSessionsPerDevice else {
+            log.error("Refused a tool connection from \(device.name, privacy: .public): too many open")
+            return
+        }
+        let id = UUID()
+        toolSessions[device.id, default: [:]][id] = channel
+        defer { toolSessions[device.id]?[id] = nil }
+
         let provider = macToolServerProvider
         let server = await provider(device)
+        // Unpaired while the server was being made.
+        guard toolSessions[device.id]?[id] != nil else { return }
         log.notice(
             "Serving Mac tools to \(device.name, privacy: .public) via \(transportMode.shortLabel, privacy: .public)"
         )
         try await server.start(transport: channel)
-        await server.waitUntilCompleted()
+        let limit = Self.toolSessionLimit
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await server.waitUntilCompleted() }
+            group.addTask { try? await Task.sleep(for: limit) }
+            await group.next()
+            group.cancelAll()
+        }
         await server.stop()
+    }
+
+    /// Ends every client-role connection a device holds.
+    private func closeToolSessions(for device: String) async {
+        guard let channels = toolSessions.removeValue(forKey: device) else { return }
+        for channel in channels.values { await channel.disconnect() }
     }
 
     /// Runs a client-role connection to its end. The phone closes it once it has its

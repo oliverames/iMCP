@@ -367,7 +367,7 @@ enum MobileDialer {
         revoke: Bool = false,
         role: MobileRole = .server
     ) -> Credentials {
-        let purpose = revoke ? "revoke" : "connect"
+        let purpose = MobileLink.helloPurpose(revoke: revoke, role: role)
         return Credentials(
             identity: MobileLink.deviceIdentity(device),
             key: key,
@@ -1033,7 +1033,7 @@ enum MobileWebSocketDialer {
     ) -> MobileDialer.Credentials {
         let exchange = Curve25519.KeyAgreement.PrivateKey()
         let phone = exchange.publicKey.rawRepresentation
-        let purpose = revoke ? "revoke" : "connect"
+        let purpose = MobileLink.helloPurpose(revoke: revoke, role: role)
         return MobileDialer.Credentials(
             identity: MobileLink.deviceIdentity(device),
             key: key,
@@ -1089,7 +1089,10 @@ enum MobileWebSocketDialer {
             if credentials.hello.pairing != nil {
                 deviceKey = try credentials.deviceKey(from: welcome)
             } else {
-                let purpose = credentials.hello.revoke == true ? "revoke" : "connect"
+                let purpose = MobileLink.helloPurpose(
+                    revoke: credentials.hello.revoke == true,
+                    role: credentials.hello.role
+                )
                 guard
                     MobileLink.verify(
                         proof,

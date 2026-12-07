@@ -195,8 +195,8 @@ final class MobileConfigurationTests: XCTestCase {
         XCTAssertEqual(Set(modes).count, modes.count)
     }
 
-    func testALocalOnlyConfigurationStillFallsBackToTheBakedRemoteRoutesOnce() throws {
-        var mac = state(mode: .localOnly)
+    func testAnAutomaticConfigurationWithOnlyTheLocalRouteFallsBackToTheBakedRemoteRoutesOnce() throws {
+        var mac = state()
         mac.tailnetHost = nil
         mac.funnelURL = nil
         mac.cloudflareURL = nil
@@ -205,7 +205,6 @@ final class MobileConfigurationTests: XCTestCase {
         XCTAssertEqual(modes.first, .localOnly)
         // Each baked route follows once; a build without the bootstrap gets the local route alone.
         XCTAssertEqual(Set(modes).count, modes.count)
-        XCTAssertTrue(modes.dropFirst().allSatisfy { $0 != .localOnly })
         let baked = [DevBootstrap.cloudflareMobileURL, DevBootstrap.tailnetHost, DevBootstrap.funnelMobileURL]
         if DevBootstrap.isConfigured, baked.contains(where: { !($0 ?? "").isEmpty }) {
             XCTAssertGreaterThan(modes.count, 1)
@@ -213,7 +212,7 @@ final class MobileConfigurationTests: XCTestCase {
             XCTAssertEqual(modes, [.localOnly])
         }
 
-        // A Mac on Automatic has already said which routes to use.
+        // A Mac on Automatic that offers remote routes has already said which to use.
         let automatic = try XCTUnwrap(
             routes(nil, mac: state()).applying(MobileConfigurationBuilder.build(state(), revision: 1))
         )
@@ -222,6 +221,37 @@ final class MobileConfigurationTests: XCTestCase {
             [.localOnly, .cloudflare, .tailscaleVPN, .tailscaleFunnel]
         )
         XCTAssertEqual(automatic.candidates(for: .tailscaleVPN).map(\.mode), [.tailscaleVPN])
+    }
+
+    func testLocalOnlyNeverDialsTheInternet() throws {
+        // The Mac's owner chose Local only.
+        let mac = state(mode: .localOnly)
+        let held = try XCTUnwrap(routes(nil, mac: mac).applying(MobileConfigurationBuilder.build(mac, revision: 1)))
+        XCTAssertEqual(held.candidates(for: .automatic).map(\.mode), [.localOnly])
+        XCTAssertEqual(held.candidates(for: .localOnly).map(\.mode), [.localOnly])
+
+        // The phone chose Local only, with or without a configuration.
+        let automatic = try XCTUnwrap(
+            routes(nil, mac: state()).applying(MobileConfigurationBuilder.build(state(), revision: 1))
+        )
+        XCTAssertEqual(automatic.candidates(for: .localOnly).map(\.mode), [.localOnly])
+        XCTAssertEqual(
+            MobilePhoneRoutes(service: "iMCP on Studio").candidates(for: .localOnly).map(\.mode),
+            [.localOnly]
+        )
+    }
+
+    func testTheFallbackSkipsRoutesTheOwnerTurnedOff() throws {
+        var mac = state(disabled: [.cloudflare, .tailscaleVPN, .tailscaleFunnel])
+        mac.tailnetHost = nil
+        mac.funnelURL = nil
+        mac.cloudflareURL = nil
+        let configuration = MobileConfigurationBuilder.build(mac, revision: 1)
+        XCTAssertEqual(Set(configuration.disabledRoutes), [.cloudflare, .tailscaleVPN, .tailscaleFunnel])
+        let decoded = try JSONDecoder().decode(MobileConfiguration.self, from: JSONEncoder().encode(configuration))
+        XCTAssertEqual(decoded.disabledRoutes, configuration.disabledRoutes)
+        let held = try XCTUnwrap(routes(nil, mac: mac).applying(decoded))
+        XCTAssertEqual(held.candidates(for: .automatic).map(\.mode), [.localOnly])
     }
 
     // MARK: - The Mac's ledger
