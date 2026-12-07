@@ -81,6 +81,24 @@ enum AppWidget: String, CaseIterable, Sendable {
         }
     }
 
+    /// The setting that shows result cards only for tools that make changes, such as a finished note edit
+    /// or a sent message. Reads, which the model often makes for itself, then come back as text alone.
+    static let changesOnlyKey = "resultCardsChangesOnly"
+
+    /// The `_meta` keys that point a client at the widget.
+    private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
+
+    /// Whether clients get a card for `tool`'s results. A tool that doesn't say it only reads counts as a change.
+    static func showsCard(for tool: Tool, defaults: UserDefaults = .standard) -> Bool {
+        !defaults.bool(forKey: changesOnlyKey) || tool.annotations.readOnlyHint != true
+    }
+
+    /// The tool's `tools/list` entry: with the view's `_meta` when its results get a card, without any widget otherwise.
+    static func listing(of tool: Tool, defaults: UserDefaults = .standard) throws -> MCP.Tool {
+        guard showsCard(for: tool, defaults: defaults) else { return try tool.listing(extraMeta: [:], removing: widgetKeys) }
+        return try tool.listing(extraMeta: defaultToolMeta(for: tool))
+    }
+
     /// The view's `_meta` for a tool that has no widget of its own, or none.
     static func defaultToolMeta(for tool: Tool) -> [String: Value] {
         guard tool.meta?["ui"] == nil, let kind = kind(forTool: tool.name) else { return [:] }

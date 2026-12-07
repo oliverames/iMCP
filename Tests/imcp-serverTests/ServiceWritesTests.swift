@@ -374,3 +374,44 @@ final class ToolDefinitionTests: XCTestCase {
         XCTAssertEqual(ToolErrorText.message(for: Plain()), "Plain()")
     }
 }
+
+/// "Show cards only for changes" leaves the widget off tools that only read, and keeps it on the rest.
+final class ResultCardsTests: XCTestCase {
+    private let suiteName = "ResultCardsTests.\(UUID().uuidString)"
+    private lazy var defaults: UserDefaults = TestDefaults.suite(named: suiteName)!
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    private func tool(_ name: String, readOnly: Bool?, meta: [String: Value]? = nil) -> Tool {
+        Tool(
+            name: name,
+            description: name,
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(readOnlyHint: readOnly),
+            meta: meta
+        ) { _ in "ok" }
+    }
+
+    private func hasWidget(_ tool: Tool) throws -> Bool {
+        let fields = try AppWidget.listing(of: tool, defaults: defaults)._meta?.fields ?? [:]
+        return fields["ui"] != nil || fields["ui/resourceUri"] != nil || fields["openai/outputTemplate"] != nil
+    }
+
+    func testEveryResultGetsACardByDefault() throws {
+        XCTAssertTrue(try hasWidget(tool("messages_fetch", readOnly: true)))
+        XCTAssertTrue(try hasWidget(tool("messages_send", readOnly: false)))
+    }
+
+    func testOnlyChangesGetACardWhenTurnedOn() throws {
+        defaults.set(true, forKey: AppWidget.changesOnlyKey)
+        XCTAssertFalse(try hasWidget(tool("messages_fetch", readOnly: true)))
+        // A tool's own widget, as Notes and Calendar reads carry, goes too.
+        XCTAssertFalse(try hasWidget(tool("notes_get", readOnly: true, meta: AppWidget.view.toolMeta(kind: "note"))))
+        XCTAssertTrue(try hasWidget(tool("messages_send", readOnly: false)))
+        // A tool that doesn't say it only reads counts as a change.
+        XCTAssertTrue(try hasWidget(tool("unmarked", readOnly: nil)))
+    }
+}

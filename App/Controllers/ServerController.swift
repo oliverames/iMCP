@@ -2311,7 +2311,7 @@ actor ServerNetworkManager {
             let hidden = EngineCatalog.shared.coveredTools(by: covering)
                 .union(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden))
             let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
-                try $0.listing(extraMeta: AppWidget.defaultToolMeta(for: $0))
+                try AppWidget.listing(of: $0)
             }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")

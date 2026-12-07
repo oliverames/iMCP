@@ -55,8 +55,9 @@ extension Tool {
     func listing() throws -> MCP.Tool { try listing(extraMeta: [:]) }
 
     /// The tool's `tools/list` entry with `extraMeta` added to its own `_meta`, which wins where both have a key.
-    func listing(extraMeta: [String: Value]) throws -> MCP.Tool {
-        let combined = extraMeta.merging(meta ?? [:]) { _, own in own }
+    /// Keys in `removing` are left out of both.
+    func listing(extraMeta: [String: Value], removing: Set<String> = []) throws -> MCP.Tool {
+        let combined = extraMeta.merging(meta ?? [:]) { _, own in own }.filter { !removing.contains($0.key) }
         return MCP.Tool(
             name: name,
             // Clients show the top-level title in place of the name, as in "Apply Note Edit".

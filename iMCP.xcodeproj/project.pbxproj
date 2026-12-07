@@ -77,6 +77,7 @@
 		A30000000000000000000023 /* ../../Shared/Services/ToolInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000013 /* ../../Shared/Services/ToolInput.swift */; };
 		A30000000000000000000024 /* ../../Shared/Home/HomeTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */; };
 		A30000000000000000000025 /* ../../Shared/Services/Tool.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000015 /* ../../Shared/Services/Tool.swift */; };
+		A300000000000000000000F2 /* ../../Shared/Services/AppWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A300000000000000000000F1 /* ../../Shared/Services/AppWidgets.swift */; };
 		A30000000000000000000026 /* ../../Shared/Models/Value.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000016 /* ../../Shared/Models/Value.swift */; };
 		A30000000000000000000027 /* ../../Shared/Home/HomeAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */; };
 		A30000000000000000000028 /* ../../Shared/Home/HomeWindowPresence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A30000000000000000000018 /* ../../Shared/Home/HomeWindowPresence.swift */; };
@@ -388,6 +389,7 @@
 		A30000000000000000000013 /* ../../Shared/Services/ToolInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ToolInput.swift; sourceTree = "<group>"; };
 		A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeTools.swift; sourceTree = "<group>"; };
 		A30000000000000000000015 /* ../../Shared/Services/Tool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Tool.swift; sourceTree = "<group>"; };
+		A300000000000000000000F1 /* ../../Shared/Services/AppWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/AppWidgets.swift; sourceTree = "<group>"; };
 		A30000000000000000000016 /* ../../Shared/Models/Value.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Models/Value.swift; sourceTree = "<group>"; };
 		A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeAccess.swift; sourceTree = "<group>"; };
 		A30000000000000000000018 /* ../../Shared/Home/HomeWindowPresence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeWindowPresence.swift; sourceTree = "<group>"; };
@@ -998,6 +1000,7 @@
 				A30000000000000000000013 /* ../../Shared/Services/ToolInput.swift */,
 				A30000000000000000000014 /* ../../Shared/Home/HomeTools.swift */,
 				A30000000000000000000015 /* ../../Shared/Services/Tool.swift */,
+				A300000000000000000000F1 /* ../../Shared/Services/AppWidgets.swift */,
 				A30000000000000000000016 /* ../../Shared/Models/Value.swift */,
 				A30000000000000000000099 /* ../../Shared/Services/Sound.swift */,
 				75E148EAC5AC8B3263C5AA13 /* ServiceGroupConfigurationTests.swift */,
@@ -1640,6 +1643,7 @@
 				A30000000000000000000023 /* ../../Shared/Services/ToolInput.swift in Sources */,
 				A30000000000000000000024 /* ../../Shared/Home/HomeTools.swift in Sources */,
 				A30000000000000000000025 /* ../../Shared/Services/Tool.swift in Sources */,
+				A300000000000000000000F2 /* ../../Shared/Services/AppWidgets.swift in Sources */,
 				A30000000000000000000026 /* ../../Shared/Models/Value.swift in Sources */,
 				A30000000000000000000098 /* ../../Shared/Services/Sound.swift in Sources */,
 				930214FCD680D7D74158F215 /* ServiceGroupConfigurationTests.swift in Sources */,
