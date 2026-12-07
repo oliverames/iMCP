@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Asks the owner to let a cloud app use iMCP, in the same alert as ``ConnectionApprovalView``:
 /// the app's icon, a bold question, the site it comes from, the confirmation code,
-/// the choice of read and write or read only, and Don't Allow and Allow.
+/// a checkbox that lets it make changes, and Don't Allow and Allow.
 ///
 /// The app chooses its name freely, so the site that the approval goes back to is the part to check.
 /// A well-known product shows its own name and logo, and no warning about having registered itself.
@@ -90,7 +90,11 @@ struct OAuthApprovalView: View {
 
             VStack(spacing: 4) {
                 if request.canGrantFullAccess {
-                    AccessChoice(readOnly: $readOnly)
+                    Toggle(
+                        "Allow it to make changes",
+                        isOn: Binding(get: { !readOnly }, set: { readOnly = !$0 })
+                    )
+                    .toggleStyle(.checkbox)
                 }
                 Text(readOnlyNote)
                     .font(.caption)
@@ -170,7 +174,7 @@ struct OAuthApprovalView: View {
         }
         return readOnly
             ? "It can look at your data but can’t change anything. You can change this later in Settings."
-            : "It can also make changes, such as adding notes or events, where each service allows changes."
+            : "Such as adding notes or events, where each service allows changes."
     }
 
     private var servicesSummary: String {
@@ -179,43 +183,6 @@ struct OAuthApprovalView: View {
         case 1: "It can use 1 service:"
         default: "It can use \(enabledServiceNames.count) services:"
         }
-    }
-}
-
-/// Read and write or read only, as two capsules shaped like the alert's buttons below them.
-/// The chosen one is tinted and outlined in the accent color.
-private struct AccessChoice: View {
-    @Binding var readOnly: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            option("Read and write", symbol: "square.and.pencil", isReadOnly: false)
-            option("Read only", symbol: "eye", isReadOnly: true)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Access")
-    }
-
-    private func option(_ title: String, symbol: String, isReadOnly: Bool) -> some View {
-        let isSelected = readOnly == isReadOnly
-        return Button {
-            readOnly = isReadOnly
-        } label: {
-            Label(title, systemImage: symbol)
-                .font(.callout.weight(isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05)))
-                .overlay(Capsule().strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .animation(.snappy(duration: 0.15), value: isSelected)
     }
 }
 
