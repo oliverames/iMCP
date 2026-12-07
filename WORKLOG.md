@@ -18,7 +18,7 @@
 - Terminal discovery no longer runs `--version` on programs outside the catalog; Homebrew's `jconsole` opened a Java window and Dock icon at every scan.
 - Pushed upstream-ready branches: `pr/notes-recognized-text`, `pr/notes-matched-in`, `pr/app-launcher`, `pr/files-large-files`, `pr/files-safe-replace`, `pr/files-copy-folders`. Offered them and the fork-only features on mattt/iMCP#364; opened mattt/iMCP#418 about Siri.
 - **Verified**: imcp-serverTests 1792/1792 after the merge; Terminal tests 35/35 after the discovery fix; lint clean on changed files.
-- **Not verified**: the installed app still has the old discovery until it's rebuilt and reinstalled.
+- **Installed**: signed Release from main installed at /Applications (backup iMCP-backups/iMCP-before-jconsole-fix-2026-12-07.app); no `--version` probe processes ran in the 45 s after relaunch. The jconsole seen earlier was left over from the previous build.
 
 ## 2026-12-02 - Tool rename integrated, built and installed
 
