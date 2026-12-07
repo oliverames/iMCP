@@ -1246,3 +1246,99 @@ actor SiriConfirmationLedger {
         return true
     }
 }
+
+// MARK: - Mac notes and contacts for Siri on the phone
+
+/// A note or contact as the phone stores it between launches.
+struct StoredMacNote: Codable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var folder: String
+    var modified: Date?
+}
+
+struct StoredMacContact: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var organization: String
+    var phoneNumbers: [String]
+    var emailAddresses: [String]
+}
+
+struct StoredMacEntities: Codable, Equatable, Sendable {
+    var notes: [StoredMacNote] = []
+    var contacts: [StoredMacContact] = []
+    var refreshedAt: Date?
+}
+
+/// Reads the Mac's results into the stored form. Pure, so it is tested without a Mac.
+enum MacEntityParsing {
+    /// The notes in one page of `notes_fetch`, leaving out locked and deleted notes.
+    static func notes(in page: Value) -> [StoredMacNote] {
+        let items = page.objectValue?["itemListElement"]?.arrayValue ?? []
+        return items.compactMap { item in
+            guard let fields = item.objectValue,
+                let id = fields["@id"]?.stringValue, !id.isEmpty,
+                fields["isLocked"]?.boolValue != true,
+                fields["isRecentlyDeleted"]?.boolValue != true
+            else { return nil }
+            return StoredMacNote(
+                id: id,
+                title: fields["name"]?.stringValue ?? "New Note",
+                folder: fields["isPartOf"]?.objectValue?["name"]?.stringValue ?? "",
+                modified: fields["dateModified"]?.stringValue.flatMap(date)
+            )
+        }
+    }
+
+    static func nextCursor(in page: Value) -> String? {
+        page.objectValue?["nextCursor"]?.stringValue
+    }
+
+    /// The people in a `contacts_list` result.
+    static func contacts(in result: Value) -> [StoredMacContact] {
+        let items =
+            result.objectValue?["@graph"]?.arrayValue
+            ?? result.objectValue?["itemListElement"]?.arrayValue
+            ?? result.arrayValue
+            ?? []
+        return items.compactMap { item in
+            guard let fields = item.objectValue, let id = fields["@id"]?.stringValue, !id.isEmpty else { return nil }
+            let name =
+                fields["name"]?.stringValue
+                ?? [fields["givenName"]?.stringValue, fields["familyName"]?.stringValue]
+                .compactMap { $0 }.joined(separator: " ")
+            guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return StoredMacContact(
+                id: id,
+                name: name,
+                organization: organization(fields["worksFor"]) ?? "",
+                phoneNumbers: strings(fields["telephone"]),
+                emailAddresses: strings(fields["email"])
+            )
+        }
+    }
+
+    private static func organization(_ value: Value?) -> String? {
+        value?.stringValue ?? value?.objectValue?["name"]?.stringValue
+            ?? value?.arrayValue?.first.flatMap { organization($0) }
+    }
+
+    /// A schema.org value that is a string, a list of strings, or objects with a value.
+    private static func strings(_ value: Value?) -> [String] {
+        guard let value else { return [] }
+        if let text = value.stringValue { return [text] }
+        if let object = value.objectValue {
+            return [object["value"]?.stringValue ?? object["telephone"]?.stringValue ?? object["email"]?.stringValue]
+                .compactMap { $0 }
+        }
+        return value.arrayValue?.flatMap { strings($0) } ?? []
+    }
+
+    private static func date(_ text: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
+    }
+}

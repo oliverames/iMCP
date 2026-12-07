@@ -797,3 +797,47 @@ private final class RecordingActivityLink: MobilePeerLink, @unchecked Sendable {
 
     func close() async {}
 }
+
+/// The phone copies the Mac's notes and contacts for Siri from these tools' results.
+final class MacEntityParsingTests: XCTestCase {
+    func testNotesKeepTitleFolderAndDateAndLeaveOutLockedAndDeleted() throws {
+        let page: Value = .object([
+            "itemListElement": .array([
+                .object([
+                    "@id": "A1", "name": "Groceries", "dateModified": "2026-12-07T10:00:00Z",
+                    "isPartOf": .object(["@id": "F1", "name": "Home"]),
+                ]),
+                .object(["@id": "A2", "name": "Diary", "isLocked": true]),
+                .object(["@id": "A3", "name": "Old", "isRecentlyDeleted": true]),
+                .object(["name": "No id"]),
+            ]),
+            "nextCursor": "next",
+        ])
+        let notes = MacEntityParsing.notes(in: page)
+        XCTAssertEqual(notes.map(\.id), ["A1"])
+        XCTAssertEqual(notes.first?.folder, "Home")
+        XCTAssertNotNil(notes.first?.modified)
+        XCTAssertEqual(MacEntityParsing.nextCursor(in: page), "next")
+    }
+
+    func testContactsReadTheMacsPersonEncoding() throws {
+        // contacts_list returns a JSON-LD graph of schema.org people, as the Mac encodes them.
+        let json = """
+            {"@context":"https://schema.org","@graph":[
+              {"@type":"Person","@id":"C1","givenName":"Sarah","familyName":"Ames",
+               "telephone":["+1 802 555 0100"],"email":["sarah@example.com"],
+               "worksFor":{"@type":"Organization","name":"Blue Cross"}},
+              {"@type":"Person","@id":"C2","givenName":"Pat"},
+              {"@type":"Person","@id":"C3"}
+            ]}
+            """
+        let result = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        let contacts = MacEntityParsing.contacts(in: result)
+        XCTAssertEqual(contacts.map(\.id), ["C1", "C2"])
+        XCTAssertEqual(contacts[0].name, "Sarah Ames")
+        XCTAssertEqual(contacts[0].organization, "Blue Cross")
+        XCTAssertEqual(contacts[0].phoneNumbers, ["+1 802 555 0100"])
+        XCTAssertEqual(contacts[0].emailAddresses, ["sarah@example.com"])
+        XCTAssertEqual(contacts[1].phoneNumbers, [])
+    }
+}

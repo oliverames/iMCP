@@ -9,6 +9,8 @@ struct MacConnectionSection: View {
     @State private var tokenText = ""
     @State private var error: String?
     @State private var saved = false
+    @State private var findsMacItems = MacEntityIndex.isEnabled
+    @State private var macItemsSummary = "Lets Siri find your Mac's notes and contacts by name."
 
     var body: some View {
         Section {
@@ -45,6 +47,24 @@ struct MacConnectionSection: View {
                     SettingsIcon(symbol: "link", color: .blue)
                 }
             }
+            if isPaired || endpoint != nil {
+                Toggle(isOn: $findsMacItems) {
+                    Text("Find Mac Notes and Contacts")
+                    Text(macItemsSummary)
+                }
+                .onChange(of: findsMacItems) { _, on in
+                    UserDefaults.standard.set(on, forKey: MacEntityIndex.enabledKey)
+                    Task {
+                        if on {
+                            try? await MacEntityIndex.refresh(force: true)
+                        } else {
+                            await MacEntityIndex.removeAll()
+                        }
+                        await loadMacItemsSummary()
+                    }
+                }
+                .task { await loadMacItemsSummary() }
+            }
         } header: {
             Text("Mac Connection")
         } footer: {
@@ -54,6 +74,18 @@ struct MacConnectionSection: View {
                     : "Enter the Mac address and an access token from iMCP on your Mac (Settings > Advanced), or pair from the status screen. The token stays in the Keychain and is only sent to that Mac."
             )
         }
+    }
+
+    /// How many of the Mac's notes and contacts this iPhone keeps for Siri.
+    private func loadMacItemsSummary() async {
+        let held = await MacEntityStore.shared.load()
+        guard findsMacItems, held.refreshedAt != nil else {
+            macItemsSummary =
+                "Lets Siri find your Mac's notes and contacts by name. Titles, folders, names, phone numbers, and email addresses stay on this iPhone."
+            return
+        }
+        macItemsSummary =
+            "\(held.notes.count) notes and \(held.contacts.count) contacts from your Mac, kept on this iPhone for Siri. Note text stays on the Mac."
     }
 
     private func save() {

@@ -488,6 +488,8 @@ final class PhoneConnection: ObservableObject {
         // Clear local state first so the UI is unpaired at once; the best-effort
         // revoke and outbox wipe run in the background with a short total budget.
         PhoneCredentials.delete()
+        // The Mac's notes and contacts in Spotlight belong to the pairing.
+        Task { await MacEntityIndex.removeAll() }
         MobileAppGroup.defaults.set(true, forKey: DevBootstrap.iosUnpairedDefaultsKey)
         // Return to automatic so the next pairing uses the baked remote routes
         // (Cloudflare/Tailscale) instead of a stale local-only choice.

@@ -464,12 +464,12 @@ struct CallHistoryIntent {
     }
 }
 
+// Siri finds Mac notes itself (MacNoteEntity in Spotlight), so this is a Shortcuts action, not a tool.
 @available(iOS 27.3, *)
-@AppIntent(.tool)
-struct SearchNotesIntent {
+struct SearchNotesIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Notes"
     static let description = IntentDescription(
-        "Searches the Apple Notes on the user's Mac by text, with each note's title, folder, and dates. Use Read Mac Note with an identifier from the result.",
+        "Searches the Apple Notes on the user's Mac by text, with each note's title, folder, and dates.",
         searchKeywords: ["note", "notes", "search", "mac"]
     )
     static var supportedModes: IntentModes { .background }
@@ -488,7 +488,7 @@ struct SearchNotesIntent {
 struct CreateNoteIntent {
     static let title: LocalizedStringResource = "Create Mac Note"
     static let description = IntentDescription(
-        "Creates a new note in Apple Notes on the user's Mac, not on this device, with a title and body. Confirms before creating. Searches and edits go through Search Notes and Run Mac Tool.",
+        "Creates a new note in Apple Notes on the user's Mac, not on this device, with a title and body. Confirms before creating. To add to a note that exists, use Append to Mac Note.",
         searchKeywords: ["note", "create", "write", "mac"]
     )
     static var supportedModes: IntentModes { .background }
@@ -502,15 +502,99 @@ struct CreateNoteIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         try await requestConfirmation(actionName: .create, dialog: "Create the note \(title) on your Mac?")
+        let value = try await runConfirmedMacTool("notes_create", ["title": .string(title), "body": .string(body)])
+        // So Siri can find the new note by name right away.
+        Task { try? await MacEntityIndex.refresh(force: true) }
+        return .result(value: value)
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct ReadMacNoteIntent {
+    static let title: LocalizedStringResource = "Read Mac Note"
+    static let description = IntentDescription(
+        "Reads the full text of a note in Apple Notes on the user's Mac, as plain text. Use it to answer questions about what a Mac note says.",
+        searchKeywords: ["note", "read", "open", "contents", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Read \(\.$note)") }
+
+    @Parameter(title: "Note", description: "The note on the Mac to read.")
+    var note: MacNoteEntity
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("notes_read", ["id": .string(note.id), "format": .string("plain")]))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
+struct AppendToMacNoteIntent {
+    static let title: LocalizedStringResource = "Append to Mac Note"
+    static let description = IntentDescription(
+        "Adds text to the end of a note in Apple Notes on the user's Mac, after confirming on this device.",
+        searchKeywords: ["note", "add", "append", "write", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Add \(\.$text) to \(\.$note)") }
+
+    @Parameter(title: "Note", description: "The note on the Mac to add to.")
+    var note: MacNoteEntity
+
+    @Parameter(title: "Text", description: "The text to add at the end of the note, exactly as the user wants it.")
+    var text: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        try await requestConfirmation(actionName: .add, dialog: "Add this to \(note.title) on your Mac? \(text)")
         return .result(
-            value: try await runConfirmedMacTool("notes_create", ["title": .string(title), "body": .string(body)])
+            value: try await runConfirmedMacTool(
+                "notes_append",
+                ["id": .string(note.id), "text": .string(text), "format": .string("plaintext")]
+            )
         )
     }
 }
 
 @available(iOS 27.3, *)
 @AppIntent(.tool)
-struct SearchContactsIntent {
+struct MessageMacContactIntent {
+    static let title: LocalizedStringResource = "Message Mac Contact"
+    static let description = IntentDescription(
+        "Sends a text message from the Messages app on the user's Mac to a person in the Mac's Contacts, after confirming on this device. Uses the contact's first phone number, or their first email address when they have no phone number.",
+        searchKeywords: ["message", "text", "send", "imessage", "contact", "mac"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Send \(\.$text) to \(\.$contact)") }
+
+    @Parameter(title: "Contact", description: "The person in the Mac's Contacts to message.")
+    var contact: MacContactEntity
+
+    @Parameter(title: "Text", description: "The message to send, exactly as the user wants it.")
+    var text: String
+
+    func perform() async throws -> some ReturnsValue<String> {
+        guard let recipient = contact.phoneNumbers.first ?? contact.emailAddresses.first else {
+            throw MacClientError.toolFailed(
+                "\(contact.name) has no phone number or email address in Contacts on your Mac."
+            )
+        }
+        try await requestConfirmation(
+            actionName: .send,
+            dialog: "Send this message from your Mac to \(contact.name) at \(recipient)? \(text)"
+        )
+        return .result(
+            value: try await runConfirmedMacTool(
+                "messages_send",
+                ["recipient": .string(recipient), "text": .string(text)]
+            )
+        )
+    }
+}
+
+// Siri finds Mac contacts itself (MacContactEntity in Spotlight), so this is a Shortcuts action, not a tool.
+@available(iOS 27.3, *)
+struct SearchContactsIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Contacts"
     static let description = IntentDescription(
         "Searches the Contacts on the user's Mac by name, phone number, or email address.",

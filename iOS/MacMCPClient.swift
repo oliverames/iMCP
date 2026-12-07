@@ -372,7 +372,37 @@ enum MacMCPClient: Sendable {
     }
 
     /// The text a tool returned, as JSON when it is JSON.
-    private static func textValue(_ content: [MCP.Tool.Content]) -> Value {
+    /// Runs several calls on one connection to the Mac, all within `timeout`, for work such as
+    /// paging through a list.
+    static func session<T: Sendable>(
+        timeout: Duration,
+        _ body: @escaping @Sendable (MacSession) async throws -> T
+    ) async throws -> T {
+        try await withClient(timeout: timeout) { client in
+            let value = try await body(MacSession(client: client))
+            await client.disconnect()
+            return value
+        }
+    }
+
+    /// One open connection to the Mac.
+    struct MacSession: Sendable {
+        let client: MCP.Client
+
+        /// Calls a tool and returns its JSON result, or throws the Mac's error.
+        func call(_ name: String, _ arguments: [String: Value]) async throws -> Value {
+            let (content, isError) = try await client.callTool(name: name, arguments: arguments)
+            let value = MacMCPClient.textValue(content)
+            if isError == true {
+                throw MacClientError.toolFailed(
+                    value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
+                )
+            }
+            return value
+        }
+    }
+
+    fileprivate static func textValue(_ content: [MCP.Tool.Content]) -> Value {
         let texts = content.compactMap { item -> String? in
             if case .text(let text, _, _) = item { return text }
             return nil

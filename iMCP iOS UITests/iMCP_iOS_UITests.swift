@@ -27,6 +27,8 @@ struct IMCPSiriEvaluationTests {
     static let listMacTools = appDefinitions.intents["ListMacToolsIntent"]
     static let callMacTool = appDefinitions.intents["CallMacToolIntent"]
     static let createMacNote = appDefinitions.intents["CreateNoteIntent"]
+    static let readMacNote = appDefinitions.intents["ReadMacNoteIntent"]
+    static let macNote = appDefinitions.entities["MacNoteEntity"]
     static let routingSkill = appDefinitions.skills["imcp-routing"]
 
     // The Mac serves hundreds of tools that change as the user adds them, so the
@@ -138,6 +140,27 @@ struct IMCPSiriEvaluationTests {
         dataset: SiriScenarioLoader { createNote }
     )
 
+    // Siri finds a Mac note by its title in Spotlight and reads it. IMCPMacChangeTests'
+    // createsAnIndexedNoteOnTheMac() makes the note and indexes it first.
+    static let readNote = SiriScenario {
+        UserTurn("In iMCP, read my Mac note iMCP Siri entity test") {
+            Calls {
+                readMacNote.expect(note: macNote.expect(title: .equals("iMCP Siri entity test"))).result(.notNil)
+            }
+        }
+    }
+
+    static let readNoteEvaluation = IMCPEvaluation(
+        name: "iMCP - Read a Mac note by title",
+        dataset: SiriScenarioLoader { readNote }
+    )
+
+    @Test("Siri finds a Mac note by title and reads it", .evaluates(readNoteEvaluation))
+    func readsMacNote() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
     @Test("Siri asks to confirm a Mac note before creating it", .evaluates(createNoteEvaluation))
     func confirmsMacNote() {
         let result = EvaluationContext.current.result
@@ -150,6 +173,24 @@ struct IMCPSiriEvaluationTests {
 // device on the Mac, and creates a note titled "iMCP Siri write test" there.
 @Suite("iMCP - Mac changes")
 struct IMCPMacChangeTests {
+    @Test("A note made on the Mac is indexed for Siri")
+    func createsAnIndexedNoteOnTheMac() async throws {
+        let createMacNote = IMCPSiriEvaluationTests.createMacNote
+        let intent = createMacNote.makeIntent(
+            title: "iMCP Siri entity test",
+            body: "Made by the iMCP entity test."
+        )
+        _ = try await intent.run()
+        // Creating a note refreshes the phone's copy; give Spotlight time to take it.
+        let macNote = IMCPSiriEvaluationTests.macNote
+        var found = false
+        for _ in 0..<20 where !found {
+            try await Task.sleep(for: .seconds(3))
+            found = try await !macNote.spotlightQuery("iMCP Siri entity test").isEmpty
+        }
+        #expect(found)
+    }
+
     @Test("A confirmed change creates a note on the Mac")
     func createsANoteOnTheMac() async throws {
         let createMacNote = IMCPSiriEvaluationTests.createMacNote

@@ -25,6 +25,8 @@ struct MobileApp: App {
             case .active:
                 connection.start()
                 Task { await PhoneBackend.shared.syncAll() }
+                // Keep Siri's copy of the Mac's notes and contacts current.
+                Task { try? await MacEntityIndex.refresh() }
             case .background:
                 MobileAppDelegate.scheduleRefresh()
                 // Stay connected for iOS's short grace period, so the Mac can still reach
