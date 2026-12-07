@@ -8,12 +8,18 @@ struct PermissionRow<Actions: View>: View {
     let kind: StatusBadge.Kind
     var isGranted = false
     var detail: String?
+    /// The row's icon, so permission rows line up with the other rows in Settings.
+    var symbol: String?
+    var color: Color = .gray
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
         HStack {
             // VoiceOver reads the name and its state as one item, and each button as another.
-            HStack {
+            HStack(spacing: 10) {
+                if let symbol {
+                    SettingsIcon(symbol: symbol, color: color)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
                     if let detail {
@@ -54,7 +60,9 @@ struct HomeAccessRow: View {
             status: status,
             kind: kind,
             isGranted: model.status == .allowed(problem: nil),
-            detail: detail
+            detail: detail,
+            symbol: "house.fill",
+            color: .orange
         ) {
             switch model.status {
             case .notAllowed:

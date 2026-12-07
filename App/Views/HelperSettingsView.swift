@@ -158,7 +158,9 @@ struct HelperSettingsView: View {
                     status: row.state.text,
                     kind: kind(row.state),
                     isGranted: row.state == .granted,
-                    detail: usedBy(row.permission)
+                    detail: usedBy(row.permission),
+                    symbol: row.permission.symbol,
+                    color: row.permission.color
                 ) {
                     switch row.action {
                     case .allow:
@@ -383,6 +385,29 @@ struct HelperServiceSection: View {
                 Text(problem)
                     .foregroundStyle(.orange)
             }
+        }
+    }
+}
+
+extension EnginePermission {
+    /// The symbol and color of the permission's row, after the service it's for.
+    var symbol: String {
+        switch self {
+        case .fullDiskAccess: "internaldrive.fill"
+        case .reminders, .automation(.reminders): "list.bullet"
+        case .speechRecognition: "waveform"
+        case .automation(.notes): "note.text"
+        case .automation(.mail): "envelope.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .fullDiskAccess: .gray
+        case .reminders, .automation(.reminders): .orange
+        case .speechRecognition: .red
+        case .automation(.notes): .yellow
+        case .automation(.mail): .blue
         }
     }
 }
