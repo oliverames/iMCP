@@ -98,7 +98,7 @@ struct GeneralSettingsView: View {
     @AppStorage("isEnabled") private var isEnabled = true
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
-    @AppStorage(AppWidget.changesOnlyKey) private var cardsForChangesOnly = false
+    @AppStorage(AppWidget.changesOnlyKey) private var cardsForChangesOnly = true
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?

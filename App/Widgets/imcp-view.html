@@ -196,6 +196,7 @@ body {
 .thread .to b { color: var(--label); font-weight: 600; }
 .thread .stamp { text-align: center; font-size: 11px; color: var(--text2); margin: 10px 0 6px; }
 .thread .stamp b { font-weight: 600; }
+.thread .filter { text-align: center; font-size: 11px; color: var(--text2); margin: -4px 0 4px; }
 .thread .msg { display: flex; flex-direction: column; align-items: flex-start; margin-top: 2px; }
 .thread .msg.me { align-items: flex-end; }
 .thread .sender { font-size: 11px; color: var(--text2); margin: 6px 12px 1px; }
@@ -489,6 +490,8 @@ body {
   /* ════════ Calendar ════════ */
   const CALENDAR_COLORS = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#30b0c7", "#007aff", "#5856d6", "#af52de", "#ff2d55", "#a2845e"];
   let calendarColors = {};
+  // The arguments of the call this card shows, when the host sends them.
+  let toolArgs = {};
   function calendarColor(name) {
     const known = calendarColors[name];
     if (typeof known === "string" && /^#[0-9a-f]{6}$/i.test(known)) return known;
@@ -885,6 +888,8 @@ body {
     const convo = messages.map((m) => m.isPartOf).find((p) => p && p.name) || {};
     const isGroup = convo.isGroup === true;
     if (convo.name) card.append(el("div", "to", "To: ", el("b", null, oneLine(convo.name, 120))));
+    const filters = messageFilters(toolArgs);
+    if (filters) card.append(el("div", "filter", filters));
     let lastTime = 0, lastSender = null;
     const lastMine = [...messages].reverse().find((m) => m.isFromMe);
     for (const m of messages) {
@@ -922,6 +927,30 @@ body {
       card.append(box);
     }
     return card;
+  }
+
+  // What narrowed a fetch, such as "Unread only", so two cards of one conversation read differently.
+  function messageFilters(args) {
+    if (!args || typeof args !== "object") return "";
+    const parts = [];
+    if (args.messageId) parts.push("One message");
+    if (args.threadRootId) parts.push("Thread replies");
+    if (args.isRead === false) parts.push("Unread only");
+    if (args.isRead === true) parts.push("Read only");
+    if (args.isFromMe === true) parts.push("My messages only");
+    if (args.isFromMe === false) parts.push("Their messages only");
+    if (typeof args.query === "string" && args.query) parts.push("Matching \u201c" + oneLine(args.query, 40) + "\u201d");
+    if (Array.isArray(args.attachmentType) && args.attachmentType.length) parts.push("With attachments");
+    // A date-only value means local midnight, as the server reads it, not UTC.
+    const day = (v) => {
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T00:00:00") : new Date(v);
+      return isNaN(d) ? "" : d.toLocaleDateString(locale, { month: "short", day: "numeric" });
+    };
+    const from = args.start ? day(args.start) : "", to = args.end ? day(args.end) : "";
+    if (from && to) parts.push(from + " to " + to);
+    else if (from) parts.push("Since " + from);
+    else if (to) parts.push("Before " + to);
+    return parts.join(" \u00b7 ");
   }
 
   // A message that was just sent: the thread view with that one bubble, addressed to the person.
@@ -1431,7 +1460,7 @@ body {
   }
 
   // MCP Apps bridge: JSON-RPC 2.0 over postMessage with the host.
-  let nextId = 1, ready = false, lastSize = "", received = false;
+  let nextId = 1, ready = false, lastSize = "", received = false, shown = null;
   const waiting = new Map();
   const post = (message) => window.parent.postMessage(message, "*");
   const notify = (method, params) => post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
@@ -1473,8 +1502,16 @@ body {
         const meta = result._meta && typeof result._meta === "object" ? result._meta : {};
         const viewData = meta["imcp/viewData"] && typeof meta["imcp/viewData"] === "object" ? meta["imcp/viewData"] : {};
         calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
-        show(meta[VIEW_KEY], dataFrom(result));
+        shown = { kind: meta[VIEW_KEY], data: dataFrom(result) };
+        show(shown.kind, shown.data);
         reportSize();
+        break;
+      }
+      case "ui/notifications/tool-input": {
+        const args = message.params && message.params.arguments;
+        toolArgs = args && typeof args === "object" ? args : {};
+        // The input usually comes first; if the result is already drawn, draw it again with the input.
+        if (shown) { show(shown.kind, shown.data); reportSize(); }
         break;
       }
       case "ui/notifications/host-context-changed": applyContext(message.params); break;
