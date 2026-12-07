@@ -8,7 +8,10 @@ import Ontology
 private let log = Logger.service("calendar")
 
 final class CalendarService: Service {
-    private let eventStore = EKEventStore()
+    /// The event store, created the first time that a tool or Settings uses it,
+    /// so that creating the service to list its tools doesn't call EventKit.
+    private var eventStore: EKEventStore { Self.eventStore }
+    private static let eventStore = EKEventStore()
 
     /// The calendars the person using iMCP has chosen to share.
     /// Every tool gets its calendars from here
