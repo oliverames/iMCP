@@ -41,6 +41,13 @@ Upstream pull request for the result cards: https://github.com/mattt/iMCP/pull/4
 - The Mac runs a Release build of 6911c05.
 
 ---
+## 2026-12-07 - Result cards setting; Messages card filters; both Macs on 39548f1
+
+- `7478b47`, `327e7ce`, `39548f1`: Settings → General → Result Cards → "Show cards only for changes". When on, a tool whose `readOnlyHint` is true is listed without the widget `_meta` (`ui`, `ui/resourceUri`, `openai/outputTemplate`), so only changes such as a note edit or a sent message get a card. Off by default (Oliver tried it off first). Flipping it sends `tools/list_changed`. `AppWidget.listing(of:)` builds each listing; `AppWidgets.swift` is now in the test target.
+- The Messages card reads `ui/notifications/tool-input` and shows the fetch's filters under "To:" (for example "Unread only · Since Nov 30"), so two cards of one chat read differently. A date-only start or end is read as local midnight.
+- **Verified**: `ResultCardsTests` and `ServiceWritesTests` pass; the card's filter line checked in a browser with both message orders. Signed Release built once with xcodebuild (Oliver approved); both profiles list both Macs. Installed on the MacBook Pro (old app `iMCP-backups/iMCP-before-cards-2026-12-07.app`), helper and all three engines running. Installed on home-server (old app in its `~/iMCP-backups`). Home-server stays the fallback for macbook-pro; it took and released imcp.dev several times overnight while the MacBook Pro slept, and the peer checks pass on the new builds. imcp.dev `/` 200, `/mcp` 401 on all three hosts. The iPhone is pre-paired on both Macs by the bootstrap key and uses imcp.dev.
+- **Not verified**: the toggle in the running Settings window; the iPhone's connection while home-server holds imcp.dev. iMCP Helper on home-server still has no launchd job (Login Items approval, #13).
+
 ## 2026-12-07 - Mac panes checked, second iPhone copy removed, testing issues merged
 
 **What changed**:
