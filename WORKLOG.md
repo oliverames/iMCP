@@ -1,3 +1,7 @@
+## 2026-12-07 - TestFlight 1.7.1 (35)
+
+Built from main at 60008f0 (the hub work plus the build bump) with Xcode 27.3 (27C5035i) through a one-time archive and upload script (Oliver approved). Processed `VALID`, encryption exempt, `IN_BETA_TESTING` in the internal group "Oliver" (all builds). What to Test asks for the hub route: connect and sync, then reconnect to Home Server with the MacBook Pro's iMCP quit. Archive in `iMCP-backups/iMCP-ios-35.xcarchive`. Not installed or opened on a device yet (#13).
+
 ## 2026-12-07 - imcp.dev hub: the Macs share one address through a Worker
 
 **What changed**:
