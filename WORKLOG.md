@@ -5,6 +5,16 @@
 - Signed Release of 43509c6 on both Macs; helper, engines and tunnel running on each, both checking in with the hub. TestFlight 1.7.1 (36) `VALID`, `IN_BETA_TESTING` in "Oliver", notes set; archive in `iMCP-backups/iMCP-ios-36.xcarchive`.
 - The phone last synced at 16:35, after the hub cutover, on build 34 or 35. Which route it used isn't recorded; #13 still has the on-device check.
 
+## 2026-12-07 - Note cards for new, read and changed notes; cards for changes only hides field lists
+
+- `2e5ee8d`: `notes_get`, `notes_create`, `notes_create_markdown` and iMCP's own single-note changes (`notes_checklist`, `notes_edit`, `notes_update`, `notes_append`, `notes_append_rich`, `notes_table`, `notes_tags`, `notes_pin`, `notes_link`, `notes_add_attachment`) draw the yellow note card. Changes read the note back through the Notes app (`NoteCard.readingBack`) and pass it in `imcp/viewData.note`, so the model's result is unchanged. Before, these drew the generic field list, and `notes_get` showed raw HTML.
+- The note card drops a first line that repeats the title at any heading level or as plain text (the title showed twice).
+- Claude cuts off a card taller than about 270 pt with its own gray Show more. Collapsed note cards now stay under that (clip 136 px, 257 pt measured in a host harness), so the Notes-gold Show more is the one that shows.
+- Show cards only for changes: a change gets a card only when the card draws it (a kind of its own or an engine widget). `files_write` and other `auto` field lists come back as text. A client holding an older tool list gets `imcp/view: none`, which draws nothing and reports height 0.
+- Engines `7db9b43`: reviewed previews (`notes_preview_edit` and the other single-note previews) draw the note card with the Preview tag and Apply button; same title and height fixes; Show more in Notes gold.
+- **Verified**: imcp-serverTests 1788/1788; engines tests 98/98; signed Release (EMBED_HOME_HELPER=YES, engines dist at 7db9b43) passes `codesign --verify --deep --strict`; installed on the MacBook Pro (old app `iMCP-backups/iMCP-before-note-cards-2026-12-07.app`), helper restarted, all three engines running from /Applications; live `notes_get` answers without HTML in the model's copy.
+- **Not verified**: the cards in Claude itself. claude.ai ignores `tools/list_changed`, so refresh iMCP on its connector page first. Home-server still runs the earlier build.
+
 ## 2026-12-07 - TestFlight 1.7.1 (35)
 
 Built from main at 60008f0 (the hub work plus the build bump) with Xcode 27.3 (27C5035i) through a one-time archive and upload script (Oliver approved). Processed `VALID`, encryption exempt, `IN_BETA_TESTING` in the internal group "Oliver" (all builds). What to Test asks for the hub route: connect and sync, then reconnect to Home Server with the MacBook Pro's iMCP quit. Archive in `iMCP-backups/iMCP-ios-35.xcarchive`. Not installed or opened on a device yet (#13).
