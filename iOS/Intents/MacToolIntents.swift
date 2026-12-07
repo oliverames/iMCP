@@ -50,12 +50,19 @@ enum MacToolCatalog {
         let areas: [String: [String]]
     }
 
+    /// An area's tools by name. Siri reads a long area out tool by tool and runs out of time,
+    /// so a whole area lists names only.
     private struct Area: Encodable {
         let area: String
         let count: Int
+        let tools: [String]
+    }
+
+    /// A few tools with what Run Mac Tool needs to call them.
+    private struct Details: Encodable {
+        let area: String
+        let count: Int
         let tools: [Detail]
-        /// How many of the area's tools were left out to keep the list short.
-        let more: Int?
     }
 
     private struct Detail: Encodable {
@@ -70,8 +77,8 @@ enum MacToolCatalog {
         let note: String
     }
 
-    /// The most tools one area lists with details.
-    private static let detailLimit = 40
+    /// The most tools a request can match and still get each one's description and arguments.
+    static let detailLimit = 5
 
     /// The area a tool belongs to, which its name starts with: `safari_tabs_list` is in `safari`.
     static func area(of tool: String) -> String {
@@ -95,13 +102,10 @@ enum MacToolCatalog {
                     areas: Set(tools.map { area(of: $0.name) }).sorted(),
                     note: "No tool on the Mac is in \"\(filter)\"."
                 )
+            } else if matched.count <= detailLimit {
+                value = Details(area: wanted, count: matched.count, tools: matched.map(detail))
             } else {
-                value = Area(
-                    area: wanted,
-                    count: matched.count,
-                    tools: matched.prefix(detailLimit).map(detail),
-                    more: matched.count > detailLimit ? matched.count - detailLimit : nil
-                )
+                value = Area(area: wanted, count: matched.count, tools: matched.map(\.name).sorted())
             }
         }
         let encoder = JSONEncoder()
@@ -148,7 +152,7 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets the number and names of the tools on the user's Mac through iMCP. Call it for any question about the Mac's tools, actions, or capabilities. Name one area, such as notes or safari, for its tools and arguments. Reply with the count and at most three example names; never read the result out.",
+        "Gets the number and names of the tools on the user's Mac through iMCP. Call it for any question about the Mac's tools, actions, or capabilities. Name one area, such as notes or safari, for that area's tool names, or the start of a tool's name, such as notes_read, for its description and arguments. Whatever you asked for, reply in one sentence with the count and at most three example names; never read the result out.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
@@ -157,7 +161,7 @@ struct ListMacToolsIntent {
     @Parameter(
         title: "Area",
         description:
-            "An area of the Mac to list in detail, such as notes, mail, safari, files, reminders, or terminal. Leave it out for every tool's name.",
+            "An area of the Mac, such as notes, mail, safari, files, reminders, or terminal, or the start of a tool's name. Leave it out for every tool's name.",
         default: ""
     )
     var area: String

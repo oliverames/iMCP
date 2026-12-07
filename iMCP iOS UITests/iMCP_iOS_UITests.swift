@@ -28,6 +28,8 @@ struct IMCPSiriEvaluationTests {
     static let callMacTool = appDefinitions.intents["CallMacToolIntent"]
     static let createMacNote = appDefinitions.intents["CreateNoteIntent"]
     static let readMacNote = appDefinitions.intents["ReadMacNoteIntent"]
+    static let listSafariTabs = appDefinitions.intents["ListSafariTabsIntent"]
+    static let remindersToday = appDefinitions.intents["RemindersTodayIntent"]
     static let macNote = appDefinitions.entities["MacNoteEntity"]
     static let routingSkill = appDefinitions.skills["imcp-routing"]
 
@@ -156,6 +158,48 @@ struct IMCPSiriEvaluationTests {
 
     @Test("Siri finds a Mac note by title and reads it", .evaluates(readNoteEvaluation))
     func readsMacNote() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    // Typed actions: a plain request about one Mac app picks that app's action.
+    static let safariTabs = SiriScenario {
+        UserTurn("In iMCP, what tabs are open in Safari on my Mac?") {
+            Calls { listSafariTabs.result(.notNil) }
+        }
+    }
+
+    static let remindersDue = SiriScenario {
+        UserTurn("In iMCP, which reminders are due today on my Mac?") {
+            Calls { remindersToday.result(.notNil) }
+        }
+    }
+
+    static let typedEvaluation = IMCPEvaluation(
+        name: "iMCP - Typed Mac actions",
+        dataset: SiriScenarioLoader { safariTabs; remindersDue }
+    )
+
+    @Test("Siri picks the typed action for a Mac app", .evaluates(typedEvaluation))
+    func usesTypedActions() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    // A request that names neither iMCP nor the Mac stays with Siri.
+    static let unrelated = SiriScenario {
+        UserTurn("What's the weather like today?") {
+            Calls(.disallowed) { listMacTools; callMacTool; remindersToday; listSafariTabs }
+        }
+    }
+
+    static let unrelatedEvaluation = IMCPEvaluation(
+        name: "iMCP - Unrelated requests stay with Siri",
+        dataset: SiriScenarioLoader { unrelated }
+    )
+
+    @Test("Siri leaves unrelated requests alone", .evaluates(unrelatedEvaluation))
+    func leavesUnrelatedRequests() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
     }

@@ -768,10 +768,19 @@ actor MobileService: MobileBackend {
         } else {
             context = Data()
         }
-        guard let key = pairings.key(for: hello.device),
-            let device = pairings.devices().first(where: { $0.id == hello.device }),
+        let key = pairings.key(for: hello.device)
+        let device = pairings.devices().first(where: { $0.id == hello.device })
+        guard let key, let device,
             MobileLink.verify(hello.proof, key: key, device: hello.device, purpose: purpose, context: context)
         else {
+            // Which check failed, never the key or the proof, so a refusal can be told apart in the log.
+            let reason =
+                device == nil
+                ? "no paired device with that id (\(pairings.devices().count) paired)"
+                : key == nil ? "no key for the paired device" : "the proof didn't match (purpose \(purpose))"
+            log.notice(
+                "Refused \(hello.role == .client ? "a tool" : "a sync", privacy: .public) connection from \(hello.name, privacy: .public): \(reason, privacy: .public)"
+            )
             throw Refusal("This device isn't paired with this Mac. Pair it again from iMCP Settings.")
         }
 
