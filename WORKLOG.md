@@ -1,3 +1,16 @@
+## 2026-12-07 - Siri Phase 2: iOS fixes (branch `feat/siri-ios`, issue #36)
+
+**What changed**:
+- Merged `feat/shared-services` (e18ee61, 32f6800, 78e38f4) into `feat/siri-ios`.
+- Search Mac Mail runs `mail_messages_search` once by sender and once by subject on one connection (`MacMCPClient.callTools`) and merges them, each message once, newest first. The Mac ANDs its filters, so the old single call found almost nothing.
+- Search Contacts sends a query with `@` as `email`, one made of digits and phone punctuation as `phone`, and anything else as `name`.
+- Run Mac Tool reads the tool's annotations from `tools/list` (cached 5 minutes) and calls `requestConfirmation` with the tool and its arguments for any tool without `readOnlyHint == true`. An unknown tool name fails with a spoken error.
+- Terminal skill no longer says Run Mac Tool keeps running for slow commands.
+- Trimmed the List and Run Mac Tool descriptions under the analyzer's 60-word limit (SMA204). Analyzer: 19 tools, 0 findings, exit 0.
+
+**Verified**: `iMCP iOS` Debug builds for Chickadee (warnings as errors); `swift format lint --strict` clean on changed files. Not verified yet: on-device evaluations (waiting on the Phase 1 Mac build).
+
+---
 ## 2026-12-06 - iOS 27.3 Siri + shared services (branches `feat/shared-services`, `feat/siri-ios`)
 
 **What changed**:

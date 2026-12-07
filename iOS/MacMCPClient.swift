@@ -139,20 +139,45 @@ enum MacMCPClient: Sendable {
         _ arguments: [String: Value],
         timeout: Duration = callTimeout
     ) async throws -> Value {
+        try await callTools([(name, arguments)], timeout: timeout)[0]
+    }
+
+    /// Calls several Mac tools in turn on one connection and returns their JSON results in order.
+    /// One connection keeps a search that needs two queries inside one call's budget.
+    static func callTools(
+        _ calls: [(name: String, arguments: [String: Value])],
+        timeout: Duration = callTimeout
+    ) async throws -> [Value] {
         let start = ContinuousClock.now
-        let value = try await withClient(timeout: timeout) { client in
-            let (content, isError) = try await client.callTool(name: name, arguments: arguments)
-            await client.disconnect()
-            let value = textValue(content)
-            if isError == true {
-                throw MacClientError.toolFailed(
-                    value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
-                )
+        let values = try await withClient(timeout: timeout) { client in
+            var values: [Value] = []
+            for call in calls {
+                let (content, isError) = try await client.callTool(name: call.name, arguments: call.arguments)
+                let value = textValue(content)
+                if isError == true {
+                    await client.disconnect()
+                    throw MacClientError.toolFailed(
+                        value.stringValue ?? "The Mac reported that \(MacClientError.spoken(call.name)) failed."
+                    )
+                }
+                values.append(value)
             }
-            return value
+            await client.disconnect()
+            return values
         }
-        MacCallLog.note("ran \(name) in \(Self.elapsed(since: start)), \(Self.sizeOf(value)) back")
-        return value
+        let names = calls.map(\.name).joined(separator: ", ")
+        let size = Self.sizeOf(.array(values))
+        MacCallLog.note("ran \(names) in \(Self.elapsed(since: start)), \(size) back")
+        return values
+    }
+
+    /// A tool's annotations as the Mac lists them, or nil when the Mac has no tool by that name.
+    /// The list is kept for a few minutes, so a run of Siri calls asks for it once.
+    static func annotations(of name: String) async throws -> MCP.Tool.Annotations? {
+        if let cached = await ToolAnnotationCache.shared.annotations(of: name) { return cached }
+        let tools = try await listTools(timeout: MacToolCallBudget.catalog)
+        await ToolAnnotationCache.shared.store(tools)
+        return tools.first { $0.name == name }?.annotations
     }
 
     private static func elapsed(since start: ContinuousClock.Instant) -> Duration {
@@ -354,5 +379,25 @@ enum MacCallLog {
                 .appendingPathComponent("mac-client.log")
             try? (kept + line).write(to: documents, atomically: true, encoding: .utf8)
         }
+    }
+}
+
+/// The Mac's tool annotations from the last list, for deciding which calls need confirming.
+actor ToolAnnotationCache {
+    static let shared = ToolAnnotationCache()
+
+    private static let lifetime: Duration = .seconds(300)
+    private var annotations: [String: MCP.Tool.Annotations] = [:]
+    private var listed: ContinuousClock.Instant?
+
+    /// The cached annotations of a tool, or nil when the list is stale or doesn't have it.
+    func annotations(of name: String) -> MCP.Tool.Annotations? {
+        guard let listed, listed.duration(to: .now) < Self.lifetime else { return nil }
+        return annotations[name]
+    }
+
+    func store(_ tools: [MCP.Tool]) {
+        annotations = Dictionary(tools.map { ($0.name, $0.annotations) }, uniquingKeysWith: { first, _ in first })
+        listed = .now
     }
 }

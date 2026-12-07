@@ -134,7 +134,7 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets the number of tools on the user's Mac through iMCP, and their names. Call this tool for any request that names iMCP or the Mac, including which tools, actions, or capabilities it has, and what it can do. With no area it returns the tool count, the area counts, and one line per tool. Name a single area, such as notes or safari, for that area's tools with a short description and arguments. Reply with one sentence: the count and at most three example tool names. Never read the result out, never name more than three tools, and never add tools that aren't in it.",
+        "Gets the number and names of the tools on the user's Mac through iMCP. Call it for any question about the Mac's tools, actions, or capabilities. Name one area, such as notes or safari, for its tools and arguments. Reply with the count and at most three example names; never read the result out.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
@@ -159,7 +159,7 @@ struct ListMacToolsIntent {
 struct CallMacToolIntent {
     static let title: LocalizedStringResource = "Run Mac Tool"
     static let description = IntentDescription(
-        "Runs a tool on the user's Mac by its tool name, such as safari_tabs_list or notes_fetch, with its arguments as a JSON object. Use it whenever the user names a tool or asks to run or call one, even when another iMCP action covers the same area, and for any Mac tool that no other action covers. List My Mac's Tools gives the names and, for one area, each tool's arguments. Use {} for a tool that takes no arguments.",
+        "Runs a tool on the user's Mac by its exact name, such as safari_tabs_list, with its arguments as a JSON object. Use it when the user names a tool or asks to run one, and for any Mac tool no other action covers. A tool that can change something asks the user to confirm first.",
         searchKeywords: ["mac", "tool", "run", "call", "execute", "iMCP"]
     )
     static var supportedModes: IntentModes { .background }
@@ -185,6 +185,19 @@ struct CallMacToolIntent {
         // No progress line and no long-running task: a call is one short request, and a second
         // progress answer next to Siri's only gets in the way. The deadline covers a slow Mac.
         let arguments = try MacMCPClient.arguments(fromJSON: argumentsJSON)
+        // A tool that doesn't say it only reads could send, change, or delete something on the
+        // Mac, so the user sees exactly what will run before the phone asks for it.
+        guard let annotations = try await MacMCPClient.annotations(of: toolName) else {
+            throw MacClientError.toolFailed(
+                "Your Mac has no tool named \(MacClientError.spoken(toolName)). List My Mac's Tools gives the names."
+            )
+        }
+        if annotations.readOnlyHint != true {
+            try await requestConfirmation(
+                actionName: .run,
+                dialog: "Run \(toolName) on your Mac with \(MacToolArguments.summary(arguments))?"
+            )
+        }
         return .result(value: try await runMacTool(toolName, arguments, timeout: MacToolCallBudget.long))
     }
 }
@@ -194,7 +207,7 @@ struct CallMacToolIntent {
 struct SearchMacMailIntent {
     static let title: LocalizedStringResource = "Search Mac Mail"
     static let description = IntentDescription(
-        "Searches the local Mail index on the user's Mac by sender and subject, newest first. Returns message ids for Read Mac Mail. Does not search bodies.",
+        "Searches the local Mail index on the user's Mac for messages whose sender or subject matches, newest first. Returns message ids for Read Mac Mail. Does not search bodies.",
         searchKeywords: ["mail", "email", "search", "inbox", "mac"]
     )
     static var supportedModes: IntentModes { .background }
@@ -204,9 +217,13 @@ struct SearchMacMailIntent {
     var query: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(
-            value: try await runMacTool("mail_messages_search", ["sender": .string(query), "subject": .string(query)])
-        )
+        // The Mac ANDs its filters, so one call with both would only find a sender who is also in
+        // the subject. Search each field on one connection and merge the two lists.
+        let values = try await MacMCPClient.callTools([
+            ("mail_messages_search", ["sender": .string(query)]),
+            ("mail_messages_search", ["subject": .string(query)]),
+        ])
+        return .result(value: MacMailResults.merged(values))
     }
 }
 
@@ -482,7 +499,7 @@ struct SearchContactsIntent {
     var query: String
 
     func perform() async throws -> some ReturnsValue<String> {
-        return .result(value: try await runMacTool("contacts_search", ["name": .string(query)]))
+        return .result(value: try await runMacTool("contacts_search", [ContactQuery.field(for: query): .string(query)]))
     }
 }
 
@@ -515,5 +532,55 @@ struct FetchVoicemailsIntent {
 
     func perform() async throws -> some ReturnsValue<String> {
         return .result(value: try await runMacTool("voicemails_fetch", [:]))
+    }
+}
+
+/// The arguments of a Run Mac Tool call, as the confirmation shows them.
+enum MacToolArguments {
+    static func summary(_ arguments: [String: Value]) -> String {
+        if arguments.isEmpty { return "no arguments" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let text = (try? encoder.encode(arguments)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return text.count > 300 ? text.prefix(297) + "…" : text
+    }
+}
+
+/// Which Contacts search field a spoken query belongs in.
+enum ContactQuery {
+    static func field(for query: String) -> String {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("@") { return "email" }
+        let digits = trimmed.filter(\.isNumber).count
+        let phoneCharacters = CharacterSet(charactersIn: "0123456789+-(). ")
+        if digits >= 3, trimmed.unicodeScalars.allSatisfy(phoneCharacters.contains) { return "phone" }
+        return "name"
+    }
+}
+
+/// Merges Mail search pages into one list: each message once, newest first.
+enum MacMailResults {
+    static func merged(_ pages: [Value]) -> String {
+        var seen: Set<String> = []
+        var messages: [Value] = []
+        for page in pages {
+            for message in page.objectValue?["itemListElement"]?.arrayValue ?? [] {
+                guard let id = message.objectValue?["@id"]?.stringValue, seen.insert(id).inserted else { continue }
+                messages.append(message)
+            }
+        }
+        // The Mac writes dateReceived as ISO 8601 in UTC, so the strings sort as dates.
+        messages.sort {
+            ($0.objectValue?["dateReceived"]?.stringValue ?? "") > ($1.objectValue?["dateReceived"]?.stringValue ?? "")
+        }
+        var list: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": .array(messages),
+        ]
+        if let index = pages.first?.objectValue?["localIndex"] { list["localIndex"] = index }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(Value.object(list))).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 }
