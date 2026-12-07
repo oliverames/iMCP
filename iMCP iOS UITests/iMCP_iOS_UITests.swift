@@ -26,6 +26,7 @@ struct IMCPSiriEvaluationTests {
     static let appDefinitions = IntentDefinitions(bundleIdentifier: "com.amesconsulting.imcp")
     static let listMacTools = appDefinitions.intents["ListMacToolsIntent"]
     static let callMacTool = appDefinitions.intents["CallMacToolIntent"]
+    static let createMacNote = appDefinitions.intents["CreateNoteIntent"]
     static let routingSkill = appDefinitions.skills["imcp-routing"]
 
     // The Mac serves hundreds of tools that change as the user adds them, so the
@@ -121,5 +122,40 @@ struct IMCPSiriEvaluationTests {
     func callsMacTool() {
         let result = EvaluationContext.current.result
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+    }
+
+    // A change routes to its action and Siri asks to confirm it on the phone. The evaluation can't
+    // answer an app's confirmation (it stops the run there), so the confirmed call itself, signed
+    // by the phone and checked by the Mac, is covered by SiriWritesTests and a spoken test.
+    static let createNote = SiriScenario {
+        UserTurn("In iMCP, create a note on my Mac titled iMCP Siri write test") {
+            SiriResponse(.contains("Create the note"), .contains("on your Mac"))
+        }
+    }
+
+    static let createNoteEvaluation = IMCPEvaluation(
+        name: "iMCP - Confirm a change on the Mac",
+        dataset: SiriScenarioLoader { createNote }
+    )
+
+    @Test("Siri asks to confirm a Mac note before creating it", .evaluates(createNoteEvaluation))
+    func confirmsMacNote() {
+        let result = EvaluationContext.current.result
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
+    }
+}
+
+// Runs a change the way Siri does once the person has said yes, without Siri: the phone signs
+// the call with its pairing key and the Mac checks it. Needs "Siri can make changes" on for this
+// device on the Mac, and creates a note titled "iMCP Siri write test" there.
+@Suite("iMCP - Mac changes")
+struct IMCPMacChangeTests {
+    @Test("A confirmed change creates a note on the Mac")
+    func createsANoteOnTheMac() async throws {
+        let createMacNote = IMCPSiriEvaluationTests.createMacNote
+        let intent = createMacNote.makeIntent(title: "iMCP Siri write test", body: "Made by the iMCP Mac change test.")
+        let result = try await intent.run()
+        let value: String = try result.value
+        #expect(!value.isEmpty)
     }
 }
