@@ -134,7 +134,7 @@ to `mattt/iMCP`:
   (`App/Screenshots`, `Scripts/screenshots.sh`, #415) drives upstream's Settings views and
   `SettingsModel`, which the fork's Settings window doesn't use; the fork's Debug captures are
   in `App/Debug`. `mattt/pairing-xwing` seals a network pairing key the fork's XPC helper
-  doesn't have. #411's `threadRootId` is accepted as another name for the fork's `repliesTo`.
+  doesn't have. The fork's `messages_fetch` follows #411: `threadRootId` with `chatId`, upstream's rules, on the fork's store.
 - **Local config and dev tooling**: `Config/*.local.xcconfig`, the local plists,
   and the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
   `install-ios.sh`, `check-home.py`).

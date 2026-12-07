@@ -1302,10 +1302,28 @@ final class MessagesStore {
             conditions.append("m.guid IN (\(Self.placeholders(filter.guids.count)))")
             bindings += filter.guids.map(Binding.text)
         }
-        if let originator = filter.threadOriginatorGUID {
-            if try columns(of: "message").contains("thread_originator_guid") {
-                conditions.append("m.thread_originator_guid = ?")
-                bindings.append(.text(originator))
+        if let root = filter.threadOriginatorGUID {
+            // As upstream (mattt/iMCP#411): native iMessage replies whose stored thread root is `root`,
+            // in a conversation that also holds the root, leaving out tapbacks and edited or unsent replies.
+            let required: Set<String> = [
+                "thread_originator_guid", "associated_message_type", "date_edited", "date_retracted",
+            ]
+            if required.isSubset(of: try columns(of: "message")) {
+                conditions.append(
+                    """
+                    m.thread_originator_guid = ? AND m.guid <> ? AND m.service = 'iMessage'
+                    AND COALESCE(m.associated_message_type, 0) = 0
+                    AND COALESCE(m.date_edited, 0) = 0 AND COALESCE(m.date_retracted, 0) = 0
+                    AND EXISTS (
+                        SELECT 1 FROM message root
+                        JOIN chat_message_join root_link ON root_link.message_id = root.ROWID
+                        JOIN chat_message_join reply_link
+                            ON reply_link.chat_id = root_link.chat_id AND reply_link.message_id = m.ROWID
+                        WHERE root.guid = ? AND root.service = 'iMessage'
+                    )
+                    """
+                )
+                bindings += [.text(root), .text(root), .text(root)]
             } else {
                 conditions.append("0 = 1")
             }

@@ -1073,9 +1073,13 @@ leaves that log unreadable, so the newest messages were missing until then.
 If you granted `chat.db` with an earlier version, Messages keeps working from the last checkpoint;
 switch Messages off and on in the iMCP menu to grant the folder instead.
 
-For native iMessage threads, pass a message's `@id` as `repliesTo`
-(or `threadRootId`, upstream's name for it) to `messages_fetch`
-to get only the threaded replies to that message. Each reply has `replyTo`.
+For native iMessage threads, pass a message UUID as `threadRootId` alongside
+`chatId` to `messages_fetch`. The result is the subset of matching replies
+whose stored thread root belongs to that conversation. Each result includes
+`threadRoot.@id`. The root is the original thread message and can differ from
+the immediate parent. Tapbacks, edited and retracted rows, unresolved roots,
+and unsupported database formats are omitted. Usual time, participant, count
+and attachment options still apply.
 
 Attachment files are a separate matter.
 The sandbox walls off `~/Library/Messages/Attachments` from a grant on its parent folder,
@@ -1102,7 +1106,7 @@ iMCP does neither, because the Mac running it is usually in use by a person at t
 it never takes over the screen, the keyboard, or the mouse.
 iMCP reads all of these.
 `messages_fetch` takes `messageId` to read one message with its reactions, edit history, and unsent state,
-and `repliesTo` to list the threaded replies to a message.
+and `threadRootId` with `chatId` to list the replies in a message's thread.
 `messages_tapback_types` lists what each service supports and says that iMCP sends only text and files.
 With `service` set to `auto`, a send picks iMessage, RCS, or SMS from your history with the recipient
 and says why in the confirmation.

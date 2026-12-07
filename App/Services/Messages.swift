@@ -267,8 +267,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 account (which of my numbers or addresses), sentAsText (an iMessage sent again as a text message), \
                 scheduled (Send Later), and attachmentCount or, with attachments=true, attachment (with its kind, \
                 and for stickers whether it is a Memoji, Genmoji, or app sticker). \
-                Give messageId to read one message by its @id, with its reactions, replyCount, edit history, and unsent state, \
-                or repliesTo to list the threaded replies to a message. \
+                Give messageId to read one message by its @id, with its reactions, replyCount, edit history, and unsent state. \
+                Give threadRootId with chatId to list the native iMessage replies in that message's thread. \
                 Each message names the conversation it belongs to (isPartOf). \
                 The first message from each conversation includes its name and participants; later messages give only its @id.
                 """,
@@ -286,11 +286,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     "messageId": .string(
                         description: "A message's @id. Fetches only that message, even if it was unsent or edited"
                     ),
-                    "repliesTo": .string(
-                        description: "A message's @id. Fetches only the threaded replies to that message"
-                    ),
                     "threadRootId": .string(
-                        description: "Same as repliesTo, under the name upstream iMCP uses"
+                        description:
+                            "With chatId, return only native iMessage replies whose stored thread root is this message @id in the same conversation. Results include threadRoot.@id. The root may differ from the immediate parent."
                     ),
                     "start": .string(
                         description:
@@ -368,9 +366,14 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             var filter = MessagesStore.MessageFilter()
             if let requestedChatID { filter.chatGUIDs = [requestedChatID] }
             if let id = try Self.string("messageId", in: arguments) { filter.guids = [id] }
-            // `threadRootId` is upstream's name for the same filter (mattt/iMCP#411).
-            filter.threadOriginatorGUID =
-                try Self.string("repliesTo", in: arguments) ?? Self.string("threadRootId", in: arguments)
+            var threadRootID: String?
+            if let value = arguments["threadRootId"], !value.isNull {
+                guard let root = value.stringValue, UUID(uuidString: root) != nil, requestedChatID != nil else {
+                    throw ArgumentError.invalid("threadRootId requires a message UUID and chatId")
+                }
+                threadRootID = root
+            }
+            filter.threadOriginatorGUID = threadRootID
             filter.dateRange = dateRange
             filter.search = arguments["query"]?.stringValue
             filter.isRead = arguments["isRead"]?.boolValue
@@ -385,13 +388,15 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                         guard !filter.handles.isEmpty else { return nil }
                     }
                     let rows = try store.messages(filter, limit: limit, accept: Self.isWorthShowing)
-                    return try Self.describe(
+                    let described = try Self.describe(
                         rows,
                         in: store,
                         includeAttachments: includeAttachments,
                         names: names,
                         attachmentSizes: self.attachmentSizes
                     )
+                    guard let threadRootID else { return described }
+                    return described.map { $0.merging(["threadRoot": ["@id": .string(threadRootID)]]) { $1 } }
                 }
             }
 
