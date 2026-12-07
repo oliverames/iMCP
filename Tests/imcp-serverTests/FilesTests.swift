@@ -643,18 +643,6 @@ final class FilesTests: XCTestCase {
                 to: try access.resolve("Shared/missing/c.bin", followingFinalSymlink: false)
             )
         )
-        // A folder is not copied.
-        try FileManager.default.createDirectory(
-            at: shared.appendingPathComponent("dir"),
-            withIntermediateDirectories: true
-        )
-        XCTAssertThrowsError(
-            try FilesOperations.copy(
-                try access.resolve("Shared/dir"),
-                to: try access.resolve("Shared/dir2", followingFinalSymlink: false)
-            )
-        )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("dir2").path))
     }
 
     func testCopyStaysInsideTheSharedFolders() throws {
@@ -687,6 +675,268 @@ final class FilesTests: XCTestCase {
         XCTAssertThrowsError(try access.resolve("Shared/Pics.photoslibrary/a.txt"))
         XCTAssertThrowsError(try access.resolve("Shared/copy.photoslibrary", followingFinalSymlink: false))
         XCTAssertThrowsError(try access.resolve("Shared/Pics.photoslibrary/new.txt", followingFinalSymlink: false))
+    }
+
+    // MARK: - Copying folders
+
+    /// Makes `Shared/dir` with `a.txt`, `.hidden`, `empty/`, `sub/b.bin` and `sub/deeper/c.txt`: 7 items.
+    private func makeTree() throws -> URL {
+        let root = shared.appendingPathComponent("dir")
+        let manager = FileManager.default
+        try manager.createDirectory(at: root.appendingPathComponent("sub/deeper"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: root.appendingPathComponent("empty"), withIntermediateDirectories: true)
+        _ = try write("alpha", to: "a.txt", in: root)
+        _ = try write("hidden", to: ".hidden", in: root)
+        try Data((0 ..< 5_000).map { UInt8(truncatingIfNeeded: $0) })
+            .write(to: root.appendingPathComponent("sub/b.bin"))
+        _ = try write("gamma", to: "c.txt", in: root.appendingPathComponent("sub/deeper"))
+        return root
+    }
+
+    private let treeBytes = 5 + 6 + 5_000 + 5
+
+    private func copyFolder(
+        _ from: String,
+        _ to: String,
+        allowClone: Bool = true,
+        maximumEntries: Int = FilesLimits.maximumCopyEntries,
+        space: (FilesDirectory) -> FilesOperations.VolumeSpace? = { _ in nil },
+        beforeCopying: (String) -> Void = { _ in }
+    ) throws -> [String: Value] {
+        let result = try FilesOperations.copy(
+            try access.resolve(from),
+            to: try access.resolve(to, followingFinalSymlink: false),
+            roots: access.roots,
+            allowClone: allowClone,
+            maximumEntries: maximumEntries,
+            space: space,
+            beforeCopying: beforeCopying
+        )
+        return try XCTUnwrap(result.objectValue)
+    }
+
+    private func assertSameTree(_ copy: URL, _ original: URL, file: StaticString = #filePath, line: UInt = #line) {
+        for path in [".hidden", "a.txt", "sub/b.bin", "sub/deeper/c.txt"] {
+            XCTAssertEqual(
+                try Data(contentsOf: copy.appendingPathComponent(path)),
+                try Data(contentsOf: original.appendingPathComponent(path)),
+                path,
+                file: file,
+                line: line
+            )
+        }
+        var isDirectory: ObjCBool = false
+        let empty = copy.appendingPathComponent("empty").path
+        XCTAssertTrue(FileManager.default.fileExists(atPath: empty, isDirectory: &isDirectory), file: file, line: line)
+        XCTAssertTrue(isDirectory.boolValue, file: file, line: line)
+    }
+
+    private func mode(of url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+    }
+
+    func testCopyCopiesAFolderWithEverythingInIt() throws {
+        let original = try makeTree()
+        for (allowClone, name) in [(true, "cloned"), (false, "walked")] {
+            let result = try copyFolder("Shared/dir", "Shared/\(name)", allowClone: allowClone)
+            assertSameTree(shared.appendingPathComponent(name), original)
+            XCTAssertEqual(result["type"], "directory")
+            XCTAssertEqual(result["files"], .int(4))
+            XCTAssertEqual(result["folders"], .int(3))
+            XCTAssertEqual(result["bytes"], .int(treeBytes))
+            XCTAssertEqual(result["skippedCount"], .int(0))
+            XCTAssertNil(result["size"])
+            if !allowClone { XCTAssertEqual(result["cloned"], false) }
+        }
+        // Nothing is ever replaced, not even an empty folder.
+        let taken = shared.appendingPathComponent("taken")
+        try FileManager.default.createDirectory(at: taken, withIntermediateDirectories: true)
+        for allowClone in [true, false] {
+            XCTAssertThrowsError(try copyFolder("Shared/dir", "Shared/taken", allowClone: allowClone)) {
+                XCTAssertEqual($0 as? FilesError, .alreadyExists("Shared/taken"))
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: taken.path), [])
+    }
+
+    func testAFolderCopyKeepsTheSourcePermissions() throws {
+        let original = try makeTree()
+        let manager = FileManager.default
+        try manager.setAttributes([.posixPermissions: 0o750], ofItemAtPath: original.appendingPathComponent("sub").path)
+        try manager.setAttributes(
+            [.posixPermissions: 0o640],
+            ofItemAtPath: original.appendingPathComponent("a.txt").path
+        )
+        _ = try copyFolder("Shared/dir", "Shared/copy", allowClone: false)
+        let copy = shared.appendingPathComponent("copy")
+        XCTAssertEqual(try mode(of: copy.appendingPathComponent("sub")), 0o750)
+        XCTAssertEqual(try mode(of: copy.appendingPathComponent("a.txt")), 0o640)
+        XCTAssertEqual(try mode(of: copy), try mode(of: original))
+    }
+
+    func testAFolderCopyKeepsOnlyLinksThatPointIntoASharedFolder() throws {
+        _ = try write("a", to: "a.txt")
+        _ = try write("secret", to: "secret.txt", in: sibling)
+        let original = shared.appendingPathComponent("x/dir")
+        let manager = FileManager.default
+        try manager.createDirectory(at: original, withIntermediateDirectories: true)
+        _ = try write("in", to: "file.txt", in: original)
+        func link(_ name: String, _ target: String) throws {
+            try manager.createSymbolicLink(
+                atPath: original.appendingPathComponent(name).path,
+                withDestinationPath: target
+            )
+        }
+        // These point into the shared folder from the original and from the copy.
+        try link("absolute", shared.appendingPathComponent("a.txt").path)
+        try link("beside", "file.txt")
+        // This points out of it.
+        try link("out", sibling.appendingPathComponent("secret.txt").path)
+        // This points into it from Shared/x/dir, but out of it from Shared/copy.
+        try link("climb", "../../a.txt")
+
+        let result = try copyFolder("Shared/x/dir", "Shared/copy")
+        XCTAssertEqual(result["cloned"], false)
+        XCTAssertEqual(result["links"], .int(2))
+        XCTAssertEqual(result["files"], .int(1))
+        XCTAssertEqual(result["skippedCount"], .int(2))
+        let skipped = (result["skipped"]?.arrayValue ?? []).compactMap { $0.objectValue?["path"]?.stringValue }
+        XCTAssertEqual(Set(skipped), ["Shared/x/dir/out", "Shared/x/dir/climb"])
+
+        let copy = shared.appendingPathComponent("copy")
+        XCTAssertEqual(
+            try manager.destinationOfSymbolicLink(atPath: copy.appendingPathComponent("beside").path),
+            "file.txt"
+        )
+        XCTAssertEqual(try text(at: copy.appendingPathComponent("absolute")), "a")
+        XCTAssertFalse(FilesAccess.lexists(copy.appendingPathComponent("out").path))
+        XCTAssertFalse(FilesAccess.lexists(copy.appendingPathComponent("climb").path))
+    }
+
+    func testALinkTargetIsCheckedFromItsNewPlace() throws {
+        let roots = access.roots
+        let folder = shared.appendingPathComponent("x")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func points(_ text: String, from path: String = folder.path) -> Bool {
+            FilesOperations.linkPointsIntoSharedFolder(text, from: path, roots: roots)
+        }
+        XCTAssertTrue(points("../a.txt"))
+        XCTAssertTrue(points("later/file"))
+        XCTAssertTrue(points(shared.path))
+        XCTAssertFalse(points("../../a.txt"))
+        XCTAssertFalse(points("/etc/hosts"))
+        XCTAssertFalse(points(sibling.path))
+        // `..` in a part that doesn't exist yet can't be judged, so it is refused.
+        XCTAssertFalse(points("missing/../../x"))
+        XCTAssertFalse(points(""))
+        XCTAssertFalse(points("Pics.photoslibrary/a", from: shared.path))
+    }
+
+    func testAFolderCopyRefusesPhotosLibrariesItselfAndTheSharedFolder() throws {
+        let original = try makeTree()
+        let library = original.appendingPathComponent("sub/Pics.photoslibrary")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        _ = try write("x", to: "a.jpg", in: library)
+        for allowClone in [true, false] {
+            XCTAssertThrowsError(try copyFolder("Shared/dir", "Shared/copy", allowClone: allowClone)) {
+                guard case FilesError.photosLibrary = $0 else { return XCTFail("\($0)") }
+            }
+            XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("copy").path))
+        }
+        try FileManager.default.removeItem(at: library)
+
+        for (from, to) in [
+            ("Shared/dir", "Shared/dir/sub/copy"), ("Shared/dir", "Shared/dir/copy"), ("Shared", "Shared/all"),
+        ] {
+            XCTAssertThrowsError(try copyFolder(from, to)) {
+                guard case FilesError.invalidPath = $0 else { return XCTFail("\(from) to \(to): \($0)") }
+            }
+        }
+        XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("all").path))
+        XCTAssertFalse(FilesAccess.lexists(original.appendingPathComponent("copy").path))
+        XCTAssertFalse(FilesAccess.lexists(original.appendingPathComponent("sub/copy").path))
+    }
+
+    func testAFolderCopyRefusesTooManyItems() throws {
+        _ = try makeTree()
+        _ = try write("d", to: "d.txt", in: shared.appendingPathComponent("dir"))
+        // 8 items now.
+        for allowClone in [true, false] {
+            XCTAssertThrowsError(
+                try copyFolder("Shared/dir", "Shared/copy", allowClone: allowClone, maximumEntries: 7)
+            ) {
+                guard case FilesError.tooLarge(let message) = $0 else { return XCTFail("\($0)") }
+                XCTAssertTrue(message.contains("more than 7 items"), message)
+            }
+            XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("copy").path))
+        }
+        XCTAssertNoThrow(try copyFolder("Shared/dir", "Shared/copy", maximumEntries: 8))
+    }
+
+    func testAFullFolderCopyKeepsASpaceMargin() throws {
+        _ = try makeTree()
+        let total: Int64 = 1_000_000
+        let needed = Int64(treeBytes) + FilesOperations.spaceMargin(total: total)
+        let tight = FilesOperations.VolumeSpace(available: needed - 1, total: total)
+        XCTAssertThrowsError(try copyFolder("Shared/dir", "Shared/copy", allowClone: false, space: { _ in tight })) {
+            guard case FilesError.notEnoughSpace(path: "Shared/copy", _, _) = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("copy").path))
+        let enough = FilesOperations.VolumeSpace(available: needed, total: total)
+        let result = try copyFolder("Shared/dir", "Shared/copy", allowClone: false, space: { _ in enough })
+        XCTAssertEqual(result["bytes"], .int(treeBytes))
+    }
+
+    func testAFolderSwappedForALinkWhileCopyingStopsTheCopyAndRemovesWhatItMade() throws {
+        let original = try makeTree()
+        _ = try write("secret", to: "secret.txt", in: sibling)
+        let copy = shared.appendingPathComponent("copy")
+        let outside = sibling!
+        XCTAssertThrowsError(
+            try copyFolder(
+                "Shared/dir",
+                "Shared/copy",
+                allowClone: false,
+                beforeCopying: { name in
+                    guard name == "sub" else { return }
+                    // Another process puts a file in the copy, and swaps the folder for a link out.
+                    try? Data("theirs".utf8).write(to: copy.appendingPathComponent("theirs.txt"))
+                    try? FileManager.default.removeItem(at: original.appendingPathComponent("sub"))
+                    try? FileManager.default.createSymbolicLink(
+                        at: original.appendingPathComponent("sub"),
+                        withDestinationURL: outside
+                    )
+                }
+            )
+        ) {
+            XCTAssertEqual($0 as? FilesError, .changedWhileWorking("Shared/dir/sub"))
+        }
+        // What the copy made is gone. The other process's file is kept, so its folder stays.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copy.path), ["theirs.txt"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sibling.path), ["secret.txt"])
+    }
+
+    func testAFolderCopyThatFailsPartwayLeavesNothing() throws {
+        let original = try makeTree()
+        // Items added to a folder that the copy hasn't reached push it over its limit partway through.
+        XCTAssertThrowsError(
+            try copyFolder(
+                "Shared/dir",
+                "Shared/copy",
+                allowClone: false,
+                maximumEntries: 7,
+                beforeCopying: { name in
+                    guard name == ".hidden" else { return }
+                    for index in 0 ..< 3 {
+                        try? Data("x".utf8).write(to: original.appendingPathComponent("sub/zz\(index).txt"))
+                    }
+                }
+            )
+        ) {
+            guard case FilesError.tooLarge = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("copy").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.appendingPathComponent("a.txt").path))
     }
 
     // MARK: - Moving and trashing

@@ -961,6 +961,8 @@ Reading, listing, and searching are always allowed:
   A binary file comes back as base64 up to 256 KB, and is refused beyond that
   unless you ask for it with `format: "base64"`, which returns up to 4 MB
   per call with `nextOffset`, so a file of any size can be read in pieces.
+  Some clients, such as Claude Desktop, may refuse a result over about 1 MB,
+  so ask for smaller pieces there.
 - `files_search` finds files by name, and text inside them,
   and stops at a limit or after a time budget of 10 seconds by default,
   and says when it did.
@@ -993,12 +995,19 @@ is refused and not written through.
 - `files_mkdir` creates a folder, and the folders above it.
 - `files_move` moves or renames a file or folder
   between shared folders, and never replaces one that is there.
-- `files_copy` copies a file inside the shared folders without its bytes
-  passing through the client, so it works for files of any size.
+- `files_copy` copies a file or a folder inside the shared folders without its bytes
+  passing through the client, so it works for any size.
   On APFS the copy is an instant clone.
   A full copy is refused if it would leave less than 1 GB free
   (or 5 percent of the volume, if that is smaller).
-  It never replaces a file, and it copies files, not folders.
+  It never replaces anything: the destination must not exist.
+  A folder is copied with everything in it, up to 100,000 items,
+  opening each folder and file without following links,
+  and the result counts the files, folders, links and bytes.
+  A symbolic link inside it is copied as a link only if it points into a shared folder
+  from its new place; other links, and pipes, sockets or devices, are skipped and listed.
+  A folder that holds a Photos library is refused,
+  and a copy that fails partway removes what it created.
 - `files_trash` moves a file or folder to the Trash.
   iMCP never deletes anything for good.
 

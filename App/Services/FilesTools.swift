@@ -520,7 +520,7 @@ enum FilesTools {
             Tool(
                 name: "files_copy",
                 description:
-                    "Copy a file to a new path inside the shared folders, without its bytes passing through you, so it works for files of any size. On APFS the copy is an instant clone that takes no extra space. A copy that can't be a clone is refused if it would leave less than 1 GB, or 5 percent of the volume if that is smaller, free. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. Only files are copied, not folders. Allowed only while \(settingName) is on.",
+                    "Copy a file or a folder to a new path inside the shared folders, without the bytes passing through you, so it works for any size. On APFS the copy is an instant clone that takes no extra space. A copy that can't be a clone is refused if it would leave less than 1 GB, or 5 percent of the volume if that is smaller, free. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not: nothing is ever replaced. A folder is copied with everything in it, up to \(FilesLimits.maximumCopyEntries) items, and the result gives the files, folders, links and bytes copied. Inside a folder, a symbolic link is copied as a link only if it points into a shared folder from its new place; other links, and items that aren't files or folders, are skipped and listed in skipped. A folder that holds a Photos library is refused. If the copy fails partway, what it created is removed. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "from": .string(description: pathDescription),
@@ -530,7 +530,7 @@ enum FilesTools {
                     additionalProperties: false
                 ),
                 annotations: .init(
-                    title: "Copy File",
+                    title: "Copy File or Folder",
                     readOnlyHint: false,
                     destructiveHint: false,
                     idempotentHint: false,
@@ -543,7 +543,8 @@ enum FilesTools {
                 return try await run(provider) { access in
                     try FilesOperations.copy(
                         try access.resolve(from),
-                        to: try access.resolve(to, followingFinalSymlink: false)
+                        to: try access.resolve(to, followingFinalSymlink: false),
+                        roots: access.roots
                     )
                 }
             },

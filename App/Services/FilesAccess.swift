@@ -401,15 +401,27 @@ extension stat {
 // MARK: - Limits
 
 enum FilesLimits {
+    /// The most bytes of file content that one call carries, read or written. Base64 makes it 4/3 larger on the wire.
+    ///
+    /// A message from `imcp-server` into the app can be at most 16 MiB (`SocketTransport.maximumMessageLength`),
+    /// and clients set their own limits on results: Claude Code saves a text result over 50,000 characters to a file
+    /// for the model instead of showing it inline, and Claude Desktop may refuse a result over about 1 MB.
+    /// 4 MB, about 5.6 MB as base64, stays well inside iMCP's own cap. Change it here only; the tools and their
+    /// descriptions read it from here.
+    static let maximumTransferBytes = 4_194_304
     /// The most that one read returns unless the client asks for less.
     static let defaultReadBytes = 262_144
     /// The most that one read returns, as text or as base64. A client gets a big file in pieces of this size.
-    static let maximumReadBytes = 4_194_304
+    static let maximumReadBytes = maximumTransferBytes
     /// The largest binary file that an automatic read returns whole, as base64.
     /// A larger one needs format "base64", which returns pieces.
     static let maximumBinaryBytes = 262_144
     /// The most bytes that one write or append takes, after base64 is decoded.
-    static let maximumWriteBytes = 4_194_304
+    static let maximumWriteBytes = maximumTransferBytes
+    /// The most items (files, folders and links, at any depth) that one folder copy takes.
+    static let maximumCopyEntries = 100_000
+    /// The most skipped items that a folder copy lists by name. The result also gives their count.
+    static let maximumReportedSkips = 50
     /// How much of a file a hash or a content search reads at a time, so that memory stays small.
     static let streamChunkBytes = 1_048_576
     /// The longest line that a content search keeps in memory. The rest of a longer line isn't searched.
