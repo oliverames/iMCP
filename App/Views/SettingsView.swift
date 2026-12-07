@@ -107,14 +107,17 @@ struct GeneralSettingsView: View {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "Version \(short) (\(build))"
+        return "\(short) (\(build))"
     }
 
     var body: some View {
         Form {
             Section {
                 Toggle(isOn: $isEnabled) {
-                    RowLabel(title: "Let AI apps connect", subtitle: isEnabled ? nil : "Off. AI apps can't use this Mac.") {
+                    RowLabel(
+                        title: "Let AI apps connect",
+                        subtitle: isEnabled ? nil : "Off. AI apps can't use this Mac."
+                    ) {
                         SettingsIcon(symbol: "power", color: .green)
                     }
                 }

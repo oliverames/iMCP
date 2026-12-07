@@ -290,8 +290,10 @@ private struct FailoverSettingsSection: View {
 
             if failover.role != .off {
                 LabeledContent {
-                    Button("Check Now") { failover.checkNow() }
-                        .disabled(!failover.isReady)
+                    // Until failover is set up there is nothing to check; Set Up Failover below is the next step.
+                    if failover.isReady {
+                        Button("Check Now") { failover.checkNow() }
+                    }
                 } label: {
                     RowLabel(title: peerTitle, subtitle: peerSummary) {
                         SettingsIcon(symbol: "desktopcomputer", color: peerColor)
