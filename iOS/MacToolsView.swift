@@ -11,8 +11,10 @@ struct MacService: Identifiable, Hashable {
     let summary: String
     let symbol: String
     let color: Color
-    /// The App Intents that act on the service, by their titles in Shortcuts.
+    /// The App Intents that Siri can use on the service, by their titles in Shortcuts.
     let actions: [String]
+    /// Actions that are in Shortcuts but aren't Siri tools.
+    var shortcutsOnly: [String] = []
 
     static let all: [MacService] = [
         .init(
@@ -37,7 +39,8 @@ struct MacService: Identifiable, Hashable {
             summary: "Look up your own contact card, and search, create, and update contacts.",
             symbol: "person.crop.square.filled.and.at.rectangle.fill",
             color: .brown,
-            actions: ["Search Contacts", "Message Mac Contact"]
+            actions: ["Message Mac Contact"],
+            shortcutsOnly: ["Search Contacts"]
         ),
         .init(
             id: "files",
@@ -82,7 +85,8 @@ struct MacService: Identifiable, Hashable {
         .init(
             id: "messages",
             name: "Messages",
-            summary: "Read, search, and export conversations with their reactions, replies, edits, polls, and attachments, and, if you allow it, send messages and files.",
+            summary:
+                "Read, search, and export conversations with their reactions, replies, edits, polls, and attachments, and, if you allow it, send messages and files.",
             symbol: "message.fill",
             color: .green,
             actions: ["Send Mac Message"]
@@ -101,7 +105,8 @@ struct MacService: Identifiable, Hashable {
             summary: "Search notes by text, folder, or date, and read them as Markdown.",
             symbol: "note.text",
             color: .yellow,
-            actions: ["Search Notes", "Read Mac Note", "Create Mac Note", "Append to Mac Note"]
+            actions: ["Read Mac Note", "Create Mac Note", "Append to Mac Note"],
+            shortcutsOnly: ["Search Notes"]
         ),
         .init(
             id: "phone",
@@ -122,7 +127,8 @@ struct MacService: Identifiable, Hashable {
         .init(
             id: "safari",
             name: "Safari",
-            summary: "See your tabs here and on your other devices, and search bookmarks, the Reading List, and History.",
+            summary:
+                "See your tabs here and on your other devices, and search bookmarks, the Reading List, and History.",
             symbol: "safari.fill",
             color: .blue,
             actions: ["List Safari Tabs"]
@@ -130,7 +136,8 @@ struct MacService: Identifiable, Hashable {
         .init(
             id: "shortcuts",
             name: "Shortcuts",
-            summary: "List, run, view, and start creating shortcuts on your Mac. A new shortcut is added only after you confirm it in Shortcuts.",
+            summary:
+                "List, run, view, and start creating shortcuts on your Mac. A new shortcut is added only after you confirm it in Shortcuts.",
             symbol: "square.2.layers.3d",
             color: .indigo,
             actions: ["List Shortcuts", "Run Mac Shortcut"]
@@ -234,6 +241,20 @@ struct MacServiceView: View {
                         ? "Ask Siri to use \(service.name) in iMCP, or use Run Mac Tool in Shortcuts. It can call any tool the Mac offers."
                         : "Ask Siri in iMCP, or find these actions in Shortcuts. Run Mac Tool calls any other tool the Mac offers."
                 )
+            }
+
+            if !service.shortcutsOnly.isEmpty {
+                Section {
+                    ForEach(service.shortcutsOnly, id: \.self) { action in
+                        Label(action, systemImage: "square.2.layers.3d")
+                    }
+                } header: {
+                    Text("Shortcuts Only")
+                } footer: {
+                    Text(
+                        "Siri finds your Mac's \(service.name.lowercased()) by name on its own. Use \(service.shortcutsOnly.count == 1 ? "this action" : "these actions") in your shortcuts."
+                    )
+                }
             }
         }
         .navigationTitle(service.name)
