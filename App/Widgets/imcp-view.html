@@ -232,6 +232,63 @@ body {
 .output { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: light-dark(#1e1e1e, #111); color: #e5e5e5;
   font-family: var(--mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
 .plain { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: var(--cell); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* ——— Maps ——— */
+.pinmap { position: relative; height: 150px; margin: 0 12px 10px; border-radius: 10px; overflow: hidden;
+  background: light-dark(#f2efe9, #2b2d31); border: .5px solid var(--sep); }
+.pinmap::before { content: ""; position: absolute; inset: 0;
+  background-image: linear-gradient(light-dark(rgba(255,255,255,.9), rgba(255,255,255,.06)) 2px, transparent 2px),
+    linear-gradient(90deg, light-dark(rgba(255,255,255,.9), rgba(255,255,255,.06)) 2px, transparent 2px);
+  background-size: 46px 38px; }
+.mpin { position: absolute; transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center; }
+.mpin .head { width: 22px; height: 22px; padding: 0; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: #ff3b30;
+  border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); display: flex; align-items: center; justify-content: center; }
+.mpin .head span { transform: rotate(45deg); color: #fff; font-size: 10px; font-weight: 700; }
+.pinglyph { flex: none; width: 28px; height: 28px; border-radius: 50%; background: #ff3b30; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.trip .eta { display: flex; align-items: baseline; gap: 10px; padding: 4px 16px 10px; }
+.trip .big { font-size: 26px; font-weight: 700; letter-spacing: -.01em; }
+.trip .route { display: flex; flex-direction: column; gap: 2px; padding: 0 16px 10px; }
+.trip .stop { display: flex; align-items: center; gap: 8px; }
+.trip .sdot { width: 10px; height: 10px; border-radius: 50%; background: #34c759; flex: none; }
+.trip .sdot.end { background: #ff3b30; }
+.trip .arrow { flex: none; width: 28px; height: 28px; border-radius: 7px; background: var(--grouped); display: flex; align-items: center; justify-content: center; font-size: 15px; }
+.locdot { flex: none; margin: 0 4px 0 6px; box-sizing: border-box; width: 18px; height: 18px; border-radius: 50%; background: #0a84ff; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(10,132,255,.25); }
+
+/* ——— Music ——— */
+.np { display: flex; gap: 14px; align-items: center; padding: 16px; }
+.art { flex: none; border-radius: 6px; background: linear-gradient(135deg, #fc3c44, #a1308f); display: flex; align-items: center; justify-content: center;
+  color: rgba(255,255,255,.9); overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+.art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.np .art { width: 72px; height: 72px; font-size: 30px; }
+.np .ttl { font-size: 15px; font-weight: 600; }
+.np .by { color: var(--text2); margin-top: 1px; }
+.np .bar { height: 4px; border-radius: 2px; background: var(--grouped); margin-top: 10px; overflow: hidden; }
+.np .bar span { display: block; height: 100%; background: var(--text2); }
+.np .times { display: flex; justify-content: space-between; font-size: 11px; color: var(--text2); margin-top: 3px; font-variant-numeric: tabular-nums; }
+.np .state { flex: none; font-size: 22px; color: #fc3c44; }
+.mac .art.sm { width: 40px; height: 40px; font-size: 16px; border-radius: 5px; }
+.mac .art.sm.round { border-radius: 50%; }
+.mac .art.pl { width: 32px; height: 32px; font-size: 15px; }
+.sectionlabel { font-size: 11px; font-weight: 600; color: var(--text2); padding: 10px 16px 4px; }
+
+/* ——— Phone, Voicemail, Voice Memos ——— */
+.missed { color: var(--red) !important; }
+.callglyph { flex: none; width: 16px; padding-top: 2px; color: var(--text2); font-size: 11px; }
+.dur { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; }
+.badge { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--grouped); color: var(--text2); margin-left: 6px; }
+.wave { flex: none; width: 28px; height: 28px; display: flex; align-items: center; gap: 2px; justify-content: center; }
+.wave i { display: block; width: 2px; border-radius: 1px; background: var(--red); }
+
+/* ——— Shortcuts ——— */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; padding: 0 12px 12px; }
+.tile { border-radius: 14px; padding: 10px 12px 12px; min-height: 76px; color: #fff; display: flex; flex-direction: column; justify-content: space-between;
+  box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.tile .ti { font-size: 18px; }
+.tile .tn { font-size: 13px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+
+/* ——— Safari ——— */
+.fav { flex: none; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 13px; font-weight: 700; }
+.mac .row.current { background: light-dark(rgba(0,122,255,.07), rgba(10,132,255,.14)); }
+.host { color: var(--text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 420px) {
   .note .sheet { padding: 14px 18px 4px; }
   .note .foot { padding: 10px 18px 14px; }
@@ -1002,6 +1059,307 @@ body {
     return null;
   }
 
+  /* ════════ Apps: Maps, Music, Phone, Voicemail, Voice Memos, Shortcuts, Safari ════════ */
+  const PALETTE = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#30b0c7", "#007aff", "#5856d6", "#af52de", "#ff2d55", "#a2845e", "#8e8e93"];
+  const hashColor = (text) => { let h = 0; for (const ch of String(text || "")) h = (h * 31 + ch.codePointAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+  const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch (_) { return ""; } };
+  const itemsOf = (data) => listOf(data) || (Array.isArray(data) ? data : []);
+  const header = (title, sub) => el("div", "head", el("span", "htitle", title), sub ? el("span", "hsub", sub) : null);
+  const count = (n, one, many) => n + " " + (n === 1 ? one : many);
+  function clock(seconds) {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(r).padStart(2, "0");
+  }
+  function addressLine(a) {
+    if (!a) return "";
+    if (typeof a === "string") return oneLine(a, 200);
+    return [a.streetAddress, a.addressLocality, a.addressRegion].map((p) => oneLine(p, 80)).filter(Boolean).join(", ");
+  }
+  function phoneText(number) {
+    const n = String(number || "");
+    const m = n.match(/^\+1(\d{3})(\d{3})(\d{4})$/);
+    return m ? "(" + m[1] + ") " + m[2] + "-" + m[3] : n;
+  }
+
+  // Maps
+  function pinMap(points) {
+    const geo = points.map((p) => p && p.geo).filter((g) => g && isFinite(g.latitude) && isFinite(g.longitude));
+    if (geo.length < 1) return null;
+    const lats = geo.map((g) => g.latitude), lons = geo.map((g) => g.longitude);
+    const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
+    const spanLat = Math.max(maxLat - minLat, 0.002), spanLon = Math.max(maxLon - minLon, 0.002);
+    const box = el("div", "pinmap");
+    points.forEach((p, index) => {
+      const g = p && p.geo;
+      if (!g || !isFinite(g.latitude)) return;
+      const pin = el("div", "mpin", el("div", "head", el("span", null, String(index + 1))));
+      pin.style.left = (12 + ((g.longitude - minLon) / spanLon) * 76) + "%";
+      pin.style.top = (22 + ((maxLat - g.latitude) / spanLat) * 64) + "%";
+      box.append(pin);
+    });
+    return box;
+  }
+  function renderPlaces(data) {
+    const places = itemsOf(data).filter((p) => p && typeof p === "object").slice(0, 25);
+    const card = el("article", "card mac");
+    card.append(header("Places", count(places.length, "result", "results")));
+    if (!places.length) { card.append(el("div", "empty", "No Results")); return card; }
+    const map = pinMap(places);
+    if (map) card.append(map);
+    const rows = el("div", "rows"); rows.style.setProperty("--inset", "48px");
+    places.forEach((p, index) => {
+      const lines = [addressLine(p.address), oneLine(p.telephone, 40)].filter(Boolean).join(" · ");
+      rows.append(el("div", "row", el("div", "pinglyph", String(index + 1)),
+        el("div", "main", el("div", "line", el("span", "who", oneLine(p.name, 160) || addressLine(p.address) || "Place")),
+          lines ? el("div", "preview", lines) : null, p.url ? el("div", "host", host(p.url)) : null)));
+    });
+    card.append(rows);
+    return card;
+  }
+  function turnGlyph(text) {
+    const t = String(text || "").toLowerCase();
+    if (/arrive|destination/.test(t)) return "🏁";
+    if (/u-turn/.test(t)) return "↩︎";
+    if (/left/.test(t)) return "↰";
+    if (/right/.test(t)) return "↱";
+    if (/merge|exit|ramp/.test(t)) return "⤴︎";
+    return "↑";
+  }
+  function renderTrip(data) {
+    const trip = data || {};
+    const steps = Array.isArray(trip.itinerary) ? trip.itinerary : [];
+    const destination = [...steps].reverse().find((s) => s && (s.name || (s.address && Object.keys(s.address).length))) || steps[steps.length - 1] || {};
+    const origin = trip.tripOrigin || {};
+    const card = el("article", "card mac trip");
+    const depart = new Date(trip.departureTime), arrive = new Date(trip.arrivalTime);
+    const placeName = (p) => oneLine(p && p.name, 120) || addressLine(p && p.address) ||
+      (p && p.geo ? p.geo.latitude.toFixed(3) + ", " + p.geo.longitude.toFixed(3) : "");
+    card.append(header(trip.name ? "Directions via " + oneLine(trip.name, 80) : "Directions"));
+    if (!isNaN(depart) && !isNaN(arrive)) {
+      const minutes = Math.round((arrive - depart) / 60000);
+      const text = minutes >= 60 ? Math.floor(minutes / 60) + " hr " + (minutes % 60) + " min" : minutes + " min";
+      card.append(el("div", "eta", el("span", "big", text), el("span", "hsub", "Arrive " + timeText(arrive))));
+    }
+    card.append(el("div", "route",
+      el("div", "stop", el("span", "sdot"), el("span", null, placeName(origin) || "Start")),
+      el("div", "stop", el("span", "sdot end"), el("span", null, placeName(destination) || "Destination"))));
+    const turns = steps.filter((s) => s && s.description);
+    if (turns.length) {
+      const rows = el("div", "rows"); rows.style.setProperty("--inset", "48px");
+      turns.forEach((s) => rows.append(el("div", "row", el("div", "arrow", turnGlyph(s.description)),
+        el("div", "main", el("div", "subject", oneLine(s.description, 200))))));
+      card.append(rows);
+    }
+    return card;
+  }
+  function renderLocation(data) {
+    const g = data && (data.geo || data);
+    const card = el("article", "card mac");
+    const lat = Number(g && g.latitude), lon = Number(g && g.longitude);
+    card.append(el("div", "head", el("div", "locdot"), el("span", "htitle", oneLine(data && data.name, 120) || "Current Location"),
+      el("span", "hsub", isFinite(lat) ? lat.toFixed(5) + ", " + lon.toFixed(5) : "")));
+    if (data && data.address) card.append(el("div", "empty", addressLine(data.address)));
+    return card;
+  }
+
+  // Music
+  function artwork(url, cls, glyph) {
+    const box = el("div", "art " + cls, glyph || "♪");
+    if (typeof url === "string" && /^https:\/\/[a-z0-9-]+\.mzstatic\.com\//i.test(url)) {
+      const img = document.createElement("img");
+      img.alt = ""; img.loading = "lazy";
+      img.src = url.replace(/\d+x\d+bb/, "120x120bb");
+      img.addEventListener("load", () => { box.textContent = ""; box.append(img); });
+    }
+    return box;
+  }
+  function renderNowPlaying(data) {
+    const d = data || {};
+    const track = d.track || d.currentTrack || d;
+    const title = oneLine(track.title || track.name, 160);
+    const artist = oneLine(track.artist || track.artistName || (track.byArtist && track.byArtist.name), 120);
+    const album = oneLine(track.album || track.albumName || (track.inAlbum && track.inAlbum.name), 120);
+    const state = String(d.state || d.playerState || d.playbackState || "").toLowerCase();
+    const duration = Number(d.duration ?? track.duration ?? track.durationSeconds) || 0;
+    const position = Number(d.position ?? d.playerPosition) || 0;
+    const card = el("article", "card mac");
+    const info = el("div", "main",
+      el("div", "ttl", title || (state === "stopped" ? "Not Playing" : "Music")),
+      artist || album ? el("div", "by", [artist, album].filter(Boolean).join(" — ")) : null);
+    if (duration > 0) {
+      const bar = el("div", "bar", el("span")); bar.firstChild.style.width = Math.min(100, (position / duration) * 100) + "%";
+      info.append(bar, el("div", "times", el("span", null, clock(position)), el("span", null, "-" + clock(duration - position))));
+    }
+    card.append(el("div", "np", artwork(track.artworkURL || track.artwork, "", "♫"), info,
+      el("div", "state", state === "playing" ? "❚❚" : state === "paused" ? "▶︎" : "■")));
+    return card;
+  }
+  function renderMusicItems(data) {
+    const items = itemsOf(data).filter((i) => i && typeof i === "object");
+    const card = el("article", "card mac");
+    const total = data && !Array.isArray(data) ? (data.trackCount || data.total) : null;
+    card.append(header(oneLine(data && !Array.isArray(data) && data.name, 120) || "Apple Music", count(Number(total) || items.length, "item", "items")));
+    const rows = el("div", "rows"); rows.style.setProperty("--inset", "62px"); const nodes = [];
+    for (const i of items.slice(0, 200)) {
+      const kind = String(i.type || i.kind || "song").toLowerCase();
+      const title = oneLine(i.title || i.name, 160) || "Untitled";
+      const by = [oneLine(i.artistName || i.artist, 120), kind === "song" ? oneLine(i.albumName || i.album, 120) : humanize(kind)].filter(Boolean).join(" · ");
+      const time = Number(i.duration || i.durationSeconds);
+      const row = el("div", "row", artwork(i.artworkURL, "sm" + (kind === "artist" ? " round" : ""), kind === "artist" ? "👤" : "♪"),
+        el("div", "main", el("div", "line", el("span", "subject", title), isFinite(time) && time > 0 ? el("span", "when", clock(time)) : null),
+          by ? el("div", "preview", by) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderPlaylists(data) {
+    const lists = itemsOf(data).filter((p) => p && typeof p === "object");
+    const card = el("article", "card mac");
+    card.append(header("Library", count(lists.length, "playlist", "playlists")));
+    const groups = [["system", "Library"], ["smart", "Smart Playlists"], ["user", "Playlists"]];
+    const nodes = [];
+    for (const [kind, label] of groups) {
+      const members = lists.filter((p) => (p.kind || "user") === kind);
+      if (!members.length) continue;
+      card.append(el("div", "sectionlabel", label));
+      const rows = el("div", "rows"); rows.style.setProperty("--inset", "54px");
+      for (const p of members) {
+        const row = el("div", "row", el("div", "art pl", kind === "smart" ? "⚙︎" : kind === "system" ? "♫" : "♪"),
+          el("div", "main", el("div", "line", el("span", "subject", oneLine(p.name, 160)),
+            el("span", "when", count(Number(p.trackCount) || 0, "song", "songs")))));
+        nodes.push(row); rows.append(row);
+      }
+      card.append(rows);
+    }
+    limitRows(card, nodes, 18);
+    return card;
+  }
+
+  // Phone, Voicemail, Voice Memos
+  function renderCalls(data) {
+    const calls = itemsOf(data).filter((c) => c && typeof c === "object");
+    const card = el("article", "card mac");
+    card.append(header("Recents", count(calls.length, "call", "calls")));
+    const rows = el("div", "rows"); rows.style.setProperty("--inset", "36px"); const nodes = [];
+    for (const c of calls) {
+      const missed = c.callType === "missed";
+      const who = oneLine(c.name || c.contactName, 120) || phoneText(c.phoneNumber) || "Unknown";
+      const kind = [c.name ? phoneText(c.phoneNumber) : "", missed ? "Missed" : humanize(c.callType || "call"),
+        Number(c.durationSeconds) > 0 ? clock(c.durationSeconds) : ""].filter(Boolean).join(" · ");
+      const row = el("div", "row", el("div", "callglyph", c.callType === "outgoing" ? "↗" : ""),
+        el("div", "main", el("div", "line", el("span", "who" + (missed ? " missed" : ""), who), el("span", "when", shortDate(c.date))),
+          el("div", "preview", kind)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderVoicemails(data) {
+    const items = itemsOf(data).filter((v) => v && typeof v === "object");
+    const card = el("article", "card mac");
+    card.append(header("Voicemail", count(items.length, "message", "messages")));
+    const rows = el("div", "rows"); const nodes = [];
+    for (const v of items) {
+      const type = v.type === "faceTimeVideo" ? "FaceTime Video" : v.type === "faceTimeAudio" ? "FaceTime Audio" : "";
+      const row = el("div", "row", el("div", "dotcol", v.isRead === false ? el("div", "dot") : null),
+        el("div", "main", el("div", "line", el("span", "who", oneLine(v.name || v.senderName, 120) || phoneText(v.sender) || "Unknown"),
+          el("span", "when", shortDate(v.date))),
+          el("div", "preview", [type, clock(v.durationSeconds)].filter(Boolean).join(" · "),
+            v.transcribed ? el("span", "badge", "Transcript") : null)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function waveGlyph() {
+    const box = el("div", "wave");
+    for (const h of [8, 14, 20, 12, 16, 9]) { const bar = el("i"); bar.style.height = h + "px"; box.append(bar); }
+    return box;
+  }
+  function renderMemos(data) {
+    const items = itemsOf(data).filter((m) => m && typeof m === "object");
+    const card = el("article", "card mac");
+    card.append(header("All Recordings", count(items.length, "recording", "recordings")));
+    const rows = el("div", "rows"); rows.style.setProperty("--inset", "48px"); const nodes = [];
+    for (const m of items) {
+      const d = new Date(m.date);
+      const row = el("div", "row", waveGlyph(),
+        el("div", "main", el("div", "line", el("span", "who", oneLine(m.title || m.name, 160) || "New Recording"),
+          el("span", "dur", clock(m.durationSeconds))),
+          el("div", "preview", isNaN(d) ? "" : d.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" }),
+            m.transcribed ? el("span", "badge", "Transcript") : null)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+
+  // Shortcuts
+  const SHORTCUT_COLORS = ["#ff6961", "#ff9f0a", "#30b0c7", "#5e5ce6", "#bf5af2", "#ff375f", "#32d74b", "#0a84ff", "#ac8e68", "#64d2ff"];
+  function renderShortcuts(data) {
+    const names = (Array.isArray(data) ? data : itemsOf(data)).map((s) => typeof s === "string" ? s : (s && (s.name || s.title)))
+      .filter((s) => typeof s === "string");
+    const card = el("article", "card mac");
+    card.append(header("Shortcuts", count(names.length, "shortcut", "shortcuts")));
+    const grid = el("div", "tiles");
+    names.slice(0, 60).forEach((name) => {
+      let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+      const tile = el("div", "tile", el("div", "ti", "⚡︎"), el("div", "tn", oneLine(name, 80)));
+      tile.style.background = "linear-gradient(160deg, " + SHORTCUT_COLORS[h % SHORTCUT_COLORS.length] + ", " + SHORTCUT_COLORS[(h >>> 4) % SHORTCUT_COLORS.length] + ")";
+      grid.append(tile);
+    });
+    card.append(grid);
+    return card;
+  }
+
+  // Safari
+  function siteRow(page, opts) {
+    const site = host(page.url) || oneLine(page.url, 60);
+    const fav = el("div", "fav", (site.replace(/^(m|mobile)\./, "")[0] || "★").toUpperCase());
+    fav.style.background = hashColor(site);
+    const when = page.lastVisited || page.dateAdded || page.date;
+    const row = el("div", "row" + (opts && opts.current ? " current" : ""),
+      opts && opts.dots ? el("div", "dotcol", page.unread ? el("div", "dot") : null) : null, fav,
+      el("div", "main", el("div", "line", el("span", "subject", oneLine(page.title, 200) || site || "Untitled"),
+        when ? el("span", "when", shortDate(when)) : (page.visitCount ? el("span", "when", count(page.visitCount, "visit", "visits")) : null)),
+        el("div", "host", site)));
+    return row;
+  }
+  function renderSafariTabs(data) {
+    const windows = Array.isArray(data && data.windows) ? data.windows : [{ tabs: itemsOf(data) }];
+    const card = el("article", "card mac");
+    const total = windows.reduce((n, w) => n + (Array.isArray(w.tabs) ? w.tabs.length : 0), 0);
+    card.append(header("Tabs", count(total, "tab", "tabs") + (windows.length > 1 ? " in " + windows.length + " windows" : "")));
+    const nodes = [];
+    windows.forEach((w, index) => {
+      if (windows.length > 1) card.append(el("div", "sectionlabel", oneLine(w.name || w.deviceName, 80) || "Window " + (index + 1)));
+      const rows = el("div", "rows"); rows.style.setProperty("--inset", "48px");
+      for (const tab of (w.tabs || [])) { const row = siteRow(tab, { current: tab.isCurrent }); nodes.push(row); rows.append(row); }
+      card.append(rows);
+    });
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderSafariPages(data) {
+    const pages = (Array.isArray(data && data.pages) ? data.pages : Array.isArray(data && data.items) ? data.items : itemsOf(data))
+      .filter((p) => p && typeof p === "object");
+    const reading = pages.some((p) => "unread" in p || "dateAdded" in p);
+    const card = el("article", "card mac");
+    card.append(header(reading ? "Reading List" : pages.some((p) => "lastVisited" in p) ? "History" : "Bookmarks",
+      count(Number(data && data.numberOfItems) || pages.length, "page", "pages")));
+    const rows = el("div", "rows"); rows.style.setProperty("--inset", reading ? "58px" : "48px"); const nodes = [];
+    for (const p of pages) { const row = siteRow(p, { dots: reading }); nodes.push(row); rows.append(row); }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+
   /* ════════ Result ════════ */
   const RENDERERS = {
     note: renderNote,
@@ -1014,6 +1372,18 @@ body {
     "mail-message": renderMailMessage,
     "messages-chats": renderMessagesChats,
     "messages-thread": renderMessagesThread,
+    "maps-places": renderPlaces,
+    "maps-trip": renderTrip,
+    location: renderLocation,
+    "music-now": renderNowPlaying,
+    "music-items": renderMusicItems,
+    "music-playlists": renderPlaylists,
+    "phone-calls": renderCalls,
+    voicemails: renderVoicemails,
+    "voice-memos": renderMemos,
+    shortcuts: renderShortcuts,
+    "safari-tabs": renderSafariTabs,
+    "safari-pages": renderSafariPages,
     auto: renderAuto
   };
 

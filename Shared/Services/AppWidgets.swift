@@ -64,6 +64,18 @@ enum AppWidget: String, CaseIterable, Sendable {
             "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
             return "mail-list"
         case "mail_messages_read", "mail_show", "mail_body": return "mail-message"
+        case "maps_search", "maps_explore", "location_geocode": return "maps-places"
+        case "maps_directions", "maps_eta": return "maps-trip"
+        case "location_current": return "location"
+        case "music_now_playing": return "music-now"
+        case "music_catalog_search", "music_playlist_tracks": return "music-items"
+        case "music_playlists_list": return "music-playlists"
+        case "phone_calls_fetch": return "phone-calls"
+        case "voicemails_fetch": return "voicemails"
+        case "voice_memos_fetch": return "voice-memos"
+        case "shortcuts_list": return "shortcuts"
+        case "safari_tabs_list", "safari_cloud_tabs": return "safari-tabs"
+        case "safari_history_search", "safari_reading_list", "safari_bookmarks_search": return "safari-pages"
         default: return "auto"
         }
     }
@@ -111,9 +123,9 @@ enum AppWidget: String, CaseIterable, Sendable {
         ])
     }
 
-    /// No network access and no outside files. The card draws its own border.
+    /// No network access, and no outside files but Apple Music artwork. The card draws its own border.
     private static let policy: Value = [
         "prefersBorder": false,
-        "csp": ["connectDomains": [], "resourceDomains": []],
+        "csp": ["connectDomains": [], "resourceDomains": ["https://*.mzstatic.com"]],
     ]
 }
