@@ -196,6 +196,7 @@ body {
 .thread { padding: 10px 12px 12px; }
 .thread .to { text-align: center; font-size: 11.5px; color: var(--text2); padding: 2px 0 8px; }
 .thread .to b { color: var(--label); font-weight: 600; }
+.thread .to.convo { margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--sep); }
 .thread .stamp { text-align: center; font-size: 11px; color: var(--text2); margin: 10px 0 6px; }
 .thread .stamp b { font-weight: 600; }
 .thread .filter { text-align: center; font-size: 11px; color: var(--text2); margin: -4px 0 4px; }
@@ -911,11 +912,35 @@ body {
       .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
     const card = el("article", "card thread");
     if (!messages.length) { card.append(el("div", "empty", "No Messages")); return card; }
-    const convo = messages.map((m) => m.isPartOf).find((p) => p && p.name) || {};
-    const isGroup = convo.isGroup === true;
-    if (convo.name) card.append(el("div", "to", "To: ", el("b", null, oneLine(convo.name, 120))));
+    // A search over all conversations returns several. Each message names its conversation by
+    // isPartOf["@id"], and only its conversation's first message carries the name, so the
+    // messages are grouped by conversation and each group gets its own heading, sender
+    // labels and read status. Groups keep the order of their first message.
+    const groups = new Map();
+    for (const m of messages) {
+      const part = m.isPartOf && typeof m.isPartOf === "object" ? m.isPartOf : {};
+      const key = String(part["@id"] || "");
+      if (!groups.has(key)) groups.set(key, { convo: {}, messages: [] });
+      const group = groups.get(key);
+      if (part.name && !group.convo.name) group.convo = part;
+      group.messages.push(m);
+    }
+    const several = groups.size > 1;
     const filters = messageFilters(toolArgs);
+    if (several) card.append(el("div", "to", el("b", null, groups.size + " conversations")));
     if (filters) card.append(el("div", "filter", filters));
+    for (const group of groups.values()) {
+      const convo = group.convo;
+      const name = oneLine(convo.name, 120);
+      if (several) card.append(el("div", "to convo", name ? el("b", null, name) : "Conversation"));
+      else if (name) card.insertBefore(el("div", "to", "To: ", el("b", null, name)), card.firstChild);
+      appendMessages(card, group.messages, convo.isGroup === true);
+    }
+    return card;
+  }
+
+  // One conversation's bubbles, with a time stamp after an hour's gap.
+  function appendMessages(card, messages, isGroup) {
     let lastTime = 0, lastSender = null;
     const lastMine = [...messages].reverse().find((m) => m.isFromMe);
     for (const m of messages) {

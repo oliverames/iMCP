@@ -1,3 +1,9 @@
+## 2026-12-07 - Messages card: a search across conversations shows each conversation apart
+
+- The Messages card (`renderMessagesThread` in `App/Widgets/imcp-view.html`) took the conversation name from the first message and drew every result as one thread. A `messages_fetch` with `query` (no `chatId`) returns several conversations, so messages to one person appeared under another's "To:" (Oliver's screenshot: three chats under one name). Messages are now grouped by `isPartOf["@id"]`; with more than one group the card says how many conversations, and each gets its own heading, sender labels, time stamps and read status, in the order of its first message. A single conversation draws as before.
+- **Verified**: rendered with `window.iMCPView("messages-thread", …)` in a browser for one conversation, three conversations (one a group) and two; headings, grouping and read status checked.
+- **Not verified**: the app build, `imcp-serverTests`, the installed app and the card in Claude. The iMCP hub session builds and installs next and takes this with it.
+
 ## 2026-12-07 - Connections follow the hub; TestFlight 36; both Macs on 43509c6
 
 - f9c6ea9: a Mac in the hub (`HubIdentity.joined`: the hub's domain is stored) offers the phone two routes, the home network and then `wss://<domain>/mobile`, in automatic mode, and ignores the old route order, disabled routes and mode. The iPhone always connects automatically; its connection screen shows status and "Connected over" (Home network or Internet). The Setup Assistant skips its remote access screens with the hub. Commented out, not removed (Oliver): the Mac's route list, Connect via picker, phone connection overrides and Tailscale section, and the iPhone's routes, picker and address fields.
