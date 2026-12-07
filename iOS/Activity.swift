@@ -252,10 +252,10 @@ struct ActivityRow: View {
             ActivityServiceIcon(serviceName: event.serviceName)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
+                    // A tool's name is one long word, so it wraps rather than losing its middle.
                     Text(event.toolName)
-                        .font(.body.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .font(.callout.monospaced())
+                        .lineLimit(2)
                     Spacer(minLength: 8)
                     Text(event.timestamp, format: .dateTime.hour().minute())
                         .font(.subheadline)
@@ -343,20 +343,47 @@ extension MobileActivityEvent.Outcome {
     _ = store.sync(
         MobileActivitySyncRequest(events: [
             .init(
-                sequence: 4, timestamp: now, clientName: "Claude", serviceName: "Messages",
-                toolName: "messages_send", isWrite: true, outcome: .denied, detail: "You denied it on the Mac.",
-                durationMs: 4200),
+                sequence: 4,
+                timestamp: now,
+                clientName: "Claude",
+                serviceName: "Messages",
+                toolName: "messages_send",
+                isWrite: true,
+                outcome: .denied,
+                detail: "You denied it on the Mac.",
+                durationMs: 4200
+            ),
             .init(
-                sequence: 3, timestamp: now.addingTimeInterval(-600), clientName: "Claude", serviceName: "Notes",
-                toolName: "notes_search", isWrite: false, outcome: .succeeded, durationMs: 180),
+                sequence: 3,
+                timestamp: now.addingTimeInterval(-600),
+                clientName: "Claude",
+                serviceName: "Notes",
+                toolName: "notes_search",
+                isWrite: false,
+                outcome: .succeeded,
+                durationMs: 180
+            ),
             .init(
-                sequence: 2, timestamp: now.addingTimeInterval(-3600), clientName: "Claude Code",
-                serviceName: "Calendar", toolName: "events_create", isWrite: true, outcome: .succeeded,
-                durationMs: 320),
+                sequence: 2,
+                timestamp: now.addingTimeInterval(-3600),
+                clientName: "Claude Code",
+                serviceName: "Calendar",
+                toolName: "events_create",
+                isWrite: true,
+                outcome: .succeeded,
+                durationMs: 320
+            ),
             .init(
-                sequence: 1, timestamp: now.addingTimeInterval(-90_000), clientName: "ChatGPT",
-                serviceName: "Health", toolName: "health_statistics", isWrite: false, outcome: .failed,
-                detail: "Health is off on the iPhone.", durationMs: 95),
+                sequence: 1,
+                timestamp: now.addingTimeInterval(-90_000),
+                clientName: "ChatGPT",
+                serviceName: "Health",
+                toolName: "health_statistics",
+                isWrite: false,
+                outcome: .failed,
+                detail: "Health is off on the iPhone.",
+                durationMs: 95
+            ),
         ])
     )
     return NavigationStack { ActivityView(activity: store) }
