@@ -419,6 +419,13 @@ final class ResultCardsTests: XCTestCase {
         XCTAssertFalse(try hasWidget(tool("unmarked", readOnly: nil)))
     }
 
+    func testAReviewedPreviewKeepsItsCardWhenOnlyChangesGetOne() throws {
+        defaults.set(true, forKey: AppWidget.changesOnlyKey)
+        let widget: [String: Value] = ["ui": ["resourceUri": "ui://notes/widget.html"]]
+        XCTAssertTrue(try hasWidget(tool("notes_preview_edit", readOnly: true, meta: widget)))
+        XCTAssertFalse(try hasWidget(tool("notes_search", readOnly: true, meta: widget)))
+    }
+
     func testAResultWithoutACardTellsTheViewToDrawNothing() throws {
         defaults.set(true, forKey: AppWidget.changesOnlyKey)
         let meta = AppWidget.resultMeta(for: tool("files_write", readOnly: false), defaults: defaults)
@@ -429,8 +436,48 @@ final class ResultCardsTests: XCTestCase {
 
     func testTheNoteCardLeavesOutATitleLineThatRepeatsTheTitle() {
         let html = "<div><h1>Plan</h1></div><div>First line</div>"
-        XCTAssertEqual(NoteCard.markdown(fromHTML: html, title: "Plan").trimmingCharacters(in: .whitespacesAndNewlines), "First line")
+        let page = NoteCard.page(title: "Plan", html: html, folder: nil, account: nil)
+        XCTAssertEqual(page.markdown.trimmingCharacters(in: .whitespacesAndNewlines), "First line")
         let bold = "<div><b>Plan</b></div><div>Body</div>"
-        XCTAssertFalse(NoteCard.markdown(fromHTML: bold, title: "Plan").contains("Plan"))
+        XCTAssertFalse(NoteCard.page(title: "Plan", html: bold, folder: nil, account: nil).markdown.contains("Plan"))
     }
+
+    func testANoteFromMarkdownTakesItsTitleFromAHeadingOfAnyLevel() {
+        let page = NoteCard.page(markdown: "## Trip\n\n- [ ] Pack", title: nil, folder: "Home/Travel", account: nil)
+        XCTAssertEqual(page.title, "Trip")
+        XCTAssertEqual(page.markdown.trimmingCharacters(in: .whitespacesAndNewlines), "- [ ] Pack")
+        XCTAssertEqual(page.folder, "Travel")
+        XCTAssertEqual(NoteCard.page(markdown: "Just text", title: "Given", folder: nil, account: nil).title, "Given")
+    }
+
+    func testAChangeReadsItsNoteBackForTheCardAndADryRunDoesNot() async throws {
+        let edit = Tool(
+            name: "notes_checklist",
+            description: "",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(readOnlyHint: false)
+        ) { _ in "ok" }
+        let reads = ReadLog()
+        let wrapped = NoteCard.readingBack(edit) { id, fromDatabase in
+            await reads.add(id, fromDatabase)
+            return NoteCard.Page(title: "List", markdown: "- [x] Done", folder: "F", account: nil)
+        }
+        let box = ToolViewDataBox()
+        _ = try await ToolCallContext.$viewData.withValue(box) {
+            try await wrapped(["id": "A", "action": "set", "dryRun": false])
+        }
+        XCTAssertEqual(box.data["note"]?.objectValue?["markdown"], "- [x] Done")
+        XCTAssertEqual(box.data["note"]?.objectValue?["status"], "Note updated")
+        let dryRun = ToolViewDataBox()
+        _ = try await ToolCallContext.$viewData.withValue(dryRun) { try await wrapped(["id": "B", "dryRun": true]) }
+        XCTAssertNil(dryRun.data["note"])
+        let logged = await reads.entries
+        XCTAssertEqual(logged.map(\.0), ["A"])
+        XCTAssertEqual(logged.map(\.1), [true])
+    }
+}
+
+private actor ReadLog {
+    var entries: [(String, Bool)] = []
+    func add(_ id: String, _ fromDatabase: Bool) { entries.append((id, fromDatabase)) }
 }

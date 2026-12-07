@@ -547,6 +547,22 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The note that `id` names as a result card draws it, read from the database as notes_read reads it,
+    /// so checklists keep their state. Nil when it can't be read.
+    func cardPage(id: String) async -> NoteCard.Page? {
+        guard let noteID = try? await noteID(from: ["id": .string(id)]),
+            let context = try? await readContext(for: noteID)
+        else { return nil }
+        let place = context.note.properties(in: context.folders)["isPartOf"]?.objectValue
+        let title = context.note.title
+        return NoteCard.Page(
+            title: title.isEmpty ? "New Note" : title,
+            markdown: NoteCard.withoutTitleLine(context.content.markdown(), title: title),
+            folder: place?["name"]?.stringValue,
+            account: place?["account"]?.stringValue
+        )
+    }
+
     private func smartFoldersResult() async throws -> Value {
         try checkDatabaseAccess()
         let (smartFolders, folders): ([TopoText.SmartFolder], [TopoText.Folder]) = try await withStore { store in

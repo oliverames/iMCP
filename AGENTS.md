@@ -3,6 +3,23 @@
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
 `origin` is `oliverames/iMCP`; `upstream` is `mattt/iMCP`.
 
+## Where things live
+
+| Folder (beside this checkout) | What it is | Public |
+|---|---|---|
+| `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
+| `../engines` | Assembles the Notes, Mail and Reminders engines that iMCP Helper runs; builds read `../engines/dist` | no |
+| `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
+| `../research` | Dated research notes and finished plans | no |
+| `../iMCP-worktrees`, `../engines-worktrees` | Worktrees for branches | - |
+| `../iMCP-backups` | The app as it was before each install | - |
+| `../installers` | The engine inputs that `../engines/pins` names | no |
+| `../libtailscale` | The `oliverames/libtailscale` checkout behind the Funnel pin | yes |
+| `../iMCP-assets`, `../iMCP-screenshots` | Icon sources and screenshots | - |
+
+Session notes go in this repository's `WORKLOG.md` (newest first; older entries are in git history).
+Open work is in GitHub issues: `oliverames/iMCP` for the app, `oliverames/imcp-engines` for the engines.
+
 ## Private APIs stay on the fork
 
 Apple's private frameworks and private API use belong to this fork only:
@@ -49,9 +66,6 @@ binaries, documentation, or tool descriptions here, in issues, or in pull reques
 - Approvals are Mattt's per-service **Allow tools that make changes** plus the single
   **Approve automatically** switch (`Unattended`). There are no global approval modes.
 - `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).
-- Keep on the fork: NotesPrivate, NotesShared, Notes editing, ReminderKit, the
-  Home helper, the menu bar panel/status item, the iOS extras, and the
-  Approve automatically switch (`Unattended`).
 
 ## What stays on the fork
 
@@ -142,9 +156,8 @@ to `mattt/iMCP`:
   and the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
   `install-ios.sh`, `check-home.py`).
 
-Work that is in flight upstream is not on this list: #373, #384, #385, #391,
-#392 and #407 (#387, #388 and #389 are parked; see below). #377, #378, #390 and
-#393 merged and are in fork main.
+Work in flight upstream is not on this list: #391, #392 and #407 are open, and #387, #388 and #389
+are parked (see below).
 
 ## Long-term plan for each fork-only feature (Oliver, 2026-11-20)
 
@@ -178,11 +191,25 @@ in Settings; an account flow for other people may come later (oliverames/iMCP#43
 way in, Settings → Remote Access hides the Tailscale, Funnel and custom Cloudflare address sections
 (commented out, not deleted).
 
+## Build, install, and upstream pull requests
+
+- The gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` must exist (`Scripts/generate-bootstrap-secrets.sh`
+  makes it). Never commit it.
+- Tests: scheme `imcp-serverTests`. A stale `../engines/dist` fails the build; run `../engines/assemble.sh`.
+- Signed app: `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES
+  -derivedDataPath <scratch> build`, then `codesign --verify --deep --strict` on the app. Copy it only after both pass.
+- Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
+  (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
+- An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
+  Before pushing, this prints nothing:
+  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev'`
+
 ## Working rules
 
 - Verify before claiming done: build the app, run `imcp-serverTests`, and run
   `swift format lint --strict` on the changed files. Distinguish what was
   implemented, built, installed, and verified.
-- Record session work in `WORKLOG.md`, newest entry first.
+- Record session work in `WORKLOG.md`, newest entry first, in a few lines: what changed, what was
+  verified, what is open (with its issue). Trim entries older than a week; git keeps them.
 - Don't promise follow-ups in pull request comments under Oliver's name.
 - Keep each PR's "Testing" and "Not verified" sections honest.

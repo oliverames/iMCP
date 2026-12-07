@@ -1636,121 +1636,39 @@ xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
 
 In this fork, iMCP Helper is the one privileged process.
 It isn't sandboxed, it keeps HomeKit,
-and it can carry engines: MCP servers that run as its child processes
-and add their tools to the Notes, Reminders, and Mail services.
+and it runs engines: MCP servers whose tools join the Notes, Reminders, and Mail services.
 The Reminders engine is [RemCTL](https://github.com/viticci/remctl).
 The Notes and Mail engines are assembled from local files that aren't part of this repository.
 
-Engines are read from `../engines/dist` next to this checkout
-(or `IMCP_ENGINES_DIR`), which holds a Python 3.13 runtime in `python`
-and one folder with an `engine.json` per engine:
+A build reads engines from `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`):
+a Python 3.13 runtime in `python` and one folder per engine with its `engine.json`.
+[`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper,
+signs them with the app's identity, and fails the build when that folder is stale.
+A build without it carries Home only.
+To assemble the Reminders engine on its own:
 
 ```console
 Scripts/assemble-reminders-engine.sh <remctl checkout> ../engines/dist
 ```
 
-[`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper
-and signs them with the app's identity.
-A build without that directory carries Home only.
+iMCP passes on an engine's tools, prompts, resources, skills, and MCP Apps widgets,
+and a client gets each only while it may call the tools it needs.
+`engine.json` limits what iMCP runs: the commands and options allowed,
+which tools a client on another device may call and with which arguments,
+tools that iMCP's own tools replace or that are retired, and names a tool had before.
+`EngineManifest` in [`Shared/Engines/EngineModels.swift`](/Shared/Engines/EngineModels.swift) documents each field.
 
-Besides tools, iMCP passes on an engine's prompts, resources, resource templates,
-completions, skills (as resources), and MCP Apps widgets,
-with the `_meta` on tools and results that widgets need.
-A client gets them only while it may call the tools that they need.
-Whether a widget shows is up to the client.
-An engine description limits what iMCP runs:
-
-- `commandLine`, `readOnlyCommandLine`, and `guards` list the only commands and options,
-  spelled in full, and a command reads an input file only from `readRoots`.
-  The read-only command line stays available while changes are off.
-- `variants` run the engine's server again, with another environment, for chosen tools.
-- `offers` names the tools that a client needs for each prompt, resource, and completion.
-- `covered` leaves an engine tool out of the list
-  while the client is offered iMCP's own tools that replace it completely.
-  The private Reminders tools count only while "Private Reminders features" is on,
-  because with it off they are listed but refuse every call.
-  Switching off a native tool brings the engine tool back, which is intended:
-  the native tool isn't offered then, so it covers nothing.
-  `reminders_lists_numbered`, `reminders_create_list`, and `reminders_update_list` are covered by the native list tools
-  (see "Reminder lists, groups, pins, and icons"), which makes them hidden but still callable.
-  `reminders_get_list` is not covered yet: its section and sharee identifiers are RemCTL's, and
-  whether they equal ReminderKit's has to be checked on a throwaway list first.
-- `prefix` starts the name of each engine tool, and `names` gives some tools another name,
-  where the prefix alone would repeat the name of one of iMCP's own tools.
-  Engine tools are named like iMCP's own: `notes_`, `reminders_`, and `mail_`.
-  Where iMCP already has a tool of that name, the engine's tool says what it does differently,
-  such as `reminders_today_numbered`, whose reminders carry the numeric ids that the engine's changes take.
-- `formerNames` maps the names that iMCP offered for the engine's tools before to the names it offers now.
-  At launch, a tool that was switched off under its old name is switched off under the new one,
-  and an access token that names tools keeps them. Nothing is switched on.
-- `retired` removes an engine tool for good: it is never listed, a call is refused
-  with the names of the tools that replace it, and so is a relayed change that names it.
-  Cover a tool first, and retire it once nothing calls it.
-- `remoteTools` and a command's `localOnly` limit what a client on another device can send.
-  Such a client can't make an engine read a file on this Mac by naming it:
-  a command with an input file option takes only standard input,
-  a command whose JSON could name a file is refused,
-  and so is a tool that runs commands without rules.
-- `relays` names tools that carry out other tools' changes,
-  such as one that doesn't repeat a change when a client retries it.
-  Each entry maps a change to the tools that it equals,
-  and the change passes only if the client may call every one of them,
-  under their switches, access token permissions, argument limits, and limits for other devices.
-  A change that isn't mapped doesn't pass.
-
-The Reminders engine's `reminders_workspace_mutate` is such a tool:
-a retried change runs once,
-and `expectedRevision` refuses a change to a single reminder that changed since it was read.
-
-A description without a `remoteTools` list gives such a client none of the engine's tools;
-an empty list says that no tool needs a rule.
-A `remoteTools` entry lists the only arguments, or the only keys of each object in a list argument,
-that such a client may send:
-
-```json
-"remoteTools": [
-  {"tool": "example_attach", "arguments": ["id", "payload", "filename"]},
-  {"tool": "example_draft", "objectArrays": {"attachments": ["name", "payload"]}}
-]
-```
-
-iMCP adds two tools that need no engine code:
-`notes_attach_clipboard` attaches what is on this Mac's clipboard to a note,
-for clients on this Mac only,
-and `reminders_show` opens a reminder in the Reminders app.
-`reminders_show` is registered whether or not the Reminders engine is bundled.
-
-The engine tools follow the same switches as every other tool:
-the service, "Allow tools that make changes", and the per-tool switches.
-They don't follow the native Reminders tools' switches:
-an engine write works while "Private Reminders features" is off
-and while the native tool that does the same job is switched off,
-because each engine tool has its own switch.
-A test pins this (`EngineTests.testEngineWritesFollowTheirOwnSwitchesAndNotTheNativeOnes`).
-
-When a new Reminders tool takes over from an engine tool that you had switched off,
-it starts off too (`reminders_sharees`, `reminders_list_icons`, and `reminders_list_pin`
-follow the engine tools that are now `reminders_get_list`, `reminders_read`, and `reminders_run`). This happens once,
-turns nothing on, leaves the switches of tools that already existed as they are,
-and Settings under Reminders lists what moved until you dismiss it.
-
-`reminders_status` reports how the Reminders tools stand without reading a reminder:
-access, whether changes are allowed, which Reminders tools are switched off (the engine's tools included),
-what the engine covers and has retired and, while "Private Reminders features" is on,
-whether this Mac's ReminderKit still has every class and selector iMCP uses.
-The helper still accepts only iMCP, signed by the helper's own team.
+Engine tools follow the same switches as every other tool:
+the service, "Allow tools that make changes", and each tool's own switch.
+`reminders_status` reports how the Reminders tools stand without reading a reminder.
 
 The engines need macOS permissions that you grant once:
 Full Disk Access in System Settings > Privacy & Security,
 and Reminders, Automation, and Speech Recognition when macOS asks.
-Mail's engine reads with Full Disk Access and needs Automation for Mail to change anything.
-Its tools that change things start off,
-and a client connected from another device can't attach a file on this Mac to a draft by its path.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP, not the helper.
-The Notes, Reminders, and Mail panes in iMCP's Settings show which of them iMCP has,
-ask for them, and open the matching System Settings pane.
-After you turn on Full Disk Access, restart the helper from the same pane.
+The Notes, Reminders, and Mail panes in iMCP's Settings show which of them iMCP has and ask for the rest.
+After you turn on Full Disk Access, restart the helper from Settings > iMCP Helper.
 
 ### Terminal tools (this fork)
 

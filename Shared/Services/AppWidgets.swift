@@ -62,7 +62,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "messages_fetch": return "messages-thread"
         case "messages_send": return "messages-sent"
         case "notes_get", "notes_create", "notes_create_markdown", "notes_update", "notes_append", "notes_append_rich",
-            "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link", "notes_add_attachment":
+            "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link",
+            "notes_add_attachment":
             return "note"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
             "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
@@ -102,7 +103,8 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// itself: a kind of its own, or a widget of its own. The general field list (`auto`) isn't one.
     static func showsCard(for tool: Tool, defaults: UserDefaults = .standard) -> Bool {
         guard defaults.bool(forKey: changesOnlyKey) else { return true }
-        guard tool.annotations.readOnlyHint != true else { return false }
+        // A reviewed preview, such as notes_preview_edit, only reads, but its card carries the button that applies it.
+        guard tool.annotations.readOnlyHint != true || tool.name.contains("_preview_") else { return false }
         if tool.meta?["ui"] != nil, tool.meta?[viewKey] == nil { return true }
         let kind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
         return kind != nil && kind != "auto"

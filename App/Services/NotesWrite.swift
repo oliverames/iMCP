@@ -22,7 +22,8 @@ extension NotesService {
     var tools: [Tool] {
         let attachmentGuard = NotesAttachmentGuard.live(reader: attachmentReader)
         // An explicit `return` below turns off the protocol's result builder.
-        let own: [Tool] = readTools
+        let own: [Tool] =
+            readTools
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
                 mapper: idMapper
@@ -42,7 +43,16 @@ extension NotesService {
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
         let mapper = idMapper
-        return own.map { NoteCard.readingBack($0, runner: AppleNotesScriptRunner(), mapper: mapper) }
+        let read: NoteCard.Reader = { id, fromDatabase in
+            if fromDatabase { return await NotesService.shared.cardPage(id: id) }
+            guard let reference = try? NotesOrganizeInput.validatedNoteReference(id),
+                let resolved = try? await mapper.resolve(reference, kind: .note),
+                let note = try? await NotesOrganizeTools.fetchNote(resolved.scriptID, runner: AppleNotesScriptRunner()),
+                !note.isPasswordProtected
+            else { return nil }
+            return NoteCard.page(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
+        }
+        return own.map { NoteCard.readingBack($0, read: read) }
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 
