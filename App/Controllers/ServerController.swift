@@ -1349,19 +1349,12 @@ final class ServerController: ObservableObject {
 
     /// Picks up settings that another Mac changed, which the hub just wrote to `UserDefaults`.
     ///
-    /// A service turned on elsewhere is activated here without asking for anything: a permission prompt on a Mac
-    /// nobody is watching must not turn the service back off for every Mac.
+    /// A service turned on elsewhere is only switched on here, never activated: activating can ask for access
+    /// with a modal alert, which on a Mac nobody is watching blocks the main thread (and with it the hub and the
+    /// tunnel). A service without access here answers its calls with the usual error until someone allows it.
     private func applySyncedSettings(_ keys: Set<String>) {
         objectWillChange.send()
-        let serviceKeys = Set(SyncedSettings.serviceKeys)
-        let servicesChanged = keys.contains { serviceKeys.contains($0) }
-        if servicesChanged {
-            for config in computedServiceConfigs where config.binding.wrappedValue && !(config.service is HomeService) {
-                Task {
-                    if await !config.isActivated { try? await config.service.activate() }
-                }
-            }
-        }
+        let servicesChanged = !keys.isDisjoint(with: SyncedSettings.serviceKeys)
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration
         let tools = disabledTools
