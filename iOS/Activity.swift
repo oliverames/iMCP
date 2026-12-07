@@ -141,6 +141,7 @@ struct ActivityView: View {
             return event.clientName.localizedCaseInsensitiveContains(query)
                 || event.serviceName.localizedCaseInsensitiveContains(query)
                 || event.toolName.localizedCaseInsensitiveContains(query)
+                || event.displayTitle.localizedCaseInsensitiveContains(query)
                 || (event.detail?.localizedCaseInsensitiveContains(query) ?? false)
         }
     }
@@ -191,7 +192,7 @@ struct ActivityView: View {
                 ActivityDetailView(event: event)
             }
         }
-        .searchable(text: $searchText, prompt: "App, service, or tool")
+        .searchable(text: $searchText, prompt: "Search activity")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -230,16 +231,17 @@ struct ActivityView: View {
 /// The service a tool belongs to, with the Mac app's symbol and color.
 private struct ActivityServiceIcon: View {
     let serviceName: String
+    var size: CGFloat?
 
     var body: some View {
         if let service = MacService.all.first(where: { $0.name.caseInsensitiveCompare(serviceName) == .orderedSame }) {
-            ServiceIcon(symbol: service.symbol, color: service.color)
+            ServiceIcon(symbol: service.symbol, color: service.color, size: size)
         } else if let domain = MobileDomain.allCases.first(where: {
             $0.title.caseInsensitiveCompare(serviceName) == .orderedSame
         }) {
-            ServiceIcon(symbol: domain.symbolName, color: domain.tint)
+            ServiceIcon(symbol: domain.symbolName, color: domain.tint, size: size)
         } else {
-            ServiceIcon(symbol: "wrench.and.screwdriver.fill", color: .gray)
+            ServiceIcon(symbol: "wrench.and.screwdriver.fill", color: .gray, size: size)
         }
     }
 }
@@ -252,16 +254,14 @@ struct ActivityRow: View {
             ActivityServiceIcon(serviceName: event.serviceName)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
-                    // A tool's name is one long word, so it wraps rather than losing its middle.
-                    Text(event.toolName)
-                        .font(.callout.monospaced())
+                    Text(event.displayTitle)
                         .lineLimit(2)
                     Spacer(minLength: 8)
                     Text(event.timestamp, format: .dateTime.hour().minute())
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                Text(event.clientName)
+                Text("\(event.clientName) · \(event.serviceName)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -288,23 +288,33 @@ struct ActivityDetailView: View {
     var body: some View {
         List {
             Section {
-                LabeledContent("Tool") {
-                    Text(event.toolName).font(.body.monospaced()).textSelection(.enabled)
+                HStack(spacing: 14) {
+                    ActivityServiceIcon(serviceName: event.serviceName, size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(event.displayTitle)
+                            .font(.headline)
+                        Text("\(event.clientName) used \(event.serviceName)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                LabeledContent("Service", value: event.serviceName)
-                LabeledContent("App", value: event.clientName)
-                LabeledContent("Kind", value: event.isWrite ? "Change" : "Read")
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
             }
             Section {
                 LabeledContent("Result") {
                     StatusBadge(text: event.outcome.label, kind: event.outcome.badgeKind)
                 }
-                LabeledContent("Time") {
-                    Text(event.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute().second())
+                LabeledContent("Made a change", value: event.isWrite ? "Yes" : "No")
+                LabeledContent("When") {
+                    Text(event.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute())
                 }
-                LabeledContent("Duration") {
+                LabeledContent("Took") {
                     Text(Duration.milliseconds(event.durationMs), format: .units(allowed: [.seconds, .milliseconds]))
                 }
+            } footer: {
+                Text("Tool: \(event.toolName)")
+                    .textSelection(.enabled)
             }
             if let detail = event.detail, !detail.isEmpty {
                 Section("Details") {
@@ -314,7 +324,7 @@ struct ActivityDetailView: View {
                 }
             }
         }
-        .navigationTitle(event.serviceName)
+        .navigationTitle(event.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -348,6 +358,7 @@ extension MobileActivityEvent.Outcome {
                 clientName: "Claude",
                 serviceName: "Messages",
                 toolName: "messages_send",
+                toolTitle: "Send Message",
                 isWrite: true,
                 outcome: .denied,
                 detail: "You denied it on the Mac.",
@@ -359,6 +370,7 @@ extension MobileActivityEvent.Outcome {
                 clientName: "Claude",
                 serviceName: "Notes",
                 toolName: "notes_search",
+                toolTitle: "Search Notes",
                 isWrite: false,
                 outcome: .succeeded,
                 durationMs: 180
@@ -369,6 +381,7 @@ extension MobileActivityEvent.Outcome {
                 clientName: "Claude Code",
                 serviceName: "Calendar",
                 toolName: "events_create",
+                toolTitle: "Create Event",
                 isWrite: true,
                 outcome: .succeeded,
                 durationMs: 320

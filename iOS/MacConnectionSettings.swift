@@ -39,13 +39,6 @@ struct MacConnectionSection: View {
                     Text("Saved. The Siri tools can reach the Mac now.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } else {
-                RowLabel(
-                    title: "Paired",
-                    subtitle: PhoneCredentials.load()?.macName ?? "Your Mac"
-                ) {
-                    SettingsIcon(symbol: "link", color: .blue)
-                }
             }
             if isPaired || endpoint != nil {
                 Toggle(isOn: $findsMacItems) {
@@ -66,11 +59,11 @@ struct MacConnectionSection: View {
                 .task { await loadMacItemsSummary() }
             }
         } header: {
-            Text("Mac Connection")
+            if !isPaired { Text("Mac Connection") }
         } footer: {
             Text(
                 isPaired
-                    ? "Siri can read from this Mac through the pairing. To let Siri change things after you confirm, turn on \"Siri can make changes\" for this iPhone in iMCP on your Mac (Settings > iPhone & iPad)."
+                    ? "To let Siri make changes after you confirm them, turn on \"Siri can make changes\" for this iPhone in iMCP on your Mac, under Settings > iPhone & iPad."
                     : "Enter the Mac address and an access token from iMCP on your Mac (Settings > Advanced), or pair from the Mac tab. The token stays in the Keychain and is only sent to that Mac."
             )
         }

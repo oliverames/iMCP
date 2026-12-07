@@ -135,6 +135,9 @@ to `mattt/iMCP`:
   `SettingsModel`, which the fork's Settings window doesn't use; the fork's Debug captures are
   in `App/Debug`. `mattt/pairing-xwing` seals a network pairing key the fork's XPC helper
   doesn't have. The fork's `messages_fetch` follows #411: `threadRootId` with `chatId`, upstream's rules, on the fork's store.
+- **Plain wording in the Mac app** (Oliver, 2026-12-07): "AI Apps" for the Clients tab, "Let AI Apps Connect"
+  for the server switch, "Turn On/Off" for iMCP Helper, and "Replace" for re-rolling a token. On merge,
+  keep these words over upstream's.
 - **Local config and dev tooling**: `Config/*.local.xcconfig`, the local plists,
   and the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
   `install-ios.sh`, `check-home.py`).

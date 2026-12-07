@@ -41,9 +41,9 @@ enum HelperStatus: Equatable {
     var badge: String {
         switch self {
         case .notBundled: "Not included"
-        case .notRegistered: "Not registered"
+        case .notRegistered: "Off"
         case .needsApproval: "Needs approval"
-        case .registered: "Registered"
+        case .registered: "On"
         case .checking: "Checking"
         case .running: "Running"
         case .notAnswering: "Not answering"
@@ -83,9 +83,9 @@ struct HelperUse: Equatable, Identifiable {
 
     /// Every use, in the order the pane lists them. The engines come first, since they hold the most tools.
     static let all: [HelperUse] = [
-        HelperUse(serviceID: "NotesService", purpose: "Runs the Notes engine", engine: .notes),
-        HelperUse(serviceID: "RemindersService", purpose: "Runs the Reminders engine", engine: .reminders),
-        HelperUse(serviceID: "MailService", purpose: "Runs the Mail engine", engine: .mail),
+        HelperUse(serviceID: "NotesService", purpose: "Full Notes editing", engine: .notes),
+        HelperUse(serviceID: "RemindersService", purpose: "Full Reminders editing", engine: .reminders),
+        HelperUse(serviceID: "MailService", purpose: "Full Mail access", engine: .mail),
         HelperUse(serviceID: "HomeService", purpose: "Reaches HomeKit for your accessories and scenes"),
         HelperUse(serviceID: "TerminalService", purpose: "Runs your command-line tools"),
         HelperUse(serviceID: "MessageService", purpose: "Gets files and images ready to send"),
@@ -136,7 +136,7 @@ enum HelperOverview {
     ) -> String? {
         switch helperState {
         case .notBundled: return "This build of iMCP doesn't include iMCP Helper."
-        case .notRegistered: return "iMCP Helper isn't registered, so these tools can't run."
+        case .notRegistered: return "iMCP Helper is off, so these tools can't run."
         case .needsApproval: return "iMCP Helper is waiting for your approval in Login Items."
         case .registered, nil: break
         }

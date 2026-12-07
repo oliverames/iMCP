@@ -240,7 +240,7 @@ private struct PrivateRemindersSection: View {
             Toggle("Private Reminders features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets clients change tags, rich links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates, and read each list's icon, group, pin, and sharing. These use Apple's unsupported ReminderKit framework, which can change in any macOS update. Changes are saved through Reminders, never by editing its database. On by default."
+                "Lets AI apps change tags, rich links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates, and read each list's icon, group, pin, and sharing. These use Apple's unsupported ReminderKit framework, which can change in any macOS update. Changes are saved through Reminders, never by editing its database. On by default."
             )
         }
         if !moved.isEmpty {
@@ -377,7 +377,7 @@ private struct PrivateNotesSection: View {
             Toggle("Private Notes features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets clients read and change native tags, checklists, tables, pins, links between notes, and Markdown notes. These use Apple's unsupported NotesShared framework, which can change in any macOS update, and need the Notes folder access above. Changes also need “Allow tools that make changes”. Saved through Notes' own code, never by editing its database file directly. On by default."
+                "Lets AI apps read and change native tags, checklists, tables, pins, links between notes, and Markdown notes. These use Apple's unsupported NotesShared framework, which can change in any macOS update, and need the Notes folder access above. Changes also need “Allow tools that make changes”. Saved through Notes' own code, never by editing its database file directly. On by default."
             )
         }
     }
@@ -391,7 +391,7 @@ private struct FilesFoldersSection: View {
     var body: some View {
         Section {
             if folders.isEmpty {
-                Text("No folders are shared. Clients can't see any files until you add one.")
+                Text("No folders are shared. AI apps can't see any files until you add one.")
                     .foregroundStyle(.secondary)
             }
             ForEach(folders, id: \.id) { folder in
@@ -426,7 +426,7 @@ private struct FilesFoldersSection: View {
             Text("Shared Folders")
         } footer: {
             Text(
-                "Clients can read and search these folders and everything inside them, and nothing else. Remove a folder to stop sharing it. iMCP never opens a Photos library."
+                "AI apps can read and search these folders and everything inside them, and nothing else. Remove a folder to stop sharing it. iMCP never opens a Photos library."
             )
         }
         .task { reload() }
@@ -483,13 +483,13 @@ private struct CalendarSelectionSection: View {
         static let calendars = Kind(
             header: "Calendars",
             empty: "No calendars",
-            footer: "Clients can only see and change events in the calendars that you choose.",
+            footer: "AI apps can only see and change events in the calendars that you choose.",
             newToggle: "Show new calendars automatically"
         )
         static let reminderLists = Kind(
             header: "Reminder Lists",
             empty: "No reminder lists",
-            footer: "Clients can only see and change reminders in the lists that you choose.",
+            footer: "AI apps can only see and change reminders in the lists that you choose.",
             newToggle: "Show new lists automatically"
         )
     }

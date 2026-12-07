@@ -36,7 +36,7 @@ struct DeviceServicesView: View {
                 Text("Shared with Your Mac")
             } footer: {
                 Text(
-                    "Every service starts off. AI apps reach what you turn on here only through iMCP on your Mac, and only the ones you approve there."
+                    "AI apps you approve on your Mac can use what you turn on here."
                 )
             }
             .id(generation)

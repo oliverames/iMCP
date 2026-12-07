@@ -29,7 +29,7 @@ import SwiftUI
         .frame(width: 500, height: 300)
 }
 
-#Preview("Clients") {
+#Preview("AI Apps") {
     ClientsSettingsView(serverController: ServerController())
         .frame(width: 500, height: 560)
 }

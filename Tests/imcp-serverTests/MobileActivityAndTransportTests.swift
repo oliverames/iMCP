@@ -19,6 +19,29 @@ final class MobileActivityAndTransportTests: XCTestCase {
 
     // MARK: - MobileActivityStore
 
+    /// A phone on this version reads events from an older Mac, which sends no title,
+    /// and names the tool from its identifier.
+    func testActivityEventWithoutTitleDecodesAndGetsReadableName() throws {
+        let json = Data(
+            """
+            {"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","sequence":1,"timestamp":1796659200,
+            "clientName":"Claude","serviceName":"Notes","toolName":"notes_apply_edit","isWrite":true,
+            "outcome":"succeeded","durationMs":5}
+            """.utf8
+        )
+        let event = try MobileCoding.decoder.decode(MobileActivityEvent.self, from: json)
+        XCTAssertNil(event.toolTitle)
+        XCTAssertEqual(event.displayTitle, "Notes Apply Edit")
+
+        var titled = event
+        titled.toolTitle = "Apply Edit"
+        let roundTrip = try MobileCoding.decoder.decode(
+            MobileActivityEvent.self,
+            from: MobileCoding.encoder.encode(titled)
+        )
+        XCTAssertEqual(roundTrip.displayTitle, "Apply Edit")
+    }
+
     func testActivityStoreRingBufferAndPersistence() async throws {
         let url = directory.appendingPathComponent("activity.json")
         let store = try MobileActivityStore(url: url, maxEvents: 3)

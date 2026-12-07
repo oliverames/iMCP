@@ -46,7 +46,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
     var title: String {
         switch self {
         case .general: "General"
-        case .clients: "Clients"
+        case .clients: "AI Apps"
         case .mobile: "iPhone & iPad"
         case .helper: "iMCP Helper"
         case .remoteAccess: "Remote Access"

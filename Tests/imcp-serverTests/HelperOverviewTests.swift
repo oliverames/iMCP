@@ -24,10 +24,10 @@ final class HelperOverviewTests: XCTestCase {
 
     func testTheHelperPaneSaysWhatEachServiceUsesItFor() throws {
         let notes = try XCTUnwrap(HelperUse.use(for: "NotesService"))
-        XCTAssertEqual(HelperOverview.subtitle(for: notes, engineToolCount: 55), "Runs the Notes engine, with 55 tools")
+        XCTAssertEqual(HelperOverview.subtitle(for: notes, engineToolCount: 55), "Full Notes editing, with 55 tools")
         XCTAssertEqual(
             HelperOverview.subtitle(for: notes, engineToolCount: 0),
-            "Runs the Notes engine. No tools listed yet."
+            "Full Notes editing. No tools listed yet."
         )
         let home = try XCTUnwrap(HelperUse.use(for: "HomeService"))
         XCTAssertNil(home.engine)
@@ -57,7 +57,7 @@ final class HelperOverviewTests: XCTestCase {
         XCTAssertNil(HelperOverview.serviceProblem(helperState: .registered, rows: [granted, notChecked]))
         XCTAssertEqual(
             HelperOverview.serviceProblem(helperState: .notRegistered, rows: [granted]),
-            "iMCP Helper isn't registered, so these tools can't run."
+            "iMCP Helper is off, so these tools can't run."
         )
         let denied = HelperAccessModel.Row(permission: .fullDiskAccess, state: .denied)
         XCTAssertEqual(

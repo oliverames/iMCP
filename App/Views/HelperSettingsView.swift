@@ -46,12 +46,12 @@ struct HelperSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.check() }
         }
-        .confirmationDialog("Unregister iMCP Helper?", isPresented: $isConfirmingUnregister) {
-            Button("Unregister", role: .destructive) { Task { await unregister() } }
+        .confirmationDialog("Turn off iMCP Helper?", isPresented: $isConfirmingUnregister) {
+            Button("Turn Off", role: .destructive) { Task { await unregister() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "iMCP Helper stops. The engine tools in Notes, Reminders and Mail, Home, and Terminal stop working until you register it again."
+                "iMCP Helper stops. Full Notes, Reminders, and Mail tools, Home, and Terminal stop working until you turn it on again."
             )
         }
     }
@@ -98,8 +98,8 @@ struct HelperSettingsView: View {
         case .notBundled:
             EmptyView()
         case .notRegistered:
-            Button("Register") { Task { await register() } }
-                .accessibilityLabel("Register iMCP Helper")
+            Button("Turn On") { Task { await register() } }
+                .accessibilityLabel("Turn on iMCP Helper")
         case .needsApproval:
             Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
         case .registered, .checking, .running, .notAnswering:
@@ -203,19 +203,19 @@ struct HelperSettingsView: View {
                     case .notBundled:
                         EmptyView()
                     case .notRegistered:
-                        Button("Register") { Task { await register() } }
+                        Button("Turn On") { Task { await register() } }
                             .disabled(isBusy)
-                            .accessibilityLabel("Register iMCP Helper")
+                            .accessibilityLabel("Turn on iMCP Helper")
                     case .needsApproval:
                         Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
                     case .registered:
-                        Button("Unregister…") { isConfirmingUnregister = true }
+                        Button("Turn Off…") { isConfirmingUnregister = true }
                             .disabled(isBusy)
                     }
                 } label: {
-                    Text("Registration")
+                    Text("iMCP Helper")
                     Text(
-                        "iMCP registers iMCP Helper again by itself when it stops answering or belongs to another copy of iMCP. Unregister it only to start over."
+                        "iMCP turns iMCP Helper back on by itself when it stops answering. Turn it off only to start over."
                     )
                 }
             }

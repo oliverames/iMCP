@@ -2344,6 +2344,7 @@ actor ServerNetworkManager {
                     clientName: resolvedClient,
                     serviceName: serviceName,
                     toolName: params.name,
+                    toolTitle: matchedTool?.annotations.title,
                     isWrite: isWrite,
                     outcome: outcome,
                     detail: detail,

@@ -27,7 +27,7 @@ struct MenuServiceItem: Equatable, Identifiable {
 
 /// A group of menu items. The menu draws a separator between groups.
 enum MenuSection: Equatable {
-    /// The "Enable MCP Server" switch, and status lines under it.
+    /// The "Let AI Apps Connect" switch, and status lines under it.
     case server(isOn: Bool, status: [String])
     /// The services, under a "Services" header. Not shown while the server is off.
     case services(items: [MenuServiceItem])

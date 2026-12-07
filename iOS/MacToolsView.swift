@@ -194,7 +194,7 @@ struct MacServicesView: View {
                 }
             } footer: {
                 Text(
-                    "Siri reaches these through iMCP on your Mac. Each service works only while it's on in iMCP on the Mac, and anything that makes a change asks you first."
+                    "Each service works while it's on in iMCP on your Mac. Siri asks before it changes anything."
                 )
             }
         }
@@ -204,7 +204,7 @@ struct MacServicesView: View {
 
     private func subtitle(for service: MacService) -> String {
         switch service.actions.count {
-        case 0: return "Through Run Mac Tool"
+        case 0: return "Ask Siri in iMCP"
         case 1: return service.actions[0]
         default: return "\(service.actions.count) Siri actions"
         }

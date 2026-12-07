@@ -140,8 +140,8 @@ struct MacHomeView: View {
                 } footer: {
                     Text(
                         connection.credentials == nil
-                            ? "Data goes only to the Mac you pair, encrypted with a key that stays on this \(UIDevice.current.model). Nothing goes through iCloud."
-                            : "Data goes only to this Mac, encrypted with a key that stays on this \(UIDevice.current.model). Nothing goes through iCloud."
+                            ? "Your data goes only to the Mac you pair, encrypted. Nothing goes through iCloud."
+                            : "Your data goes only to this Mac, encrypted. Nothing goes through iCloud."
                     )
                 }
 
@@ -149,14 +149,14 @@ struct MacHomeView: View {
                     NavigationLink {
                         MacServicesView()
                     } label: {
-                        RowLabel(title: "Services", subtitle: "What Siri can reach on your Mac") {
+                        RowLabel(title: "Services", subtitle: "What Siri can use on your Mac") {
                             SettingsIcon(symbol: "square.grid.2x2.fill", color: .blue)
                         }
                     }
                     NavigationLink {
                         SiriSettingsView()
                     } label: {
-                        RowLabel(title: "Siri", subtitle: "Mac notes, contacts, and changes") {
+                        RowLabel(title: "Siri", subtitle: "Notes, contacts, and changes") {
                             SettingsIcon(symbol: "apple.intelligence", color: .purple)
                         }
                     }
