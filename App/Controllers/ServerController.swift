@@ -1167,6 +1167,7 @@ final class ServerController: ObservableObject {
         // Then the switches of engine tools that took new names follow them (after the step above, whose steps name
         // the tools as they were called then).
         EngineToolRenames.migrate(renames: EngineCatalog.shared.renames)
+        cloudflareTunnel.canRun = !Self.isCapturingSettings
         cloudflareTunnel.onActiveHostnameChanged = { [weak self] _ in
             self?.applyRemoteAccessConfiguration()
         }

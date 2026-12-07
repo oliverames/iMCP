@@ -1053,6 +1053,9 @@ final class CloudflareTunnelController: ObservableObject {
 
     /// Notified whenever the desired public Cloudflare hostname becomes active or nil.
     var onActiveHostnameChanged: ((String?) -> Void)?
+    /// Off for a copy of the app that only draws screens: a second `cloudflared` on the same tunnel
+    /// takes connections meant for the real app.
+    var canRun = true
 
     /// How this Mac treats the configured hostname's DNS record. See `FailoverController`.
     enum SharedHostnamePolicy: Equatable, Sendable {
@@ -1637,8 +1640,7 @@ final class CloudflareTunnelController: ObservableObject {
     }
 
     private func connect(localPort: UInt16) async {
-        guard !ServerController.isCapturingSettings else { return }
-        guard isEnabled, let account else { return }
+        guard canRun, isEnabled, let account else { return }
         let zone = zoneForActiveHostname() ?? selectedZone
         guard let zone else {
             // Wait for zone discovery if it hasn't completed yet.
