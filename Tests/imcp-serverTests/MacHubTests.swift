@@ -342,6 +342,32 @@ final class OAuthPeerMergeTests: XCTestCase {
         XCTAssertNotNil(macB.authenticate(accessToken: onB.accessToken, resource: resource))
     }
 
+    func testAccessTokenFromOneMacWorksOnTheOtherWithoutARefresh() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (_, tokens) = try connect(macA)
+        XCTAssertNil(macB.authenticate(accessToken: tokens.accessToken, resource: resource))
+
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: [resource])
+        XCTAssertNotNil(macB.authenticate(accessToken: tokens.accessToken, resource: resource))
+        XCTAssertNil(macB.authenticate(accessToken: tokens.accessToken, resource: "https://other.example/mcp"))
+        XCTAssertFalse(macA.peerSnapshot().accessTokens?.isEmpty ?? true)
+
+        // It still ends when it would have on the Mac that issued it, and a revocation ends it on both.
+        clock.advance(OAuthAuthority.accessTokenLifetime + 1)
+        XCTAssertNil(macB.authenticate(accessToken: tokens.accessToken, resource: resource))
+    }
+
+    func testAPeersAccessTokenForAGrantThisMacDoesNotTakeIsIgnored() throws {
+        let clock = Clock()
+        let macA = makeAuthority(clock: clock)
+        let macB = makeAuthority(clock: clock)
+        let (_, tokens) = try connect(macA)
+        try macB.mergePeerSnapshot(macA.peerSnapshot(), publicResources: ["https://other.example/mcp"])
+        XCTAssertNil(macB.authenticate(accessToken: tokens.accessToken, resource: resource))
+    }
+
     func testRefreshOnOneMacLetsTheOtherAcceptTheRotatedToken() throws {
         let clock = Clock()
         let macA = makeAuthority(clock: clock)
@@ -851,10 +877,24 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(macB.peers.map(\.node), ["mac-a"])
         XCTAssertTrue(oauthC.peerSnapshot().grants.isEmpty, "A grant for another Mac's address is dropped")
 
+        // A Mac whose tunnel isn't up yet still takes grants for the hub's own address.
+        let oauthD = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let (macD, _) = try makeMac("mac-d", role: .fallback, hub: hub, oauth: oauthD)
+        XCTAssertEqual(macD.grantResources(), ["https://imcp.test/mcp"])
+        var hubGrant = makeGrant()
+        hubGrant.resource = "https://imcp.test/mcp"
+        try oauthA.mergePeerSnapshot(
+            OAuthPeerSnapshot(grants: [hubGrant], tombstones: [:]),
+            publicResources: ["https://imcp.test/mcp"]
+        )
+        await macA.syncNow()
+        await macD.syncNow()
+        XCTAssertEqual(oauthD.peerSnapshot().grants.map(\.id), [hubGrant.id])
+
         // A revocation on B reaches A the same way.
         try oauthB.revoke(id: grant.id)
         await macB.syncNow()
         await macA.syncNow()
-        XCTAssertTrue(oauthA.peerSnapshot().grants.isEmpty)
+        XCTAssertEqual(oauthA.peerSnapshot().grants.map(\.id), [hubGrant.id])
     }
 }

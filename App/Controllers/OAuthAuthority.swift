@@ -1032,10 +1032,16 @@ final class OAuthAuthority: @unchecked Sendable {
             // A revocation that couldn't be saved yet still ends the grant on the peer.
             var ended = tombstones
             for id in suspended where ended[id] == nil { ended[id] = time }
+            let live = grants.filter { !suspended.contains($0.id) }
+            let liveIDs = Set(live.map(\.id))
+            let tokens = accessTokens.filter { $0.value.expires > time && liveIDs.contains($0.value.grantID) }
+                .map { OAuthPeerAccessToken(hash: $0.key, grantID: $0.value.grantID, expires: $0.value.expires) }
+                .sorted { $0.hash.base64EncodedString() < $1.hash.base64EncodedString() }
             return OAuthPeerSnapshot(
-                grants: grants.filter { !suspended.contains($0.id) },
+                grants: live,
                 tombstones: ended,
-                clients: clientRecords()
+                clients: clientRecords(),
+                accessTokens: tokens
             )
         }
     }
@@ -1066,6 +1072,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 mergedTombstones[id] = time
             }
             let clientsAdded = mergeClients(snapshot.clients ?? [])
+            adoptPeerAccessTokens(snapshot.accessTokens ?? [], grants: result.grants, at: time)
             let tombstonesChanged = mergedTombstones != tombstones
             let grantsChanged = result.grants != grants
             if tombstonesChanged {
@@ -1178,6 +1185,23 @@ final class OAuthAuthority: @unchecked Sendable {
             expires: time.addingTimeInterval(Self.accessTokenLifetime)
         )
         return token
+    }
+
+    /// The most access tokens taken from one peer snapshot.
+    static let maximumPeerAccessTokens = 2000
+
+    /// Accepts the peer's live access tokens for grants this Mac holds, so that a client the other Mac served
+    /// isn't sent to refresh after a failover. The caller holds the lock.
+    private func adoptPeerAccessTokens(_ tokens: [OAuthPeerAccessToken], grants: [OAuthGrant], at time: Date) {
+        let byID = Dictionary(grants.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for token in tokens.prefix(Self.maximumPeerAccessTokens) where token.expires > time {
+            guard accessTokens[token.hash] == nil, token.hash.count == 32, let grant = byID[token.grantID],
+                !suspended.contains(grant.id)
+            else { continue }
+            // Never longer than a token this Mac would issue now.
+            let expires = min(token.expires, time.addingTimeInterval(Self.accessTokenLifetime))
+            accessTokens[token.hash] = AccessEntry(grantID: grant.id, resource: grant.resource, expires: expires)
+        }
     }
 
     private func dropAccessTokens(for id: UUID) {

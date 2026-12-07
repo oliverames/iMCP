@@ -55,6 +55,16 @@ struct OAuthPeerSnapshot: Codable, Equatable, Sendable {
     /// The clients that registered with the sending Mac, so that an app can start a new authorization on either one.
     /// Absent from a snapshot that an older iMCP made, and ignored by an older iMCP that receives it.
     var clients: [OAuthClientRecord]? = nil
+    /// The sending Mac's live access tokens, by hash, so that a client keeps working on the other Mac without
+    /// refreshing first. Absent from an older iMCP's snapshot.
+    var accessTokens: [OAuthPeerAccessToken]? = nil
+}
+
+/// An access token as Macs share it: only its hash, the grant it belongs to, and when it ends.
+struct OAuthPeerAccessToken: Codable, Equatable, Sendable {
+    var hash: Data
+    var grantID: UUID
+    var expires: Date
 }
 
 /// Storage for the complete list of grants.

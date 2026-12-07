@@ -611,11 +611,21 @@ final class HubController: ObservableObject {
         return (json, hash)
     }
 
+    /// The MCP addresses whose grants this Mac takes from the others: the hub's own, even before the tunnel is up,
+    /// and whatever else the tunnel serves.
+    func grantResources() -> Set<String> {
+        if let publicResources { return publicResources() }
+        var hosts = [tunnel.activeHostname].compactMap { $0 } + tunnel.activeAliasHostnames
+        if let identity { hosts.append(identity.hubHost) }
+        return Set(hosts.map(FunnelPolicy.publicURL(host:)))
+    }
+
     private func mergeGrants(from peers: [HubPeer]) {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        let hosts = [tunnel.activeHostname].compactMap { $0 } + tunnel.activeAliasHostnames
-        let resources = publicResources?() ?? Set(hosts.map(FunnelPolicy.publicURL(host:)))
+        let resources = grantResources()
+        // With nothing to accept, a merge would drop every grant and still count the snapshot as seen.
+        guard !resources.isEmpty else { return }
         for peer in peers {
             guard let json = peer.grants, let hash = peer.grantsHash else { continue }
             do {
