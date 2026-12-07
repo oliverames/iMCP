@@ -144,9 +144,8 @@ struct IMCPSiriEvaluationTests {
     // createsAnIndexedNoteOnTheMac() makes the note and indexes it first.
     static let readNote = SiriScenario {
         UserTurn("In iMCP, read my Mac note iMCP Siri entity test") {
-            Calls {
-                readMacNote.expect(note: macNote.expect(title: .equals("iMCP Siri entity test"))).result(.notNil)
-            }
+            Calls { readMacNote.expect(note: macNote).result(.notNil) }
+            Finds { macNote.expect(title: .equals("iMCP Siri entity test")) }
         }
     }
 

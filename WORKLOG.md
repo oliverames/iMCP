@@ -1,3 +1,15 @@
+## 2026-12-07 - Siri finds Mac notes and contacts itself (Phase 4, branch `feat/siri-entities`)
+
+**What changed**:
+- `MacNoteEntity` and `MacContactEntity` (`IndexedEntity`, iOS 27.3): the phone copies the Mac's note titles, folders and dates (`notes_fetch`, up to 1,000 recent, no locked or deleted notes) and contacts' names, companies, phones and emails (`contacts_list`) into Spotlight. It refreshes when the app comes to the front (at most every 15 minutes) and after Create Mac Note, and clears on unpair. Switch: Mac Connection > Find Mac Notes and Contacts (on by default). Note text stays on the Mac.
+- New tools that take them: Read Mac Note, Append to Mac Note (confirmed and signed), Message Mac Contact (confirmed and signed). Search Notes and Search Contacts stay as Shortcuts actions but aren't Siri tools.
+- `sirimetadataanalyzer`: 22 intents (20 tools), 2 entities, no findings. `imcp-serverTests` 1809/1809.
+
+**Verified on Chickadee**: a note made on the Mac shows up in the phone's Spotlight as a Mac Note, and "In iMCP, read my Mac note iMCP Siri entity test" calls Read Mac Note with it. Before the app had launched once after install, Siri answered the same request from the iPhone's own Notes (the note syncs through iCloud), so the value is mostly for notes that don't sync and for contacts on the Mac.
+
+**Not verified**: Message Mac Contact and Append to Mac Note on the device (the evaluation stops at confirmations).
+
+---
 ## 2026-12-07 - Siri changes with signed confirmation (branch `feat/siri-writes`, from `feat/siri-ios`)
 
 **What changed**:
