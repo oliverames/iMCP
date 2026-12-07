@@ -152,7 +152,7 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets the number and names of the tools on the user's Mac through iMCP. Call it for any question about the Mac's tools, actions, or capabilities. Name one area, such as notes or safari, for that area's tool names, or the start of a tool's name, such as notes_read, for its description and arguments. Whatever you asked for, reply in one sentence with the count and at most three example names; never read the result out.",
+        "Gets the number and names of the tools on the user's Mac. Use it for any question about the Mac's tools or capabilities. Give an area, such as notes, for its names, or a tool name, such as notes_read, for its arguments. Reply in one sentence: the count and at most three names. Never read the result out.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
