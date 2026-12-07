@@ -950,15 +950,18 @@ Reading, listing, and searching are always allowed:
   with `nextOffset` for the next page.
   It leaves out hidden files unless `includeHidden` is true.
 - `files_stat` describes a file or folder, and can include its SHA-256.
+  The hash is read in pieces, so it works for files of any size.
 - `files_read` returns text, decoded from UTF-8, UTF-16, or Windows text,
-  up to 256 KB at a time by default and 1 MB at most,
+  up to 256 KB at a time by default and 4 MB at most,
   and says when it was cut short.
   A binary file comes back as base64 up to 256 KB, and is refused beyond that
-  unless you ask for it in pieces.
+  unless you ask for it with `format: "base64"`, which returns up to 4 MB
+  per call with `nextOffset`, so a file of any size can be read in pieces.
 - `files_search` finds files by name, and text inside them,
   and stops at a limit or after a time budget of 10 seconds by default,
   and says when it did.
-  It reads only text files up to 2 MB, and never follows a link out of a folder.
+  It reads text files of any size line by line, so memory stays small,
+  and never follows a link out of a folder.
 
 Changing files needs the service's **Allow tools that make changes** setting
 in the Files settings, where it is off by default.
@@ -969,16 +972,24 @@ and does its work relative to that folder,
 so a folder or file that is swapped for a link after iMCP checked the path
 is refused and not written through.
 
-- `files_write` writes a text file of up to 1 MB.
+- `files_write` writes up to 4 MB per call, as UTF-8 text or,
+  with `format: "base64"`, as raw bytes.
   It creates a new file, and replaces an existing one
   only if you pass the `expectedModified` or `expectedSha256`
   that `files_stat` or `files_read` returned and the file still matches,
   or pass `overwrite`.
   A replaced file doesn't go to the Trash, so the default is to refuse.
-- `files_append` adds text to the end of a file.
+- `files_append` adds text or base64 bytes to the end of a file, up to 4 MB per call.
+  To write a big file in pieces, write the first piece and append the rest
+  with `expectedSize` set to the file's size before the piece.
+  A piece that was already added is refused, so a retry can't write it twice.
 - `files_mkdir` creates a folder, and the folders above it.
 - `files_move` moves or renames a file or folder
   between shared folders, and never replaces one that is there.
+- `files_copy` copies a file inside the shared folders without its bytes
+  passing through the client, so it works for files of any size.
+  On APFS the copy is an instant clone.
+  It never replaces a file, and it copies files, not folders.
 - `files_trash` moves a file or folder to the Trash.
   iMCP never deletes anything for good.
 

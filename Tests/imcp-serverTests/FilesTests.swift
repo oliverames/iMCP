@@ -473,6 +473,178 @@ final class FilesTests: XCTestCase {
         XCTAssertThrowsError(try FilesOperations.makeDirectory(try access.resolve("Shared/log.txt")))
     }
 
+    func testABinaryFileIsWrittenInPiecesAndARetriedPieceIsRefused() throws {
+        var bytes = [UInt8](repeating: 0, count: 3 * 1_048_576 + 12_345)
+        for index in bytes.indices { bytes[index] = UInt8(truncatingIfNeeded: index &* 31 &+ index >> 8) }
+        let whole = Data(bytes)
+        let pieces = stride(from: 0, to: whole.count, by: 1_048_576).map {
+            whole.subdata(in: $0 ..< min($0 + 1_048_576, whole.count))
+        }
+
+        let first = try FilesOperations.write(
+            try access.resolve("Shared/big.bin"),
+            content: pieces[0].base64EncodedString(),
+            format: .base64,
+            overwrite: false,
+            precondition: .init()
+        )
+        XCTAssertEqual(first.objectValue?["size"], .int(pieces[0].count))
+        var size = pieces[0].count
+        for piece in pieces.dropFirst() {
+            let result = try FilesOperations.append(
+                try access.resolve("Shared/big.bin"),
+                content: piece.base64EncodedString(),
+                format: .base64,
+                createIfMissing: false,
+                expectedSize: size
+            )
+            size += piece.count
+            XCTAssertEqual(result.objectValue?["size"], .int(size))
+            // The same piece again, as a retry would send it, changes nothing.
+            XCTAssertThrowsError(
+                try FilesOperations.append(
+                    try access.resolve("Shared/big.bin"),
+                    content: piece.base64EncodedString(),
+                    format: .base64,
+                    createIfMissing: false,
+                    expectedSize: size - piece.count
+                )
+            ) {
+                guard case FilesError.changedSinceRead = $0 else { return XCTFail("\($0)") }
+            }
+        }
+        let url = shared.appendingPathComponent("big.bin")
+        XCTAssertEqual(try FilesHash.sha256(of: url), FilesHash.sha256(of: whole))
+        XCTAssertEqual(try Data(contentsOf: url), whole)
+
+        // A missing file has size 0, so only a first piece that expects 0 may create it.
+        XCTAssertThrowsError(
+            try FilesOperations.append(
+                try access.resolve("Shared/other.bin"),
+                content: "AAAA",
+                format: .base64,
+                createIfMissing: true,
+                expectedSize: 4
+            )
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("other.bin").path))
+        XCTAssertThrowsError(
+            try FilesOperations.append(
+                try access.resolve("Shared/big.bin"),
+                content: "not base64!",
+                format: .base64,
+                createIfMissing: false
+            )
+        )
+        XCTAssertEqual(try Data(contentsOf: url).count, whole.count)
+    }
+
+    func testAPieceOverTheLimitIsRefusedBeforeItIsDecoded() throws {
+        let huge = String(repeating: "A", count: FilesLimits.maximumWriteBytes / 3 * 4 + 100)
+        XCTAssertThrowsError(
+            try FilesOperations.append(
+                try access.resolve("Shared/x.bin"),
+                content: huge,
+                format: .base64,
+                createIfMissing: true
+            )
+        ) {
+            guard case FilesError.tooLarge = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("x.bin").path))
+    }
+
+    func testABigFileIsReadInPiecesOfTheLargerLimit() throws {
+        let size = FilesLimits.maximumReadBytes + 10
+        try Data(repeating: 7, count: size).write(to: shared.appendingPathComponent("blob.bin"))
+        let piece = try read(
+            "Shared/blob.bin",
+            maxBytes: FilesLimits.maximumReadBytes,
+            format: .base64
+        )
+        XCTAssertEqual(piece["bytesRead"], .int(FilesLimits.maximumReadBytes))
+        XCTAssertEqual(piece["nextOffset"], .int(FilesLimits.maximumReadBytes))
+        let rest = try read(
+            "Shared/blob.bin",
+            offset: FilesLimits.maximumReadBytes,
+            maxBytes: FilesLimits.maximumReadBytes,
+            format: .base64
+        )
+        XCTAssertEqual(rest["bytesRead"], .int(10))
+        XCTAssertEqual(rest["truncated"], false)
+    }
+
+    // MARK: - Copying
+
+    func testCopyClonesAFileAndNeverReplaces() throws {
+        let data = Data((0 ..< 200_000).map { UInt8(truncatingIfNeeded: $0) })
+        try data.write(to: shared.appendingPathComponent("a.bin"))
+        let result = try FilesOperations.copy(
+            try access.resolve("Shared/a.bin"),
+            to: try access.resolve("Shared/b.bin", followingFinalSymlink: false)
+        )
+        XCTAssertEqual(result.objectValue?["size"], .int(data.count))
+        XCTAssertEqual(try Data(contentsOf: shared.appendingPathComponent("b.bin")), data)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shared.appendingPathComponent("a.bin").path))
+
+        XCTAssertThrowsError(
+            try FilesOperations.copy(
+                try access.resolve("Shared/a.bin"),
+                to: try access.resolve("Shared/b.bin", followingFinalSymlink: false)
+            )
+        ) { XCTAssertEqual($0 as? FilesError, .alreadyExists("Shared/b.bin")) }
+        XCTAssertThrowsError(
+            try FilesOperations.copy(
+                try access.resolve("Shared/a.bin"),
+                to: try access.resolve("Shared/missing/c.bin", followingFinalSymlink: false)
+            )
+        )
+        // A folder is not copied.
+        try FileManager.default.createDirectory(
+            at: shared.appendingPathComponent("dir"),
+            withIntermediateDirectories: true
+        )
+        XCTAssertThrowsError(
+            try FilesOperations.copy(
+                try access.resolve("Shared/dir"),
+                to: try access.resolve("Shared/dir2", followingFinalSymlink: false)
+            )
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shared.appendingPathComponent("dir2").path))
+    }
+
+    func testCopyStaysInsideTheSharedFolders() throws {
+        _ = try write("secret", to: "secret.txt", in: sibling)
+        try link("escape.txt", to: sibling.appendingPathComponent("secret.txt"))
+        _ = try write("mine", to: "mine.txt")
+
+        // A link to a place outside is refused at the source.
+        XCTAssertThrowsError(try access.resolve("Shared/escape.txt")) {
+            guard case FilesError.escapesFolder = $0 else { return XCTFail("\($0)") }
+        }
+        // A destination written through a link that points out is refused too.
+        try link("outbound", to: sibling)
+        XCTAssertThrowsError(try access.resolve("Shared/outbound/copy.txt"))
+        // A link at the destination isn't followed: it is in the way, so the copy is refused.
+        XCTAssertThrowsError(
+            try FilesOperations.copy(
+                try access.resolve("Shared/mine.txt"),
+                to: try access.resolve("Shared/escape.txt", followingFinalSymlink: false)
+            )
+        )
+        XCTAssertEqual(try text(at: sibling.appendingPathComponent("secret.txt")), "secret")
+    }
+
+    func testCopyRefusesAPhotosLibrary() throws {
+        let library = shared.appendingPathComponent("Pics.photoslibrary")
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        _ = try write("x", to: "a.txt", in: library)
+        _ = try write("y", to: "ok.txt")
+        XCTAssertThrowsError(try access.resolve("Shared/Pics.photoslibrary/a.txt"))
+        XCTAssertThrowsError(try access.resolve("Shared/copy.photoslibrary", followingFinalSymlink: false))
+        XCTAssertThrowsError(try access.resolve("Shared/Pics.photoslibrary/new.txt", followingFinalSymlink: false))
+    }
+
     // MARK: - Moving and trashing
 
     func testMoveStaysInsideTheSharedFoldersAndNeverReplaces() throws {
@@ -567,6 +739,57 @@ final class FilesTests: XCTestCase {
         // truncated reports a match that was left out, not just that the limit was reached.
         XCTAssertEqual(try search(content: "needle", limit: 2)["truncated"], true)
         XCTAssertEqual(try search(content: "needle", limit: 3)["truncated"], false)
+    }
+
+    func testSearchReadsLargeFilesLineByLineAcrossPieces() throws {
+        // About 3 MB, so the pieces of one read cut lines, and a cut can fall inside a match.
+        let count = 250_000
+        var text = ""
+        text.reserveCapacity(count * 14)
+        for number in 0 ..< count { text += "needle-\(String(format: "%05d", number % 100_000))\n" }
+        text += "tail without a newline: LAST-NEEDLE"
+        try Data(text.utf8).write(to: shared.appendingPathComponent("big.log"))
+        XCTAssertGreaterThan(text.utf8.count, 2 * FilesLimits.streamChunkBytes)
+
+        let result = try FilesOperations.search(
+            in: [try access.resolve("Shared")],
+            name: nil,
+            content: "needle",
+            includeHidden: false,
+            limit: count + 10,
+            seconds: 30
+        ).objectValue ?? [:]
+        let hits = result["matches"]?.arrayValue ?? []
+        XCTAssertEqual(hits.count, count + 1)
+        XCTAssertEqual(hits.last?.objectValue?["line"], .int(count + 1))
+        XCTAssertEqual(result["truncated"], false)
+        XCTAssertEqual(result["timedOut"], false)
+    }
+
+    func testSearchHandlesCarriageReturnsAndStopsAtTheLimitInALargeFile() throws {
+        try Data("one\r\ntwo needle\rthree\nfour needle".utf8).write(to: shared.appendingPathComponent("mixed.txt"))
+        let mixed = try FilesOperations.search(
+            in: [try access.resolve("Shared")],
+            name: nil,
+            content: "needle",
+            includeHidden: false,
+            limit: 10,
+            seconds: 5
+        ).objectValue ?? [:]
+        XCTAssertEqual(mixed["matches"]?.arrayValue?.compactMap { $0.objectValue?["line"] }, [.int(2), .int(4)])
+
+        let big = String(repeating: "needle\n", count: 400_000)
+        try Data(big.utf8).write(to: shared.appendingPathComponent("many.txt"))
+        let limited = try FilesOperations.search(
+            in: [try access.resolve("Shared")],
+            name: "many.txt",
+            content: "needle",
+            includeHidden: false,
+            limit: 5,
+            seconds: 5
+        ).objectValue ?? [:]
+        XCTAssertEqual(limited["matches"]?.arrayValue?.count, 5)
+        XCTAssertEqual(limited["truncated"], true)
     }
 
     func testSearchStopsWhenItsTimeBudgetEnds() throws {
