@@ -289,6 +289,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     "repliesTo": .string(
                         description: "A message's @id. Fetches only the threaded replies to that message"
                     ),
+                    "threadRootId": .string(
+                        description: "Same as repliesTo, under the name upstream iMCP uses"
+                    ),
                     "start": .string(
                         description:
                             "Start of the date range (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
@@ -365,7 +368,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             var filter = MessagesStore.MessageFilter()
             if let requestedChatID { filter.chatGUIDs = [requestedChatID] }
             if let id = try Self.string("messageId", in: arguments) { filter.guids = [id] }
-            filter.threadOriginatorGUID = try Self.string("repliesTo", in: arguments)
+            // `threadRootId` is upstream's name for the same filter (mattt/iMCP#411).
+            filter.threadOriginatorGUID =
+                try Self.string("repliesTo", in: arguments) ?? Self.string("threadRootId", in: arguments)
             filter.dateRange = dateRange
             filter.search = arguments["query"]?.stringValue
             filter.isRead = arguments["isRead"]?.boolValue

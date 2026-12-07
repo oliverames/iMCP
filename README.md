@@ -1073,6 +1073,10 @@ leaves that log unreadable, so the newest messages were missing until then.
 If you granted `chat.db` with an earlier version, Messages keeps working from the last checkpoint;
 switch Messages off and on in the iMCP menu to grant the folder instead.
 
+For native iMessage threads, pass a message's `@id` as `repliesTo`
+(or `threadRootId`, upstream's name for it) to `messages_fetch`
+to get only the threaded replies to that message. Each reply has `replyTo`.
+
 Attachment files are a separate matter.
 The sandbox walls off `~/Library/Messages/Attachments` from a grant on its parent folder,
 so reading message attachments (`messages_attachment_read`)
