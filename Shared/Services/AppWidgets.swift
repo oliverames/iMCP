@@ -46,10 +46,15 @@ enum AppWidget: String, CaseIterable, Sendable {
         ]
     }
 
-    /// The `_meta` of a result of `tool`, which tells the view what kind of result it is.
-    static func resultMeta(for tool: Tool) -> Metadata? {
+    /// The `_meta` key of data that only the view reads, such as calendar colors.
+    static let viewDataKey = "imcp/viewData"
+
+    /// The `_meta` of a result of `tool`: what kind of result it is, and any data the tool left for the view.
+    static func resultMeta(for tool: Tool, viewData: [String: Value] = [:]) -> Metadata? {
         guard let kind = tool.meta?[viewKey] else { return nil }
-        return Metadata(additionalFields: [viewKey: kind])
+        var fields: [String: Value] = [viewKey: kind]
+        if !viewData.isEmpty { fields[viewDataKey] = .object(viewData) }
+        return Metadata(additionalFields: fields)
     }
 
     /// The widget's `resources/list` entry.

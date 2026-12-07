@@ -358,7 +358,10 @@ body {
 
   /* ════════ Calendar ════════ */
   const CALENDAR_COLORS = ["#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#30b0c7", "#007aff", "#5856d6", "#af52de", "#ff2d55", "#a2845e"];
+  let calendarColors = {};
   function calendarColor(name) {
+    const known = calendarColors[name];
+    if (typeof known === "string" && /^#[0-9a-f]{6}$/i.test(known)) return known;
     let hash = 0;
     for (const ch of String(name || "")) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
     return CALENDAR_COLORS[hash % CALENDAR_COLORS.length];
@@ -542,11 +545,15 @@ body {
       el("div", "temp", temp(data.temperature)),
       el("div", "cond", str(data.condition, 60)),
       el("div", "hl", "Feels like " + temp(data.apparentTemperature))));
-    const stats = el("div", "stats",
-      el("div", "stat", el("div", "k", "Humidity"), el("div", "v", percent(data.humidity))),
-      el("div", "stat", el("div", "k", "Wind"), el("div", "v", wind(data.windSpeed))),
-      el("div", "stat", el("div", "k", "UV"), el("div", "v", data.uvIndex != null ? String(data.uvIndex) : "–")));
-    card.append(el("div", "panel", stats));
+    // Only what the result reports, as Weather shows only the tiles it has.
+    const tiles = [["Humidity", data.humidity, percent], ["Wind", data.windSpeed, wind], ["UV Index", data.uvIndex, String]]
+      .filter(([, value]) => value != null)
+      .map(([name, value, format]) => el("div", "stat", el("div", "k", name), el("div", "v", format(value))));
+    if (tiles.length) {
+      const stats = el("div", "stats", ...tiles);
+      stats.style.gridTemplateColumns = "repeat(" + tiles.length + ", 1fr)";
+      card.append(el("div", "panel", stats));
+    }
     if (attribution(data)) card.append(el("div", "attrib", attribution(data)));
     return card;
   }
@@ -673,6 +680,8 @@ body {
       case "ui/notifications/tool-result": {
         const result = message.params || {};
         const meta = result._meta && typeof result._meta === "object" ? result._meta : {};
+        const viewData = meta["imcp/viewData"] && typeof meta["imcp/viewData"] === "object" ? meta["imcp/viewData"] : {};
+        calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
         show(meta[VIEW_KEY], dataFrom(result));
         reportSize();
         break;

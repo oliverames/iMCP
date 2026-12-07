@@ -2510,27 +2510,30 @@ actor ServerNetworkManager {
 
                     // An engine's tool leaves its whole result here.
                     let reply = ToolReplyBox()
+                    let viewData = ToolViewDataBox()
                     do {
-                        let value = try await ToolCallContext.$reply.withValue(reply) {
-                            try await ToolCallContext.withCall(
-                                connectionID: connectionID,
-                                client: ToolCallClient(
-                                    name: resolvedClient,
-                                    isVerified: clientNameProvider == nil && client.isVerified
-                                ),
-                                siriConfirmed: siriConfirmed,
-                                operation: {
-                                    try await ToolCallApproval.execute(
-                                        tool: tool,
-                                        in: service,
-                                        arguments: params.arguments ?? [:],
-                                        clientName: resolvedClient,
-                                        isToolAllowed: isToolAllowed
-                                    )
-                                }
-                            )
-                        }
+                        let value = try await ToolCallContext.$viewData.withValue(viewData) {
+                            try await ToolCallContext.$reply.withValue(reply) {
+                                try await ToolCallContext.withCall(
+                                    connectionID: connectionID,
+                                    client: ToolCallClient(
+                                        name: resolvedClient,
+                                        isVerified: clientNameProvider == nil && client.isVerified
+                                    ),
+                                    siriConfirmed: siriConfirmed,
+                                    operation: {
+                                        try await ToolCallApproval.execute(
+                                            tool: tool,
+                                            in: service,
+                                            arguments: params.arguments ?? [:],
+                                            clientName: resolvedClient,
+                                            isToolAllowed: isToolAllowed
+                                        )
+                                    }
+                                )
+                            }
 
+                        }
                         log.notice("Tool \(params.name) executed successfully for \(connectionID)")
                         await record(
                             .succeeded,
@@ -2578,7 +2581,7 @@ actor ServerNetworkManager {
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
                                 isError: false,
-                                _meta: AppWidget.resultMeta(for: tool)
+                                _meta: AppWidget.resultMeta(for: tool, viewData: viewData.data)
                             )
                         }
                     } catch {

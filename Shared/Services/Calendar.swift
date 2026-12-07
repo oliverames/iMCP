@@ -1,4 +1,4 @@
-import Foundation
+import CoreGraphics
 import CoreLocation
 import EventKit
 import Foundation
@@ -242,6 +242,28 @@ final class CalendarService: Service {
             if case .bool(let isRecurring) = arguments["isRecurring"] {
                 events = events.filter { ($0.hasRecurrenceRules) == isRecurring }
             }
+
+            // The view draws each event in its calendar's color, as Calendar does.
+            var colors: [String: Value] = [:]
+            for calendar in Set(events.compactMap(\.calendar)) {
+                // CoreGraphics rather than NSColor, so the iPhone builds this service too.
+                if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+                    let components = calendar.cgColor.converted(to: srgb, intent: .defaultIntent, options: nil)?
+                        .components,
+                    components.count >= 3
+                {
+                    let channel = { (value: CGFloat) in Int((value * 255).rounded()) }
+                    colors[calendar.title] = .string(
+                        String(
+                            format: "#%02x%02x%02x",
+                            channel(components[0]),
+                            channel(components[1]),
+                            channel(components[2])
+                        )
+                    )
+                }
+            }
+            ToolCallContext.viewData?.set("calendarColors", .object(colors))
 
             return JSONLDGraph(
                 events.map { event -> Event in

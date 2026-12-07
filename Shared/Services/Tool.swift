@@ -99,13 +99,26 @@ public enum ToolCallContext {
     /// Where a tool that passes on another server's result puts the whole of it.
     @TaskLocal static var reply: ToolReplyBox?
 
-    /// Whether the person already confirmed this outbound action in Siri on their
-    /// iPhone or iPad, so the Mac must not wait on its own confirmation window.
+    /// Whether the person already confirmed this change in Siri on their paired iPhone or iPad,
+    /// so the Mac must not wait on its own confirmation window.
     ///
-    /// Set only for a call that carries the `imcp.siriConfirmed` request metadata
-    /// on a connection whose access token allows Siri confirmations. The per-service
-    /// Allow tools that make changes switches and token permissions still apply.
+    /// Set only for a call from a paired device that allows Siri to make changes, carrying a valid
+    /// signed confirmation for exactly that call. The per-service Allow tools that make changes
+    /// switches still apply.
     @TaskLocal public static var siriConfirmed: Bool = false
+
+    /// Where a tool puts data that only the view of its result reads, such as calendar colors.
+    @TaskLocal static var viewData: ToolViewDataBox?
+}
+
+/// Data for the view of a tool's result, kept out of the text that the model reads.
+final class ToolViewDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String: Value] = [:]
+
+    var data: [String: Value] { lock.withLock { stored } }
+
+    func set(_ key: String, _ value: Value) { lock.withLock { stored[key] = value } }
 }
 
 /// A JSON-LD document that lists values in `@graph` under one `@context`.
