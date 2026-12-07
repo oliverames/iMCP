@@ -1,3 +1,42 @@
+## 2026-12-07 - Siri Phase 5: reliability, evaluations, Messages sent card, TestFlight 34
+
+**What changed**:
+- "isn't paired" refusals (#39, closed). They had five causes:
+  - Settings captures ran a second `cloudflared` on the same tunnel. Captures now never start the server, the tunnel, or the phone listener (`isCapturingSettings`, plus `CloudflareTunnel.canRun`).
+  - Same-bundle Debug copies replaced the real app's instance.
+  - A Keychain read error swapped in the bootstrap device.
+  - `PhoneCredentials.save()` and `MacEndpoint.save()` deleted the item before adding it. They now update in place, and `load()` keeps the pairing it holds.
+  - A second iPhone iMCP (`local.imcp.ios.84m4zf255g`) was installed. It was uninstalled with Oliver's OK.
+- The Mac logs which pairing check refused a phone.
+- Run Mac Tool answers a tool-list request made by name, such as `list_my_mac_s_tools`.
+- The Siri evaluations check answers without regard to case.
+- Messages:
+  - `messages_send` results show as a sent bubble addressed to the contact's name (`messages-sent` view kind, recipient `name` from Contacts).
+  - The generic view shows chat IDs as phone numbers.
+  - `messages_send` says calling it is what sends, so a client shouldn't show its own draft card.
+- App Store processing refused TestFlight build 33 with ITMS-90626: App Intent descriptions can't contain "mac", "apple", "iphone" or "siri". Build 34 says "computer" in descriptions, parameter descriptions and search keywords. Titles are unchanged.
+
+**Decisions made**:
+- List My Mac's Tools stays the required action in `listsMacTools`. A pass reached through Run Mac Tool doesn't count (#34 open).
+- `Scripts/assemble-ios-skills.sh` was dropped.
+
+**Verified**:
+- `imcp-serverTests`: 1811 passed before the Messages change; `MessagesTests` passed afterward.
+- iOS and Mac builds pass; `sirimetadataanalyzer` reports 0 findings.
+- Siri evaluations on Chickadee, results on #34:
+  - pass: by area, one area, run a named tool, read a note by title, typed actions, unrelated request;
+  - list-by-name reaches the list through Run Mac Tool.
+- TestFlight 1.7.1 (34) is READY_FOR_BETA_TESTING in the automatic internal group "Oliver"; encryption is exempt.
+- The Mac runs a Release build of main at 08b9ce9.
+
+**Left off at**: testing issue #13:
+- Siri evaluations on build 34's reworded descriptions;
+- each network route on its own;
+- the Messages sent card in claude.ai.
+
+An upstream pull request for the result cards was being prepared on `feat/result-cards`.
+
+---
 ## 2026-12-07 - Mac panes checked, second iPhone copy removed, testing issues merged
 
 **What changed**:
