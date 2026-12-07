@@ -8,7 +8,7 @@ struct RootView: View {
     @ObservedObject var connection: PhoneConnection
     @ObservedObject var approvals: PhoneApprovals
     @ObservedObject var activity: PhoneActivityStore
-    @State private var tab = TabID.mac
+    @State private var tab = DebugScreen.current?.tab ?? TabID.mac
     @State private var showingOnboarding = false
 
     private var showsActivity: Bool {
@@ -18,12 +18,22 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             Tab("Mac", systemImage: "macbook", value: TabID.mac) {
-                MacHomeView(connection: connection, approvals: approvals) { showingOnboarding = true }
+                if let screen = DebugScreen.current, screen.tab == .mac, screen.opensPage {
+                    NavigationStack { screen.page(connection: connection) }
+                } else {
+                    MacHomeView(connection: connection, approvals: approvals) { showingOnboarding = true }
+                }
             }
             .badge(approvals.requests.count)
 
             Tab(UIDevice.current.model, systemImage: deviceSymbol, value: TabID.device) {
-                NavigationStack { DeviceServicesView() }
+                NavigationStack {
+                    if let screen = DebugScreen.current, screen.tab == .device, screen.opensPage {
+                        screen.page(connection: connection)
+                    } else {
+                        DeviceServicesView()
+                    }
+                }
             }
 
             if showsActivity {
@@ -63,6 +73,43 @@ struct RootView: View {
 
     private var deviceSymbol: String {
         UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    }
+}
+
+/// A screen to open at launch, for checking the app on a device that can't be tapped from a script.
+/// Debug builds only: `xcrun devicectl device process launch … com.amesconsulting.imcp -- -IMCPScreen health`.
+enum DebugScreen: String {
+    case mac, connection, services, notes, siri, device, health, alarms, activity
+
+    static var current: DebugScreen? {
+        #if DEBUG
+            UserDefaults.standard.string(forKey: "IMCPScreen").flatMap(DebugScreen.init(rawValue:))
+        #else
+            nil
+        #endif
+    }
+
+    var tab: RootView.TabID {
+        switch self {
+        case .mac, .connection, .services, .notes, .siri: return .mac
+        case .device, .health, .alarms: return .device
+        case .activity: return .activity
+        }
+    }
+
+    var opensPage: Bool { ![.mac, .device, .activity].contains(self) }
+
+    @MainActor @ViewBuilder
+    func page(connection: PhoneConnection) -> some View {
+        switch self {
+        case .connection: ConnectionView(connection: connection)
+        case .services: MacServicesView()
+        case .notes: MacServiceView(service: MacService.all.first { $0.id == "notes" }!)
+        case .siri: SiriSettingsView()
+        case .health: DeviceServiceView(domain: .health)
+        case .alarms: DeviceServiceView(domain: .alarms)
+        case .mac, .device, .activity: EmptyView()
+        }
     }
 }
 

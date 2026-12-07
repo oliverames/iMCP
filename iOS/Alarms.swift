@@ -339,7 +339,10 @@ struct AlarmListView: View {
                 ForEach(alarms.indices, id: \.self) { index in
                     let object = alarms[index].objectValue ?? [:]
                     let isTimer = object["kind"]?.stringValue == "timer"
-                    RowLabel(title: object["title"]?.stringValue ?? (isTimer ? "Timer" : "Alarm"), subtitle: detail(object)) {
+                    RowLabel(
+                        title: object["title"]?.stringValue ?? (isTimer ? "Timer" : "Alarm"),
+                        subtitle: detail(object)
+                    ) {
                         SettingsIcon(symbol: isTimer ? "timer" : "alarm.fill", color: .orange)
                     }
                     .swipeActions {
