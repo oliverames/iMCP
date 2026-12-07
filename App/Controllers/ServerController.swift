@@ -1815,7 +1815,14 @@ actor ServerNetworkManager {
     /// Like a read-only access token, the phone only gets tools that read,
     /// and iMCP's settings still decide which of those exist.
     func siriToolServer(clientName: String) async -> MCP.Server {
-        let server = MCP.Server.iMCP()
+        let server = MCP.Server(
+            name: Bundle.main.name ?? "iMCP",
+            version: Bundle.main.shortVersionString ?? "unknown",
+            instructions: """
+                These are the tools on the user's Mac, served live.                 When the user asks which tools the Mac has or what it can do, answer from this list, not from any other list of actions.                 Only the services the user turns on in iMCP have tools.
+                """,
+            capabilities: .init(tools: .init(listChanged: true))
+        )
         let gate = ConnectionApprovalGate()
         try? await gate.approve { true }
         await registerHandlers(
@@ -2264,7 +2271,19 @@ actor ServerNetworkManager {
             let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map { try $0.listing() }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
-            return ListTools.Result(tools: tools)
+            // A phone that dialed in as a client asked for the live list to show its person. The hint
+            // travels with the list itself, which is where Siri reads it, not only in initialize.
+            let isPhoneClient = client.name?.hasPrefix("Siri on ") == true
+            return ListTools.Result(
+                tools: tools,
+                _meta: isPhoneClient
+                    ? Metadata(additionalFields: [
+                        "imcp.note": .string(
+                            "This is the live list of tools on the user's Mac. When the person asks which tools the Mac has, or what it can do, answer from this list and its count, never from any other list of actions."
+                        )
+                    ])
+                    : nil
+            )
         }
 
         await server.withApprovedMethodHandler(CallTool.self, gate: gate) { [weak self] params in
