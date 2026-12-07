@@ -1,3 +1,18 @@
+## 2026-12-07 - iOS app redesigned to match the Mac app (branch `feat/ios-redesign`)
+
+**What changed**:
+- One long status list became three tabs (`RootView`): **Mac** (requests waiting for an answer, the paired Mac with a status badge, Services, Siri), **iPhone/iPad** (Health and Alarms), and **Activity**. The tab bar adapts to a sidebar on iPad, and a new request brings the Mac tab forward with a badge.
+- The Mac app's design pieces now exist on iOS (`SettingsComponents`): `ServiceIcon` (colored circles, gray when off), `StatusBadge`, and `ServiceHeader`, the card that opens every Mac service pane. Health and Alarms pages (`DeviceServicesView`) use that card with the switch in it, as on the Mac.
+- Mac Services (`MacToolsView`, `MacService`) lists the Mac's services with the Mac's names, symbols, colors and descriptions, and each opens a page with the Siri and Shortcuts actions that reach it.
+- The connection page (`ConnectionView`) uses the Mac's route names and symbols ("Your network", "Tailscale public address"), a "Connect via" menu, status badges per route, and Unpair at the bottom. Changing the mode applies at once; addresses entered on the phone have their own Save.
+- Activity is grouped by day, uses the service's circle icon, filters from a toolbar menu, and opens a detail page per call. Approval cards use glass buttons; Alarms and Timers uses a standard empty state and swipe or context menu to cancel.
+- No logic changed: approvals, pairing, sync, and Siri code are untouched. `MacConnectionSection` sits unchanged on the new Siri page (one copy edit).
+
+**Verified**: iOS app builds with no warnings; `swift format lint --strict` clean on the changed files; checked in the iPhone 17 simulator (light and dark) and in previews with sample activity, a pending request, and AX3 text.
+
+**Not verified**: on a device, iPad layout, and live data (the simulator couldn't reach the Mac).
+
+---
 ## 2026-12-07 - Siri finds Mac notes and contacts itself (Phase 4, branch `feat/siri-entities`)
 
 **What changed**:

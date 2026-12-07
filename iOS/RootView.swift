@@ -1,0 +1,280 @@
+import SwiftUI
+import UIKit
+
+/// The app's tabs: the Mac it works for, what this device shares, and what AI apps did.
+struct RootView: View {
+    enum TabID: Hashable { case mac, device, activity }
+
+    @ObservedObject var connection: PhoneConnection
+    @ObservedObject var approvals: PhoneApprovals
+    @ObservedObject var activity: PhoneActivityStore
+    @State private var tab = TabID.mac
+    @State private var showingOnboarding = false
+
+    private var showsActivity: Bool {
+        connection.credentials?.configuration?.features.activityHistory ?? true
+    }
+
+    var body: some View {
+        TabView(selection: $tab) {
+            Tab("Mac", systemImage: "macbook", value: TabID.mac) {
+                MacHomeView(connection: connection, approvals: approvals) { showingOnboarding = true }
+            }
+            .badge(approvals.requests.count)
+
+            Tab(UIDevice.current.model, systemImage: deviceSymbol, value: TabID.device) {
+                NavigationStack { DeviceServicesView() }
+            }
+
+            if showsActivity {
+                Tab("Activity", systemImage: "clock.arrow.circlepath", value: TabID.activity) {
+                    NavigationStack { ActivityView(activity: activity) }
+                }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .onChange(of: approvals.requests.count) { old, new in
+            // A new request brings the Mac tab forward, where it waits at the top.
+            if new > old { tab = .mac }
+        }
+        .sheet(isPresented: $showingOnboarding, onDismiss: { OnboardingGate.hasSeen = true }) {
+            OnboardingView(connection: connection, approvals: approvals) { showingOnboarding = false }
+        }
+        .task {
+            // A first launch opens the guide, which asks for notifications itself.
+            if OnboardingGate.shouldOpenAutomatically(
+                hasSeen: OnboardingGate.hasSeen,
+                isPaired: connection.credentials != nil,
+                hasServiceOn: MobileDomain.allCases.contains { PhoneSettings.isEnabled($0) }
+            ) {
+                showingOnboarding = true
+            } else {
+                OnboardingGate.hasSeen = true
+                approvals.requestNotificationPermission()
+            }
+            await connection.refreshQueue()
+            // Expired requests leave the screen on their own.
+            while !Task.isCancelled {
+                approvals.refresh()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private var deviceSymbol: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+    }
+}
+
+// MARK: - Mac
+
+/// The Mac tab: requests waiting for an answer, the paired Mac and its connection, and its services.
+struct MacHomeView: View {
+    @ObservedObject var connection: PhoneConnection
+    @ObservedObject var approvals: PhoneApprovals
+    let openGuide: () -> Void
+    @State private var showingPairing = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ApprovalsSection(approvals: approvals)
+
+                Section {
+                    if connection.credentials == nil {
+                        UnpairedCard { showingPairing = true }
+                    } else {
+                        NavigationLink {
+                            ConnectionView(connection: connection)
+                        } label: {
+                            MacStatusCard(connection: connection)
+                        }
+                    }
+                } footer: {
+                    Text(
+                        connection.credentials == nil
+                            ? "Data goes only to the Mac you pair, encrypted with a key that stays on this \(UIDevice.current.model). Nothing goes through iCloud."
+                            : "Data goes only to this Mac, encrypted with a key that stays on this \(UIDevice.current.model). Nothing goes through iCloud."
+                    )
+                }
+
+                Section {
+                    NavigationLink {
+                        MacServicesView()
+                    } label: {
+                        RowLabel(title: "Services", subtitle: "What Siri can reach on your Mac") {
+                            SettingsIcon(symbol: "square.grid.2x2.fill", color: .blue)
+                        }
+                    }
+                    NavigationLink {
+                        SiriSettingsView()
+                    } label: {
+                        RowLabel(title: "Siri", subtitle: "Mac notes, contacts, and changes") {
+                            SettingsIcon(symbol: "apple.intelligence", color: .purple)
+                        }
+                    }
+                } header: {
+                    Text("On Your Mac")
+                }
+            }
+            .navigationTitle("Mac")
+            .refreshable { await connection.refresh() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Setup Guide", systemImage: "questionmark.circle", action: openGuide)
+                }
+            }
+            .sheet(isPresented: $showingPairing) {
+                PairingView(connection: connection) { showingPairing = false }
+            }
+        }
+    }
+}
+
+/// The paired Mac: its name and what the connection is doing.
+private struct MacStatusCard: View {
+    @ObservedObject var connection: PhoneConnection
+    @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 48
+
+    var body: some View {
+        HStack(spacing: 14) {
+            SettingsIcon(symbol: "macbook", color: .blue, size: iconSize)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(connection.credentials?.macName ?? "Your Mac")
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                MacConnectionBadge(connection: connection)
+                if let detail = connection.statusDetail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The connection's state as a badge, in the Mac app's colors.
+struct MacConnectionBadge: View {
+    @ObservedObject var connection: PhoneConnection
+
+    var body: some View {
+        switch connection.phase {
+        case .unpaired:
+            StatusBadge(text: "Not paired")
+        case .searching:
+            StatusBadge(text: "Looking for your Mac", kind: .neutral, symbol: "ellipsis")
+        case .connected:
+            StatusBadge(
+                text: connection.activeTransport.map { "Connected · \($0.routeName)" } ?? "Connected",
+                kind: .good,
+                symbol: "checkmark"
+            )
+        case .failed:
+            StatusBadge(text: "Not connected", kind: .attention, symbol: "exclamationmark.triangle.fill")
+        }
+    }
+}
+
+/// What a phone that isn't paired shows in place of the Mac: how to pair.
+private struct UnpairedCard: View {
+    let pair: () -> Void
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolSize: CGFloat = 44
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "macbook.and.iphone")
+                .font(.system(size: symbolSize))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text("Not Paired")
+                .font(.headline)
+            Text("In iMCP on your Mac, open Settings > iPhone & iPad and click Pair a New Device.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("Pair with a Mac…", action: pair)
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+    }
+}
+
+extension PhoneConnection {
+    /// A line under the badge when the state needs explaining.
+    var statusDetail: String? {
+        switch phase {
+        case .failed(let message):
+            if credentials == nil { return message }
+            return "Changes wait on this device and go when it reconnects."
+        default:
+            return nil
+        }
+    }
+}
+
+extension MobileTransportMode {
+    /// The route's name, as the Mac app's iPhone & iPad settings say it.
+    var routeName: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .localOnly: return "Your network"
+        case .tailscaleVPN: return "Tailscale"
+        case .tailscaleFunnel: return "Tailscale public address"
+        case .cloudflare: return "Cloudflare Tunnel"
+        }
+    }
+
+    /// The route's symbol, as the Mac app's iPhone & iPad settings show it.
+    var routeSymbol: String {
+        switch self {
+        case .automatic: return "point.3.connected.trianglepath.dotted"
+        case .localOnly: return "house"
+        case .tailscaleVPN: return "lock.shield"
+        case .tailscaleFunnel: return "network"
+        case .cloudflare: return "cloud"
+        }
+    }
+}
+
+/// Siri's access to the Mac, on its own page.
+struct SiriSettingsView: View {
+    var body: some View {
+        Form {
+            MacConnectionSection()
+        }
+        .navigationTitle("Siri")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+#Preview("Root") {
+    RootView(connection: .shared, approvals: .shared, activity: .shared)
+}
+
+#Preview("Mac, with a request") {
+    let approvals = PhoneApprovals.shared
+    _ = approvals.inbox.sync(
+        pending: [
+            RemoteApprovalRequest(
+                id: "preview",
+                kind: .send,
+                title: "Claude wants to send a message",
+                details: ["To: Sam Rivera", "Service: Messages"],
+                body: "Running ten minutes late, save me a seat.",
+                expiresAt: Date().addingTimeInterval(120)
+            )
+        ],
+        ack: []
+    )
+    approvals.refresh()
+    return MacHomeView(connection: .shared, approvals: approvals) {}
+}

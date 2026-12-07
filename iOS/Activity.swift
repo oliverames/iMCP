@@ -101,11 +101,20 @@ final class PhoneActivityStore: ObservableObject {
 
 enum ActivityFilter: String, CaseIterable, Identifiable {
     case all = "All"
-    case writes = "Writes"
+    case writes = "Changes"
     case reads = "Reads"
-    case deniedOrFailed = "Denied/Failed"
+    case deniedOrFailed = "Denied or Failed"
 
     var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .all: return "tray.full"
+        case .writes: return "pencil"
+        case .reads: return "eye"
+        case .deniedOrFailed: return "exclamationmark.triangle"
+        }
+    }
 
     func matches(_ event: MobileActivityEvent) -> Bool {
         switch self {
@@ -117,30 +126,7 @@ enum ActivityFilter: String, CaseIterable, Identifiable {
     }
 }
 
-struct ActivitySection: View {
-    @ObservedObject var activity: PhoneActivityStore
-
-    var body: some View {
-        Section {
-            NavigationLink {
-                ActivityView(activity: activity)
-            } label: {
-                LabeledContent("Activity History") {
-                    Text(activity.events.isEmpty ? "None" : "\(activity.events.count)")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            ForEach(activity.events.prefix(3)) { event in
-                ActivityRow(event: event)
-            }
-        } header: {
-            Text("Activity")
-        } footer: {
-            Text("Records every tool call processed by iMCP on your Mac.")
-        }
-    }
-}
-
+/// Every tool call that iMCP on the Mac handled, newest first, grouped by day.
 struct ActivityView: View {
     @ObservedObject var activity: PhoneActivityStore
     @State private var filter: ActivityFilter = .all
@@ -159,63 +145,101 @@ struct ActivityView: View {
         }
     }
 
+    private var days: [(day: Date, events: [MobileActivityEvent])] {
+        let calendar = Calendar.current
+        let grouped = Dictionary(grouping: filteredEvents) { calendar.startOfDay(for: $0.timestamp) }
+        return grouped.keys.sorted(by: >).map { ($0, grouped[$0] ?? []) }
+    }
+
     var body: some View {
         List {
-            Section {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(ActivityFilter.allCases) { option in
-                            Button {
-                                filter = option
-                            } label: {
-                                Text(option.rawValue)
-                                    .font(.subheadline.weight(.medium))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        filter == option
-                                            ? AnyShapeStyle(Color.accentColor)
-                                            : AnyShapeStyle(Color(.secondarySystemFill)),
-                                        in: Capsule()
-                                    )
-                                    .foregroundStyle(filter == option ? .white : .primary)
-                            }
-                            .buttonStyle(.plain)
+            ForEach(days, id: \.day) { day in
+                Section {
+                    ForEach(day.events) { event in
+                        NavigationLink(value: event.id) {
+                            ActivityRow(event: event)
                         }
                     }
-                    .padding(.vertical, 2)
-                }
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            }
-
-            if filteredEvents.isEmpty {
-                ContentUnavailableView(
-                    activity.events.isEmpty ? "No Activity Yet" : "No Matching Events",
-                    systemImage: "clock.arrow.circlepath",
-                    description: Text(
-                        activity.events.isEmpty
-                            ? "Tool calls run on your paired Mac appear here."
-                            : "Try another filter or search term."
-                    )
-                )
-            } else {
-                ForEach(filteredEvents) { event in
-                    ActivityRow(event: event)
+                } header: {
+                    Text(dayTitle(day.day))
                 }
             }
         }
-        .navigationTitle("Activity")
-        .searchable(text: $searchText, prompt: "Client, service, or tool")
+        .overlay {
+            if filteredEvents.isEmpty {
+                if activity.events.isEmpty {
+                    ContentUnavailableView(
+                        "No Activity",
+                        systemImage: "clock.arrow.circlepath",
+                        description: Text("Tool calls that AI apps make through iMCP on your Mac appear here.")
+                    )
+                } else if !searchText.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                } else {
+                    ContentUnavailableView(
+                        "No \(filter.rawValue)",
+                        systemImage: filter.symbol,
+                        description: Text("Choose another filter to see more.")
+                    )
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(filter == .all ? "Activity" : filter.rawValue)
+        .navigationDestination(for: UUID.self) { id in
+            if let event = activity.events.first(where: { $0.id == id }) {
+                ActivityDetailView(event: event)
+            }
+        }
+        .searchable(text: $searchText, prompt: "App, service, or tool")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Clear", role: .destructive) { confirmingClear = true }
-                    .disabled(activity.events.isEmpty)
+                Menu {
+                    Picker("Show", selection: $filter) {
+                        ForEach(ActivityFilter.allCases) { option in
+                            Label(option.rawValue, systemImage: option.symbol).tag(option)
+                        }
+                    }
+                    Divider()
+                    Button("Clear History", systemImage: "trash", role: .destructive) { confirmingClear = true }
+                        .disabled(activity.events.isEmpty)
+                } label: {
+                    Label(
+                        "Filter",
+                        systemImage: filter == .all
+                            ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
+                    )
+                }
             }
         }
         .confirmationDialog("Clear activity history?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { activity.clear() }
         } message: {
-            Text("Removes synced tool-call history from this device.")
+            Text("Removes the history from this device. The Mac keeps its own.")
+        }
+    }
+
+    private func dayTitle(_ day: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).month(.wide).day())
+    }
+}
+
+/// The service a tool belongs to, with the Mac app's symbol and color.
+private struct ActivityServiceIcon: View {
+    let serviceName: String
+
+    var body: some View {
+        if let service = MacService.all.first(where: { $0.name.caseInsensitiveCompare(serviceName) == .orderedSame }) {
+            ServiceIcon(symbol: service.symbol, color: service.color)
+        } else if let domain = MobileDomain.allCases.first(where: {
+            $0.title.caseInsensitiveCompare(serviceName) == .orderedSame
+        }) {
+            ServiceIcon(symbol: domain.symbolName, color: domain.tint)
+        } else {
+            ServiceIcon(symbol: "wrench.and.screwdriver.fill", color: .gray)
         }
     }
 }
@@ -224,66 +248,116 @@ struct ActivityRow: View {
     let event: MobileActivityEvent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(event.toolName)
-                    .font(.headline.monospaced())
-                    .lineLimit(1)
-                Spacer()
-                badge(
-                    event.isWrite ? "Write" : "Read",
-                    color: event.isWrite ? .orange : .blue
-                )
-                badge(outcomeLabel, color: outcomeColor)
-            }
-
-            HStack {
-                Text("\(event.clientName) · \(event.serviceName)")
+        HStack(alignment: .top, spacing: 14) {
+            ActivityServiceIcon(serviceName: event.serviceName)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(event.toolName)
+                        .font(.body.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Text(event.timestamp, format: .dateTime.hour().minute())
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Text(event.clientName)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer()
-                Text("\(event.durationMs) ms")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if event.isWrite || event.outcome != .succeeded {
+                    HStack(spacing: 6) {
+                        if event.isWrite { StatusBadge(text: "Change", kind: .neutral, symbol: "pencil") }
+                        if event.outcome != .succeeded {
+                            StatusBadge(text: event.outcome.label, kind: event.outcome.badgeKind)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
-
-            if let detail = event.detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(event.outcome == .succeeded ? .secondary : outcomeColor)
-                    .lineLimit(3)
-            }
-
-            Text(event.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute().second())
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private var outcomeLabel: String {
-        switch event.outcome {
+/// One tool call, in full.
+struct ActivityDetailView: View {
+    let event: MobileActivityEvent
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("Tool") {
+                    Text(event.toolName).font(.body.monospaced()).textSelection(.enabled)
+                }
+                LabeledContent("Service", value: event.serviceName)
+                LabeledContent("App", value: event.clientName)
+                LabeledContent("Kind", value: event.isWrite ? "Change" : "Read")
+            }
+            Section {
+                LabeledContent("Result") {
+                    StatusBadge(text: event.outcome.label, kind: event.outcome.badgeKind)
+                }
+                LabeledContent("Time") {
+                    Text(event.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute().second())
+                }
+                LabeledContent("Duration") {
+                    Text(Duration.milliseconds(event.durationMs), format: .units(allowed: [.seconds, .milliseconds]))
+                }
+            }
+            if let detail = event.detail, !detail.isEmpty {
+                Section("Details") {
+                    Text(detail)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle(event.serviceName)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension MobileActivityEvent.Outcome {
+    var label: String {
+        switch self {
         case .succeeded: return "Succeeded"
         case .failed: return "Failed"
         case .denied: return "Denied"
         }
     }
 
-    private var outcomeColor: Color {
-        switch event.outcome {
-        case .succeeded: return .green
-        case .failed: return .red
-        case .denied: return .orange
+    var badgeKind: StatusBadge.Kind {
+        switch self {
+        case .succeeded: return .good
+        case .failed: return .bad
+        case .denied: return .attention
         }
     }
+}
 
-    private func badge(_ title: String, color: Color) -> some View {
-        Text(title)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
-            .foregroundStyle(color)
-    }
+#Preview("Activity") {
+    let store = PhoneActivityStore(url: nil)
+    let now = Date()
+    _ = store.sync(
+        MobileActivitySyncRequest(events: [
+            .init(
+                sequence: 4, timestamp: now, clientName: "Claude", serviceName: "Messages",
+                toolName: "messages_send", isWrite: true, outcome: .denied, detail: "You denied it on the Mac.",
+                durationMs: 4200),
+            .init(
+                sequence: 3, timestamp: now.addingTimeInterval(-600), clientName: "Claude", serviceName: "Notes",
+                toolName: "notes_search", isWrite: false, outcome: .succeeded, durationMs: 180),
+            .init(
+                sequence: 2, timestamp: now.addingTimeInterval(-3600), clientName: "Claude Code",
+                serviceName: "Calendar", toolName: "events_create", isWrite: true, outcome: .succeeded,
+                durationMs: 320),
+            .init(
+                sequence: 1, timestamp: now.addingTimeInterval(-90_000), clientName: "ChatGPT",
+                serviceName: "Health", toolName: "health_statistics", isWrite: false, outcome: .failed,
+                detail: "Health is off on the iPhone.", durationMs: 95),
+        ])
+    )
+    return NavigationStack { ActivityView(activity: store) }
 }

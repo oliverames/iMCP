@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// The guide opens on its own once, at the first launch of a phone that isn't set up yet.
 /// A phone that is already paired, or has a service on, never sees it unasked.
-/// "Setup Guide" on the status screen opens it again.
+/// "Setup Guide" on the Mac tab opens it again.
 enum OnboardingGate {
     static let seenDefaultsKey = "hasSeenOnboarding"
 
@@ -43,13 +43,14 @@ struct OnboardingView: View {
                     .frame(maxWidth: .infinity)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .background(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom) { actionBar }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if step != .done {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Skip", action: finish)
-                            .accessibilityHint("Closes the guide. You can open it again from the status screen.")
+                            .accessibilityHint("Closes the guide. You can open it again from the Mac tab.")
                     }
                 }
                 ToolbarItem(placement: .principal) {
@@ -232,7 +233,7 @@ private struct PairingStep: View {
                     PointRow(
                         symbol: "2.circle",
                         title: "Click Pair",
-                        detail: "In iMCP's Settings, open iPhone & iPad and click Pair. A code appears."
+                        detail: "In iMCP's Settings, open iPhone & iPad and click Pair a New Device. A code appears."
                     )
                     PointRow(
                         symbol: "3.circle",
@@ -284,7 +285,7 @@ private struct PermissionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                SettingsIcon(symbol: domain.symbolName, color: domain.tint)
+                ServiceIcon(symbol: domain.symbolName, color: domain.tint, isOn: enabled, size: 36)
                 Text(domain.title).font(.headline)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -315,7 +316,7 @@ private struct PermissionCard: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private func turnOn() {
@@ -354,7 +355,7 @@ private struct ApprovalsStep: View {
                     symbol: "list.bullet.rectangle",
                     title: "Review, then approve",
                     detail:
-                        "Requests wait at the top of the status screen with everything the app asked for. Approving asks once more."
+                        "Requests wait at the top of the Mac tab with everything the app asked for. Approving asks once more."
                 )
                 PointRow(
                     symbol: "clock.badge.xmark",
@@ -387,10 +388,10 @@ private struct DoneStep: View {
                 symbol: "checkmark.circle",
                 title: "You're Set",
                 message: connection.credentials == nil
-                    ? "Pair with a Mac from the status screen whenever you're ready."
+                    ? "Pair with a Mac from the Mac tab whenever you're ready."
                     : "This iPhone is ready. AI apps you approve in iMCP on your Mac can now reach what you turned on."
             )
-            Text("To see this guide again, tap Setup Guide on the status screen.")
+            Text("To see this guide again, tap the question mark on the Mac tab.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

@@ -152,7 +152,7 @@ extension PhoneBackend {
 
 // MARK: - Views
 
-/// The approvals waiting for an answer, at the top of the status screen.
+/// The approvals waiting for an answer, at the top of the Mac tab.
 struct ApprovalsSection: View {
     @ObservedObject var approvals: PhoneApprovals
     @State private var confirming: RemoteApprovalRequest?
@@ -168,7 +168,7 @@ struct ApprovalsSection: View {
             } header: {
                 Text("Waiting for You")
             } footer: {
-                Text("The first answer from this device or the Mac counts. A request nobody answers is denied.")
+                Text("The first answer from here or the Mac counts. A request nobody answers is denied.")
             }
             .sheet(item: $confirming) { request in
                 ApprovalConfirmation(request: request) { approvals.answer(request.id, $0) }
@@ -188,16 +188,21 @@ private struct ApprovalRow: View {
     @State private var canApprove = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             ApprovalDetails(request: request)
-            HStack {
-                Button("Deny", role: .destructive, action: onDeny)
-                    .buttonStyle(.bordered)
-                Spacer()
-                Button("Approve…", action: onApprove)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canApprove)
+            HStack(spacing: 10) {
+                Button(role: .destructive, action: onDeny) {
+                    Text("Deny").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .foregroundStyle(.red)
+                Button(action: onApprove) {
+                    Text("Review…").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(!canApprove)
             }
+            .controlSize(.large)
         }
         .padding(.vertical, 4)
         .task {
@@ -212,18 +217,29 @@ private struct ApprovalDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(request.title).font(.headline)
-            ForEach(request.details, id: \.self) { Text($0).font(.subheadline) }
+            HStack(alignment: .top, spacing: 12) {
+                SettingsIcon(symbol: "hand.raised.fill", color: .purple)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(request.title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Expires \(request.expiresAt, style: .relative)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ForEach(request.details, id: \.self) {
+                Text($0)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let body = request.body {
                 Text(body)
-                    .font(.body)
-                    .padding(8)
+                    .font(.callout)
+                    .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            Text("Expires \(request.expiresAt, style: .relative)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -237,20 +253,20 @@ private struct ApprovalConfirmation: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView { ApprovalDetails(request: request).padding() }
-                .navigationTitle("Approve?")
+            List { ApprovalDetails(request: request).padding(.vertical, 4) }
+                .navigationTitle("Review Request")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         if request.offersFullAccess == true {
                             // The request lets the person choose how much to allow.
                             Menu("Approve") {
-                                Button("Read-only") {
+                                Button("Allow Reading Only") {
                                     onApprove(.approve)
                                     dismiss()
                                 }
-                                Button("Full access") {
+                                Button("Allow Full Access") {
                                     onApprove(.approveFull)
                                     dismiss()
                                 }

@@ -335,31 +335,35 @@ struct AlarmListView: View {
 
     var body: some View {
         List {
-            if alarms.isEmpty {
-                Text("No alarms or timers.").foregroundStyle(.secondary)
-            }
-            ForEach(alarms.indices, id: \.self) { index in
-                let object = alarms[index].objectValue ?? [:]
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(object["title"]?.stringValue ?? "Alarm")
-                    Text(detail(object)).font(.caption).foregroundStyle(.secondary)
-                }
-                .swipeActions {
-                    Button("Cancel", role: .destructive) {
-                        guard let id = object["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else { return }
-                        Task {
-                            do {
-                                try await AlarmsPhoneService.cancelFromApp(id)
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                            refresh()
-                        }
+            Section {
+                ForEach(alarms.indices, id: \.self) { index in
+                    let object = alarms[index].objectValue ?? [:]
+                    let isTimer = object["kind"]?.stringValue == "timer"
+                    RowLabel(title: object["title"]?.stringValue ?? (isTimer ? "Timer" : "Alarm"), subtitle: detail(object)) {
+                        SettingsIcon(symbol: isTimer ? "timer" : "alarm.fill", color: .orange)
+                    }
+                    .swipeActions {
+                        Button("Cancel", systemImage: "xmark", role: .destructive) { cancel(object) }
+                    }
+                    .contextMenu {
+                        Button("Cancel", systemImage: "xmark", role: .destructive) { cancel(object) }
                     }
                 }
+            } footer: {
+                if let error {
+                    Text(error).foregroundStyle(.red)
+                } else if !alarms.isEmpty {
+                    Text("Swipe left to cancel an alarm or timer.")
+                }
             }
-            if let error {
-                Text(error).foregroundStyle(.red)
+        }
+        .overlay {
+            if alarms.isEmpty {
+                ContentUnavailableView(
+                    "No Alarms or Timers",
+                    systemImage: "alarm",
+                    description: Text("Alarms and timers that AI apps set on this device appear here.")
+                )
             }
         }
         .navigationTitle("Alarms and Timers")
@@ -369,12 +373,25 @@ struct AlarmListView: View {
         }
     }
 
+    private func cancel(_ object: [String: Value]) {
+        guard let id = object["id"]?.stringValue.flatMap(UUID.init(uuidString:)) else { return }
+        Task {
+            do {
+                try await AlarmsPhoneService.cancelFromApp(id)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            refresh()
+        }
+    }
+
     private func refresh() {
         alarms = AlarmsPhoneService.snapshot()
     }
 
     private func detail(_ object: [String: Value]) -> String {
-        var parts = [object["kind"]?.stringValue == "timer" ? "Timer" : "Alarm"]
+        var parts: [String] = []
         if let fireAt = object["fire_at"]?.stringValue.flatMap(MobileArguments.parse) {
             parts.append(fireAt.formatted(date: .abbreviated, time: .shortened))
         } else if let hour = object["hour"]?.intValue, let minute = object["minute"]?.intValue {
@@ -385,7 +402,7 @@ struct AlarmListView: View {
         } else if let seconds = object["duration_seconds"]?.intValue {
             parts.append(Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds])))
         }
-        parts.append(object["state"]?.stringValue ?? "")
+        if let state = object["state"]?.stringValue, !state.isEmpty { parts.append(state.capitalizedFirst) }
         return parts.joined(separator: " · ")
     }
 }
