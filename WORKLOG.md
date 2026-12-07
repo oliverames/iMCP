@@ -3,6 +3,7 @@
 - Docs: AGENTS.md maps the workspace (what each folder beside this checkout is, and what is public) and gains short build, install and upstream-PR steps. This file is the only session log, trimmed to recent entries. The README's engine section is condensed and points to `EngineManifest` for the `engine.json` fields. Stale lists of upstream PRs fixed. Outside the repo, the old worklog, finished plans and parity notes moved to `../research/archive`; the engines repo dropped its applied patch, the rename table (`lib/tool_names.py json` prints it) and plans kept in research.
 - Audit fixes: reviewed previews keep their card and Apply button with "Show cards only for changes" on; changes made through Notes' own code (checklist, edit, table, tags, pin, link, rich append) read the note back from the database, which keeps checklist state, instead of through scripting; a `## Title` heading names a Markdown note; card Markdown is capped at 40,000 characters.
 - With cards for changes only, read actions of notes_checklist, notes_table, notes_tags and notes_link come back as text (#45).
+- Installed on both Macs (backups `iMCP-before-docs-cleanup-2026-12-07.app`); imcp.dev `/` 200, `/mcp` 401.
 - Open: oliverames/imcp-engines#7 (preview card shows the note before the edit).
 
 ## 2026-12-07 - Messages card: a search across conversations shows each conversation apart
