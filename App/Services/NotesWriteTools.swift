@@ -14,7 +14,7 @@ protocol NotesScriptRunning: Sendable {
 struct AppleNotesScriptRunner: NotesScriptRunning {
     func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
         do {
-            let result = try await NSAppleScript.execute(source, calling: subroutine)
+            let result = try await NSAppleScript.execute(source, calling: subroutine, in: "com.apple.Notes")
             guard result.descriptorType == typeAEList else { return [] }
             return (0 ..< result.numberOfItems).compactMap { result.atIndex($0 + 1)?.stringValue }
         } catch let error as NSAppleScript.ExecutionError {
