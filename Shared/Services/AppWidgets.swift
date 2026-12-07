@@ -95,6 +95,10 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// for a client that still has a tool list from before the setting changed.
     static let hiddenKind = "none"
 
+    /// A view-data flag a tool sets when this call gets no card, though the tool's others may:
+    /// a read action of a tool that also makes changes, while cards are shown for changes only.
+    static let hideCardKey = "hideCard"
+
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
 
@@ -130,13 +134,13 @@ enum AppWidget: String, CaseIterable, Sendable {
         viewData: [String: Value] = [:],
         defaults: UserDefaults = .standard
     ) -> Metadata? {
-        guard showsCard(for: tool, defaults: defaults) else {
+        guard showsCard(for: tool, defaults: defaults), viewData[hideCardKey] != .bool(true) else {
             return tool.meta?["ui"] != nil || defaultToolMeta(for: tool)[viewKey] != nil
                 ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
         }
         guard let kind = tool.meta?[viewKey] ?? defaultToolMeta(for: tool)[viewKey] else { return nil }
         var fields: [String: Value] = [viewKey: kind]
-        if !viewData.isEmpty { fields[viewDataKey] = .object(viewData) }
+        if !viewData.isEmpty { fields[viewDataKey] = .object(viewData.filter { $0.key != hideCardKey }) }
         return Metadata(additionalFields: fields)
     }
 

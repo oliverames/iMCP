@@ -426,6 +426,16 @@ final class ResultCardsTests: XCTestCase {
         XCTAssertFalse(try hasWidget(tool("notes_search", readOnly: true, meta: widget)))
     }
 
+    func testAReadActionOfAToolThatChangesThingsGetsNoCardWhenOnlyChangesGetOne() {
+        defaults.set(true, forKey: AppWidget.changesOnlyKey)
+        let checklist = tool("notes_checklist", readOnly: false)
+        let hidden = AppWidget.resultMeta(for: checklist, viewData: [AppWidget.hideCardKey: true], defaults: defaults)
+        XCTAssertEqual(hidden?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
+        let shown = AppWidget.resultMeta(for: checklist, viewData: ["note": ["title": "T"]], defaults: defaults)
+        XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
+        XCTAssertNil(shown?.fields[AppWidget.viewDataKey]?.objectValue?[AppWidget.hideCardKey])
+    }
+
     func testAResultWithoutACardTellsTheViewToDrawNothing() throws {
         defaults.set(true, forKey: AppWidget.changesOnlyKey)
         let meta = AppWidget.resultMeta(for: tool("files_write", readOnly: false), defaults: defaults)
