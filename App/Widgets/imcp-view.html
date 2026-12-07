@@ -1404,7 +1404,7 @@ body {
   }
 
   // MCP Apps bridge: JSON-RPC 2.0 over postMessage with the host.
-  let nextId = 1, ready = false, lastSize = "";
+  let nextId = 1, ready = false, lastSize = "", received = false;
   const waiting = new Map();
   const post = (message) => window.parent.postMessage(message, "*");
   const notify = (method, params) => post({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
@@ -1438,7 +1438,11 @@ body {
     }
     switch (message.method) {
       case "ui/notifications/tool-result": {
-        const result = message.params || {};
+        let result = message.params || {};
+        // Some hosts wrap the result; take it either way.
+        if (!Array.isArray(result.content) && result.result && typeof result.result === "object") result = result.result;
+        else if (!Array.isArray(result.content) && result.toolResult && typeof result.toolResult === "object") result = result.toolResult;
+        received = true;
         const meta = result._meta && typeof result._meta === "object" ? result._meta : {};
         const viewData = meta["imcp/viewData"] && typeof meta["imcp/viewData"] === "object" ? meta["imcp/viewData"] : {};
         calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
@@ -1465,6 +1469,12 @@ body {
     params: { appInfo: { name: "iMCP", version: "1.0.0" }, appCapabilities: {}, protocolVersion: "2026-01-26" }
   });
   new ResizeObserver(reportSize).observe(document.body);
+  // A host that never sends the result would leave an empty card: say where the result is.
+  setTimeout(() => {
+    if (received || root.childElementCount) return;
+    root.append(el("div", "card", el("div", "empty", "This view didn't receive the result. The conversation has it.")));
+    reportSize();
+  }, 20000);
   // For a page opened by itself, such as a preview: window.iMCPView("events", data).
   window.iMCPView = show;
 })();

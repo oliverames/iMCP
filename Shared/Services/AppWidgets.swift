@@ -126,6 +126,12 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// No network access, and no outside files but Apple Music artwork. The card draws its own border.
     private static let policy: Value = [
         "prefersBorder": false,
-        "csp": ["connectDomains": [], "resourceDomains": ["https://*.mzstatic.com"]],
+        "csp": [
+            "connectDomains": [],
+            "resourceDomains": [
+                "https://*.mzstatic.com", "https://is1-ssl.mzstatic.com", "https://is2-ssl.mzstatic.com",
+                "https://is3-ssl.mzstatic.com", "https://is4-ssl.mzstatic.com", "https://is5-ssl.mzstatic.com",
+            ],
+        ],
     ]
 }
