@@ -165,8 +165,8 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets how many tools the user's Mac has, by area, with example names. Use it for questions about the Mac's tools or abilities. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
-        searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
+        "Gets how many tools the user's computer has, by area, with example names. Use it for questions about the computer's tools or abilities. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
+        searchKeywords: ["computer", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Get my Mac's tool count") }
@@ -174,7 +174,7 @@ struct ListMacToolsIntent {
     @Parameter(
         title: "Area",
         description:
-            "An area of the Mac, such as notes, mail, safari, files, reminders, or terminal, or the start of a tool's name. Leave it out for every tool's name.",
+            "An area of the computer, such as notes, mail, safari, files, reminders, or terminal, or the start of a tool's name. Leave it out for every tool's name.",
         default: ""
     )
     var area: String
@@ -190,8 +190,8 @@ struct ListMacToolsIntent {
 struct CallMacToolIntent {
     static let title: LocalizedStringResource = "Run Mac Tool"
     static let description = IntentDescription(
-        "Runs a tool on the user's Mac by its exact name, such as safari_tabs_list, with its arguments as a JSON object. Use it when the user names a tool or asks to run one, and for any Mac tool no other action covers. A tool that can change something asks the user to confirm first.",
-        searchKeywords: ["mac", "tool", "run", "call", "execute", "iMCP"]
+        "Runs a tool on the user's computer by its exact name, such as safari_tabs_list, with its arguments as a JSON object. Use it when the user names a tool or asks to run one, and for any tool there that no other action covers. A tool that can change something asks the user to confirm first.",
+        searchKeywords: ["computer", "tool", "run", "call", "execute", "iMCP"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary {
@@ -200,7 +200,7 @@ struct CallMacToolIntent {
 
     @Parameter(
         title: "Tool Name",
-        description: "The tool's exact name on the Mac, such as safari_tabs_list or files_read."
+        description: "The tool's exact name on the computer, such as safari_tabs_list or files_read."
     )
     var toolName: String
 
@@ -247,8 +247,8 @@ struct CallMacToolIntent {
 struct SearchMacMailIntent {
     static let title: LocalizedStringResource = "Search Mac Mail"
     static let description = IntentDescription(
-        "Searches the local Mail index on the user's Mac for messages whose sender or subject matches, newest first. Returns message ids for Read Mac Mail. Does not search bodies.",
-        searchKeywords: ["mail", "email", "search", "inbox", "mac"]
+        "Searches the local Mail index on the user's computer for messages whose sender or subject matches, newest first. Returns message ids for reading one message. Does not search bodies.",
+        searchKeywords: ["mail", "email", "search", "inbox", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Search Mac mail for \(\.$query)") }
@@ -272,13 +272,13 @@ struct SearchMacMailIntent {
 struct ReadMacMailIntent {
     static let title: LocalizedStringResource = "Read Mac Mail"
     static let description = IntentDescription(
-        "Reads one local message on the user's Mac by its id from Search Mac Mail. HTML is returned as labeled data; remote content is never loaded.",
-        searchKeywords: ["mail", "email", "read", "message", "mac"]
+        "Reads one local message on the user's computer by its id from a mail search. HTML is returned as labeled data; remote content is never loaded.",
+        searchKeywords: ["mail", "email", "read", "message", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Read Mac mail \(\.$id)") }
 
-    @Parameter(title: "Message Id", description: "The message id from Search Mac Mail.")
+    @Parameter(title: "Message Id", description: "The message id from a mail search.")
     var id: String
 
     func perform() async throws -> some ReturnsValue<String> {
@@ -291,8 +291,8 @@ struct ReadMacMailIntent {
 struct SendMacMessageIntent {
     static let title: LocalizedStringResource = "Send Mac Message"
     static let description = IntentDescription(
-        "Sends a text message from the Messages app on the user's Mac. Confirms the recipient and text before sending. The Mac skips its own confirmation window for a Siri-confirmed send.",
-        searchKeywords: ["message", "text", "send", "imessage", "mac"]
+        "Sends a text message from the Messages app on the user's computer. Confirms the recipient and text before sending. The computer skips its own confirmation window for a send confirmed here.",
+        searchKeywords: ["message", "text", "send", "imessage", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Send \(\.$text) to \(\.$recipient)") }
@@ -322,8 +322,8 @@ struct SendMacMessageIntent {
 struct ListSafariTabsIntent {
     static let title: LocalizedStringResource = "List Safari Tabs"
     static let description = IntentDescription(
-        "Lists the tabs open in Safari on the user's Mac, window by window, front window first, with each tab's title and address.",
-        searchKeywords: ["safari", "tabs", "browser", "mac"]
+        "Lists the tabs open in Safari on the user's computer, window by window, front window first, with each tab's title and address.",
+        searchKeywords: ["safari", "tabs", "browser", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("List Safari tabs") }
@@ -338,8 +338,8 @@ struct ListSafariTabsIntent {
 struct ReadMacFileIntent {
     static let title: LocalizedStringResource = "Read Mac File"
     static let description = IntentDescription(
-        "Reads a file from a folder the user shared with iMCP on the Mac. The path starts with the shared folder's name, then the file inside it, such as Documents/notes.txt.",
-        searchKeywords: ["file", "read", "document", "mac", "files"]
+        "Reads a file from a folder the user shared with iMCP on the computer. The path starts with the shared folder's name, then the file inside it, such as Documents/notes.txt.",
+        searchKeywords: ["file", "read", "document", "computer", "files"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Read \(\.$path)") }
@@ -360,8 +360,8 @@ struct ReadMacFileIntent {
 struct RunShortcutIntent {
     static let title: LocalizedStringResource = "Run Mac Shortcut"
     static let description = IntentDescription(
-        "Runs a named shortcut from the Shortcuts app on the user's Mac, optionally with text input. Confirms before running.",
-        searchKeywords: ["shortcut", "run", "automation", "mac"]
+        "Runs a named shortcut from the Shortcuts app on the user's computer, optionally with text input. Confirms before running.",
+        searchKeywords: ["shortcut", "run", "automation", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Run \(\.$name)") }
@@ -385,8 +385,8 @@ struct RunShortcutIntent {
 struct SearchMacFilesIntent {
     static let title: LocalizedStringResource = "Search Mac Files"
     static let description = IntentDescription(
-        "Searches the folders shared with iMCP on the Mac for files by name and, optionally, for text inside them. Leave the path out to search every shared folder.",
-        searchKeywords: ["file", "search", "find", "document", "mac", "files"]
+        "Searches the folders shared with iMCP on the computer for files by name and, optionally, for text inside them. Leave the path out to search every shared folder.",
+        searchKeywords: ["file", "search", "find", "document", "computer", "files"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Search Mac files for \(\.$name)") }
@@ -409,8 +409,8 @@ struct SearchMacFilesIntent {
 struct RemindersTodayIntent {
     static let title: LocalizedStringResource = "Reminders Due Today"
     static let description = IntentDescription(
-        "Lists the reminders due today and overdue on the user's Mac, sorted by due date.",
-        searchKeywords: ["reminder", "today", "due", "overdue", "tasks", "mac"]
+        "Lists the reminders due today and overdue on the user's computer, sorted by due date.",
+        searchKeywords: ["reminder", "today", "due", "overdue", "tasks", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Reminders due today") }
@@ -425,8 +425,8 @@ struct RemindersTodayIntent {
 struct CalendarEventsIntent {
     static let title: LocalizedStringResource = "Calendar Events"
     static let description = IntentDescription(
-        "Reads the events on the user's Mac calendar in a date range. Defaults to the next week from now.",
-        searchKeywords: ["calendar", "event", "schedule", "meeting", "mac"]
+        "Reads the events on the user's computer calendar in a date range. Defaults to the next week from now.",
+        searchKeywords: ["calendar", "event", "schedule", "meeting", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Calendar events") }
@@ -441,8 +441,8 @@ struct CalendarEventsIntent {
 struct HomeAccessoriesIntent {
     static let title: LocalizedStringResource = "Home Accessories"
     static let description = IntentDescription(
-        "Lists the HomeKit accessories on the user's Mac with room, bridge, and reachability, and can read live values.",
-        searchKeywords: ["home", "homekit", "accessory", "device", "mac"]
+        "Lists the HomeKit accessories on the user's computer with room, bridge, and reachability, and can read live values.",
+        searchKeywords: ["home", "homekit", "accessory", "device", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Home accessories") }
@@ -460,8 +460,8 @@ struct HomeAccessoriesIntent {
 struct MusicNowPlayingIntent {
     static let title: LocalizedStringResource = "Now Playing"
     static let description = IntentDescription(
-        "Returns the track currently playing in the Music app on the user's Mac.",
-        searchKeywords: ["music", "song", "playing", "now", "mac"]
+        "Returns the track currently playing in the Music app on the user's computer.",
+        searchKeywords: ["music", "song", "playing", "now", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Now playing") }
@@ -476,8 +476,8 @@ struct MusicNowPlayingIntent {
 struct CallHistoryIntent {
     static let title: LocalizedStringResource = "Call History"
     static let description = IntentDescription(
-        "Fetches the recent phone call history synced from the user's iPhone to the Mac.",
-        searchKeywords: ["call", "history", "phone", "missed", "mac"]
+        "Fetches the recent phone call history synced from the user's phone to the computer.",
+        searchKeywords: ["call", "history", "phone", "missed", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Call history") }
@@ -492,8 +492,8 @@ struct CallHistoryIntent {
 struct SearchNotesIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Notes"
     static let description = IntentDescription(
-        "Searches the Apple Notes on the user's Mac by text, with each note's title, folder, and dates.",
-        searchKeywords: ["note", "notes", "search", "mac"]
+        "Searches the Notes on the user's computer by text, with each note's title, folder, and dates.",
+        searchKeywords: ["note", "notes", "search", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Search notes for \(\.$query)") }
@@ -511,8 +511,8 @@ struct SearchNotesIntent: AppIntent {
 struct CreateNoteIntent {
     static let title: LocalizedStringResource = "Create Mac Note"
     static let description = IntentDescription(
-        "Creates a new note in Apple Notes on the user's Mac, not on this device, with a title and body. Confirms before creating. To add to a note that exists, use Append to Mac Note.",
-        searchKeywords: ["note", "create", "write", "mac"]
+        "Creates a new note in Notes on the user's computer, not on this device, with a title and body. Confirms before creating. To add to a note that exists, append to it instead.",
+        searchKeywords: ["note", "create", "write", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Create Mac note \(\.$title)") }
@@ -537,13 +537,13 @@ struct CreateNoteIntent {
 struct ReadMacNoteIntent {
     static let title: LocalizedStringResource = "Read Mac Note"
     static let description = IntentDescription(
-        "Reads the full text of a note in Apple Notes on the user's Mac, as plain text. Use it to answer questions about what a Mac note says.",
-        searchKeywords: ["note", "read", "open", "contents", "mac"]
+        "Reads the full text of a note in Notes on the user's computer, as plain text. Use it to answer questions about what one of those notes says.",
+        searchKeywords: ["note", "read", "open", "contents", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Read \(\.$note)") }
 
-    @Parameter(title: "Note", description: "The note on the Mac to read.")
+    @Parameter(title: "Note", description: "The note on the computer to read.")
     var note: MacNoteEntity
 
     func perform() async throws -> some ReturnsValue<String> {
@@ -556,13 +556,13 @@ struct ReadMacNoteIntent {
 struct AppendToMacNoteIntent {
     static let title: LocalizedStringResource = "Append to Mac Note"
     static let description = IntentDescription(
-        "Adds text to the end of a note in Apple Notes on the user's Mac, after confirming on this device.",
-        searchKeywords: ["note", "add", "append", "write", "mac"]
+        "Adds text to the end of a note in Notes on the user's computer, after confirming on this device.",
+        searchKeywords: ["note", "add", "append", "write", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Add \(\.$text) to \(\.$note)") }
 
-    @Parameter(title: "Note", description: "The note on the Mac to add to.")
+    @Parameter(title: "Note", description: "The note on the computer to add to.")
     var note: MacNoteEntity
 
     @Parameter(title: "Text", description: "The text to add at the end of the note, exactly as the user wants it.")
@@ -584,13 +584,13 @@ struct AppendToMacNoteIntent {
 struct MessageMacContactIntent {
     static let title: LocalizedStringResource = "Message Mac Contact"
     static let description = IntentDescription(
-        "Sends a text message from the Messages app on the user's Mac to a person in the Mac's Contacts, after confirming on this device. Uses the contact's first phone number, or their first email address when they have no phone number.",
-        searchKeywords: ["message", "text", "send", "imessage", "contact", "mac"]
+        "Sends a text message from the Messages app on the user's computer to a person in the computer's Contacts, after confirming on this device. Uses the contact's first phone number, or their first email address when they have no phone number.",
+        searchKeywords: ["message", "text", "send", "imessage", "contact", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Send \(\.$text) to \(\.$contact)") }
 
-    @Parameter(title: "Contact", description: "The person in the Mac's Contacts to message.")
+    @Parameter(title: "Contact", description: "The person in the computer's Contacts to message.")
     var contact: MacContactEntity
 
     @Parameter(title: "Text", description: "The message to send, exactly as the user wants it.")
@@ -620,8 +620,8 @@ struct MessageMacContactIntent {
 struct SearchContactsIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Contacts"
     static let description = IntentDescription(
-        "Searches the Contacts on the user's Mac by name, phone number, or email address.",
-        searchKeywords: ["contact", "contacts", "search", "phone", "mac"]
+        "Searches the Contacts on the user's computer by name, phone number, or email address.",
+        searchKeywords: ["contact", "contacts", "search", "phone", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Search contacts for \(\.$query)") }
@@ -639,8 +639,8 @@ struct SearchContactsIntent: AppIntent {
 struct ListShortcutsIntent {
     static let title: LocalizedStringResource = "List Shortcuts"
     static let description = IntentDescription(
-        "Lists the shortcuts available in the Shortcuts app on the user's Mac, with folder names.",
-        searchKeywords: ["shortcut", "shortcuts", "list", "mac"]
+        "Lists the shortcuts available in the Shortcuts app on the user's computer, with folder names.",
+        searchKeywords: ["shortcut", "shortcuts", "list", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("List shortcuts") }
@@ -655,8 +655,8 @@ struct ListShortcutsIntent {
 struct FetchVoicemailsIntent {
     static let title: LocalizedStringResource = "Fetch Voicemails"
     static let description = IntentDescription(
-        "Fetches the voicemail list from the user's Mac, including carrier voicemail and FaceTime audio messages.",
-        searchKeywords: ["voicemail", "voicemails", "call", "mac"]
+        "Fetches the voicemail list from the user's computer, including carrier voicemail and FaceTime audio messages.",
+        searchKeywords: ["voicemail", "voicemails", "call", "computer"]
     )
     static var supportedModes: IntentModes { .background }
     static var parameterSummary: some ParameterSummary { Summary("Fetch voicemails") }

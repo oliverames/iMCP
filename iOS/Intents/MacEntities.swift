@@ -23,20 +23,20 @@ struct MacNoteEntity: AppEntity, IndexedEntity {
 
     @Property(
         title: "Title",
-        description: "The note's title in Apple Notes on the user's Mac.",
+        description: "The note's title in Notes on the user's computer.",
         indexingKey: \.title
     )
     var title: String
 
     @Property(
         title: "Folder",
-        description: "The Notes folder on the Mac that holds the note, such as Recipes or Work."
+        description: "The Notes folder on the computer that holds the note, such as Recipes or Work."
     )
     var folder: String
 
     @Property(
         title: "Last Edited",
-        description: "When the note was last changed on the Mac, in the user's time zone.",
+        description: "When the note was last changed on the computer, in the user's time zone.",
         indexingKey: \.contentModificationDate
     )
     var modified: Date?
@@ -81,7 +81,7 @@ struct MacContactEntity: AppEntity, IndexedEntity {
 
     @Property(
         title: "Name",
-        description: "The person's full name, as Contacts on the user's Mac shows it.",
+        description: "The person's full name, as Contacts on the user's computer shows it.",
         indexingKey: \.displayName
     )
     var name: String
