@@ -109,7 +109,8 @@ final class CalendarService: Service {
                 title: "Fetch Events",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "events")
         ) { arguments in
             guard try await self.eventStore.requestFullAccessToEvents() else {
                 log.error("Calendar access not authorized")

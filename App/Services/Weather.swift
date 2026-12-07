@@ -38,7 +38,8 @@ final class WeatherService: Service {
                 title: "Get Current Weather",
                 readOnlyHint: true,
                 openWorldHint: true
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "weather-current")
         ) { arguments in
             guard case let .double(latitude) = arguments["latitude"],
                 case let .double(longitude) = arguments["longitude"]
@@ -81,7 +82,8 @@ final class WeatherService: Service {
                 title: "Get Daily Forecast",
                 readOnlyHint: true,
                 openWorldHint: true
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "weather-daily")
         ) { arguments in
             guard case let .double(latitude) = arguments["latitude"],
                 case let .double(longitude) = arguments["longitude"]
@@ -135,7 +137,8 @@ final class WeatherService: Service {
                 title: "Get Hourly Forecast",
                 readOnlyHint: true,
                 openWorldHint: true
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "weather-hourly")
         ) { arguments in
             guard case let .double(latitude) = arguments["latitude"],
                 case let .double(longitude) = arguments["longitude"]

@@ -7,12 +7,13 @@ import MCP
 /// Each widget is an HTML file in the app's resources. Its address carries a digest of the file,
 /// because clients keep a widget by its address; an older address still gets the current file.
 enum AppWidget: String, CaseIterable, Sendable {
-    /// A note drawn like a note in the Notes app. Reads its note from the result's `_meta[noteKey]`.
-    case noteCard = "note-card"
+    /// Results drawn like the Apple apps: a note, calendar events, contacts, or weather.
+    /// The result's `_meta[viewKey]` names the kind; the view reads the same JSON text that the model gets.
+    case view = "imcp-view"
 
     static let mimeType = "text/html;profile=mcp-app"
-    /// The `_meta` key of a result that holds the note for ``noteCard``.
-    static let noteKey = "imcp/note"
+    /// The `_meta` key that names the kind of result, such as `note` or `events`.
+    static let viewKey = "imcp/view"
     private static let scheme = "ui://imcp/"
 
     var html: String? {
@@ -34,14 +35,21 @@ enum AppWidget: String, CaseIterable, Sendable {
         self = widget
     }
 
-    /// The `_meta` of a tool whose results this widget shows.
-    var toolMeta: [String: Value] {
+    /// The `_meta` of a tool whose results this widget shows as `kind`.
+    func toolMeta(kind: String) -> [String: Value] {
         let uri = uri
         return [
             "ui": ["resourceUri": .string(uri)],
             "ui/resourceUri": .string(uri),
             "openai/outputTemplate": .string(uri),
+            Self.viewKey: .string(kind),
         ]
+    }
+
+    /// The `_meta` of a result of `tool`, which tells the view what kind of result it is.
+    static func resultMeta(for tool: Tool) -> Metadata? {
+        guard let kind = tool.meta?[viewKey] else { return nil }
+        return Metadata(additionalFields: [viewKey: kind])
     }
 
     /// The widget's `resources/list` entry.
@@ -49,7 +57,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         Resource(
             name: "imcp-" + rawValue,
             uri: uri,
-            title: "Note",
+            title: "iMCP",
             mimeType: Self.mimeType,
             _meta: Metadata(additionalFields: ["ui": Self.policy])
         )
@@ -68,18 +76,4 @@ enum AppWidget: String, CaseIterable, Sendable {
         "prefersBorder": false,
         "csp": ["connectDomains": [], "resourceDomains": []],
     ]
-
-    /// The result for a tool whose value the widget shows: the same text a client gets
-    /// for `value`, with `widgetData` in `_meta` for the widget alone.
-    static func reply(text value: Value, widgetData: [String: Value]) throws -> ToolReply {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let text = String(decoding: try encoder.encode(value), as: UTF8.self)
-        return ToolReply(
-            content: [["type": "text", "text": .string(text)]],
-            structuredContent: nil,
-            meta: widgetData,
-            isError: false
-        )
-    }
 }

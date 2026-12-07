@@ -2484,7 +2484,8 @@ actor ServerNetworkManager {
 
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
-                                isError: false
+                                isError: false,
+                                _meta: AppWidget.resultMeta(for: tool)
                             )
                         }
                     } catch {

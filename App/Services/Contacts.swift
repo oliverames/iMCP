@@ -145,7 +145,8 @@ final class ContactsService: Service {
                 title: "Who Am I?",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "contacts")
         ) { _ in
             let contact = try await self.runContactStore {
                 try self.contactStore.unifiedMeContactWithKeys(toFetch: contactKeys)
@@ -179,7 +180,8 @@ final class ContactsService: Service {
                 title: "Search Contacts",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "contacts")
         ) { arguments in
             var predicates: [NSPredicate] = []
 
