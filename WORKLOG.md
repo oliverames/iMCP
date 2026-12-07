@@ -1,3 +1,10 @@
+## 2026-12-07 - Connections follow the hub; TestFlight 36; both Macs on 43509c6
+
+- f9c6ea9: a Mac in the hub (`HubIdentity.joined`: the hub's domain is stored) offers the phone two routes, the home network and then `wss://<domain>/mobile`, in automatic mode, and ignores the old route order, disabled routes and mode. The iPhone always connects automatically; its connection screen shows status and "Connected over" (Home network or Internet). The Setup Assistant skips its remote access screens with the hub. Commented out, not removed (Oliver): the Mac's route list, Connect via picker, phone connection overrides and Tailscale section, and the iPhone's routes, picker and address fields.
+- Verified: Mac and iOS builds; OnboardingNavigatorTests, RemoteChoiceTests, MobileConfigurationDeliveryTests (one new test for the hub's route offer) and HubControllerTests pass.
+- Signed Release of 43509c6 on both Macs; helper, engines and tunnel running on each, both checking in with the hub. TestFlight 1.7.1 (36) `VALID`, `IN_BETA_TESTING` in "Oliver", notes set; archive in `iMCP-backups/iMCP-ios-36.xcarchive`.
+- The phone last synced at 16:35, after the hub cutover, on build 34 or 35. Which route it used isn't recorded; #13 still has the on-device check.
+
 ## 2026-12-07 - TestFlight 1.7.1 (35)
 
 Built from main at 60008f0 (the hub work plus the build bump) with Xcode 27.3 (27C5035i) through a one-time archive and upload script (Oliver approved). Processed `VALID`, encryption exempt, `IN_BETA_TESTING` in the internal group "Oliver" (all builds). What to Test asks for the hub route: connect and sync, then reconnect to Home Server with the MacBook Pro's iMCP quit. Archive in `iMCP-backups/iMCP-ios-35.xcarchive`. Not installed or opened on a device yet (#13).
