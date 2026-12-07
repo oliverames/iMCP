@@ -9,6 +9,8 @@
     /// (a `SettingsPane` raw value, or `service-<id>` for one service's options) and `--settings-size=<width>x<height>`
     /// for one size. Without them it renders every tab at the default, minimum and a large size.
     /// It draws the real views in this process, so it needs neither Screen Recording nor Accessibility permission.
+    /// It doesn't start the server, tunnels, or the phone listener. The sandboxed app can only write into its own
+    /// container, so to write elsewhere run a copy signed ad hoc without the sandbox entitlement.
     @MainActor
     enum SettingsSnapshot {
         static var isRequested: Bool {
@@ -69,6 +71,12 @@
 
         private static func layerImage(of view: NSView) -> NSBitmapImageRep? {
             let scale = 2
+            // A view without a layer draws itself into a cached bitmap instead.
+            guard view.layer != nil else {
+                guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                return rep
+            }
             guard let layer = view.layer,
                 let rep = NSBitmapImageRep(
                     bitmapDataPlanes: nil,
@@ -157,7 +165,10 @@
                     pane = "remoteAccess"
                 }
                 UserDefaults.standard.set(pane, forKey: "settingsPane")
-                guard let made = SettingsWindowController.shared.makeWindow(restoresFrame: false) else { return }
+                guard let made = SettingsWindowController.shared.makeWindow(restoresFrame: false) else {
+                    FileHandle.standardError.write(Data("snapshot: no Settings window for \(tab)\n".utf8))
+                    return
+                }
                 window = made
             }
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
@@ -172,6 +183,9 @@
             // The frame view includes the title bar and toolbar. The content view alone leaves them out.
             if let view = window.contentView?.superview ?? window.contentView {
                 let name = "\(tab)-\(sizeName)-\(isDark ? "dark" : "light")"
+                FileHandle.standardError.write(
+                    Data("snapshot: \(name) view \(view.bounds) layer \(view.layer != nil)\n".utf8)
+                )
                 if let rep = layerImage(of: view) {
                     try? rep.representation(using: .png, properties: [:])?
                         .write(to: directory.appending(path: name + ".png"))

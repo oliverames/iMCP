@@ -169,14 +169,9 @@ private struct ToolRow: View {
                 .opacity(state.showsSwitch ? 1 : 0)
                 .accessibilityHidden(!state.showsSwitch)
         } label: {
-            if tool.annotations.title != nil {
-                Text(title)
-            } else {
-                // Without a title, show the name that clients call the tool by.
-                Text(title)
-                    .monospaced()
-            }
-            Text(firstSentence(of: tool.description))
+            Text(title)
+            Text(ToolDescription.summary(of: tool.description))
+                .lineLimit(2)
         }
         .controlSize(.mini)
         .help(tool.description)
@@ -193,7 +188,7 @@ private struct ToolRow: View {
     }
 
     private var title: String {
-        tool.annotations.title ?? tool.name
+        tool.annotations.title ?? ToolTitle.from(tool.name)
     }
 
     /// Puts the tool's `tools/list` entry on the pasteboard as JSON.
@@ -214,19 +209,6 @@ private struct ToolRow: View {
         )
     }
 
-    /// The sentence that says what a tool does.
-    /// The rest of a tool's description tells clients how to call it,
-    /// so Settings shows it only in the tool's help tag.
-    private func firstSentence(of description: String) -> String {
-        var sentence = description
-        description.enumerateSubstrings(in: description.startIndex..., options: .bySentences) { substring, _, _, stop in
-            if let substring {
-                sentence = substring.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            stop = true
-        }
-        return sentence
-    }
 }
 
 /// The switch for the Reminders tools that use Apple's private ReminderKit framework:
@@ -240,7 +222,7 @@ private struct PrivateRemindersSection: View {
             Toggle("Private Reminders features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets AI apps change tags, rich links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates, and read each list's icon, group, pin, and sharing. These use Apple's unsupported ReminderKit framework, which can change in any macOS update. Changes are saved through Reminders, never by editing its database. On by default."
+                "Lets AI apps change tags, links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates. They use parts of Reminders that Apple doesn't support, so a macOS update can stop them."
             )
         }
         if !moved.isEmpty {
@@ -377,7 +359,7 @@ private struct PrivateNotesSection: View {
             Toggle("Private Notes features", isOn: $isEnabled)
         } footer: {
             Text(
-                "Lets AI apps read and change native tags, checklists, tables, pins, links between notes, and Markdown notes. These use Apple's unsupported NotesShared framework, which can change in any macOS update, and need the Notes folder access above. Changes also need “Allow tools that make changes”. Saved through Notes' own code, never by editing its database file directly. On by default."
+                "Lets AI apps read and change tags, checklists, tables, pins, links between notes, and Markdown notes. They use parts of Notes that Apple doesn't support, so a macOS update can stop them. Changes also need “Allow tools that make changes”."
             )
         }
     }

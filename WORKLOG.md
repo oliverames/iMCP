@@ -1,3 +1,16 @@
+## 2026-12-07 - Layout and button pass on Mac and iPhone
+
+**What changed**:
+- Mac: General shows "Version" without the Check Now button this build can't use; AI Apps puts "Cloud apps need a public address" first, drops its repeated header, and hides Copy Address until there is an address; Helper's Refresh shows only while the helper is on; "Siri can make changes" has an icon and a one-line subtitle; tool rows show the first sentence of a description without the notes in parentheses meant for AI apps (`ToolDescription.summary`), and untitled tools get readable names; shorter Private Notes and Reminders footers.
+- iPhone: Activity rows show a pencil, hand, or warning beside the time, as the Mac's menu does, instead of a second line of badges; the Mac tab shows the last three tool calls with "Show All Activity"; the setup guide's Back is in the navigation bar and its button is extra large.
+- Debug Settings captures no longer start the server, tunnels, or phone listener (`ServerController.isCapturingSettings`), and fall back to `cacheDisplay` when a view has no layer.
+- `HelperOverviewTests` and `MobileActivityAndTransportTests` pass (19); Mac and iOS apps build; lint clean.
+
+**Verified**: Mac panes rendered offline before the final edits; iPhone Mac tab, setup guide, and Activity in the simulator and previews.
+
+**Not verified**: the final Mac panes (a macOS prompt for the ad hoc copy blocked the second render) and the iPhone (Chickadee busy with Siri evaluations).
+
+---
 ## 2026-12-07 - Plainer words and tool names on Mac and iPhone
 
 **What changed**:

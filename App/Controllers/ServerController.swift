@@ -831,7 +831,19 @@ final class ServerController: ObservableObject {
         applyRemoteAccessConfiguration()
     }
 
+    /// Debug captures of Settings draw the views only, so nothing connects to the network.
+    static var isCapturingSettings: Bool {
+        #if DEBUG
+            ProcessInfo.processInfo.arguments.contains {
+                $0.hasPrefix("--snapshot-settings=") || $0.hasPrefix("--snapshot-onboarding")
+            }
+        #else
+            false
+        #endif
+    }
+
     private func applyRemoteAccessConfiguration() {
+        guard !Self.isCapturingSettings else { return }
         let mobileVPNEnabled =
             UserDefaults.standard.object(forKey: MobileService.tailscaleVPNEnabledKey) as? Bool ?? true
         let storedMobilePort = UserDefaults.standard.integer(forKey: MobileService.remotePortKey)
@@ -1262,7 +1274,9 @@ final class ServerController: ObservableObject {
             }
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
-            if self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice {
+            if !Self.isCapturingSettings,
+                self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice
+            {
                 try? await MobileService.shared.start()
             }
             await self.networkManager.remoteAccess.setHandlers(
@@ -1347,6 +1361,7 @@ final class ServerController: ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool) async {
+        guard !Self.isCapturingSettings else { return }
         await networkManager.setEnabled(enabled)
         updateServerStatus(enabled ? "Running" : "Disabled")
     }

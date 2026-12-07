@@ -220,11 +220,13 @@ struct GeneralSettingsView: View {
                 }
 
                 LabeledContent {
-                    Button("Check Now") { updater?.checkForUpdates() }
-                        .disabled(!(updater?.canCheckForUpdates ?? false))
+                    // This build doesn't check for updates, so it shows its version without a button that can't work.
+                    if updater?.canCheckForUpdates == true {
+                        Button("Check Now") { updater?.checkForUpdates() }
+                    }
                 } label: {
-                    RowLabel(title: "Updates", subtitle: version) {
-                        SettingsIcon(symbol: "arrow.triangle.2.circlepath", color: .teal)
+                    RowLabel(title: "Version", subtitle: version) {
+                        SettingsIcon(symbol: "info.circle.fill", color: .gray)
                     }
                 }
             }

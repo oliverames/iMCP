@@ -59,14 +59,47 @@ extension MobileActivityEvent {
     /// The tool's name for people: its title, or one made from its identifier.
     var displayTitle: String {
         if let toolTitle, !toolTitle.isEmpty { return toolTitle }
-        return Self.title(fromToolName: toolName)
+        return ToolTitle.from(toolName)
     }
+}
 
+/// A tool's name as people read it, for tools that don't have a title.
+enum ToolTitle {
     /// "notes_apply_edit" becomes "Notes Apply Edit".
-    static func title(fromToolName name: String) -> String {
+    static func from(_ name: String) -> String {
         name.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." })
             .map { $0.prefix(1).uppercased() + $0.dropFirst() }
             .joined(separator: " ")
+    }
+}
+
+/// What Settings shows of a tool's description.
+enum ToolDescription {
+    /// The sentence that says what a tool does, without the notes in parentheses that are meant for AI apps,
+    /// such as "(by its UUID or x-coredata:// id)". The whole description is in the tool's help tag.
+    static func summary(of description: String) -> String {
+        var sentence = description
+        description.enumerateSubstrings(in: description.startIndex..., options: .bySentences) { substring, _, _, stop in
+            if let substring {
+                sentence = substring.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            stop = true
+        }
+        var plain = ""
+        var depth = 0
+        for character in sentence {
+            if character == "(" {
+                depth += 1
+            } else if character == ")", depth > 0 {
+                depth -= 1
+            } else if depth == 0 {
+                plain.append(character)
+            }
+        }
+        while plain.contains("  ") { plain = plain.replacingOccurrences(of: "  ", with: " ") }
+        for mark in [",", ".", ";", ":"] { plain = plain.replacingOccurrences(of: " " + mark, with: mark) }
+        let result = plain.trimmingCharacters(in: .whitespaces)
+        return result.isEmpty ? sentence : result
     }
 }
 
