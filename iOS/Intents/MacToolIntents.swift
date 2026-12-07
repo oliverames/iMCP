@@ -88,6 +88,14 @@ enum MacToolCatalog {
         tool.prefix(while: { $0 != "_" }).lowercased()
     }
 
+    /// Whether a tool name that the Mac doesn't have asks for the tool list itself, such as
+    /// list_my_mac_s_tools or mac_tools.
+    static func isCatalogRequest(_ name: String) -> Bool {
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        guard words.contains("tools") || words.contains("tool") else { return false }
+        return !words.isDisjoint(with: ["list", "mac", "my", "available", "all", "get", "show"])
+    }
+
     static func json(_ tools: [MCP.Tool], area filter: String) -> String {
         let wanted = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let value: Encodable
@@ -211,6 +219,12 @@ struct CallMacToolIntent {
         // A tool that doesn't say it only reads could send, change, or delete something on the
         // Mac, so the user sees exactly what will run before the phone asks for it.
         guard let annotations = try await MacMCPClient.annotations(of: toolName) else {
+            // Siri sometimes runs this action with the list action's own name, such as
+            // list_my_mac_s_tools, so it gets the tool list it was after.
+            if MacToolCatalog.isCatalogRequest(toolName) {
+                let tools = try await MacMCPClient.listTools(timeout: MacToolCallBudget.catalog)
+                return .result(value: MacToolCatalog.json(tools, area: ""))
+            }
             throw MacClientError.toolFailed(
                 "Your Mac has no tool named \(MacClientError.spoken(toolName)). List My Mac's Tools gives the names."
             )
