@@ -11,7 +11,8 @@
 - **Verified**: rendered with `window.iMCPView("messages-thread", …)` in a browser for one conversation, three conversations (one a group) and two; headings, grouping and read status checked.
 - **Built and installed**: signed Release (EMBED_HOME_HELPER=YES, engines dist at 7db9b43) passes `codesign --verify --deep --strict`; installed on the MacBook Pro (old app `iMCP-backups/iMCP-before-messages-grouping-2026-12-07.app`), helper restarted first, all three engines running from /Applications. Live `messages_fetch` with `query` answers, returning 10 messages from 2 conversations.
 - Home Server: the same signed app installed (old app in its `~/iMCP-backups/iMCP-before-messages-grouping-2026-12-07.app`), helper restarted first, all engine processes running from /Applications.
-- **Not verified**: `imcp-serverTests` (no test reads the view; the change is HTML only) and the card as Claude draws it.
+- **Verified in Claude**: Oliver ran a search across conversations and the card shows each conversation separately.
+- **Not run**: `imcp-serverTests` (no test reads the view; the change is HTML only).
 
 ## 2026-12-07 - Connections follow the hub; TestFlight 36; both Macs on 43509c6
 
