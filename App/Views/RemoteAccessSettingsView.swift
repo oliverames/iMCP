@@ -165,30 +165,47 @@ struct RemoteAccessSettingsView: View {
             }
 
             if cloudflare.account != nil {
-                HStack {
-                    if case .connected = cloudflare.state {
-                        if isChangingCloudflareAddress {
-                            if isHostnameDirty {
-                                Button("Update and Reconnect") {
-                                    isChangingCloudflareAddress = false
-                                    Task { await cloudflare.provisionAndConnect() }
-                                }
-                            }
+                // The account's actions share one menu, as a paired device's do, so the row stays calm.
+                // Changing the address shows its own two buttons until it's done.
+                LabeledContent {
+                    if isChangingCloudflareAddress, case .connected = cloudflare.state {
+                        HStack {
                             Button("Cancel") {
                                 if !cloudflare.configuredHostname.isEmpty {
                                     cloudflare.hostnameDraft = cloudflare.configuredHostname
                                 }
                                 isChangingCloudflareAddress = false
                             }
-                        } else {
-                            Button("Change Address…") { isChangingCloudflareAddress = true }
+                            Button("Update and Reconnect") {
+                                isChangingCloudflareAddress = false
+                                Task { await cloudflare.provisionAndConnect() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!isHostnameDirty)
                         }
+                    } else {
+                        Menu {
+                            if case .connected = cloudflare.state {
+                                Button("Change Address…") { isChangingCloudflareAddress = true }
+                            }
+                            Button("Refresh Domains") { Task { await cloudflare.refreshZones() } }
+                            Divider()
+                            Button("Log Out of Cloudflare…", role: .destructive) {
+                                isConfirmingCloudflareLogOut = true
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel("Cloudflare account actions")
                     }
-                    Button("Refresh Domains") { Task { await cloudflare.refreshZones() } }
-                    Button("Log Out of Cloudflare…", role: .destructive) { isConfirmingCloudflareLogOut = true }
-                    Spacer(minLength: 0)
+                } label: {
+                    RowLabel(title: "Cloudflare account", subtitle: "Signed in") {
+                        SettingsIcon(symbol: "person.crop.circle.fill", color: .orange)
+                    }
                 }
-                .buttonStyle(.bordered)
             }
         } header: {
             Text("Cloudflare Tunnel")

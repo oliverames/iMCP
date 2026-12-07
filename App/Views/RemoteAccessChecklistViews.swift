@@ -125,7 +125,7 @@ struct CloudflareChecklistView: View {
                 CompactChecklist(
                     items: items,
                     openLink: { _, url in openURL(url) },
-                    doneTitle: cloudflare.state.activeURL == nil ? "Ready" : "Tunnel is on",
+                    doneTitle: cloudflare.state.activeURL == nil ? "Ready to turn on" : "Tunnel is on",
                     doneSubtitle: cloudflare.state.activeURL,
                     doneSymbol: "cloud.fill",
                     doneColor: .orange,
@@ -165,13 +165,18 @@ struct CloudflareChecklistView: View {
                     }
                 }
                 if cloudflare.state.activeURL == nil, CloudflareChecklist.isReady(items) {
-                    Button {
-                        Task { await cloudflare.provisionAndConnect() }
+                    // A row with a real button, so it reads as the step that's left, not as a status.
+                    LabeledContent {
+                        Button("Turn On") {
+                            Task { await cloudflare.provisionAndConnect() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("onboarding.cloudflare.setUp")
                     } label: {
-                        RowLabel(title: "Set up the tunnel") { SettingsIcon(symbol: "bolt.fill", color: .green) }
+                        RowLabel(title: "Tunnel", subtitle: "Off") {
+                            SettingsIcon(symbol: "bolt.fill", color: .green)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("onboarding.cloudflare.setUp")
                 }
             } else {
                 ForEach(items) { item in
