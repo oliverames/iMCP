@@ -1213,6 +1213,9 @@ final class ServerController: ObservableObject {
             TerminalService.shared.scanInBackground()
         }
 
+        // A capture of Settings draws the views only, so it never listens for clients.
+        guard !Self.isCapturingSettings else { return }
+
         Task { [self] in
             // Initialize bindings from AppStorage before the server starts.
             // The menu sends the enabled state only when its content first appears,
