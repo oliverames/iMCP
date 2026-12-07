@@ -21,8 +21,14 @@ struct ServiceConfig: Identifiable {
     let summary: String
     let iconName: String
     let color: Color
-    let service: any Service
     let binding: Binding<Bool>
+
+    /// The service, created the first time that something uses it.
+    ///
+    /// Creating a service can start it, as `LocationService` does when it has access,
+    /// so a list of services, such as the Settings sidebar, doesn't create them.
+    var service: any Service { makeService() }
+    private let makeService: () -> any Service
 
     var isActivated: Bool {
         get async {
@@ -30,20 +36,20 @@ struct ServiceConfig: Identifiable {
         }
     }
 
-    init(
+    init<S: Service>(
         name: String,
         summary: String,
         iconName: String,
         color: Color,
-        service: any Service,
+        service: @autoclosure @escaping () -> S,
         binding: Binding<Bool>
     ) {
-        self.id = String(describing: type(of: service))
+        self.id = String(describing: S.self)
         self.name = name
         self.summary = summary
         self.iconName = iconName
         self.color = color
-        self.service = service
+        self.makeService = service
         self.binding = binding
     }
 }
@@ -2025,7 +2031,7 @@ actor ServerNetworkManager {
         log.debug(
             "Connection \(connectionID) sent hello version \(hello.version), credential: \(hello.credential != nil), pairing: \(hello.pairing != nil)"
         )
-        Self.logVerification(verification, evidence: hello.evidence, connectionID: connectionID)
+        Self.logVerification(verification, hello: hello, connectionID: connectionID)
 
         // The server can stop while the hello is read.
         guard isRunningState else {
@@ -2168,24 +2174,22 @@ actor ServerNetworkManager {
     }
 
     /// Logs the signing facts of a connection's client, without paths, arguments, or environment.
+    ///
+    /// A client that isn't verified gets the approval dialog for an unverified app,
+    /// so the log names the failed check at a level that `log show` includes by default.
     private nonisolated static func logVerification(
         _ verification: ClientVerification,
-        evidence: ClientEvidence?,
+        hello: LocalSocketHello,
         connectionID: UUID
     ) {
-        let client = evidence.map { "\($0.client.identifier ?? "unsigned") (team \($0.client.team ?? "none"))" }
-        let launcher = evidence?.launcher.map { " through \($0.identifier ?? "unsigned")" } ?? ""
-        switch verification {
-        case .verified:
-            log.info(
-                "Connection \(connectionID) is from \(client ?? "", privacy: .public)\(launcher, privacy: .public), verified"
-            )
-        case .failed(let failure):
-            log.notice(
-                "Connection \(connectionID) is from \(client ?? "", privacy: .public)\(launcher, privacy: .public), which fails the signature check: \(failure.logDescription, privacy: .public)"
-            )
-        case .unidentified:
-            log.info("Connection \(connectionID) didn't identify its client")
+        let description = verification.logDescription(
+            evidence: hello.evidence,
+            unidentifiedReason: hello.unidentifiedReason
+        )
+        if verification.verifiedClient != nil {
+            log.info("Connection \(connectionID) \(description, privacy: .public)")
+        } else {
+            log.notice("Connection \(connectionID) \(description, privacy: .public)")
         }
     }
 
@@ -2247,7 +2251,9 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResources request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return ListResources.Result(resources: EngineCatalog.shared.resources(access: access))
+            // iMCP's own widgets hold no data of the person's, so every client may read them.
+            let widgets = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
+            return ListResources.Result(resources: widgets + EngineCatalog.shared.resources(access: access))
         }
 
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
@@ -2258,6 +2264,9 @@ actor ServerNetworkManager {
 
         await server.withApprovedMethodHandler(ReadResource.self, gate: gate) { [weak self] params in
             log.notice("Resource request from \(connectionID): \(params.uri, privacy: .private)")
+            if let widget = AppWidget(uri: params.uri), let contents = widget.contents(for: params.uri) {
+                return contents
+            }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
         }
@@ -2568,7 +2577,8 @@ actor ServerNetworkManager {
 
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
-                                isError: false
+                                isError: false,
+                                _meta: AppWidget.resultMeta(for: tool)
                             )
                         }
                     } catch {

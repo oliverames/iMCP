@@ -583,6 +583,7 @@
 				Mobile/MobileTools.swift,
 				Mobile/MobileTransport.swift,
 				Services/AppKitExtensions.swift,
+				Services/AppWidgets.swift,
 				Services/BundleExtensions.swift,
 				Services/Calendar.swift,
 				Services/CalendarSelection.swift,

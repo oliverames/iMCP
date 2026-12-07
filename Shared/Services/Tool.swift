@@ -55,6 +55,8 @@ extension Tool {
     func listing() throws -> MCP.Tool {
         MCP.Tool(
             name: name,
+            // Clients show the top-level title in place of the name, as in "Apply Note Edit".
+            title: annotations.title,
             description: description,
             inputSchema: try rawInputSchema ?? Value(inputSchema),
             annotations: annotations,

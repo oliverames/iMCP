@@ -2,7 +2,17 @@ import Sparkle
 import SwiftUI
 import UserNotifications
 
+/// Starts iMCP.
+///
+/// Fork only: upstream's `--screenshots` mode is left out, because it drives upstream's Settings views.
+/// The fork's Settings has its own Debug captures in `App/Debug`.
 @main
+enum Main {
+    @MainActor static func main() {
+        App.main()
+    }
+}
+
 struct App: SwiftUI.App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var serverController = ServerController()

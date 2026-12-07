@@ -305,7 +305,22 @@ struct EngineSurface: Codable, Equatable, Sendable {
     func requirement(forResource uri: String) -> [String]? {
         if let offer = resources.first(where: { $0.key == uri }) { return offer.tools }
         if let rule = readRules.first(where: { Self.matches(uri, rule: $0) }) { return [rule.tool] }
+        // A client keeps a widget by the address it learned, and the address changes with the widget,
+        // so an earlier address of an offered widget still reaches the engine, which serves the current one.
+        if let family = Self.widgetFamily(uri),
+            let offer = resources.first(where: { Self.widgetFamily($0.key) == family })
+        {
+            return offer.tools
+        }
         return nil
+    }
+
+    /// A widget's address without the digest that changes with it: `ui://x/widget-0a1b2c3d4e5f.html` is `ui://x/widget`.
+    static func widgetFamily(_ uri: String) -> String? {
+        guard uri.hasPrefix("ui://"),
+            let match = uri.firstMatch(of: /^(ui:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)-[0-9a-f]{8,64}\.html$/)
+        else { return nil }
+        return String(match.1)
     }
 
     /// Whether `uri` is the rule's URI, or a plain path below its prefix.

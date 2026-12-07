@@ -391,7 +391,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 title: "Read Note",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "note")
         ) { arguments in
             let id = try await self.noteID(from: arguments)
             let isMarkdown: Bool

@@ -271,7 +271,7 @@ final class MessagesStoreTests: XCTestCase {
                 date_read INTEGER DEFAULT 0, date_delivered INTEGER DEFAULT 0, is_delivered INTEGER DEFAULT 0,
                 error INTEGER DEFAULT 0, associated_message_guid TEXT, associated_message_type INTEGER DEFAULT 0,
                 thread_originator_guid TEXT, thread_originator_part TEXT, item_type INTEGER DEFAULT 0,
-                date_edited INTEGER DEFAULT 0, message_summary_info BLOB, cache_has_attachments INTEGER DEFAULT 0);
+                date_edited INTEGER DEFAULT 0, date_retracted INTEGER DEFAULT 0, message_summary_info BLOB, cache_has_attachments INTEGER DEFAULT 0);
             CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, guid TEXT, filename TEXT, transfer_name TEXT,
                 mime_type TEXT, total_bytes INTEGER);
             CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -332,6 +332,17 @@ final class MessagesStoreTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.guid == "M2" }?.threadOriginatorGUID, "M1")
         XCTAssertEqual(rows.first { $0.guid == "M2" }?.isFromMe, true)
         XCTAssertEqual(rows.first { $0.guid == "M1" }?.date, Date(timeIntervalSinceReferenceDate: 100_000_000))
+    }
+
+    func testThreadRootFindsRepliesOnlyInTheRootsConversation() throws {
+        let store = try MessagesStore(path: try makeDatabase(), immutable: false)
+        defer { store.close() }
+        var filter = MessagesStore.MessageFilter()
+        filter.threadOriginatorGUID = "M1"
+        filter.chatGUIDs = ["iMessage;+;chat100"]
+        XCTAssertEqual(try store.snapshot { try store.messages(filter, limit: 50) }.map(\.guid), ["M2"])
+        filter.chatGUIDs = ["RCS;-;+15551230002"]
+        XCTAssertEqual(try store.snapshot { try store.messages(filter, limit: 50) }.map(\.guid), [])
     }
 
     func testReactionsAttachToTheirTargetWithWhoReacted() throws {

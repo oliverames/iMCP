@@ -1,0 +1,55 @@
+
+/* Fork only: added by Scripts/adapt-reminders-engine.py.
+   Draws reminder lists like the Reminders app: a large title in the list's
+   color, round checkboxes, the date under each title, and row actions on hover. */
+.rw { --accent: var(--rem, light-dark(#007aff, #0a84ff)); --bad: light-dark(#ff3b30, #ff453a); }
+.rw-card { background: var(--bg); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.rw-accent { display: none; }
+.rw-header { padding: 16px 18px 4px; align-items: center; }
+.rw-tool { font-size: 26px; font-weight: 700; letter-spacing: -.015em; color: var(--accent); white-space: normal; }
+.rw-card[data-status="success"] .rw-chip { display: none; }
+.rw-count { font-family: inherit; font-size: 26px; font-weight: 700; color: var(--accent); }
+.rw-body { border-top: none; }
+.rw-table thead { display: none; }
+.rw-table tbody tr {
+  display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; column-gap: 4px;
+  padding: 9px 16px 10px 14px; position: relative;
+}
+.rw-table tbody tr + tr::before {
+  content: ""; position: absolute; top: 0; left: 52px; right: 0; border-top: .5px solid var(--line);
+}
+.rw-table td { padding: 0; border-bottom: none; font-size: 15px; background: none !important; }
+.rw-table tbody tr:hover { background: none; }
+.rw-table tbody tr > td { grid-column: 2; }
+.rw-table tbody tr > td.rw-td-check { grid-column: 1; grid-row: 1 / span 3; width: auto; padding-top: 1px; }
+.rw-table tbody tr > td.rw-td-actions { grid-column: 3; grid-row: 1 / span 3; align-self: center; }
+.rw-td-when { font-size: 13px !important; white-space: normal; margin-top: 2px; }
+.rw-td-when.rw-overdue { color: var(--bad); font-weight: 400; }
+.rw-td-when.rw-td-dim { display: none; }
+.rw-td-repeat { font-size: 12.5px !important; }
+.rw-td-repeat:empty { display: none; }
+.rw-title { font-size: 15px; font-weight: 400; color: var(--text); }
+.rw-sub { font-size: 13px; color: var(--text2); }
+.rw-mark-flag { color: light-dark(#ff9500, #ff9f0a); font-size: 13px; }
+.rw-mark-priority { order: -1; color: var(--accent); font-size: 15px; letter-spacing: 0; }
+.rw-check {
+  width: 22px !important; height: 22px !important; border: 1.5px solid var(--text3) !important; border-radius: 50% !important;
+  background: transparent; display: inline-flex; align-items: center; justify-content: center;
+}
+.rw-check:hover { border-color: var(--accent) !important; }
+.rw-check[data-state="done"] { border-color: var(--accent) !important; background: var(--accent) !important; }
+tr.rw-row-done .rw-title { text-decoration: none; color: var(--text2); }
+.rw-section-head { padding: 16px 18px 4px; border-top: none; }
+.rw-section-title { font-size: 17px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--text); }
+.rw-section-count { font-family: inherit; font-size: 13px; color: var(--text2); }
+.rw-more-btn { border: 0; color: var(--accent); font-size: 13px; background: none; }
+.rw-footer { border-top: .5px solid var(--line); }
+.rw-footbtn { border: 0; color: var(--accent); background: none; }
+.rw-rowbtn { border-radius: 100px; font-size: 11.5px; padding: 3px 10px; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+@media (hover: hover) {
+  .rw-table tbody tr > td.rw-td-actions { opacity: 0; transition: opacity .12s ease; }
+  .rw-table tbody tr:hover > td.rw-td-actions, .rw-table tbody tr:focus-within > td.rw-td-actions { opacity: 1; }
+}
+/* Lists, like the Reminders sidebar. */
+.rw-table .rw-color { width: 26px; height: 26px; border-radius: 50%; display: inline-block; margin-right: 10px; vertical-align: middle; flex: none; }
+.rw-body .rw-badge { margin-right: 6px; }

@@ -49,6 +49,24 @@ PHRASES = {
         ("Waiting for RemCTL…", "Waiting for Reminders…"),
         ('name: "RemCTL Reminders"', 'name: "Reminders"'),
         ('meta.toolTitle : "RemCTL",', 'meta.toolTitle : "Reminders",'),
+        # Lists drawn like the Reminders app (reminders-widget-apple.css), in the color Reminders uses for each view.
+        ("</style>", (pathlib.Path(__file__).resolve().parent / "reminders-widget-apple.css").read_text(encoding="utf-8") + "</style>"),
+        (
+            "  return { mount };",
+            "  const VIEW_COLORS = [[/today/i, '#007aff'], [/scheduled|upcoming|overdue|due/i, '#ff3b30'], [/flag/i, '#ff9500'],\n"
+            "    [/completed|deleted/i, '#8e8e93'], [/list/i, '#007aff']];\n"
+            "  function appleMount(root, p) {\n"
+            "    mount(root, p);\n"
+            "    const card = root.querySelector('.rw');\n"
+            "    const title = String(p.toolTitle || '');\n"
+            "    const match = VIEW_COLORS.find(([pattern]) => pattern.test(title));\n"
+            "    const shell = root.querySelector('.rw-card');\n"
+            "    if (match) for (const node of [card, shell]) if (node) node.style.setProperty('--accent', match[1]);\n"
+            "    const count = root.querySelector('.rw-count');\n"
+            "    if (count) count.textContent = count.textContent.replace(/[^0-9]/g, '');\n"
+            "  }\n"
+            "  return { mount: appleMount };",
+        ),
     ),
 }
 

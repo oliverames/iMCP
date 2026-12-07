@@ -58,6 +58,15 @@
 
 **Not verified**: The pane hasn't been seen on screen; the Debug app wasn't run, since it would register the helper to the DerivedData copy. Xcode's headless service rewrote `project.pbxproj` (dropping duplicate keys) while it had the project open; the commit carries only the four added entries.
 
+## 2026-12-07 Upstream sync and offers
+
+- Merged upstream main (#415), #416, #411 and `mattt/pairing-xwing` into main; kept the fork's Settings, Messages and XPC Home helper (see AGENTS.md). Held #414: it pins Envelope to a third-party fork until Envelope releases the change (oliverames/iMCP issue below).
+- Files tests use a temporary Trash (`FilesOperations.SystemTrash`), never the person's Trash.
+- Terminal discovery no longer runs `--version` on programs outside the catalog; Homebrew's `jconsole` opened a Java window and Dock icon at every scan.
+- Pushed upstream-ready branches: `pr/notes-recognized-text`, `pr/notes-matched-in`, `pr/app-launcher`, `pr/files-large-files`, `pr/files-safe-replace`, `pr/files-copy-folders`. Offered them and the fork-only features on mattt/iMCP#364; opened mattt/iMCP#418 about Siri.
+- **Verified**: imcp-serverTests 1792/1792 after the merge; Terminal tests 35/35 after the discovery fix; lint clean on changed files.
+- **Installed**: signed Release from main installed at /Applications (backup iMCP-backups/iMCP-before-jconsole-fix-2026-12-07.app); no `--version` probe processes ran in the 45 s after relaunch. The jconsole seen earlier was left over from the previous build.
+
 ## 2026-12-02 - Tool rename integrated, built and installed
 
 **What changed**: Merged `feat/tool-rename` (a8224b2) onto main after the OAuth access change; engines main b69dbfb. Engines reassembled with `IMCP_REPO` pointing at this checkout (`dist` current at b69dbfb), then a signed Release built from the main clone and installed (previous app in iMCP-backups/iMCP-before-tool-rename-2026-12-02.app).

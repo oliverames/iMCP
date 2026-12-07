@@ -145,7 +145,8 @@ final class ContactsService: Service {
                 title: "Who Am I?",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "contacts")
         ) { _ async throws -> Person? in
             #if os(iOS)
                 // iOS has no unified "My Card" lookup. Ask the person to set My Card in
@@ -192,7 +193,8 @@ final class ContactsService: Service {
                 title: "Search Contacts",
                 readOnlyHint: true,
                 openWorldHint: false
-            )
+            ),
+            meta: AppWidget.view.toolMeta(kind: "contacts")
         ) { arguments in
             var predicates: [NSPredicate] = []
 
