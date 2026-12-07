@@ -10,6 +10,8 @@ final class FilesTests: XCTestCase {
     /// A folder next to the shared one, whose name starts with the shared folder's name.
     private var sibling: URL!
     private var access: FilesAccess!
+    /// Where replaced files go in these tests, instead of the person's Trash.
+    private var replacedFiles: URL!
 
     override func setUpWithError() throws {
         let base = FileManager.default.temporaryDirectory
@@ -22,9 +24,20 @@ final class FilesTests: XCTestCase {
         try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
         access = FilesAccess(roots: [FilesRoot(name: "Shared", url: shared)])
+        replacedFiles = temporary.appendingPathComponent("Replaced")
+        try FileManager.default.createDirectory(at: replacedFiles, withIntermediateDirectories: true)
+        let folder = replacedFiles.path
+        FilesOperations.replacedFileTrash = { name, parent, displayPath, _ in
+            let destination = folder + "/" + name
+            guard renameat(parent.fd, name, AT_FDCWD, destination) == 0 else {
+                throw FilesError.trashUnverified(displayPath)
+            }
+            return destination
+        }
     }
 
     override func tearDownWithError() throws {
+        FilesOperations.replacedFileTrash = FilesOperations.trashEntry
         try? FileManager.default.removeItem(at: temporary)
     }
 
@@ -1569,5 +1582,74 @@ final class FilesTests: XCTestCase {
         let space = try XCTUnwrap(FilesOperations.volumeSpace(of: folder))
         XCTAssertGreaterThan(space.total, 0)
         XCTAssertGreaterThan(space.available, 0)
+    }
+
+    // MARK: - A replaced file goes to the Trash
+
+    func testAReplacedFileGoesToTheTrash() throws {
+        _ = try write("v1", to: "doc.txt")
+        let result = try writeFile("Shared/doc.txt", "v2", overwrite: true)
+        // The other tests send replaced files to a temporary folder; this one checks where they go.
+        XCTAssertTrue(result["replacedItemInTrash"]?.stringValue?.hasPrefix(replacedFiles.path) ?? false, "\(result)")
+    }
+
+    func testTheRealTrashTakesAReplacedFile() throws {
+        FilesOperations.replacedFileTrash = FilesOperations.trashEntry
+        _ = try write("v1", to: "doc.txt")
+        let result = try writeFile("Shared/doc.txt", "v2", overwrite: true)
+        defer {
+            // Remove only the file this test sent to the Trash, by the path it reported.
+            if let place = result["replacedItemInTrash"]?.stringValue {
+                try? FileManager.default.removeItem(atPath: (place as NSString).expandingTildeInPath)
+            }
+        }
+        let place = try XCTUnwrap(result["replacedItemInTrash"]?.stringValue, "\(result)")
+        let trashed = URL(fileURLWithPath: (place as NSString).expandingTildeInPath)
+        XCTAssertTrue(trashed.lastPathComponent.hasPrefix("doc (replaced "), trashed.lastPathComponent)
+        XCTAssertEqual(trashed.pathExtension, "txt")
+        XCTAssertEqual(try text(at: trashed), "v1")
+        XCTAssertEqual(try text(at: shared.appendingPathComponent("doc.txt")), "v2")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), ["doc.txt"])
+        XCTAssertNil(result["replacedItemKeptAt"])
+    }
+
+    func testAReplacedFileIsKeptNextToTheFileWhenTheTrashFails() throws {
+        _ = try write("v1", to: "doc.txt")
+        let result =
+            try FilesOperations.write(
+                try access.resolve("Shared/doc.txt"),
+                content: "v2",
+                overwrite: true,
+                precondition: .init(),
+                moveToTrash: { _, _, path, _ in throw FilesError.trashUnverified(path) }
+            ).objectValue ?? [:]
+        let kept = try XCTUnwrap(result["replacedItemKeptAt"]?.stringValue, "\(result)")
+        XCTAssertTrue(kept.hasPrefix("Shared/doc (replaced "), kept)
+        XCTAssertNotNil(result["replacedItemNote"])
+        XCTAssertNil(result["replacedItemInTrash"])
+        let keptName = String(kept.dropFirst("Shared/".count))
+        XCTAssertEqual(try text(at: shared.appendingPathComponent(keptName)), "v1", "the old content is never lost")
+        XCTAssertEqual(try text(at: shared.appendingPathComponent("doc.txt")), "v2")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path).count, 2)
+    }
+
+    func testReplacedNamesSayWhatAndWhen() {
+        let date = Date(timeIntervalSince1970: 0)
+        let stamp = {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+            return formatter.string(from: date)
+        }()
+        XCTAssertEqual(FilesOperations.replacedName(for: "notes.txt", at: date), "notes (replaced \(stamp)).txt")
+        XCTAssertEqual(
+            FilesOperations.replacedName(for: "notes.txt", at: date, attempt: 2),
+            "notes (replaced \(stamp) 2).txt"
+        )
+        XCTAssertEqual(FilesOperations.replacedName(for: ".zshrc", at: date), ".zshrc (replaced \(stamp))")
+        XCTAssertEqual(FilesOperations.replacedName(for: "Makefile", at: date), "Makefile (replaced \(stamp))")
+        let long = FilesOperations.replacedName(for: String(repeating: "é", count: 200) + ".md", at: date)
+        XCTAssertLessThanOrEqual(long.utf8.count, 255)
+        XCTAssertTrue(long.hasSuffix("(replaced \(stamp)).md"))
     }
 }
