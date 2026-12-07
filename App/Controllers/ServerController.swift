@@ -2237,7 +2237,9 @@ actor ServerNetworkManager {
             )
             let hidden = EngineCatalog.shared.coveredTools(by: covering)
                 .union(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden))
-            let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map { try $0.listing() }
+            let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
+                try $0.listing(extraMeta: AppWidget.defaultToolMeta(for: $0))
+            }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             return ListTools.Result(tools: tools)
@@ -2448,7 +2450,7 @@ actor ServerNetworkManager {
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite
                         )
                         if let whole = reply.reply {
-                            return EngineCatalog.callResult(from: whole)
+                            return AppWidget.addingViewMeta(to: EngineCatalog.callResult(from: whole), for: tool)
                         }
                         switch value {
                         case .data(let mimeType?, let data) where mimeType.hasPrefix("audio/"):
@@ -2505,7 +2507,7 @@ actor ServerNetworkManager {
                             detail: error.localizedDescription
                         )
                         if let whole = reply.reply, whole.isError {
-                            return EngineCatalog.callResult(from: whole)
+                            return AppWidget.addingViewMeta(to: EngineCatalog.callResult(from: whole), for: tool)
                         }
                         return CallTool.Result(
                             content: [

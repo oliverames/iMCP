@@ -49,12 +49,47 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// The `_meta` key of data that only the view reads, such as calendar colors.
     static let viewDataKey = "imcp/viewData"
 
+    /// The kind of view for a tool that names none, or `nil` for one whose result the view can't show,
+    /// such as an image or a recording.
+    static func kind(forTool name: String) -> String? {
+        let binary = [
+            "capture_", "photo", "_audio_fetch", "messages_attachment_read", "mail_attachment_fetch",
+            "notes_fetch_image", "maps_generate", "files_read",
+        ]
+        if binary.contains(where: { name.hasPrefix($0) || name.hasSuffix($0) || name == $0 }) { return nil }
+        switch name {
+        case "messages_chats": return "messages-chats"
+        case "messages_fetch": return "messages-thread"
+        case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
+            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
+            return "mail-list"
+        case "mail_messages_read", "mail_show", "mail_body": return "mail-message"
+        default: return "auto"
+        }
+    }
+
+    /// The view's `_meta` for a tool that has no widget of its own, or none.
+    static func defaultToolMeta(for tool: Tool) -> [String: Value] {
+        guard tool.meta?["ui"] == nil, let kind = kind(forTool: tool.name) else { return [:] }
+        return view.toolMeta(kind: kind)
+    }
+
     /// The `_meta` of a result of `tool`: what kind of result it is, and any data the tool left for the view.
     static func resultMeta(for tool: Tool, viewData: [String: Value] = [:]) -> Metadata? {
-        guard let kind = tool.meta?[viewKey] else { return nil }
+        guard let kind = tool.meta?[viewKey] ?? defaultToolMeta(for: tool)[viewKey] else { return nil }
         var fields: [String: Value] = [viewKey: kind]
         if !viewData.isEmpty { fields[viewDataKey] = .object(viewData) }
         return Metadata(additionalFields: fields)
+    }
+
+    /// `result` with the view's `_meta` added, for a tool whose result comes whole from an engine.
+    static func addingViewMeta(to result: CallTool.Result, for tool: Tool) -> CallTool.Result {
+        guard let added = resultMeta(for: tool) else { return result }
+        var result = result
+        var fields = result._meta?.fields ?? [:]
+        for (key, value) in added.fields where fields[key] == nil { fields[key] = value }
+        result._meta = Metadata(additionalFields: fields)
+        return result
     }
 
     /// The widget's `resources/list` entry.
