@@ -119,7 +119,7 @@ enum HelperOverview {
     /// The line in a service's pane, about the tools the pane lists.
     static func serviceLine(toolCount: Int, of total: Int) -> String {
         switch toolCount {
-        case 0: "iMCP Helper hasn't listed this service's engine tools yet."
+        case 0: "iMCP Helper hasn't listed these tools yet."
         case total where total == 1: "This tool runs in iMCP Helper."
         case total: "All of these tools run in iMCP Helper."
         case 1: "1 of these \(total) tools runs in iMCP Helper."

@@ -21,7 +21,13 @@ struct RootView: View {
                 if let screen = DebugScreen.current, screen.tab == .mac, screen.opensPage {
                     NavigationStack { screen.page(connection: connection) }
                 } else {
-                    MacHomeView(connection: connection, approvals: approvals) { showingOnboarding = true }
+                    MacHomeView(
+                        connection: connection,
+                        approvals: approvals,
+                        activity: showsActivity ? activity : nil,
+                        showActivity: { tab = .activity },
+                        openGuide: { showingOnboarding = true }
+                    )
                 }
             }
             .badge(approvals.requests.count)
@@ -119,6 +125,9 @@ enum DebugScreen: String {
 struct MacHomeView: View {
     @ObservedObject var connection: PhoneConnection
     @ObservedObject var approvals: PhoneApprovals
+    /// The history to preview, or nil when the Mac doesn't share it.
+    var activity: PhoneActivityStore?
+    var showActivity: () -> Void = {}
     let openGuide: () -> Void
     @State private var showingPairing = false
 
@@ -163,6 +172,10 @@ struct MacHomeView: View {
                 } header: {
                     Text("On Your Mac")
                 }
+
+                if let activity {
+                    RecentActivitySection(activity: activity, showAll: showActivity)
+                }
             }
             .navigationTitle("Mac")
             .refreshable { await connection.refresh() }
@@ -174,6 +187,27 @@ struct MacHomeView: View {
             .sheet(isPresented: $showingPairing) {
                 PairingView(connection: connection) { showingPairing = false }
             }
+        }
+    }
+}
+
+/// The last few tool calls, with a way to the whole history.
+private struct RecentActivitySection: View {
+    @ObservedObject var activity: PhoneActivityStore
+    let showAll: () -> Void
+
+    var body: some View {
+        Section {
+            if activity.events.isEmpty {
+                EmptyRow(symbol: "clock.arrow.circlepath", text: "No activity yet")
+            } else {
+                ForEach(activity.events.prefix(3)) { event in
+                    ActivityRow(event: event)
+                }
+                Button("Show All Activity", action: showAll)
+            }
+        } header: {
+            Text("Recent Activity")
         }
     }
 }

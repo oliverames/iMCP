@@ -257,23 +257,28 @@ struct ActivityRow: View {
                     Text(event.displayTitle)
                         .lineLimit(2)
                     Spacer(minLength: 8)
-                    Text(event.timestamp, format: .dateTime.hour().minute())
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    // The same marks as the Mac's Recent Activity menu: a pencil for a change,
+                    // a hand for a denial, and a warning for a failure.
+                    HStack(spacing: 4) {
+                        if event.isWrite {
+                            Image(systemName: "pencil")
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Made a change")
+                        }
+                        if event.outcome != .succeeded {
+                            Image(systemName: event.outcome == .denied ? "hand.raised.fill" : "exclamationmark.circle.fill")
+                                .foregroundStyle(event.outcome.badgeKind.color)
+                                .accessibilityLabel(event.outcome.label)
+                        }
+                        Text(event.timestamp, format: .dateTime.hour().minute())
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
                 }
                 Text("\(event.clientName) · \(event.serviceName)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if event.isWrite || event.outcome != .succeeded {
-                    HStack(spacing: 6) {
-                        if event.isWrite { StatusBadge(text: "Change", kind: .neutral, symbol: "pencil") }
-                        if event.outcome != .succeeded {
-                            StatusBadge(text: event.outcome.label, kind: event.outcome.badgeKind)
-                        }
-                    }
-                    .padding(.top, 2)
-                }
             }
         }
         .padding(.vertical, 2)

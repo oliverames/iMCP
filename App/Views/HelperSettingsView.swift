@@ -86,7 +86,7 @@ struct HelperSettingsView: View {
                     .foregroundStyle(.red)
             } else {
                 Text(
-                    "iMCP Helper is part of iMCP. It does the work that macOS doesn't allow inside iMCP itself. If it stops answering, iMCP registers it again by itself."
+                    "iMCP Helper is part of iMCP. It does the work that macOS doesn't allow inside iMCP itself. If it stops answering, iMCP turns it back on."
                 )
             }
         }
@@ -115,9 +115,10 @@ struct HelperSettingsView: View {
                 let config = row.config
                 LabeledContent {
                     HStack {
-                        if let engine = use.engine {
+                        // Refreshing asks iMCP Helper, so the button shows only while it's on.
+                        if let engine = use.engine, state == .registered {
                             Button("Refresh") { Task { await model.refresh(engine) } }
-                                .disabled(model.isWorking || state != .registered)
+                                .disabled(model.isWorking)
                                 .accessibilityLabel("Refresh \(config.name) tools")
                         }
                         Button {

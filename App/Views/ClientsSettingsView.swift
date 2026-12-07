@@ -24,6 +24,19 @@ struct ClientsSettingsView: View {
 
         Form {
             Section {
+                // Cloud apps can't connect without a public address, so the way to get one comes first.
+                if publicURL == nil {
+                    LabeledContent {
+                        Button("Set Up Remote Access…") { tab = .remoteAccess }
+                    } label: {
+                        RowLabel(
+                            title: "Cloud apps need a public address",
+                            subtitle: "Apps on the web reach this Mac through it"
+                        ) {
+                            SettingsIcon(symbol: "network", color: .orange)
+                        }
+                    }
+                }
                 ForEach(KnownClient.all) { client in
                     clientRow(client, publicURL: publicURL)
                 }
@@ -43,17 +56,7 @@ struct ClientsSettingsView: View {
                         .font(.callout)
                         .padding(.vertical, 4)
                     }
-                } else {
-                    LabeledContent {
-                        Button("Open Remote Access") { tab = .remoteAccess }
-                    } label: {
-                        RowLabel(title: "Cloud apps need a public address") {
-                            SettingsIcon(symbol: "network", color: .orange)
-                        }
-                    }
                 }
-            } header: {
-                Text("AI apps")
             }
 
             Section {
@@ -80,7 +83,7 @@ struct ClientsSettingsView: View {
                     Button("Remove All…", role: .destructive) { isConfirmingRemoveAll = true }
                 }
             } header: {
-                Text("Trusted")
+                Text("Trusted Apps")
             }
 
             if !oauthConnections.grants.isEmpty || oauthConnections.storageError != nil {
@@ -159,10 +162,10 @@ struct ClientsSettingsView: View {
                 setupRevision += 1
             }
         case .cloud:
-            Button("Copy Address") {
-                if let publicURL { copyToSettingsPasteboard(publicURL) }
+            // Without an address there is nothing to copy; the row's badge and the first row say why.
+            if let publicURL {
+                Button("Copy Address") { copyToSettingsPasteboard(publicURL) }
             }
-            .disabled(publicURL == nil)
         }
     }
 

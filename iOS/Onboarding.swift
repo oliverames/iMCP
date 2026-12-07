@@ -47,8 +47,14 @@ struct OnboardingView: View {
             .safeAreaInset(edge: .bottom) { actionBar }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // Back sits where it does in every iOS navigation bar, and Skip across from it.
+                if step != .welcome, step != .done {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back", systemImage: "chevron.backward") { move(by: -1) }
+                    }
+                }
                 if step != .done {
-                    ToolbarItem(placement: .cancellationAction) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button("Skip", action: finish)
                             .accessibilityHint("Closes the guide. You can open it again from the Mac tab.")
                     }
@@ -78,21 +84,14 @@ struct OnboardingView: View {
     }
 
     private var actionBar: some View {
-        VStack(spacing: 8) {
-            Button {
-                advance()
-            } label: {
-                Text(primaryTitle)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
-
-            if step != .welcome, step != .done {
-                Button("Back") { move(by: -1) }
-                    .font(.callout)
-            }
+        Button {
+            advance()
+        } label: {
+            Text(primaryTitle)
+                .frame(maxWidth: .infinity)
         }
+        .buttonStyle(.glassProminent)
+        .controlSize(.extraLarge)
         .padding(.horizontal)
         .padding(.vertical, 12)
         .frame(maxWidth: 560)

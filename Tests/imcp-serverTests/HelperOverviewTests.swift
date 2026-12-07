@@ -18,7 +18,7 @@ final class HelperOverviewTests: XCTestCase {
         XCTAssertEqual(HelperOverview.serviceLine(toolCount: 1, of: 1), "This tool runs in iMCP Helper.")
         XCTAssertEqual(
             HelperOverview.serviceLine(toolCount: 0, of: 30),
-            "iMCP Helper hasn't listed this service's engine tools yet."
+            "iMCP Helper hasn't listed these tools yet."
         )
     }
 
@@ -64,5 +64,16 @@ final class HelperOverviewTests: XCTestCase {
             HelperOverview.serviceProblem(helperState: .registered, rows: [denied, notChecked]),
             "iMCP Helper needs Full Disk Access for these tools."
         )
+    }
+
+    /// Settings shows a tool's first sentence without the notes in parentheses meant for AI apps.
+    func testToolDescriptionSummaryDropsNotesForAIApps() {
+        XCTAssertEqual(
+            ToolDescription.summary(
+                of: "Read the full contents of a note (by its UUID or x-coredata:// id), with its tags (keywords). Pass format."
+            ),
+            "Read the full contents of a note, with its tags."
+        )
+        XCTAssertEqual(ToolDescription.summary(of: "(only notes)"), "(only notes)")
     }
 }

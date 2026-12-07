@@ -35,10 +35,12 @@ struct MobileSettingsView: View {
                 ForEach(devices) { device in
                     deviceRow(device)
                     Toggle(isOn: siriWritesBinding(device)) {
-                        Text("Siri can make changes")
-                        Text(
-                            "Siri on \(device.name) can send, create, and change things on this Mac after you confirm each one on the device. Command line tools stay read-only."
-                        )
+                        RowLabel(
+                            title: "Siri can make changes",
+                            subtitle: "Asks on \(device.name) first. Terminal tools stay read-only."
+                        ) {
+                            SettingsIcon(symbol: "apple.intelligence", color: .purple)
+                        }
                     }
                 }
                 Button("Pair a New Device…") { Task { await beginPairing() } }
@@ -103,7 +105,7 @@ struct MobileSettingsView: View {
                     RowLabel(
                         title: "Let iPhone approvals grant full access",
                         subtitle:
-                            "When an app asks for public access, the iPhone can approve full access as well as read-only. Off, an iPhone approval is read-only."
+                            "Otherwise an approval from the iPhone allows reading only"
                     ) {
                         SettingsIcon(symbol: "lock.open.fill", color: .red)
                     }
