@@ -7,7 +7,9 @@
 - Fixed on the way: the Mac app didn't build on `feat/siri-ios` (`contacts_me` closure type from d7339a4), and `MobileLinkTests` used a removed API.
 - `imcp-serverTests` 1798/1798; Mac and iOS apps build; lint clean on changed files.
 
-**Not verified**: a confirmed change from Siri on Chickadee.
+**Verified on Chickadee** (Mac Release of e8b203f, which includes main through 476c333; helper restarted): `IMCPMacChangeTests.createsANoteOnTheMac()` runs Create Mac Note, the phone signs it, the Mac serves it over Cloudflare Tunnel and creates the note without its window (test notes trashed). The Siri evaluation `confirmsMacNote()` passes: Siri routes to Create Mac Note and asks to confirm. SiriEvaluations stops at an app's confirmation, so the spoken "Yes" step isn't automated.
+
+Also merged main (widget views): `AppWidgets.swift` moved to `Shared/Services` (the shared services use it), and the calendar color code uses CoreGraphics so the iPhone builds. Right after the Mac app relaunches, client-role connections were refused as "isn't paired" for a minute or more (oliverames/iMCP#39).
 
 ---
 ## 2026-12-07 - Siri Phase 2: iOS fixes (branch `feat/siri-ios`, issue #36)
