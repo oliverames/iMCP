@@ -1,3 +1,10 @@
+## 2026-12-07 - Preview cards show the edit (imcp-engines#7)
+
+- Engines `2fa00ba`: a reviewed preview's note card marks each edit where it lands, removed text struck through and new text highlighted. An edit the card can't place exactly (a non-text selector, text found more than once without an occurrence, a blocks replacement) is listed under the note instead of guessed. A body selector skips the title line.
+- `88b5c06`: titles with Markdown escapes no longer repeat; long notes are measured again when the card's width changes (both cards).
+- **Verified**: engines tests 101/101; signed Release installed on both Macs (backups `iMCP-before-preview-edits-2026-12-07.app`); live `notes_preview_edit` on "My Measurements" planned 1 match and wrote nothing; imcp.dev `/` 200, `/mcp` 401.
+- **Not verified**: the marked preview card in Claude itself (refresh iMCP on its connector page first). Duet cards still need a run there (imcp-engines#5).
+
 ## 2026-12-07 - Docs cleanup; note card audit fixes
 
 - Docs: AGENTS.md maps the workspace (what each folder beside this checkout is, and what is public) and gains short build, install and upstream-PR steps. This file is the only session log, trimmed to recent entries. The README's engine section is condensed and points to `EngineManifest` for the `engine.json` fields. Stale lists of upstream PRs fixed. Outside the repo, the old worklog, finished plans and parity notes moved to `../research/archive`; the engines repo dropped its applied patch, the rename table (`lib/tool_names.py json` prints it) and plans kept in research.
