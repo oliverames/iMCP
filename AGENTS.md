@@ -169,11 +169,14 @@ Waiting for upstream, then switch to Mattt's version:
 
 The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
 
-Mac failover stays fork-only, like Cloudflare Tunnel: a primary and a fallback Mac share the Cloudflare
-address (`MacFailover.swift`, `PublicSite.swift`). So does its Set Up Failover sheet
-(`FailoverSetupSheet.swift`), which opens from Settings → Remote Access → Failover and is not part of the
-Setup Assistant. The sheet's shared key is 16 random bytes typed as 28 Crockford base32 characters with a
-check byte. It is kept only in the Keychain and is never logged or written to defaults.
+The Mac hub stays fork-only, like Cloudflare Tunnel (Oliver, 2026-12-07). A Cloudflare Worker at the shared
+address routes each request to whichever Mac answers, and the Macs share heartbeats, settings and OAuth grants
+through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
+configuration: they live in `../imcp-hub` (a local git repository, never pushed to this public fork), and
+the hub's domain and key reach a Mac only through the dev bootstrap. The hub is always on, with no setup
+in Settings; an account flow for other people may come later (oliverames/iMCP#43). While it is the only
+way in, Settings → Remote Access hides the Tailscale, Funnel and custom Cloudflare address sections
+(commented out, not deleted).
 
 ## Working rules
 

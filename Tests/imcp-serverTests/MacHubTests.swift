@@ -712,7 +712,7 @@ final class CalendarPortabilityTests: XCTestCase {
     }
 }
 
-/// A stand-in for the Worker's hub (`Worker/src/hub.js`): the latest change wins, grants are kept per Mac.
+/// A stand-in for the hub Worker: the latest change wins, grants are kept per Mac.
 private final class FakeHub: @unchecked Sendable {
     private let lock = NSLock()
     private var settings: [String: [String: Any]] = [:]

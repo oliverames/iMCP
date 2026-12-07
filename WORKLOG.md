@@ -1,3 +1,22 @@
+## 2026-12-07 - imcp.dev hub: the Macs share one address through a Worker
+
+**What changed**:
+- A Cloudflare Worker (`imcp-hub`, route `imcp.dev/*`) answers at the shared address and forwards each request to a Mac with `resolveOverride` to `<node>.imcp.dev`, so `Host` stays `imcp.dev` and OAuth resources don't change. Order: a Mac that failed in the last 15 s goes last, configured Macs before others, a fresh heartbeat (30 s) first, primary before fallback. On 502/521/522/523/530 or a network error it retries the next Mac. WebSockets pass through. Responses carry `X-iMCP-Node`. A Durable Object keeps heartbeats, shared settings and each Mac's OAuth snapshot. The Worker is Oliver's personal configuration, so it lives in `../imcp-hub` (local git, not in this fork); its README has the deploy steps.
+- `imcp.dev` is a proxied `AAAA 100::` placeholder; `macbook-pro.imcp.dev` and `home-server.imcp.dev` stay CNAMEs to each Mac's tunnel. The probe Worker and routes used to test `resolveOverride` were deleted.
+- Each Mac's `HubController` (`MacHub.swift`) makes one sync call every 10 s (Bearer key, the bootstrap's `failover_secret`, same Keychain item as before): heartbeat, changed settings, its grant snapshot when it changed. It takes back newer shared settings and the other Macs' grants. Settings merge per key, latest change wins; on a Mac's first sync its existing values get an old stamp (primary 1, fallback 0) so the shared ones win. Shared: services on/off, tool switches, each service's Allow tools that make changes (not Terminal's), Approve automatically, Show cards only for changes, connection notifications and muted apps, calendar and reminder list choices (by account and title, since identifiers differ between Macs). Per Mac: hub identity, tunnel, Files folders, Terminal.
+- Grant snapshots now carry live access-token hashes, so a client keeps working on the other Mac without refreshing. The hub's own `https://<domain>/mcp` always counts as a public resource, so a Mac whose tunnel hasn't started still takes grants.
+- Removed: the peer endpoint, HMAC signing and nonces, the failover policy, DNS takeover (`DNSClaim.takeOverTunnel`, `assertSharedHostname`), the Set Up Failover sheet and the recovery key. With a hub the tunnel serves the shared hostname but leaves its DNS alone.
+- Settings → Remote Access shows only the hub (address, serving Mac, this Mac, other Macs). Tailscale, Funnel and the custom Cloudflare address are commented out for now (#43).
+- A setting taken from the hub is switched on but never activated: on Home Server, Voicemail's activation alert held the main thread after the first sync and stopped the hub and the tunnel. Tool calls can still raise such alerts (#44).
+- Approval window: a checkbox, "Allow it to make changes", replaces the Read and write / Read only segmented control.
+
+**Verified**:
+- Worker: 11 `node --test` tests (route order, settings merge). Swift: hub, settings, calendar and OAuth merge tests, 102 + 14 passing, including two-Mac sync through a fake hub and access tokens across Macs. `swift format lint --strict` clean.
+- Live: signed Release of `1d0d93f` on both Macs (old apps in `iMCP-backups/iMCP-before-hub-2026-12-07.app` on each). Quitting iMCP on the MacBook Pro: `imcp.dev` answered from home-server on the first request, 1.2 s later; the claude.ai connector then called two tools on home-server with no refresh. The MacBook Pro served again 4 s after relaunch. A setting changed on home-server reached the MacBook Pro in 16 s, and the revert also synced. `wss://imcp.dev/mobile` opens through the Worker.
+- The first failover attempt invalidated the claude.ai connector (home-server hadn't merged the grant; fixed in f2b4f15). Oliver reconnected it.
+
+**Not verified**: the iPhone app through the Worker and its reconnect to home-server (#13). Whether Cloudflare passes the client's address as `CF-Connecting-IP` through the Worker's subrequest; if not, the Mac's per-sender limits count every Cloudflare sender as one.
+
 ## 2026-12-07 - Siri Phase 5: reliability, evaluations, Messages sent card, TestFlight 34
 
 **What changed**:
