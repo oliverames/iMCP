@@ -347,6 +347,8 @@ final class ToolDefinitionTests: XCTestCase {
             try JSONDecoder().decode(Value.self, from: listed)
         )
 
+        // Clients show the top-level title in place of the name.
+        XCTAssertEqual(try tool.listing().title, "Write a Thing")
         XCTAssertTrue(json.contains("\n"))
         XCTAssertTrue(json.contains("A/B path"), "slashes aren't escaped")
         let keys = ["annotations", "description", "inputSchema", "name"]
