@@ -493,7 +493,7 @@ enum FilesOperations {
         overwrite: Bool,
         precondition: Precondition,
         beforeReplace: () -> Void = {},
-        moveToTrash: TrashEntry = FilesOperations.replacedFileTrash
+        moveToTrash: TrashEntry = FilesOperations.trashEntry
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
@@ -643,7 +643,7 @@ enum FilesOperations {
         checked: stat,
         requireUnchanged: Bool,
         displayPath: String,
-        moveToTrash: TrashEntry = FilesOperations.replacedFileTrash
+        moveToTrash: TrashEntry = FilesOperations.trashEntry
     ) throws -> [String: Value] {
         func isChecked(_ other: stat) -> Bool {
             guard other.st_dev == checked.st_dev, other.st_ino == checked.st_ino else { return false }
@@ -1093,9 +1093,26 @@ enum FilesOperations {
         return ["path": .string(item.displayPath), "trashed": true]
     }
 
-    /// Where `files_write` sends a file that it replaced. Tests point it at a temporary folder,
-    /// so that running them doesn't fill the person's Trash.
-    nonisolated(unsafe) static var replacedFileTrash: TrashEntry = trashEntry
+    /// How an item is moved to the Trash, and which folders count as the Trash for an item in a given folder.
+    struct SystemTrash: Sendable {
+        /// Moves the item at a URL to the Trash and returns where it went.
+        var move: @Sendable (URL) throws -> URL?
+        /// The Trash folders that an item in a folder can go to, as canonical paths.
+        var directories: @Sendable (URL) -> [String]
+
+        static let user = SystemTrash(
+            move: { url in
+                var trashed: NSURL?
+                try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+                return trashed as URL?
+            },
+            directories: { FilesOperations.trashDirectories(forItemIn: $0) }
+        )
+    }
+
+    /// The Trash that `files_trash` and `files_write` use. Tests point it at a temporary folder,
+    /// so that running them never touches the person's Trash.
+    nonisolated(unsafe) static var systemTrash = SystemTrash.user
 
     typealias TrashEntry = (_ name: String, _ parent: FilesDirectory, _ displayPath: String, _ expected: stat?) throws
         -> String
@@ -1147,12 +1164,12 @@ enum FilesOperations {
         let folderURL = URL(fileURLWithPath: parent.path)
         let url = folderURL.appendingPathComponent(name)
         // Worked out before the move, while the folder is certainly there.
-        let trashes = trashDirectories(forItemIn: folderURL)
-        var trashed: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+        let trash = systemTrash
+        let trashes = trash.directories(folderURL)
+        let trashed = try trash.move(url)
 
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard let trashedURL = trashed as URL?, fcntl(pin, F_GETPATH, &buffer) == 0 else {
+        guard let trashedURL = trashed, fcntl(pin, F_GETPATH, &buffer) == 0 else {
             // The item was moved, but iMCP can't tell where it went. Don't
             // report success: the pinned item may or may not be in the Trash.
             throw FilesError.trashUnverified(displayPath)
