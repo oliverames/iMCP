@@ -197,7 +197,7 @@ struct TerminalToolsSection: View {
                     }
                 }
                 Text(
-                    ([tool.version, tool.isScript ? "Script" : nil].compactMap { $0 } + [tool.path])
+                    ([tool.isScript ? "Script" : nil].compactMap { $0 } + [tool.path])
                         .joined(separator: " · ")
                 )
                 .font(.caption.monospaced())

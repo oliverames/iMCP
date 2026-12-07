@@ -19,7 +19,6 @@ struct TerminalOtherTool: Equatable, Identifiable, Sendable {
     let path: String
     /// A script, not a compiled program.
     let isScript: Bool
-    let version: String?
 
     var id: String { path }
 
@@ -77,59 +76,17 @@ enum TerminalDiscovery {
         }
     }
 
-    /// Names of programs that are never run to read a version: they wait for input, stay running,
-    /// or change things whatever they are asked.
-    static let neverProbed: Set<String> = [
-        "vi", "vim", "nvim", "view", "nano", "pico", "emacs", "less", "more", "most", "top", "htop", "btop", "watch",
-        "tmux", "screen", "ranger", "mc", "ssh", "sshd", "ssh-agent", "mosh", "mosh-server", "telnet", "ftp", "sftp",
-        "nc", "ncat", "socat", "yes", "reset", "clear", "tput", "launchctl", "reboot", "shutdown", "halt", "kill",
-        "killall", "pkill", "rm", "rmdir", "dd", "mkfs", "diskutil", "caffeinate", "login", "passwd", "sleep", "say",
-        "open", "osascript", "defaults", "tailscaled", "nginx", "httpd", "redis-server", "mysqld", "postgres",
-    ]
-    /// Name endings that mark a program that stays running or acts as soon as it starts.
-    static let neverProbedSuffixes = ["d", "-server", "-daemon", "-agent", "-proxy", "-guard", "-launcher", "-watch"]
-    /// The most version probes that run at once.
-    static let probeConcurrency = 6
-
-    /// Whether `--version` may be run to read a version. Only compiled programs, since a script can do anything,
-    /// and never a name that is known to be interactive or to stay running.
-    static func mayProbeVersion(name: String, isScript: Bool) -> Bool {
-        let lower = name.lowercased()
-        guard !isScript, !lower.hasPrefix("."), !neverProbed.contains(lower) else { return false }
-        return !neverProbedSuffixes.contains { lower.hasSuffix($0) }
-    }
-
-    /// The listed programs that the catalog doesn't cover, with a version where it is safe to ask for one.
-    static func others(
-        from listed: [TerminalListedProgram],
-        excluding found: [TerminalSuggestion],
-        version: @escaping Version
-    ) async -> [TerminalOtherTool] {
+    /// The listed programs that the catalog doesn't cover.
+    ///
+    /// None of them is run: a program outside the catalog can be anything,
+    /// such as Java's `jconsole`, which opens a window and a Dock icon for `--version`.
+    static func others(from listed: [TerminalListedProgram], excluding found: [TerminalSuggestion])
+        -> [TerminalOtherTool]
+    {
         let catalogNames = Set(TerminalCatalog.entries.map { ($0.program as NSString).lastPathComponent })
         let foundPaths = Set(found.map(\.path))
-        let candidates = listed.filter { !catalogNames.contains($0.name) && !foundPaths.contains($0.path) }
-        var versions = [String?](repeating: nil, count: candidates.count)
-        await withTaskGroup(of: (Int, String?).self) { group in
-            var next = 0
-            func start() {
-                guard next < candidates.count else { return }
-                let index = next
-                next += 1
-                let program = candidates[index]
-                group.addTask {
-                    guard mayProbeVersion(name: program.name, isScript: program.isScript) else { return (index, nil) }
-                    return (index, await version(program.path, ["--version"]))
-                }
-            }
-            for _ in 0 ..< probeConcurrency { start() }
-            for await (index, line) in group {
-                versions[index] = line
-                start()
-            }
-        }
-        return zip(candidates, versions).map {
-            TerminalOtherTool(name: $0.name, path: $0.path, isScript: $0.isScript, version: $1)
-        }
+        return listed.filter { !catalogNames.contains($0.name) && !foundPaths.contains($0.path) }
+            .map { TerminalOtherTool(name: $0.name, path: $0.path, isScript: $0.isScript) }
     }
 
     /// Whether the tool is already added, by its name, its command, or the program that it runs.
@@ -296,9 +253,7 @@ extension TerminalService {
         if let response = try? await transport(TerminalRequest(operation: .list, program: "")) {
             listed = response.programs ?? []
         }
-        let others = await TerminalDiscovery.others(from: listed, excluding: found) { [self] in
-            await versionLine(of: $0, arguments: $1, timeoutSeconds: 3)
-        }
+        let others = TerminalDiscovery.others(from: listed, excluding: found)
         return (found, others)
     }
 
@@ -341,7 +296,6 @@ extension TerminalService {
                 "command": .string(tool.command),
                 "read_only": false,
             ]
-            if let version = tool.version { other["version"] = .string(version) }
             if let template = tool.template {
                 other["suggested_name"] = .string(template.name)
                 other["description"] = .string(template.summary)

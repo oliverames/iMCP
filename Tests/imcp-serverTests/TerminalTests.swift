@@ -511,9 +511,9 @@ final class TerminalCatalogTests: XCTestCase {
 
     func testTheOtherToolsFilterMatchesNameAndFolderWords() {
         let tools = [
-            TerminalOtherTool(name: "claude", path: "/Users/someone/.local/bin/claude", isScript: false, version: nil),
-            TerminalOtherTool(name: "cmdr", path: "/usr/local/bin/cmdr", isScript: true, version: nil),
-            TerminalOtherTool(name: "rg", path: "/opt/homebrew/bin/rg", isScript: false, version: nil),
+            TerminalOtherTool(name: "claude", path: "/Users/someone/.local/bin/claude", isScript: false),
+            TerminalOtherTool(name: "cmdr", path: "/usr/local/bin/cmdr", isScript: true),
+            TerminalOtherTool(name: "rg", path: "/opt/homebrew/bin/rg", isScript: false),
         ]
         XCTAssertEqual(TerminalDiscovery.matching(tools, filter: "  ").map(\.name), ["claude", "cmdr", "rg"])
         XCTAssertEqual(TerminalDiscovery.matching(tools, filter: "CLAUDE").map(\.name), ["claude"])
@@ -973,49 +973,34 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertFalse(folders.contains("/bin"))
     }
 
-    func testOnlySafeProgramsAreAskedForAVersion() {
-        XCTAssertTrue(TerminalDiscovery.mayProbeVersion(name: "tokei", isScript: false))
-        XCTAssertFalse(TerminalDiscovery.mayProbeVersion(name: "tokei", isScript: true), "A script can do anything.")
-        for name in ["vim", "tmux", "cloudflared", "sshd", "my-server", "pcc-proxy", "yes", ".hidden"] {
-            XCTAssertFalse(TerminalDiscovery.mayProbeVersion(name: name, isScript: false), name)
-        }
-    }
-
-    func testOtherToolsSkipCatalogProgramsAndProbeWithinTheLimit() async throws {
+    func testOtherToolsSkipCatalogProgramsAndAreNeverRun() throws {
         let rg = TerminalListedProgram(name: "rg", path: "/opt/homebrew/bin/rg", isScript: false)
-        var listed = [rg, TerminalListedProgram(name: "launcher.sh", path: "/x/launcher.sh", isScript: true)]
-        listed += (0 ..< 20).map { TerminalListedProgram(name: "tool\($0)", path: "/x/tool\($0)", isScript: false) }
-        listed.append(TerminalListedProgram(name: "vim", path: "/x/vim", isScript: false))
+        let listed = [
+            rg,
+            TerminalListedProgram(name: "launcher.sh", path: "/x/launcher.sh", isScript: true),
+            TerminalListedProgram(name: "jconsole", path: "/opt/homebrew/bin/jconsole", isScript: false),
+        ]
         let entry = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" })
         let found = [TerminalSuggestion(entry: entry, path: rg.path, version: nil)]
-        let running = OSAllocatedCounter(), peak = OSAllocatedCounter(), probed = OSAllocatedCounter()
-        let others = await TerminalDiscovery.others(from: listed, excluding: found) { path, arguments in
-            XCTAssertEqual(arguments, ["--version"])
-            probed.increment()
-            running.increment()
-            peak.raise(to: running.value)
-            try? await Task.sleep(for: .milliseconds(20))
-            running.decrement()
-            return "v \(path)"
-        }
-        XCTAssertEqual(others.count, 22, "rg is a catalog tool, so it isn't listed again.")
-        XCTAssertEqual(others.first { $0.name == "launcher.sh" }?.version, nil)
-        XCTAssertEqual(others.first { $0.name == "vim" }?.version, nil)
-        XCTAssertEqual(others.first { $0.name == "tool3" }?.version, "v /x/tool3")
-        XCTAssertEqual(probed.value, 20, "Not the script and not vim.")
-        XCTAssertLessThanOrEqual(peak.value, TerminalDiscovery.probeConcurrency)
+        // `others` takes no way to run a program, so listing can't open one.
+        let others = TerminalDiscovery.others(from: listed, excluding: found)
+        XCTAssertEqual(
+            others.map(\TerminalOtherTool.name),
+            ["launcher.sh", "jconsole"],
+            "rg is a catalog tool, so it isn't listed again."
+        )
     }
 
     func testAnOtherToolGetsAGenericAskingCommandOnlyIfItsPathIsPlain() throws {
-        let tool = TerminalOtherTool(name: "Tokei.v2", path: "/opt/homebrew/bin/tokei", isScript: false, version: nil)
+        let tool = TerminalOtherTool(name: "Tokei.v2", path: "/opt/homebrew/bin/tokei", isScript: false)
         let template = try XCTUnwrap(tool.template)
         XCTAssertEqual(template.name, "tokei_v2")
         XCTAssertEqual(template.command, "/opt/homebrew/bin/tokei {args...}")
         XCTAssertFalse(template.isReadOnly)
         let definition = template.definition(programPath: tool.path)
         XCTAssertNoThrow(try definition.validate(against: []))
-        XCTAssertNil(TerminalOtherTool(name: "a", path: "/Users/x y/bin/a", isScript: false, version: nil).template)
-        XCTAssertNil(TerminalOtherTool(name: "add_tool", path: "/x/add_tool", isScript: false, version: nil).template)
+        XCTAssertNil(TerminalOtherTool(name: "a", path: "/Users/x y/bin/a", isScript: false).template)
+        XCTAssertNil(TerminalOtherTool(name: "add_tool", path: "/x/add_tool", isScript: false).template)
         XCTAssertTrue(TerminalDiscovery.isAdded(tool, given: [definition]))
         XCTAssertFalse(TerminalDiscovery.isAdded(tool, given: []))
     }
@@ -1039,7 +1024,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
         let others = try XCTUnwrap(first["other_tools"]?.arrayValue?.compactMap(\.objectValue))
         XCTAssertEqual(others.compactMap { $0["name"]?.stringValue }, ["tokei", "mine"])
         let tokei = others[0]
-        XCTAssertEqual(tokei["version"], "/opt/homebrew/bin/tokei 1.0")
+        XCTAssertNil(tokei["version"], "A tool outside the catalog is never run.")
         XCTAssertEqual(tokei["command"], "/opt/homebrew/bin/tokei {args...}")
         XCTAssertEqual(tokei["suggested_name"], "tokei")
         XCTAssertEqual(tokei["already_added"], false)
