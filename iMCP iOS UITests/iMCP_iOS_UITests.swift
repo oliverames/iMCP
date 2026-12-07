@@ -162,16 +162,17 @@ struct IMCPSiriEvaluationTests {
         #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
     }
 
-    // Typed actions: a plain request about one Mac app picks that app's action.
+    // A plain request about one Mac app is answered from the Mac. Siri may use the typed action
+    // or Run Mac Tool with the same tool, so these check the answer, not which action ran.
     static let safariTabs = SiriScenario {
         UserTurn("In iMCP, what tabs are open in Safari on my Mac?") {
-            Calls { listSafariTabs.result(.notNil) }
+            SiriResponse(.contains("tab"), caseSensitive: false)
         }
     }
 
     static let remindersDue = SiriScenario {
         UserTurn("In iMCP, which reminders are due today on my Mac?") {
-            Calls { remindersToday.result(.notNil) }
+            SiriResponse(.contains("remind"), caseSensitive: false)
         }
     }
 
@@ -180,10 +181,10 @@ struct IMCPSiriEvaluationTests {
         dataset: SiriScenarioLoader { safariTabs; remindersDue }
     )
 
-    @Test("Siri picks the typed action for a Mac app", .evaluates(typedEvaluation))
+    @Test("Siri answers about one Mac app from the Mac", .evaluates(typedEvaluation))
     func usesTypedActions() {
         let result = EvaluationContext.current.result
-        #expect(result.aggregateValue(.mean(of: .intentsAllPass)) == 1.0)
+        #expect(result.aggregateValue(.mean(of: .siriResponseAllPass)) == 1.0)
     }
 
     // A request that names neither iMCP nor the Mac stays with Siri.

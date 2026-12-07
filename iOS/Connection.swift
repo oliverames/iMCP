@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Network
 import OSLog
+import os
 import Security
 import UIKit
 
@@ -22,6 +23,9 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
     private static let account = "pairing"
     private static let keychainService = "co.dododo.iMCP.iOS"
 
+    /// The pairing as last read or saved, for a Keychain read that fails while one exists.
+    private static let lastLoaded = OSAllocatedUnfairLock<PhoneCredentials?>(initialState: nil)
+
     static func load() -> PhoneCredentials? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -30,11 +34,21 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
             kSecReturnData as String: true,
         ]
         var result: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-            let data = result as? Data,
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data,
             let stored = try? JSONDecoder().decode(PhoneCredentials.self, from: data)
         {
+            lastLoaded.withLock { $0 = stored }
             return stored
+        }
+        // Only a phone with no saved pairing uses the built-in one. A read that fails for another
+        // reason, such as the Keychain being unavailable for a moment, must not swap in a different
+        // device: the Mac refuses it as unpaired.
+        guard status == errSecItemNotFound else {
+            Logger(subsystem: "co.dododo.iMCP.iOS", category: "pairing").error(
+                "Couldn't read the pairing from the Keychain (\(status, privacy: .public))"
+            )
+            return lastLoaded.withLock { $0 }
         }
         guard !MobileAppGroup.defaults.bool(forKey: DevBootstrap.iosUnpairedDefaultsKey),
             DevBootstrap.isConfigured,
@@ -67,6 +81,7 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
         guard status == errSecSuccess else {
             throw MobileError("The Keychain refused the pairing (\(status)).")
         }
+        Self.lastLoaded.withLock { $0 = self }
     }
 
     static func delete() {
@@ -76,6 +91,7 @@ struct PhoneCredentials: Codable, Equatable, Sendable {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
+        lastLoaded.withLock { $0 = nil }
     }
 
     var macName: String {

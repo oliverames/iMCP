@@ -45,9 +45,12 @@ enum MacToolCallBudget {
 /// The Mac's tool list in a form Siri can read in one turn: every tool's name grouped by area,
 /// or one area's tools with a description and the arguments for each.
 enum MacToolCatalog {
+    /// The whole list as counts. Siri reads every name out when it has them and runs out of time,
+    /// so it gets the total, each area's count, and a few names to mention.
     private struct Catalog: Encodable {
         let count: Int
-        let areas: [String: [String]]
+        let areas: [String: Int]
+        let examples: [String]
     }
 
     /// An area's tools by name. Siri reads a long area out tool by tool and runs out of time,
@@ -89,11 +92,13 @@ enum MacToolCatalog {
         let wanted = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let value: Encodable
         if wanted.isEmpty {
-            var groups: [String: [String]] = [:]
-            for tool in tools {
-                groups[area(of: tool.name), default: []].append(tool.name)
-            }
-            value = Catalog(count: tools.count, areas: groups.mapValues { $0.sorted() })
+            var groups: [String: Int] = [:]
+            for tool in tools { groups[area(of: tool.name), default: 0] += 1 }
+            let preferred = ["safari_tabs_list", "notes_fetch", "mail_messages_search", "events_fetch"]
+            let names = Set(tools.map(\.name))
+            let examples =
+                preferred.filter(names.contains) + tools.map(\.name).sorted().filter { !preferred.contains($0) }
+            value = Catalog(count: tools.count, areas: groups, examples: Array(examples.prefix(3)))
         } else {
             // An area names its tools, and so does the start of a tool's name, such as `events_fetch`.
             let matched = tools.filter { area(of: $0.name) == wanted || $0.name.lowercased().hasPrefix(wanted) }
@@ -152,7 +157,7 @@ enum MacToolCatalog {
 struct ListMacToolsIntent {
     static let title: LocalizedStringResource = "List My Mac's Tools"
     static let description = IntentDescription(
-        "Gets the count and names of the tools on the user's Mac. Use it for questions about the Mac's tools or abilities. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
+        "Gets how many tools the user's Mac has, by area, with example names. Use it for questions about the Mac's tools or abilities. Give an area, such as notes, for its tool names, or a tool name for its arguments. Reply in one sentence with the count and at most three names; never read the result out.",
         searchKeywords: ["mac", "tools", "list", "available", "capabilities", "catalog", "discover", "what can"]
     )
     static var supportedModes: IntentModes { .background }
