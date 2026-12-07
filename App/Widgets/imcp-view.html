@@ -1111,19 +1111,22 @@ body {
     const lats = geo.map((g) => g.latitude), lons = geo.map((g) => g.longitude);
     const minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
     const spanLat = Math.max(maxLat - minLat, 0.002), spanLon = Math.max(maxLon - minLon, 0.002);
+    // Center the pins, so that a single place sits in the middle of the map.
+    const midLat = (minLat + maxLat) / 2, midLon = (minLon + maxLon) / 2;
     const box = el("div", "pinmap");
     points.forEach((p, index) => {
       const g = p && p.geo;
       if (!g || !isFinite(g.latitude)) return;
       const pin = el("div", "mpin", el("div", "head", el("span", null, String(index + 1))));
-      pin.style.left = (12 + ((g.longitude - minLon) / spanLon) * 76) + "%";
-      pin.style.top = (22 + ((maxLat - g.latitude) / spanLat) * 64) + "%";
+      pin.style.left = (50 + ((g.longitude - midLon) / spanLon) * 76) + "%";
+      pin.style.top = (54 + ((midLat - g.latitude) / spanLat) * 64) + "%";
       box.append(pin);
     });
     return box;
   }
   function renderPlaces(data) {
-    const places = itemsOf(data).filter((p) => p && typeof p === "object").slice(0, 25);
+    const one = data && !Array.isArray(data) && (data.geo || data.address);
+    const places = (one ? [data] : itemsOf(data)).filter((p) => p && typeof p === "object").slice(0, 25);
     const card = el("article", "card mac");
     card.append(header("Places", count(places.length, "result", "results")));
     if (!places.length) { card.append(el("div", "empty", "No Results")); return card; }
@@ -1241,7 +1244,7 @@ body {
     const lists = itemsOf(data).filter((p) => p && typeof p === "object");
     const card = el("article", "card mac");
     card.append(header("Library", count(lists.length, "playlist", "playlists")));
-    const groups = [["system", "Library"], ["smart", "Smart Playlists"], ["user", "Playlists"]];
+    const groups = [["system", "Library"], ["folder", "Folders"], ["smart", "Smart Playlists"], ["user", "Playlists"]];
     const nodes = [];
     for (const [kind, label] of groups) {
       const members = lists.filter((p) => (p.kind || "user") === kind);
@@ -1249,9 +1252,10 @@ body {
       card.append(el("div", "sectionlabel", label));
       const rows = el("div", "rows"); rows.style.setProperty("--inset", "54px");
       for (const p of members) {
-        const row = el("div", "row", el("div", "art pl", kind === "smart" ? "⚙︎" : kind === "system" ? "♫" : "♪"),
+        const glyph = { smart: "⚙︎", system: "♫", folder: "📁" }[kind] || "♪";
+        const row = el("div", "row", el("div", "art pl", glyph),
           el("div", "main", el("div", "line", el("span", "subject", oneLine(p.name, 160)),
-            el("span", "when", count(Number(p.trackCount) || 0, "song", "songs")))));
+            kind === "folder" ? null : el("span", "when", count(Number(p.trackCount) || 0, "song", "songs")))));
         nodes.push(row); rows.append(row);
       }
       card.append(rows);
