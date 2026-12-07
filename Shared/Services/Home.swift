@@ -3,6 +3,7 @@ import Foundation
 import MCP
 import OSLog
 import ServiceManagement
+import os
 
 /// What iMCP needs from the launch agent that runs iMCP Helper.
 /// `SMAppService` implements it; tests use a recording stand-in.
@@ -98,6 +99,9 @@ actor HomeService: Service, HomeBackend {
     private var helperRestarted: (@Sendable () -> Void)?
     /// Whether iMCP has connected to the helper before, so that a later connection counts as a restart.
     private var hasConnected = false
+    /// Whether the helper that answered was a launch agent loaded by hand, because macOS refused to register it.
+    /// Settings then shows it as on, since its tools run.
+    private let isHandLoaded = OSAllocatedUnfairLock(initialState: false)
 
     /// Sets what runs when iMCP Helper may have restarted, such as listing the engines' tools again.
     func setHelperRestartHandler(_ handler: @escaping @Sendable () -> Void) {
@@ -154,10 +158,11 @@ actor HomeService: Service, HomeBackend {
 
     /// The agent's state, which Settings shows.
     nonisolated func state() -> HomeHelperLocator.State {
-        HomeHelperLocator.state(
+        let state = HomeHelperLocator.state(
             isBundled: HomeHelperLocator.isBundled(in: bundleURL, appBundleIdentifier: appBundleIdentifier),
             status: agent.status
         )
+        return state == .notRegistered && isHandLoaded.withLock({ $0 }) ? .registered : state
     }
 
     /// Registers the launch agent if it isn't, and sends the user to Login Items if macOS wants approval.
@@ -320,7 +325,26 @@ actor HomeService: Service, HomeBackend {
     }
 
     private func makeLinkOnce(timeout: Duration) async throws {
-        try register()
+        do {
+            try register()
+        } catch let error as SetupError {
+            // A Mac that refuses third-party background items (SIP and AMFI off, as on Home Server) can't register
+            // the agent, so its owner loads it with launchctl instead. Try the helper's Mach service before giving up.
+            guard case .registrationFailed = error else { throw error }
+            // When nothing loaded by hand answers either, report why registering failed.
+            guard (try? await connectToLoadedAgent(timeout: Self.loadedAgentTimeout)) != nil else { throw error }
+            isHandLoaded.withLock { $0 = true }
+            log.notice("iMCP Helper couldn't be registered, but a launch agent loaded by hand answered")
+            return
+        }
+        try await connectToLoadedAgent(timeout: timeout)
+    }
+
+    /// How long iMCP waits for a launch agent that was loaded by hand, when registering it failed.
+    static let loadedAgentTimeout: Duration = .seconds(5)
+
+    /// Connects to the helper's Mach service and waits until it answers.
+    private func connectToLoadedAgent(timeout: Duration) async throws {
         let helperURL = HomeHelperLocator.embeddedHelperURL(in: bundleURL)
         guard let helperIdentifier = HomeHelperLocator.helperBundleIdentifier(at: helperURL),
             let team = HomeHelperIdentity.ownTeamIdentifier(),
