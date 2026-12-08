@@ -2330,13 +2330,15 @@ body {
 
   const NOTE_ATTACHMENT_GLYPH = { table: "▦", image: "🖼️", drawing: "✏️", scan: "📄", pdf: "📕", audio: "🎵", video: "🎬", link: "🔗", file: "📎", gallery: "🗂️" };
   function renderNoteAttachments(data) {
-    const items = itemsOf(data).filter((a) => a && typeof a === "object");
+    // Notes scripting writes "missing value" for a name or URL it doesn't have.
+    const items = itemsOf(data).filter((a) => a && typeof a === "object")
+      .map((a) => Object.fromEntries(Object.entries(a).filter(([, v]) => v !== "missing value")));
     const card = el("article", "card mac reminders");
     card.append(header("Attachments", count(items.length, "attachment", "attachments")));
     if (!items.length) { card.append(el("div", "empty", "No attachments")); return card; }
     const rows = el("div", "rrows"), nodes = [];
     for (const a of items) {
-      const kind = String(a.kind || "file");
+      const kind = String(a.kind || "attachment");
       const recognized = str(a.recognizedText || a.handwritingText, 120);
       const meta = [a.name || a.title ? humanize(kind) : "", fileSize(a.contentSize || a.size), recognized ? "“" + recognized + "”" : ""].filter(Boolean).join(" · ");
       const row = el("div", "rrow lead", el("div", "rfile", NOTE_ATTACHMENT_GLYPH[kind] || "📎"),
@@ -2345,6 +2347,125 @@ body {
     }
     card.append(rows);
     limitRows(card, nodes, 15);
+    return card;
+  }
+
+
+  /* ════════ Collections behind multi-action tools, Reminders status, note structure, exports ════════ */
+  // The kind is "collection:<Title>". A list action draws its items; any other action draws the change.
+  const COLLECTION_KEYS = ["groups", "smartLists", "templates", "sections", "sharees", "tags", "links", "inventory", "icons", "lists", "itemListElement", "items", "results"];
+  const handle = (a) => { const h = String(a || "").replace(/^(mailto|tel):/, ""); return /^1?\d{10}$/.test(h) ? phoneText("+" + (h.length === 10 ? "1" : "") + h) : h; };
+  function collectionRow(x) {
+    if (typeof x === "string" || typeof x === "number") return el("div", "rrow", el("div", "rmain", el("div", "rtitle", String(x))));
+    const name = str(x.name || x.title || x.tag || x.displayName || x.label, 160) || (x.link ? str(x.link, 160) : "Item");
+    const parts = [];
+    if (x.isOwner === 1 || x.isOwner === true) parts.push("Owner");
+    if (x.address) parts.push(handle(x.address));
+    if (Array.isArray(x.lists)) parts.push(x.lists.length ? x.lists.map((l) => str(l && (l.name || l.title), 40)).filter(Boolean).slice(0, 4).join(", ") : "No lists");
+    if (typeof x.notes === "number") parts.push(count(x.notes, "note", "notes"));
+    if (typeof x.count === "number") parts.push(count(x.count, "reminder", "reminders"));
+    if (x.family && x.family !== x.name) parts.push(humanize(x.family));
+    if (x.state) parts.push(humanize(x.state));
+    if (Array.isArray(x.tags) && x.tags.length) parts.push(x.tags.map((t) => "#" + String(t).replace(/^#/, "")).join(" "));
+    return el("div", "rrow", el("div", "rmain", el("div", "rtitle", name), parts.length ? el("div", "rmeta", parts.join(" · ")) : null));
+  }
+  function renderCollection(title, raw) {
+    const data = unwrap(raw);
+    if (data && data.__error) return renderAuto(raw);
+    const obj = data && typeof data === "object" ? data : {};
+    const key = Array.isArray(data) ? null : COLLECTION_KEYS.find((k) => Array.isArray(obj[k]));
+    const items = Array.isArray(data) ? data : key ? obj[key] : null;
+    const card = el("article", "card mac reminders");
+    if (items) {
+      const owner = obj.list && typeof obj.list === "object" ? str(obj.list.name, 80) : "";
+      card.append(header(title, [owner, count(items.length, "item", "items")].filter(Boolean).join(" · ")));
+      if (!items.length) { card.append(el("div", "empty", "None")); return card; }
+      const rows = el("div", "rrows"), nodes = [];
+      for (const x of items.slice(0, 300)) { const row = collectionRow(x); nodes.push(row); rows.append(row); }
+      card.append(rows);
+      limitRows(card, nodes, 20);
+      return card;
+    }
+    // A change: say whether anything changed and show what the tool reported.
+    const same = obj.changed === false;
+    const subject = obj.group || obj.section || obj.smartList || obj.template || obj.target || obj.list;
+    const sub = subject && typeof subject === "object" ? str(subject.name || subject.title, 160) : str(subject, 160);
+    card.className = "card mac auto";
+    card.append(el("div", "ahead", el("div", "ok", same ? "=" : okIcon()), el("div", null, el("div", "atitle", same ? "No Change Needed" : title), sub ? el("div", "asub", sub) : null)));
+    const skip = ["changed", "verified", "group", "section", "smartList", "template", "target", "list", "mode", "action"];
+    if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip);
+    return card;
+  }
+  function renderRemindersStatus(data) {
+    if (!data || typeof data !== "object" || !data.access) return renderAuto(data);
+    const card = el("article", "card mac reminders");
+    card.append(header("Reminders", str(data.macOS, 60)));
+    const yes = (ok, text) => el("div", "rrow", el("div", "rmain", el("div", "rtitle", text)), el("div", "rcount", ok ? "✓" : "—"));
+    const rows = el("div", "rrows");
+    rows.append(yes(/full/i.test(String(data.access)), "Full access to Reminders"));
+    rows.append(yes(data.changesAllowed === true, "Tools that make changes are allowed"));
+    const pf = data.privateFeatures || {};
+    const rk = pf.reminderKit || {};
+    rows.append(yes(pf.enabled === true, "Private Reminders features"));
+    if (pf.enabled) rows.append(yes(rk.ok === true, rk.ok ? "Every ReminderKit call MCP Pro uses is present (" + (rk.checked || 0) + ")" : "Some ReminderKit calls are missing"));
+    const eng = data.engine || {};
+    if (eng.bundled) rows.append(yes(true, "Reminders engine bundled, " + count(Number(eng.tools) || 0, "tool", "tools")));
+    const off = Array.isArray(data.switchedOffTools) ? data.switchedOffTools : [];
+    rows.append(yes(!off.length, off.length ? count(off.length, "tool", "tools") + " switched off" : "No tools switched off"));
+    card.append(rows);
+    return card;
+  }
+  function renderNoteStructure(data) {
+    if (!data || typeof data !== "object" || !data.title) return renderAuto(data);
+    const card = el("article", "card mac reminders");
+    card.append(header(str(data.title, 160), [str(data.folder, 80), str(data.account, 40)].filter(Boolean).join(" · ")));
+    const rows = el("div", "rrows");
+    const row = (k, v) => rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", k)), el("div", "rcount", v)));
+    const flags = [data.pinned ? "Pinned" : "", data.locked ? "Locked" : ""].filter(Boolean);
+    if (flags.length) row("State", flags.join(", "));
+    const cl = data.checklist || {};
+    if (cl.total) row("Checklist", cl.done + " of " + cl.total + " done");
+    for (const t of Array.isArray(data.tables) ? data.tables : []) row("Table", (t.rowCount || 0) + " rows × " + (t.columnCount || 0) + " columns");
+    const others = (Array.isArray(data.objects) ? data.objects : []).filter((o) => o && o.kind !== "table");
+    if (others.length) row("Attachments", String(others.length));
+    if (Array.isArray(data.tags) && data.tags.length) row("Tags", data.tags.map((t) => "#" + String(t && (t.name || t) || "").replace(/^#/, "")).join(" "));
+    if (Array.isArray(data.links) && data.links.length) row("Links to notes", String(data.links.length));
+    if (typeof data.blockCount === "number") row("Paragraphs", String(data.blockCount));
+    const sync = data.cloudSync || {};
+    if (sync.inICloudAccount) row("iCloud", sync.uploadPending === true ? "Waiting to upload" : sync.uploadPending === false ? "Uploaded" : "Unknown");
+    card.append(rows);
+    return card;
+  }
+  function renderDocumentText(data) {
+    const text = data && typeof data.text === "string" ? data.text : "";
+    if (!text) return renderAuto(data);
+    const card = el("article", "card mac reminders transcript");
+    const lines = text.split("\n").length;
+    card.append(header(str(data.name, 160).replace(/\.md$/, "") || "Export", count(lines, "line", "lines")));
+    card.append(el("div", "ttext", text.replace(/\s+$/, "")));
+    return card;
+  }
+  function renderResolvedPlace(data) {
+    if (!data || !isFinite(Number(data.latitude))) return renderAuto(data);
+    const card = el("article", "card mac auto");
+    const radius = Number(data.radiusMeters);
+    card.append(el("div", "ahead", el("div", "glyph", "📍"), el("div", null, el("div", "atitle", str(data.title, 160) || "Place"),
+      el("div", "asub", [str(data.address, 200), isFinite(radius) ? "within " + Math.round(radius) + " m" : ""].filter(Boolean).join(" · ")))));
+    return card;
+  }
+  function renderFileInfo(data) {
+    if (!data || !data.name) return renderAuto(data);
+    const card = el("article", "card mac reminders");
+    const dir = data.type === "directory";
+    card.append(el("div", "rrows", el("div", "rrow lead", el("div", "rfile", dir ? "📁" : "📄"), el("div", "rmain", el("div", "rtitle strong", str(data.name, 200)), el("div", "rmeta", str(data.path, 300))))));
+    const rows = el("div", "rrows");
+    const row = (k, v) => v && rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", k)), el("div", "rcount", v)));
+    row("Kind", dir ? "Folder" : humanize(String(data.type || "File")));
+    if (!dir) row("Size", fileSize(data.size));
+    const d = (v) => { const x = new Date(v || ""); return isNaN(x) ? "" : x.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }); };
+    row("Created", d(data.created)); row("Modified", d(data.modified));
+    if (data.sha256) row("SHA-256", String(data.sha256).slice(0, 16) + "…");
+    card.append(rows);
     return card;
   }
 
@@ -2405,6 +2526,11 @@ body {
     "notes-tree": renderNotesTree,
     "notes-default": renderNotesDefault,
     "notes-attachments": renderNoteAttachments,
+    "reminders-status": renderRemindersStatus,
+    "notes-structure": renderNoteStructure,
+    "document-text": renderDocumentText,
+    "resolved-place": renderResolvedPlace,
+    "file-info": renderFileInfo,
     auto: renderAuto
   };
 
@@ -2421,8 +2547,8 @@ body {
     if (kind === "none") { document.documentElement.dataset.hidden = ""; return; }
     delete document.documentElement.dataset.hidden;
     let node = null;
-    const done = /^done:/.test(kind) ? kind.slice(5) : null;
-    try { node = data != null ? (done ? renderDone(done, data) : (RENDERERS[kind] || renderAuto)(data)) : null; } catch (_) { node = null; }
+    const done = /^done:/.test(kind) ? kind.slice(5) : null, set = /^collection:/.test(kind) ? kind.slice(11) : null;
+    try { node = data != null ? (done ? renderDone(done, data) : set ? renderCollection(set, data) : (RENDERERS[kind] || renderAuto)(data)) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
     if (node && node.afterMount) node.afterMount();
