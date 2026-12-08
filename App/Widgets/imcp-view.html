@@ -2139,7 +2139,7 @@ body {
     const folders = (data && Array.isArray(data.folders) ? data.folders : itemsOf(data)).filter((f) => f && typeof f === "object");
     const card = el("article", "card mac reminders");
     card.append(header("Shared Folders", count(folders.length, "folder", "folders")));
-    if (!folders.length) { card.append(el("div", "empty", "No folders are shared with iMCP")); return card; }
+    if (!folders.length) { card.append(el("div", "empty", "No folders are shared with MCP Pro")); return card; }
     const rows = el("div", "rrows");
     for (const f of folders) {
       const ok = !f.status || f.status === "available";
@@ -2148,7 +2148,7 @@ body {
     }
     card.append(rows);
     if (data && typeof data.changesAllowed === "boolean")
-      card.append(el("div", "rnote", data.changesAllowed ? "iMCP can change files in these folders." : "iMCP can read these folders but not change them."));
+      card.append(el("div", "rnote", data.changesAllowed ? "MCP Pro can change files in these folders." : "MCP Pro can read these folders but not change them."));
     return card;
   }
   const TAPBACK_EMOJI = { love: "❤️", like: "👍", dislike: "👎", laugh: "😂", emphasize: "‼️", question: "❓", emoji: "😀", sticker: "🏷️" };
@@ -2168,7 +2168,7 @@ body {
     const sending = data && data.sending;
     if (sending && Array.isArray(sending.canSend)) {
       const cannot = Array.isArray(sending.cannotSend) ? sending.cannotSend.slice(0, 4).join(", ") : "";
-      card.append(el("div", "rnote", "iMCP can send " + sending.canSend.join(" and ") + (cannot ? ", not " + cannot + "." : ".")));
+      card.append(el("div", "rnote", "MCP Pro can send " + sending.canSend.join(" and ") + (cannot ? ", not " + cannot + "." : ".")));
     }
     return card;
   }
@@ -2177,7 +2177,7 @@ body {
     const card = el("article", "card mac term");
     const out = data.output.replace(/\s+$/, ""), err = typeof data.errorOutput === "string" ? data.errorOutput.replace(/\s+$/, "") : "";
     const lines = out ? out.split("\n").length : 0;
-    card.append(header("Output", data.truncated ? "Cut at iMCP's limit" : count(lines, "line", "lines")));
+    card.append(header("Output", data.truncated ? "Cut at MCP Pro's limit" : count(lines, "line", "lines")));
     card.append(el("pre", null, out || "(No output)"));
     if (err) { card.append(el("div", "tlabel", "Messages")); card.append(el("pre", "err", err.length > 4000 ? err.slice(-4000) : err)); }
     return card;
