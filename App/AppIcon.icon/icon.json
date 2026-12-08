@@ -1,23 +1,13 @@
 {
+  "features" : [
+    "refractivity"
+  ],
   "fill" : {
     "linear-gradient" : [
       "srgb:0.61176,0.61176,0.62745,1.00000",
       "srgb:0.47843,0.47843,0.49804,1.00000"
-    ],
-    "orientation" : { "start" : { "x" : 0.5, "y" : 0 }, "stop" : { "x" : 0.5, "y" : 1 } }
+    ]
   },
-  "fill-specializations" : [
-    {
-      "appearance" : "dark",
-      "value" : {
-        "linear-gradient" : [
-          "srgb:0.23529,0.23529,0.25490,1.00000",
-          "srgb:0.09804,0.09804,0.11373,1.00000"
-        ],
-        "orientation" : { "start" : { "x" : 0.5, "y" : 0 }, "stop" : { "x" : 0.5, "y" : 1 } }
-      }
-    }
-  ],
   "groups" : [
     {
       "layers" : [
@@ -25,13 +15,33 @@
           "glass" : true,
           "image-name" : "mcp.svg",
           "name" : "mcp",
-          "position" : { "scale" : 0.92, "translation-in-points" : [ 0, 0 ] }
+          "position" : {
+            "scale" : 1.2,
+            "translation-in-points" : [
+              -0.0007249500001762499,
+              -2.025000014782563e-05
+            ]
+          }
         }
       ],
-      "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
-      "specular" : false,
-      "translucency" : { "enabled" : true, "value" : 0.4 }
+      "lighting" : "combined",
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.5
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.4
+      }
     }
   ],
-  "supported-platforms" : { "squares" : "shared" }
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
 }
