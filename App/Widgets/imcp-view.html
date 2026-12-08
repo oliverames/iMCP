@@ -143,6 +143,9 @@ body {
 .wx .hl { font-size: 15px; font-weight: 500; margin-top: 2px; opacity: .95; }
 .wx .panel { margin: 0 12px 12px; padding: 10px 12px; border-radius: 14px; background: rgba(255,255,255,.14); backdrop-filter: blur(20px); }
 .wx .ptitle { font-size: 11.5px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; opacity: .7; padding-bottom: 7px; border-bottom: .5px solid rgba(255,255,255,.25); margin-bottom: 4px; }
+.wx .minutes { display: flex; align-items: flex-end; gap: 1px; height: 56px; padding-top: 6px; }
+.wx .minutes .bar { flex: 1; min-height: 2px; border-radius: 1px; background: rgba(255,255,255,.85); }
+.wx .mticks { display: flex; justify-content: space-between; font-size: 11px; opacity: .75; padding-top: 4px; }
 .wx .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; padding-top: 4px; }
 .wx .stat .k { font-size: 11px; opacity: .75; text-transform: uppercase; letter-spacing: .02em; }
 .wx .stat .v { font-size: 18px; font-weight: 500; margin-top: 2px; }
@@ -1738,6 +1741,129 @@ body {
     return card;
   }
 
+
+  /* ════════ Minute forecast, Home, Shortcuts folders, Mail accounts ════════ */
+  function renderWeatherMinute(data) {
+    const minutes = graph(data).filter((m) => m && m.dateTime);
+    if (!minutes.length) return null;
+    const chance = (m) => { const v = num(m.precipitationChance); return isFinite(v) ? v : 0; };
+    const intensity = (m) => { const v = num(m.precipitationIntensity); return isFinite(v) ? v : 0; };
+    const wet = minutes.filter((m) => chance(m) >= 30 || intensity(m) > 0);
+    const kind = str((wet[0] || {}).precipitation, 30).toLowerCase() || "precipitation";
+    const first = new Date(minutes[0].dateTime), n = minutes.length;
+    let line;
+    if (!wet.length) line = "No " + (kind === "precipitation" ? "precipitation" : kind) + " for the next " + count(n, "minute", "minutes");
+    else {
+      const startIndex = minutes.indexOf(wet[0]);
+      line = startIndex === 0 ? humanize(kind) + " now" : humanize(kind) + " starting in " + count(startIndex, "minute", "minutes");
+    }
+    const card = el("article", "card wx");
+    card.style.setProperty("--sky", sky(wet.length ? "Rain" : "Clear", isNight(first)));
+    card.append(el("div", "now", el("div", "cond", line)));
+    const peak = Math.max(...minutes.map(intensity), 0);
+    const bars = el("div", "minutes");
+    for (const m of minutes) {
+      const bar = el("div", "bar");
+      const level = peak > 0 ? intensity(m) / peak : 0;
+      bar.style.height = Math.max(2, Math.round(Math.max(level, chance(m) / 100 * .5) * 50)) + "px";
+      if (!level && chance(m) < 30) bar.style.opacity = ".35";
+      bars.append(bar);
+    }
+    const last = new Date(minutes[n - 1].dateTime);
+    card.append(el("div", "panel", el("div", "ptitle", "Next " + count(n, "Minute", "Minutes")), bars,
+      el("div", "mticks", el("span", null, "Now"), el("span", null, timeText(last)))));
+    if (attribution(data)) card.append(el("div", "attrib", attribution(data)));
+    return card;
+  }
+  function renderHomes(data) {
+    const homes = (data && Array.isArray(data.homes) ? data.homes : itemsOf(data)).filter((h) => h && typeof h === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Homes", count(homes.length, "home", "homes")));
+    if (!homes.length) { card.append(el("div", "empty", "No homes")); return card; }
+    const rows = el("div", "rrows");
+    for (const h of homes) {
+      const parts = [["accessories", "accessory", "accessories"], ["rooms", "room", "rooms"], ["scenes", "scene", "scenes"],
+        ["automations", "automation", "automations"], ["zones", "zone", "zones"]]
+        .filter(([k]) => typeof h[k] === "number").map(([k, one, many]) => count(h[k], one, many));
+      rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", str(h.name, 120) || "Home"),
+        el("div", "rmeta", [h.isPrimary ? "Primary" : "", parts.join(" · ")].filter(Boolean).join(" · ")))));
+    }
+    card.append(rows);
+    return card;
+  }
+  function renderRooms(data) {
+    const rooms = itemsOf(data).filter((r) => r && typeof r === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Rooms", count(rooms.length, "room", "rooms")));
+    if (!rooms.length) { card.append(el("div", "empty", "No rooms")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    // Home lists the Default Room last.
+    rooms.sort((a, b) => (a.isDefaultRoom === true) - (b.isDefaultRoom === true));
+    for (const r of rooms) {
+      const n = typeof r.accessoryCount === "number" ? r.accessoryCount : null;
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(r.name, 120) || "Room"),
+        r.isDefaultRoom ? el("div", "rmeta", "Accessories without a room") : null), n == null ? null : el("div", "rcount", String(n)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 20);
+    return card;
+  }
+  const SCENE_KINDS = { HMActionSetTypeHomeArrival: "Arrive Home", HMActionSetTypeHomeDeparture: "Leave Home",
+    HMActionSetTypeWakeUp: "Good Morning", HMActionSetTypeSleep: "Good Night" };
+  function renderScenes(data) {
+    // Automations own unnamed action sets; Home doesn't show them as scenes.
+    const scenes = itemsOf(data).filter((s) => s && typeof s === "object" && s.type !== "HMActionSetTypeTriggerOwned");
+    const card = el("article", "card mac reminders");
+    card.append(header("Scenes", count(scenes.length, "scene", "scenes")));
+    if (!scenes.length) { card.append(el("div", "empty", "No scenes")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const s of scenes) {
+      const actions = Array.isArray(s.actions) ? s.actions : [];
+      const names = [...new Set(actions.map((a) => a && a.accessoryName).filter((x) => typeof x === "string" && x))];
+      const meta = names.length ? count(names.length, "accessory", "accessories") + " · " + names.slice(0, 4).join(", ") + (names.length > 4 ? ", …" : "")
+        : "No accessories";
+      const suggested = SCENE_KINDS[s.type];
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(s.name, 120) || suggested || "Scene"),
+        el("div", "rmeta", suggested && suggested !== s.name ? suggested + " · " + meta : meta)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderShortcutFolders(data) {
+    const folders = itemsOf(data).filter((f) => f && typeof f === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Folders", count(folders.length, "folder", "folders")));
+    if (!folders.length) { card.append(el("div", "empty", "No folders")); return card; }
+    const rows = el("div", "rrows");
+    for (const f of folders) rows.append(el("div", "rrow lead", el("div", "rfile", "📁"), el("div", "rmain", el("div", "rtitle", str(f.name, 120) || "Folder"))));
+    card.append(rows);
+    return card;
+  }
+  const MAIL_ROLES = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
+  function renderMailAccounts(data) {
+    const inner = data && data.result && typeof data.result === "object" ? data.result : data;
+    const accounts = (inner && Array.isArray(inner.accounts) ? inner.accounts : itemsOf(inner))
+      .filter((a) => a && typeof a === "object" && !/^OrphanedAccount/.test(String(a.name || "")));
+    const card = el("article", "card mac reminders");
+    card.append(header("Accounts", count(accounts.length, "account", "accounts")));
+    if (!accounts.length) { card.append(el("div", "empty", "No accounts")); return card; }
+    const rows = el("div", "rrows");
+    for (const a of accounts) {
+      const addresses = (Array.isArray(a.addresses) ? a.addresses : []).filter((x) => typeof x === "string");
+      const roles = a.specialMailboxes && typeof a.specialMailboxes === "object"
+        ? MAIL_ROLES.filter((r) => a.specialMailboxes[r]).map((r) => humanize(r)).join(", ") : "";
+      const kind = /OnMyDevice/.test(String(a.type)) ? "On this Mac" : str(a.parent && a.parent.name, 60);
+      rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", str(a.name, 120) || "Account"),
+        addresses.length ? el("div", "rmeta", addresses.join(", ")) : null,
+        el("div", "rmeta", [kind, roles].filter(Boolean).join(" · ")))));
+    }
+    card.append(rows);
+    return card;
+  }
+
   const RENDERERS = {
     note: renderNote,
     events: renderEvents,
@@ -1770,6 +1896,12 @@ body {
     files: renderFiles,
     "home-accessories": renderAccessories,
     "mail-change": renderMailChange,
+    "weather-minute": renderWeatherMinute,
+    "home-homes": renderHomes,
+    "home-rooms": renderRooms,
+    "home-scenes": renderScenes,
+    "shortcut-folders": renderShortcutFolders,
+    "mail-accounts": renderMailAccounts,
     auto: renderAuto
   };
 

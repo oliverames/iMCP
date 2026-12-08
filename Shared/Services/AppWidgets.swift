@@ -95,6 +95,12 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
         case "mail_archive", "mail_move", "mail_flag", "mail_mark_read": return "mail-change"
+        case "weather_minute": return "weather-minute"
+        case "homes_list": return "home-homes"
+        case "rooms_list": return "home-rooms"
+        case "scenes_list": return "home-scenes"
+        case "shortcuts_folders": return "shortcut-folders"
+        case "mail_accounts": return "mail-accounts"
         default: return "auto"
         }
     }
