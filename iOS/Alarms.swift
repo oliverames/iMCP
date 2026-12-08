@@ -96,7 +96,7 @@ struct AlarmsPhoneService: PhoneService {
         }
         guard manager.authorizationState == .authorized else {
             throw MobileError(
-                "iMCP Pro isn't allowed to schedule alarms. Allow it in Settings > Apps > iMCP Pro on the iPhone or iPad."
+                "iMCP+ isn't allowed to schedule alarms. Allow it in Settings > Apps > iMCP+ on the iPhone or iPad."
             )
         }
         let metadata = MobileAlarmMetadata(title: request.title, isTimer: false)
@@ -153,7 +153,7 @@ struct AlarmsPhoneService: PhoneService {
         do {
             alarm = try await manager.schedule(id: request.id, configuration: configuration)
         } catch AlarmManager.AlarmError.maximumLimitReached {
-            throw MobileError("iMCP Pro has reached AlarmKit's limit of alarms. Cancel one and try again.")
+            throw MobileError("iMCP+ has reached AlarmKit's limit of alarms. Cancel one and try again.")
         }
         let label = AlarmLabel(request)
         labels = AlarmLabel.all()
@@ -263,7 +263,7 @@ struct AlarmsPhoneService: PhoneService {
         }
         var object: [String: Value] = ["authorization": .string(state), "alarms": .int(Self.alarms().count)]
         if manager.authorizationState == .denied {
-            object["note"] = "Alarms are off for iMCP Pro. Allow them in Settings > Apps > iMCP Pro."
+            object["note"] = "Alarms are off for iMCP+. Allow them in Settings > Apps > iMCP+."
         }
         return .object(object)
     }
@@ -271,7 +271,7 @@ struct AlarmsPhoneService: PhoneService {
     func requestAuthorization() async throws {
         let state = try await manager.requestAuthorization()
         guard state == .authorized else {
-            throw MobileError("Allow alarms for iMCP Pro in Settings > Apps > iMCP Pro.")
+            throw MobileError("Allow alarms for iMCP+ in Settings > Apps > iMCP+.")
         }
     }
 

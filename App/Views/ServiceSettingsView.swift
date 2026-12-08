@@ -36,7 +36,7 @@ struct ServiceSettingsView: View {
                 HelperServiceSection(
                     serverController: serverController,
                     engine: nil,
-                    line: "Home reaches HomeKit through iMCP Pro Helper.",
+                    line: "Home reaches HomeKit through iMCP+ Helper.",
                     isOn: isOn,
                     includesHomeAccess: true
                 )
@@ -97,7 +97,7 @@ struct ServiceSettingsView: View {
                     HelperServiceSection(
                         serverController: serverController,
                         engine: nil,
-                        line: "Terminal's tools run in iMCP Pro Helper.",
+                        line: "Terminal's tools run in iMCP+ Helper.",
                         isOn: isOn
                     )
                 }
@@ -408,7 +408,7 @@ private struct FilesFoldersSection: View {
             Text("Shared Folders")
         } footer: {
             Text(
-                "AI apps can read and search these folders and everything inside them, and nothing else. Remove a folder to stop sharing it. iMCP Pro never opens a Photos library."
+                "AI apps can read and search these folders and everything inside them, and nothing else. Remove a folder to stop sharing it. iMCP+ never opens a Photos library."
             )
         }
         .task { reload() }
@@ -425,7 +425,7 @@ private struct FilesFoldersSection: View {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Share Folder"
-        panel.message = "Choose a folder to share with the apps that use iMCP Pro."
+        panel.message = "Choose a folder to share with the apps that use iMCP+."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // A folder that exposes more than it seems to is shared only after the person confirms it.
         if let risk = FilesRootStore.risk(of: url) {

@@ -26,7 +26,7 @@ struct OutboundConfirmationView: View {
                 if let clientName = request.clientName {
                     Text("\"\(clientName)\" wants to do this.")
                 } else {
-                    Text("An app connected to iMCP Pro wants to do this.")
+                    Text("An app connected to iMCP+ wants to do this.")
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

@@ -113,8 +113,8 @@ struct TerminalToolsSection: View {
         } footer: {
             Text(
                 isHelperBundled
-                    ? "Each tool runs one program with the arguments the AI app gives, without a shell, in iMCP Pro Helper. Read-only commands, such as xcodebuild -list or git status, always run. Anything else needs \(Self.writesTitle), and you approve each run unless Approve automatically is on in General."
-                    : "This build of iMCP Pro doesn't include iMCP Pro Helper, which runs Terminal tools."
+                    ? "Each tool runs one program with the arguments the AI app gives, without a shell, in iMCP+ Helper. Read-only commands, such as xcodebuild -list or git status, always run. Anything else needs \(Self.writesTitle), and you approve each run unless Approve automatically is on in General."
+                    : "This build of iMCP+ doesn't include iMCP+ Helper, which runs Terminal tools."
             )
         }
     }
@@ -159,7 +159,7 @@ struct TerminalToolsSection: View {
         } footer: {
             Text(
                 lookError
-                    ?? "iMCP Pro looked in the usual folders for command-line tools. Nothing is added until you choose Add."
+                    ?? "iMCP+ looked in the usual folders for command-line tools. Nothing is added until you choose Add."
             )
         }
     }
@@ -271,7 +271,7 @@ struct TerminalToolsSection: View {
         } else {
             notes.append("Needs fixing")
         }
-        if definition.inheritsPermissions { notes.append("iMCP Pro's permissions") }
+        if definition.inheritsPermissions { notes.append("iMCP+'s permissions") }
 
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -372,7 +372,7 @@ struct TerminalToolEditor: View {
                     Text(
                         isAnyArguments
                             ? "AI apps see this tool as \(draft.toolName) and can pass it any arguments."
-                            : "AI apps see this tool as \(draft.toolName). It was made with an earlier version of iMCP Pro and runs only this command."
+                            : "AI apps see this tool as \(draft.toolName). It was made with an earlier version of iMCP+ and runs only this command."
                     )
                 }
 
@@ -395,9 +395,9 @@ struct TerminalToolEditor: View {
                 Section {
                     DisclosureGroup("Advanced", isExpanded: $showsAdvanced) {
                         Toggle(isOn: $draft.inheritsPermissions) {
-                            Text("Use iMCP Pro's permissions")
+                            Text("Use iMCP+'s permissions")
                             Text(
-                                "Gives this program Full Disk Access and iMCP Pro's other macOS permissions. When off, macOS asks for the program's own access."
+                                "Gives this program Full Disk Access and iMCP+'s other macOS permissions. When off, macOS asks for the program's own access."
                             )
                         }
                         LabeledContent("Folder") {

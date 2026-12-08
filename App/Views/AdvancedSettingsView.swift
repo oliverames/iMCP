@@ -192,7 +192,7 @@ struct AdvancedSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Apps that use the current token lose access right away. iMCP Pro shows the new token once.")
+            Text("Apps that use the current token lose access right away. iMCP+ shows the new token once.")
         }
         .alert(
             "Delete “\(tokenToDelete?.name ?? "")”?",
@@ -449,7 +449,7 @@ private struct AuthKeyView: View {
             Text("Log In with an Auth Key")
                 .font(.headline)
             Text(
-                "Create an auth key in the Keys page of the Tailscale admin console. Use a key without tags, so that iMCP Pro's device belongs to you. iMCP Pro uses the key once and doesn't keep it."
+                "Create an auth key in the Keys page of the Tailscale admin console. Use a key without tags, so that iMCP+'s device belongs to you. iMCP+ uses the key once and doesn't keep it."
             )
             .fixedSize(horizontal: false, vertical: true)
             SecureField("Auth Key", text: $key, prompt: Text("tskey-auth-…"))
@@ -649,11 +649,11 @@ private struct AccessTokenEditor: View {
     private var accessDescription: String {
         switch access {
         case .readOnly:
-            "Tools that only read data, including read-only tools in later versions of iMCP Pro."
+            "Tools that only read data, including read-only tools in later versions of iMCP+."
         case .allTools:
-            "Every tool, including tools that change your data or act for you, and tools in later versions of iMCP Pro."
+            "Every tool, including tools that change your data or act for you, and tools in later versions of iMCP+."
         case .custom:
-            "Only the tools that you select. Tools in later versions of iMCP Pro aren't included."
+            "Only the tools that you select. Tools in later versions of iMCP+ aren't included."
         }
     }
 
@@ -687,7 +687,7 @@ private struct AccessTokenEditor: View {
                 }
             }
             if !isAvailable {
-                Text("Off in iMCP Pro. The token can't use this tool until you turn it on.")
+                Text("Off in iMCP+. The token can't use this tool until you turn it on.")
             }
         }
     }
@@ -699,7 +699,7 @@ private struct AccessTokenEditor: View {
         var summary = "Clients with this token can use \(available) \(available == 1 ? "tool" : "tools") now."
         if unavailable > 0 {
             summary +=
-                " The token also allows \(unavailable) \(unavailable == 1 ? "tool that is" : "tools that are") off in iMCP Pro. Clients can use \(unavailable == 1 ? "it" : "them") only after you turn \(unavailable == 1 ? "it" : "them") on in Services."
+                " The token also allows \(unavailable) \(unavailable == 1 ? "tool that is" : "tools that are") off in iMCP+. Clients can use \(unavailable == 1 ? "it" : "them") only after you turn \(unavailable == 1 ? "it" : "them") on in Services."
         }
         return summary
     }
@@ -718,7 +718,7 @@ private struct AccessTokenSecretView: View {
             Text("Copy the Token for \"\(name)\"")
                 .font(.headline)
             Text(
-                "iMCP Pro doesn't keep a copy of this token, so you can't see it again. If you lose it, replace the token to get a new one."
+                "iMCP+ doesn't keep a copy of this token, so you can't see it again. If you lose it, replace the token to get a new one."
             )
             .fixedSize(horizontal: false, vertical: true)
 

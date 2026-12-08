@@ -37,7 +37,7 @@ struct HelperSettingsView: View {
             advancedSection(state: state, isBusy: isBusy)
         }
         .formStyle(.grouped)
-        .navigationTitle("iMCP Pro Helper")
+        .navigationTitle("iMCP+ Helper")
         .task {
             await model.check()
             await probe()
@@ -46,12 +46,12 @@ struct HelperSettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.check() }
         }
-        .confirmationDialog("Turn off iMCP Pro Helper?", isPresented: $isConfirmingUnregister) {
+        .confirmationDialog("Turn off iMCP+ Helper?", isPresented: $isConfirmingUnregister) {
             Button("Turn Off", role: .destructive) { Task { await unregister() } }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "iMCP Pro Helper stops. Full Notes, Reminders, and Mail tools, Home, and Terminal stop working until you turn it on again."
+                "iMCP+ Helper stops. Full Notes, Reminders, and Mail tools, Home, and Terminal stop working until you turn it on again."
             )
         }
     }
@@ -76,7 +76,7 @@ struct HelperSettingsView: View {
                         .disabled(isBusy)
                 }
             } label: {
-                RowLabel(title: "iMCP Pro Helper", subtitle: status.detail) {
+                RowLabel(title: "iMCP+ Helper", subtitle: status.detail) {
                     SettingsIcon(symbol: SettingsPane.helper.symbol, color: .gray)
                 }
             }
@@ -86,7 +86,7 @@ struct HelperSettingsView: View {
                     .foregroundStyle(.red)
             } else {
                 Text(
-                    "iMCP Pro Helper is part of iMCP Pro. It does the work that macOS doesn't allow inside iMCP Pro itself. If it stops answering, iMCP Pro turns it back on."
+                    "iMCP+ Helper is part of iMCP+. It does the work that macOS doesn't allow inside iMCP+ itself. If it stops answering, iMCP+ turns it back on."
                 )
             }
         }
@@ -99,12 +99,12 @@ struct HelperSettingsView: View {
             EmptyView()
         case .notRegistered:
             Button("Turn On") { Task { await register() } }
-                .accessibilityLabel("Turn on iMCP Pro Helper")
+                .accessibilityLabel("Turn on iMCP+ Helper")
         case .needsApproval:
             Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
         case .registered, .checking, .running, .notAnswering:
             Button("Restart") { Task { await restart() } }
-                .accessibilityLabel("Restart iMCP Pro Helper")
+                .accessibilityLabel("Restart iMCP+ Helper")
         }
     }
 
@@ -146,7 +146,7 @@ struct HelperSettingsView: View {
         } header: {
             Text("Services That Use It")
         } footer: {
-            Text("The other services work without iMCP Pro Helper.")
+            Text("The other services work without iMCP+ Helper.")
         }
     }
 
@@ -189,7 +189,7 @@ struct HelperSettingsView: View {
             if let note = model.note, !note.isError {
                 Text(note.text)
             } else {
-                Text("System Settings lists these under iMCP Pro, since iMCP Pro Helper is part of iMCP Pro.")
+                Text("System Settings lists these under iMCP+, since iMCP+ Helper is part of iMCP+.")
             }
         }
     }
@@ -208,7 +208,7 @@ struct HelperSettingsView: View {
                     case .notRegistered:
                         Button("Turn On") { Task { await register() } }
                             .disabled(isBusy)
-                            .accessibilityLabel("Turn on iMCP Pro Helper")
+                            .accessibilityLabel("Turn on iMCP+ Helper")
                     case .needsApproval:
                         Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
                     case .registered:
@@ -216,9 +216,9 @@ struct HelperSettingsView: View {
                             .disabled(isBusy)
                     }
                 } label: {
-                    Text("iMCP Pro Helper")
+                    Text("iMCP+ Helper")
                     Text(
-                        "iMCP Pro turns iMCP Pro Helper back on by itself when it stops answering. Turn it off only to start over."
+                        "iMCP+ turns iMCP+ Helper back on by itself when it stops answering. Turn it off only to start over."
                     )
                 }
             }
@@ -364,9 +364,9 @@ struct HelperServiceSection: View {
         Section {
             LabeledContent {
                 Button("Show") { pane = .helper }
-                    .accessibilityLabel("Show iMCP Pro Helper settings")
+                    .accessibilityLabel("Show iMCP+ Helper settings")
             } label: {
-                RowLabel(title: "iMCP Pro Helper", subtitle: line) {
+                RowLabel(title: "iMCP+ Helper", subtitle: line) {
                     SettingsIcon(symbol: SettingsPane.helper.symbol, color: .gray)
                 }
             }

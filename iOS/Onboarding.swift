@@ -180,14 +180,14 @@ private struct WelcomeStep: View {
         VStack(spacing: 32) {
             StepHeader(
                 symbol: "iphone.and.arrow.forward",
-                title: "iMCP Pro for iPhone",
+                title: "iMCP+ for iPhone",
                 message: "Lets the AI apps you approve on your Mac use Health data and alarms from this iPhone."
             )
             VStack(alignment: .leading, spacing: 20) {
                 PointRow(
                     symbol: "macbook.and.iphone",
                     title: "Works through your Mac",
-                    detail: "AI apps talk to iMCP Pro on your Mac. Your iPhone answers when they ask."
+                    detail: "AI apps talk to iMCP+ on your Mac. Your iPhone answers when they ask."
                 )
                 PointRow(
                     symbol: "lock.shield",
@@ -213,7 +213,7 @@ private struct PairingStep: View {
             StepHeader(
                 symbol: "qrcode.viewfinder",
                 title: "Pair with Your Mac",
-                message: "Pairing connects this iPhone to iMCP Pro on your Mac."
+                message: "Pairing connects this iPhone to iMCP+ on your Mac."
             )
             if let mac = connection.credentials?.macName {
                 Label {
@@ -226,13 +226,13 @@ private struct PairingStep: View {
                 VStack(alignment: .leading, spacing: 20) {
                     PointRow(
                         symbol: "1.circle",
-                        title: "Open iMCP Pro on your Mac",
-                        detail: "Make sure iMCP Pro is running in the menu bar."
+                        title: "Open iMCP+ on your Mac",
+                        detail: "Make sure iMCP+ is running in the menu bar."
                     )
                     PointRow(
                         symbol: "2.circle",
                         title: "Click Pair",
-                        detail: "In iMCP Pro's Settings, open iPhone & iPad and click Pair a New Device. A code appears."
+                        detail: "In iMCP+'s Settings, open iPhone & iPad and click Pair a New Device. A code appears."
                     )
                     PointRow(
                         symbol: "3.circle",
@@ -245,7 +245,7 @@ private struct PairingStep: View {
                     .controlSize(.large)
             }
             Text(
-                "At home it connects over your local network. To reach your Mac from anywhere, turn on a remote route in iMCP Pro on the Mac; this iPhone picks it up when it connects."
+                "At home it connects over your local network. To reach your Mac from anywhere, turn on a remote route in iMCP+ on the Mac; this iPhone picks it up when it connects."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -261,7 +261,7 @@ private struct PermissionsStep: View {
                 symbol: "hand.raised",
                 title: "Choose What to Share",
                 message:
-                    "iMCP Pro asks for each permission only when you tap its button. You can skip both and turn them on later."
+                    "iMCP+ asks for each permission only when you tap its button. You can skip both and turn them on later."
             )
             ForEach(MobileDomain.allCases, id: \.self) { domain in
                 PermissionCard(domain: domain)
@@ -351,7 +351,7 @@ private struct ApprovalsStep: View {
                 PointRow(
                     symbol: "bell.badge",
                     title: "A notification tells you",
-                    detail: "It shows no details. Tap it to open the request in iMCP Pro."
+                    detail: "It shows no details. Tap it to open the request in iMCP+."
                 )
                 PointRow(
                     symbol: "list.bullet.rectangle",
@@ -391,7 +391,7 @@ private struct DoneStep: View {
                 title: "You're Set",
                 message: connection.credentials == nil
                     ? "Pair with a Mac from the Mac tab whenever you're ready."
-                    : "This iPhone is ready. AI apps you approve in iMCP Pro on your Mac can now reach what you turned on."
+                    : "This iPhone is ready. AI apps you approve in iMCP+ on your Mac can now reach what you turned on."
             )
             Text("To see this guide again, tap the question mark on the Mac tab.")
                 .font(.footnote)
