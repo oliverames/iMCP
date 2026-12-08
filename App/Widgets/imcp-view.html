@@ -2407,7 +2407,7 @@ body {
     const pf = data.privateFeatures || {};
     const rk = pf.reminderKit || {};
     rows.append(yes(pf.enabled === true, "Private Reminders features"));
-    if (pf.enabled) rows.append(yes(rk.ok === true, rk.ok ? "Every ReminderKit call MCP Pro uses is present (" + (rk.checked || 0) + ")" : "Some ReminderKit calls are missing"));
+    if (pf.enabled) rows.append(yes(rk.ok === true, rk.ok ? "Every ReminderKit call iMCP Pro uses is present (" + (rk.checked || 0) + ")" : "Some ReminderKit calls are missing"));
     const eng = data.engine || {};
     if (eng.bundled) rows.append(yes(true, "Reminders engine bundled, " + count(Number(eng.tools) || 0, "tool", "tools")));
     const off = Array.isArray(data.switchedOffTools) ? data.switchedOffTools : [];
