@@ -10,15 +10,32 @@ engines="${2:?Pass the engines directory.}"
 identity="${3:-}"
 destination="$helper/Contents/Resources/Engines"
 
-# An engines folder with a check command beside it must be current. A stale one fails the build.
-check="$(dirname "$engines")/check.sh"
-if [[ -x "$check" ]]; then
-    IMCP_REPO="$(cd "$(dirname "$0")/.." && pwd)" "$check" "$engines"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+shopt -s nullglob
+descriptions=("$engines"/*/engine.json)
+
+# Engines must match their pins: the check command beside the engines folder (../engines/check.sh) compares them,
+# and a stale folder fails the build. Engines embedded without that check are a warning in Debug
+# and stop a Release build. A folder with no engines needs no check.
+if [[ ${#descriptions[@]} -gt 0 ]]; then
+    check=""
+    for candidate in "$(dirname "$engines")/check.sh" "$repo/../engines/check.sh"; do
+        if [[ -x "$candidate" ]]; then
+            check="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$check" ]]; then
+        IMCP_REPO="$repo" "$check" "$engines"
+    elif [[ "${CONFIGURATION:-}" == Release ]]; then
+        echo "error: No engines check command (check.sh) for $engines; a Release build doesn't embed unchecked engines." >&2
+        exit 1
+    else
+        echo "warning: Embedding the engines in $engines without checking them against their pins (no check.sh)."
+    fi
 fi
 
 rm -rf "$destination"
-shopt -s nullglob
-descriptions=("$engines"/*/engine.json)
 if [[ ${#descriptions[@]} -eq 0 ]]; then
     echo "No engines in $engines; iMCP Helper carries Home only."
 else
@@ -34,13 +51,38 @@ fi
 [[ -n "$identity" ]] || exit 0
 
 # Sign the nested code first, then the helper, which seals it.
+# The engines are signed without the hardened runtime: the bundled Python (python-build-standalone) loads
+# extension modules and uses ctypes, and no one has tested it under library validation and W^X limits.
+# The helper checks its own seal, these files included, before it runs an engine.
 if [[ -d "$destination" ]]; then
     while IFS= read -r -d '' file; do
-        if /usr/bin/file -b "$file" | grep -q 'Mach-O'; then
+        if grep -q 'Mach-O' <<<"$(/usr/bin/file -b "$file")"; then
             codesign --force --sign "$identity" --timestamp=none "$file"
         fi
     done < <(find "$destination" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0)
 fi
-codesign --force --sign "$identity" --timestamp=none \
-    --preserve-metadata=identifier,entitlements,flags "$helper"
+
+# Xcode signs the Catalyst helper with get-task-allow: the development profile adds `get-task-allow` and
+# BaseEntitlements-maccatalyst.plist adds `com.apple.security.get-task-allow`. That base file also supplies
+# application-identifier, which HomeKit's profile check needs, so CODE_SIGN_INJECT_BASE_ENTITLEMENTS stays on
+# for the helper and a Release build removes the two keys here instead. Then no process can attach a debugger
+# to the helper and use its permissions. Debug builds keep them.
+entitlements_args=("--preserve-metadata=identifier,entitlements,flags")
+if [[ "${CONFIGURATION:-}" == Release ]]; then
+    entitlements="$(mktemp)"
+    trap 'rm -f "$entitlements"' EXIT
+    codesign -d --entitlements - --xml "$helper" 2>/dev/null >"$entitlements"
+    plutil -lint "$entitlements" >/dev/null
+    for key in get-task-allow com.apple.security.get-task-allow; do
+        # PlistBuddy, because plutil reads the dots in a key as a path.
+        /usr/libexec/PlistBuddy -c "Delete :$key" "$entitlements" >/dev/null 2>&1 || true
+    done
+    entitlements_args=("--preserve-metadata=identifier,flags" --entitlements "$entitlements")
+fi
+codesign --force --sign "$identity" --timestamp=none "${entitlements_args[@]}" "$helper"
 codesign --verify --strict "$helper"
+if [[ "${CONFIGURATION:-}" == Release ]] \
+    && grep -q 'get-task-allow' <<<"$(codesign -d --entitlements - --xml "$helper" 2>/dev/null)"; then
+    echo "error: iMCP Helper still has get-task-allow after signing." >&2
+    exit 1
+fi
