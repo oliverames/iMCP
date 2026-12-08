@@ -160,7 +160,41 @@ final class UnattendedTests: XCTestCase {
         }
     }
 
+    func testACallerThatOnlyReadsCannotTurnAReaderIntoAChange() async throws {
+        let service = ReaderService()
+        func call(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async throws -> Value {
+            try await ToolCallApproval.execute(
+                tool: service.tools[0],
+                in: service,
+                arguments: [:],
+                clientName: nil,
+                defaults: defaults,
+                isToolAllowed: isToolAllowed
+            )
+        }
+        let readOnly = try await call { ToolPermissions.readOnly.allows($0) }
+        XCTAssertEqual(readOnly, "reads only")
+        let allTools = try await call { ToolPermissions.allTools.allows($0) }
+        XCTAssertEqual(allTools, "may change")
+        let local = try await call(nil)
+        XCTAssertEqual(local, "may change")
+    }
+
     // MARK: - Test Doubles
+
+    /// A service whose one tool reads, and reports whether its caller could also make changes.
+    private struct ReaderService: Service {
+        var tools: [Tool] {
+            Tool(
+                name: "reader",
+                description: "Reads.",
+                inputSchema: .object(properties: [:], additionalProperties: false),
+                annotations: .init(readOnlyHint: true, openWorldHint: false)
+            ) { _ in
+                ToolCallContext.mayMakeChanges ? "may change" : "reads only"
+            }
+        }
+    }
 
     /// A service whose one tool only reads until its setting changes, as the mixed private tools do.
     private final class ShiftingService: Service, @unchecked Sendable {

@@ -112,6 +112,13 @@ public enum ToolCallContext {
     /// switches still apply.
     @TaskLocal public static var siriConfirmed: Bool = false
 
+    /// Whether the caller may use this tool as one that changes things.
+    ///
+    /// A tool offered as a reader can find, for one call, that it would act outside what reads may do,
+    /// such as a Terminal command with a path outside the shared folders. It then needs what a change needs,
+    /// and a caller whose access only reads must get no further.
+    @TaskLocal public static var mayMakeChanges: Bool = true
+
     /// Where a tool puts data that only the view of its result reads, such as calendar colors.
     @TaskLocal static var viewData: ToolViewDataBox?
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 
 /// A well-known command-line tool and ready-made commands for it.
 ///
@@ -88,6 +89,58 @@ struct TerminalCatalogEntry: Equatable, Identifiable, Sendable {
 }
 
 enum TerminalCatalog {
+    /// The git history command that runs without asking. A repository's own config and attributes
+    /// can name commands for git to run, so every setting that could run one is overridden,
+    /// nothing is fetched for a partial clone, and the repository must be `{repo}/.git` itself,
+    /// so that config can't point its work tree or objects at another folder.
+    static let gitLog =
+        "git --no-pager --no-lazy-fetch -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.pager=cat"
+        + " -c core.sshCommand=false -c protocol.allow=never -c log.showSignature=false -c gpg.program=false"
+        + " -c gpg.ssh.program=false -c gpg.x509.program=false"
+        + " --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -C {repo} --git-dir=.git --work-tree=."
+        + " log --oneline --no-show-signature --no-ext-diff --no-textconv [-n {count:integer}] [-- {paths:text...}]"
+
+    /// What git's read-only runs get in their environment: no system-wide config, and no prompts.
+    static let gitEnvironment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"]
+
+    /// Commands that earlier versions ran without asking and this one doesn't.
+    /// Tools saved then carry copies of them, which no longer count.
+    static let retiredReadOnlyCommands: Set<String> = {
+        let earlier: Set<String> = [
+            "git --no-pager -C {repo} log --oneline [-n {count:integer}] [-- {paths...}]",
+            "ffprobe -hide_banner -v error -show_format -show_streams -of json {input}",
+            "/usr/bin/mdfind [-onlyin {folder}] {query}",
+            "/usr/bin/mdfind [-onlyin {folder}] -name {name}",
+            "pandoc --to plain {input}",
+        ]
+        let asking = entries.flatMap(\.templates).filter { !$0.isReadOnly }.map(\.command)
+        return earlier.union(asking)
+    }()
+
+    /// Whether a read-only run of `program` with these values stays within what its paths allow.
+    /// `isInside` checks one more path that the program opens on its own.
+    static func readOnlyRunAllows(
+        program: String,
+        values: [String: Value],
+        isInside: (String) -> Bool
+    ) -> Bool {
+        switch (program as NSString).lastPathComponent {
+        case "git":
+            // The repository must be its own `.git` folder, not a file that points elsewhere.
+            guard case .string(let repo)? = values["repo"] else { return true }
+            return isInside((repo as NSString).appendingPathComponent(".git/HEAD"))
+                && isInside((repo as NSString).appendingPathComponent(".git/objects"))
+        case "jq":
+            // A filter can import any .json file below the working folder.
+            return !values.values.contains { value in
+                guard let text = value.stringValue else { return false }
+                return text.contains("import") || text.contains("include")
+            }
+        default:
+            return true
+        }
+    }
+
     static let entries: [TerminalCatalogEntry] = [
         .init(
             program: "/usr/bin/xcodebuild",
@@ -104,8 +157,7 @@ enum TerminalCatalog {
                     parameterDescriptions: [
                         "workspace": "Path to an .xcworkspace. Give this or project.",
                         "project": "Path to an .xcodeproj. Give this or workspace.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
                 .init(
                     name: "xcodebuild_build_settings",
@@ -118,8 +170,7 @@ enum TerminalCatalog {
                         "project": "Path to an .xcodeproj. Give this or workspace.",
                         "scheme": "The scheme to read.",
                         "configuration": "Debug or Release. The scheme's default when left out.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
                 .init(
                     name: "xcodebuild_build",
@@ -221,7 +272,8 @@ enum TerminalCatalog {
                     name: "ffprobe_media_info",
                     title: "Show media info",
                     summary: "Shows the container, streams, codecs, and duration of a media file, as JSON.",
-                    command: "ffprobe -hide_banner -v error -show_format -show_streams -of json {input}",
+                    command:
+                        "ffprobe -hide_banner -v error -protocol_whitelist file -show_format -show_streams -of json {input}",
                     parameterDescriptions: ["input": "Path to the media file."],
                     isReadOnly: true
                 )
@@ -238,7 +290,7 @@ enum TerminalCatalog {
                     title: "Search file contents",
                     summary: "Finds lines that match a pattern in the files of a folder, skipping ignored files.",
                     command:
-                        "rg [--ignore-case] [--fixed-strings] [--hidden] [--glob {glob}] [--max-count {limit:integer}] -- {pattern} {folder}",
+                        "rg [--ignore-case] [--fixed-strings] [--hidden] [--glob {glob:text}] [--max-count {limit:integer}] -- {pattern:text} {folder}",
                     parameterDescriptions: [
                         "pattern": "What to find, as a regular expression.",
                         "folder": "The folder to search.",
@@ -251,7 +303,7 @@ enum TerminalCatalog {
                     name: "rg_list_files",
                     title: "List files",
                     summary: "Lists the files of a folder, skipping ignored files.",
-                    command: "rg --files [--hidden] [--glob {glob}] -- {folder}",
+                    command: "rg --files [--hidden] [--glob {glob:text}] -- {folder}",
                     parameterDescriptions: [
                         "folder": "The folder to list.",
                         "glob": "Only files that match, such as *.md.",
@@ -270,7 +322,8 @@ enum TerminalCatalog {
                     name: "fd_find",
                     title: "Find files by name",
                     summary: "Finds files and folders whose names match a pattern.",
-                    command: "fd [--hidden] [--extension {extension}] [--type {type}] -- {pattern} {folder}",
+                    command:
+                        "fd [--hidden] [--extension {extension:text}] [--type {type:text}] -- {pattern:text} {folder}",
                     parameterDescriptions: [
                         "pattern": "Part of the name, as a regular expression.",
                         "folder": "The folder to search.",
@@ -291,7 +344,7 @@ enum TerminalCatalog {
                     name: "jq_query",
                     title: "Query a JSON file",
                     summary: "Runs a jq filter on a JSON file and prints the result.",
-                    command: "jq [--raw-output] [--compact-output] {filter} {file}",
+                    command: "jq [--raw-output] [--compact-output] {filter:text} {file}",
                     parameterDescriptions: [
                         "filter": "The jq filter, such as .items[].name.",
                         "file": "Path to the JSON file.",
@@ -307,21 +360,22 @@ enum TerminalCatalog {
             versionArguments: ["--version"],
             mustRunToCount: true,
             templates: [
+                // Status and diff read the working tree, where a repository's own attributes and config
+                // can run filter commands, so they ask first.
                 .init(
                     name: "git_status",
                     title: "Status",
                     summary: "Shows the branch and the changed files of a repository.",
                     command: "git --no-optional-locks -C {repo} status --short --branch",
-                    parameterDescriptions: ["repo": "Path to the repository."],
-                    isReadOnly: true
+                    parameterDescriptions: ["repo": "Path to the repository."]
                 ),
                 .init(
                     name: "git_log",
                     title: "History",
                     summary: "Shows recent commits of a repository, one line each.",
-                    command: "git --no-pager -C {repo} log --oneline [-n {count:integer}] [-- {paths...}]",
+                    command: TerminalCatalog.gitLog,
                     parameterDescriptions: [
-                        "repo": "Path to the repository.",
+                        "repo": "Path to the top folder of the repository.",
                         "count": "How many commits. The 20 latest is a good start.",
                         "paths": "Only commits that touched these files or folders.",
                     ],
@@ -337,8 +391,7 @@ enum TerminalCatalog {
                         "staged": "Show what is staged for the next commit instead.",
                         "stat": "Show only a summary of the files that changed.",
                         "paths": "Only these files or folders.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
             ]
         ),
@@ -359,8 +412,8 @@ enum TerminalCatalog {
                     name: "claude_mcp_list",
                     title: "List MCP servers",
                     summary: "Lists the MCP servers that Claude Code is set up with, and whether each one connects.",
+                    // Starts each server and connects to it, so it asks first.
                     command: "claude mcp list",
-                    isReadOnly: true,
                     timeoutSeconds: 120
                 ),
                 .init(
@@ -373,7 +426,8 @@ enum TerminalCatalog {
                 .init(
                     name: "claude_print",
                     title: "Ask Claude Code",
-                    summary: "Runs one prompt without a conversation and prints the answer. It can read and change files.",
+                    summary:
+                        "Runs one prompt without a conversation and prints the answer. It can read and change files.",
                     command: "claude -p {prompt}",
                     parameterDescriptions: ["prompt": "What to ask or tell Claude Code."],
                     timeoutSeconds: 600
@@ -399,8 +453,7 @@ enum TerminalCatalog {
                     summary:
                         "Shows a formula's or app's description, version, dependencies, and whether it is installed.",
                     command: "brew info [--cask] {name}",
-                    parameterDescriptions: ["name": "The formula or app, such as ripgrep."],
-                    isReadOnly: true
+                    parameterDescriptions: ["name": "The formula or app, such as ripgrep."]
                 ),
                 .init(
                     name: "brew_search",
@@ -408,7 +461,6 @@ enum TerminalCatalog {
                     summary: "Finds formulae and apps whose names match some text.",
                     command: "brew search {query}",
                     parameterDescriptions: ["query": "Part of the name, or /regex/."],
-                    isReadOnly: true,
                     timeoutSeconds: 120
                 ),
                 .init(
@@ -416,7 +468,6 @@ enum TerminalCatalog {
                     title: "List outdated packages",
                     summary: "Lists the installed formulae, or apps with --cask, that have newer versions.",
                     command: "brew outdated [--cask]",
-                    isReadOnly: true,
                     timeoutSeconds: 120
                 ),
                 .init(
@@ -424,8 +475,7 @@ enum TerminalCatalog {
                     title: "Show dependencies",
                     summary: "Shows what a formula depends on, as a tree.",
                     command: "brew deps --tree {name}",
-                    parameterDescriptions: ["name": "The formula, such as ffmpeg."],
-                    isReadOnly: true
+                    parameterDescriptions: ["name": "The formula, such as ffmpeg."]
                 ),
                 .init(
                     name: "brew_install",
@@ -460,8 +510,7 @@ enum TerminalCatalog {
                         "repo": "The repository, as owner/name.",
                         "state": "open, closed, merged, or all.",
                         "limit": "The most pull requests to list.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
                 .init(
                     name: "gh_pr_view",
@@ -470,8 +519,7 @@ enum TerminalCatalog {
                     command: "gh pr view {number:integer} --repo {repo}",
                     parameterDescriptions: [
                         "number": "The pull request number.", "repo": "The repository, as owner/name.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
                 .init(
                     name: "gh_issue_list",
@@ -482,16 +530,14 @@ enum TerminalCatalog {
                         "repo": "The repository, as owner/name.",
                         "state": "open, closed, or all.",
                         "limit": "The most issues to list.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
                 .init(
                     name: "gh_issue_view",
                     title: "Show an issue",
                     summary: "Shows an issue with its description and comments.",
                     command: "gh issue view {number:integer} --repo {repo} --comments",
-                    parameterDescriptions: ["number": "The issue number.", "repo": "The repository, as owner/name."],
-                    isReadOnly: true
+                    parameterDescriptions: ["number": "The issue number.", "repo": "The repository, as owner/name."]
                 ),
                 .init(
                     name: "gh_run_list",
@@ -501,8 +547,7 @@ enum TerminalCatalog {
                     parameterDescriptions: [
                         "repo": "The repository, as owner/name.",
                         "limit": "The most runs to list.",
-                    ],
-                    isReadOnly: true
+                    ]
                 ),
             ]
         ),
@@ -554,10 +599,10 @@ enum TerminalCatalog {
                     name: "spotlight_search",
                     title: "Search with Spotlight",
                     summary: "Finds files that match a Spotlight query, such as words in their content or name.",
-                    command: "/usr/bin/mdfind [-onlyin {folder}] {query}",
+                    command: "/usr/bin/mdfind -onlyin {folder} {query:text}",
                     parameterDescriptions: [
                         "query": "Words to find, or a query such as kMDItemKind == \"PDF Document\".",
-                        "folder": "Only look in this folder.",
+                        "folder": "The folder to look in.",
                     ],
                     isReadOnly: true
                 ),
@@ -565,10 +610,10 @@ enum TerminalCatalog {
                     name: "spotlight_find_by_name",
                     title: "Find by file name",
                     summary: "Finds files whose names contain some text, using Spotlight.",
-                    command: "/usr/bin/mdfind [-onlyin {folder}] -name {name}",
+                    command: "/usr/bin/mdfind -onlyin {folder} -name {name:text}",
                     parameterDescriptions: [
                         "name": "Part of the file name.",
-                        "folder": "Only look in this folder.",
+                        "folder": "The folder to look in.",
                     ],
                     isReadOnly: true
                 ),
@@ -618,7 +663,7 @@ enum TerminalCatalog {
                     name: "pandoc_to_text",
                     title: "Read a document as text",
                     summary: "Prints the text of a document, such as a .docx or .html file, as plain text.",
-                    command: "pandoc --to plain {input}",
+                    command: "pandoc --sandbox --to plain {input}",
                     parameterDescriptions: ["input": "Path to the document."],
                     isReadOnly: true
                 ),
@@ -647,8 +692,7 @@ enum TerminalCatalog {
                     summary: "Shows the title, length, and uploader of a video page, without downloading it.",
                     command:
                         "yt-dlp --skip-download --no-playlist --print \"%(title)s | %(duration_string)s | %(uploader)s\" -- {url}",
-                    parameterDescriptions: ["url": "The page address."],
-                    isReadOnly: true
+                    parameterDescriptions: ["url": "The page address."]
                 ),
                 .init(
                     name: "ytdlp_download",

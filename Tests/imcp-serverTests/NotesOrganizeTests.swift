@@ -493,14 +493,25 @@ final class NotesOrganizeTests: XCTestCase {
 
     func testToolSetsMatchTheirNames() {
         let all = tools()
-        XCTAssertEqual(Set(all.keys), NotesOrganizeTools.readToolNames.union(NotesOrganizeTools.writeToolNames))
+        XCTAssertEqual(
+            Set(all.keys),
+            NotesOrganizeTools.readToolNames.union(NotesOrganizeTools.writeToolNames)
+                .union(NotesOrganizeTools.showToolNames)
+        )
         for name in NotesOrganizeTools.readToolNames {
             XCTAssertEqual(all[name]?.annotations.readOnlyHint, true, name)
         }
-        for name in NotesOrganizeTools.writeToolNames {
+        // Bringing Notes to the front isn't only reading, so a token that only reads can't do it.
+        for name in NotesOrganizeTools.writeToolNames.union(NotesOrganizeTools.showToolNames) {
             XCTAssertEqual(all[name]?.annotations.readOnlyHint, false, name)
+            XCTAssertFalse(ToolPermissions.readOnly.allows(all[name]!), name)
         }
+        XCTAssertEqual(
+            NotesOrganizeTools.showToolNames,
+            ["notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment"]
+        )
         XCTAssertTrue(NotesOrganizeTools.readToolNames.isDisjoint(with: NotesOrganizeTools.writeToolNames))
+        XCTAssertTrue(NotesOrganizeTools.readToolNames.isDisjoint(with: NotesOrganizeTools.showToolNames))
     }
 
     func testEveryWriteToolRefusesWhileChangesAreOff() async {

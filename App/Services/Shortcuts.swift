@@ -9,6 +9,12 @@ final class ShortcutsService: Service {
 
     private let shortcutsPath = "/usr/bin/shortcuts"
     private let executionTimeout: Duration = .seconds(300)
+    /// Asks the person before each run, since a shortcut can do anything that Shortcuts can.
+    private let confirmer: any OutboundConfirming
+
+    init(confirmer: any OutboundConfirming = MacOutboundConfirmer()) {
+        self.confirmer = confirmer
+    }
 
     var tools: [Tool] {
         Tool(
@@ -161,8 +167,21 @@ final class ShortcutsService: Service {
 
             let input = arguments["input"]?.stringValue
 
-            return try await self.runShortcut(name: name, input: input)
+            return try await self.confirmer.approve(
+                Self.runConfirmation(name: name, input: input, clientName: ToolCallContext.clientName)
+            ) {
+                try await self.runShortcut(name: name, input: input)
+            }
         }
+    }
+
+    /// The window that names the shortcut and the start of its input.
+    static func runConfirmation(name: String, input: String?, clientName: String?) -> OutboundConfirmationRequest {
+        var details: [OutboundConfirmationRequest.Detail] = [.init(label: "Shortcut", value: name)]
+        if let input, !input.isEmpty {
+            details.append(.init(label: "Input", value: input, maxLength: 300))
+        }
+        return OutboundConfirmationRequest(action: "Run Shortcut", clientName: clientName, details: details)
     }
 
     // MARK: - Private Implementation

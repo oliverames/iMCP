@@ -1,4 +1,5 @@
 import Foundation
+import MCP
 
 /// Whether iMCP answers its own confirmation requests without showing a window.
 ///
@@ -62,13 +63,35 @@ enum ToolCallApproval {
         if tool.isWrite, !service.areWritesEnabled(defaults: defaults) {
             throw WritesDisabledError(tool: tool.name)
         }
+        var mayMakeChanges = true
+        if let isToolAllowed, !tool.isWrite {
+            mayMakeChanges = await isToolAllowed(changing(tool))
+        }
 
-        return try await ToolCallContext.$clientName.withValue(
-            clientName,
-            operation: {
-                try await tool.callAsFunction(arguments)
-            }
-        )
+        return try await ToolCallContext.$mayMakeChanges.withValue(mayMakeChanges) {
+            try await ToolCallContext.$clientName.withValue(
+                clientName,
+                operation: {
+                    try await tool.callAsFunction(arguments)
+                }
+            )
+        }
+    }
+
+    /// `tool` as one that changes things, to ask the caller's permissions about it. It is never called.
+    static func changing(_ tool: Tool) -> Tool {
+        var annotations = tool.annotations
+        annotations.readOnlyHint = false
+        return Tool(
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            rawInputSchema: tool.rawInputSchema,
+            annotations: annotations,
+            meta: tool.meta
+        ) { arguments in
+            try await tool.callAsFunction(arguments)
+        }
     }
 }
 

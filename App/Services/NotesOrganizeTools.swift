@@ -19,8 +19,13 @@ enum NotesOrganizeTools {
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
-        "notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment",
         "notes_list_attachments", "notes_markdown", "notes_export",
+    ]
+
+    /// The tools that bring Notes to the front with something open. They change nothing in Notes,
+    /// but they change what is on screen, so they aren't offered as tools that only read.
+    static let showToolNames: Set<String> = [
+        "notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment",
     ]
 
     private static let accountValue: JSONSchema =
@@ -212,7 +217,13 @@ enum NotesOrganizeTools {
                 name: "notes_show",
                 description: "Open a note in the Notes window and bring Notes to the front.",
                 inputSchema: .object(properties: ["id": idValue], required: ["id"], additionalProperties: false),
-                annotations: .init(title: "Show Note", readOnlyHint: true, openWorldHint: false)
+                annotations: .init(
+                    title: "Show Note",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false
+                )
             ) { arguments in
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let fields = try await runner.run(
@@ -237,7 +248,13 @@ enum NotesOrganizeTools {
                     required: ["folder"],
                     additionalProperties: false
                 ),
-                annotations: .init(title: "Show Note Folder", readOnlyHint: true, openWorldHint: false)
+                annotations: .init(
+                    title: "Show Note Folder",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false
+                )
             ) { arguments in
                 let givenPath = try NotesOrganizeInput.requiredFolderPath(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
@@ -265,7 +282,13 @@ enum NotesOrganizeTools {
                     ],
                     additionalProperties: false
                 ),
-                annotations: .init(title: "Show Note Account", readOnlyHint: true, openWorldHint: false)
+                annotations: .init(
+                    title: "Show Note Account",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false
+                )
             ) { arguments in
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
                 let fields = try await runner.run(
@@ -292,7 +315,13 @@ enum NotesOrganizeTools {
                     required: ["id", "attachmentId"],
                     additionalProperties: false
                 ),
-                annotations: .init(title: "Show Note Attachment", readOnlyHint: true, openWorldHint: false)
+                annotations: .init(
+                    title: "Show Note Attachment",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: true,
+                    openWorldHint: false
+                )
             ) { arguments in
                 let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)

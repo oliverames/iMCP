@@ -23,6 +23,13 @@ struct TerminalRequest: Codable, Equatable, Sendable {
     /// Whether the program gets iMCP's macOS permissions, such as Full Disk Access.
     /// Otherwise macOS treats it as responsible for its own protected requests.
     var inheritsPermissions: Bool = false
+    /// Variables added to the program's fixed environment. Only `requestableEnvironment` is passed on.
+    var environment: [String: String]?
+
+    /// The variables that a request may add: git's, which keep a read-only run from reading system config or asking.
+    static let requestableEnvironment: Set<String> = [
+        "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH",
+    ]
 }
 
 struct TerminalResponse: Codable, Equatable, Sendable {

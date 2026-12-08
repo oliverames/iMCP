@@ -87,6 +87,8 @@ actor HomeService: Service, HomeBackend {
     private let bundleURL: URL
     private let appBundleIdentifier: String
     private let agent: any HomeAgentControlling
+    /// Asks the person before each change to the home. See `HomeConfirmation`.
+    private let confirmer: any OutboundConfirming
     private var connection: NSXPCConnection?
     private var connecting: Task<Void, Error>?
     private var linking: Task<Void, Error>?
@@ -113,10 +115,12 @@ actor HomeService: Service, HomeBackend {
     init(
         bundleURL: URL = Bundle.main.bundleURL,
         appBundleIdentifier: String = Bundle.main.bundleIdentifier ?? HomeHelperIdentity.defaultAppBundleIdentifier,
-        agent: (any HomeAgentControlling)? = nil
+        agent: (any HomeAgentControlling)? = nil,
+        confirmer: any OutboundConfirming = MacOutboundConfirmer()
     ) {
         self.bundleURL = bundleURL
         self.appBundleIdentifier = appBundleIdentifier
+        self.confirmer = confirmer
         self.agent =
             agent
             ?? SMAppServiceAgent(plistName: HomeHelperIdentity.agentPlistName(appBundleIdentifier: appBundleIdentifier))
@@ -204,7 +208,36 @@ actor HomeService: Service, HomeBackend {
 
     // MARK: - HomeBackend
 
+    /// Calls a Home tool in iMCP Helper. A change is approved on the Mac first:
+    /// the helper acts on whatever it receives, so the approval can't wait until then.
     func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
+        guard tools.first(where: { $0.name == tool })?.isWrite ?? true else { return try await perform(tool, input) }
+        // Connect first, so that the person isn't asked about a change that can't be made.
+        try await activate()
+        let names = await names(for: input)
+        try await confirmer.approve(
+            HomeConfirmation.request(tool: tool, input: input, names: names, clientName: ToolCallContext.clientName)
+        ) {}
+        return try await perform(tool, input)
+    }
+
+    /// Names for what a change refers to by identifier, read from iMCP Helper's export of each home.
+    /// A failure leaves the identifiers as they are.
+    private func names(for input: [String: Value]) async -> [String: String] {
+        guard !HomeConfirmation.identifiers(in: input).isEmpty,
+            let homes = try? await perform("homes_list", [:]).objectValue?["homes"]?.arrayValue
+        else { return [:] }
+        var names: [String: String] = [:]
+        for home in homes {
+            guard let id = home.objectValue?["id"]?.stringValue,
+                let export = try? await perform("home_export", ["home": .string(id)])
+            else { continue }
+            names.merge(HomeConfirmation.names(in: export)) { first, _ in first }
+        }
+        return names
+    }
+
+    private func perform(_ tool: String, _ input: [String: Value]) async throws -> Value {
         try await activate()
         guard let active = connection else { throw HomeError("iMCP Helper is not connected.") }
         do { return try await send(tool, input, over: active) } catch is ConnectionLost {
@@ -608,5 +641,94 @@ private final class ResumeOnce: @unchecked Sendable {
         defer { lock.unlock() }
         defer { continuation = nil }
         return continuation
+    }
+}
+
+/// What the person approves before iMCP changes a home: the tool and what it names, with names for identifiers.
+enum HomeConfirmation {
+    /// Every identifier in a call's arguments, in order: the strings that look like HomeKit UUIDs.
+    static func identifiers(in input: [String: Value]) -> [String] {
+        func collect(_ value: Value) -> [String] {
+            switch value {
+            case .string(let text): UUID(uuidString: text) == nil ? [] : [text]
+            case .array(let items): items.flatMap(collect)
+            case .object(let object): object.keys.sorted().flatMap { collect(object[$0]!) }
+            default: []
+            }
+        }
+        return input.keys.sorted().flatMap { collect(input[$0]!) }
+    }
+
+    /// Names by identifier in a `home_export` result. A characteristic is named by its accessory and service.
+    static func names(in export: Value) -> [String: String] {
+        var names: [String: String] = [:]
+        func walk(_ value: Value) {
+            switch value {
+            case .object(let object):
+                if let id = object["id"]?.stringValue, let name = object["name"]?.stringValue, names[id] == nil {
+                    names[id] = name
+                }
+                object.values.forEach(walk)
+            case .array(let items):
+                items.forEach(walk)
+            default:
+                break
+            }
+        }
+        for detail in export.objectValue?["accessories"]?.arrayValue ?? [] {
+            let accessory = detail.objectValue?["accessory"]?.objectValue?["name"]?.stringValue
+            for service in detail.objectValue?["services"]?.arrayValue ?? [] {
+                let serviceName = service.objectValue?["service"]?.objectValue?["name"]?.stringValue
+                for characteristic in service.objectValue?["characteristics"]?.arrayValue ?? [] {
+                    guard let id = characteristic.objectValue?["id"]?.stringValue else { continue }
+                    let kind = characteristic.objectValue?["description"]?.stringValue
+                    names[id] = [accessory, serviceName, kind].compactMap { $0 }.joined(separator: " › ")
+                }
+            }
+        }
+        walk(export)
+        return names
+    }
+
+    static func request(
+        tool: String,
+        input: [String: Value],
+        names: [String: String],
+        clientName: String?
+    ) -> OutboundConfirmationRequest {
+        func describe(_ value: Value) -> String {
+            switch value {
+            case .string(let text): names[text].map { "\($0) (\(text))" } ?? text
+            case .array(let items): items.map(describe).joined(separator: ", ")
+            case .object(let object):
+                object.keys.sorted().map { "\($0): \(describe(object[$0]!))" }.joined(separator: "; ")
+            case .bool(let flag): flag ? "true" : "false"
+            case .int(let number): String(number)
+            case .double(let number): String(number)
+            case .null: "null"
+            default: "\(value)"
+            }
+        }
+        let details = input.keys.sorted().map { key in
+            OutboundConfirmationRequest.Detail(label: label(for: key), value: describe(input[key]!), maxLength: 300)
+        }
+        return OutboundConfirmationRequest(action: action(for: tool), clientName: clientName, details: details)
+    }
+
+    /// The window's title, such as "Run Scene" for `scenes_execute`.
+    static func action(for tool: String) -> String {
+        switch tool {
+        case "characteristics_write": return "Change Accessory"
+        case "scenes_execute": return "Run Scene"
+        default:
+            let words = tool.split(separator: "_").map(String.init)
+            guard let verb = words.last, words.count > 1 else { return "Change Home" }
+            let noun = words.dropLast().joined(separator: " ")
+            return "\(verb.capitalized) \(noun.capitalized)"
+        }
+    }
+
+    private static func label(for key: String) -> String {
+        key.split(separator: "_").map { $0.capitalized }.joined(separator: " ")
     }
 }

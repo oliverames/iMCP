@@ -141,7 +141,9 @@ struct TerminalRunner: Sendable {
             path,
             arguments: request.arguments,
             directory: directory,
-            environment: environment(programAt: path),
+            environment: environment(programAt: path).merging(
+                (request.environment ?? [:]).filter { TerminalRequest.requestableEnvironment.contains($0.key) }
+            ) { _, requested in requested },
             inheritsPermissions: request.inheritsPermissions
         )
         return await withCheckedContinuation { continuation in
