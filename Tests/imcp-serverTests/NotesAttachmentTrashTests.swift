@@ -107,6 +107,13 @@ final class NotesAttachmentTrashTests: XCTestCase {
             NotesAttachmentTrash.tokenPrefix + NotesContentHash.hash(of: "Plan\nline")
         )
         XCTAssertEqual(answer?.isError, false)
+        // The widget gets the engine's hints: a note row profile and the note itself, so it draws the note card.
+        XCTAssertEqual(envelope["profile"]?.stringValue, "noteRows")
+        let hints = try XCTUnwrap(answer?.meta?[NotesAttachmentTrash.widgetMetaKey]?.objectValue)
+        XCTAssertEqual(hints["profile"]?.stringValue, "noteRows")
+        let card = try XCTUnwrap(hints["note"]?.objectValue)
+        XCTAssertEqual(card["identifier"]?.stringValue, uuid)
+        XCTAssertNotNil(card["markdown"]?.stringValue)
     }
 
     func testANoteWithoutAttachmentsGoesToTheEngine() async throws {

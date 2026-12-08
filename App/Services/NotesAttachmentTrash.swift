@@ -186,7 +186,7 @@ struct NotesAttachmentTrash: Sendable {
     ) async -> EngineResult {
         do {
             let receipt = try await handle(note, operation, folder: folder, apply: revision)
-            return Self.success(tool, receipt)
+            return Self.success(tool, receipt, card: await cardNote(note))
         } catch {
             return Self.failure(tool, code: Self.code(of: error), message: error.localizedDescription)
         }
@@ -385,7 +385,7 @@ struct NotesAttachmentTrash: Sendable {
             report["folder"] = .string(folder)
         }
         if !apply { report["items"] = .array(items) }
-        return Self.success(tool, report)
+        return Self.envelope(tool, succeeded: true, result: .object(report), error: nil)
     }
 
     // MARK: - Attachments
@@ -421,30 +421,58 @@ struct NotesAttachmentTrash: Sendable {
 
     // MARK: - Results
 
+    /// The engine's key for its widget's hints, which carries the note card.
+    static let widgetMetaKey = "net.macstories.notesctl/ui"
+
+    /// The note as the widget's note card draws it, read again after the call: a trashed note shows in
+    /// Recently Deleted, a moved one in its new folder. Nil when it can't be read or is locked.
+    private func cardNote(_ note: String) async -> [String: Value]? {
+        guard let read = try? await NotesOrganizeTools.fetchNote(note, runner: runner), !read.isPasswordProtected
+        else { return nil }
+        let body = read.plainText.replacingOccurrences(of: "\u{FFFC}", with: "[attachment]")
+        return [
+            "title": .string(read.title), "folder": .string(read.folder), "account": .string(read.account),
+            "identifier": .string(note), "markdown": .string(String(body.prefix(40_000))),
+        ]
+    }
+
     private static func code(of error: Error) -> String {
         if let write = error as? NotesWriteError, case .stale = write { return "revision_conflict" }
         if error is NotesAttachmentGuardError { return "attachments_lost" }
         return "change_failed"
     }
 
-    private static func envelope(_ tool: String, succeeded: Bool, result: Value, error: String?) -> EngineResult {
+    /// The engine's envelope. `profile` and `card` are the hints the engine adds for its widget, so the result draws
+    /// as the engine's own would: a note row card, or the note itself.
+    private static func envelope(
+        _ tool: String,
+        succeeded: Bool,
+        result: Value,
+        error: String?,
+        profile: String = "semanticResult",
+        card: [String: Value]? = nil
+    ) -> EngineResult {
         var structured: [String: Value] = [
             "tool": .string(tool), "exitCode": .int(succeeded ? 0 : 1), "succeeded": .bool(succeeded),
             "result": result, "stdout": "", "stderr": "", "durationSeconds": .double(0), "truncated": false,
+            "profile": .string(profile),
         ]
         if let error { structured["error"] = .string(error) }
+        var hints: [String: Value] = ["profile": .string(profile)]
+        if let card { hints["note"] = .object(card) }
         let value = Value.object(structured)
         let text = (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         return EngineResult(
             content: [["type": "text", "text": .string(text)]],
             structuredContent: value,
             isError: !succeeded,
-            meta: nil
+            meta: [widgetMetaKey: .object(hints)]
         )
     }
 
-    private static func success(_ tool: String, _ result: [String: Value]) -> EngineResult {
-        envelope(tool, succeeded: true, result: .object(result), error: nil)
+    private static func success(_ tool: String, _ result: [String: Value], card: [String: Value]? = nil) -> EngineResult
+    {
+        envelope(tool, succeeded: true, result: .object(result), error: nil, profile: "noteRows", card: card)
     }
 
     private static func failure(_ tool: String, code: String, message: String) -> EngineResult {
