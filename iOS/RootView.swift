@@ -276,7 +276,7 @@ private struct UnpairedCard: View {
                 .accessibilityHidden(true)
             Text("Not Paired")
                 .font(.headline)
-            Text("In MCP Pro on your Mac, open Settings > iPhone & iPad and click Pair a New Device.")
+            Text("In iMCP Pro on your Mac, open Settings > iPhone & iPad and click Pair a New Device.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

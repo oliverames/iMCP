@@ -197,18 +197,18 @@ final class HelperAccessModel {
         if let failure { return Note(text: failure, isError: true) }
         switch helperState {
         case .notBundled:
-            return Note(text: "This build of MCP Pro doesn't include MCP Pro Helper.")
+            return Note(text: "This build of iMCP Pro doesn't include iMCP Pro Helper.")
         case .notRegistered:
-            return Note(text: "MCP Pro Helper is off, so its tools can't run.")
+            return Note(text: "iMCP Pro Helper is off, so its tools can't run.")
         case .needsApproval:
-            return Note(text: "Allow MCP Pro in System Settings > General > Login Items & Extensions.")
+            return Note(text: "Allow iMCP Pro in System Settings > General > Login Items & Extensions.")
         case .registered, nil:
             break
         }
         if rows.contains(where: { $0.permission == .fullDiskAccess && $0.state != .granted }) {
-            return Note(text: "In Full Disk Access, turn on MCP Pro. Then restart MCP Pro Helper.")
+            return Note(text: "In Full Disk Access, turn on iMCP Pro. Then restart iMCP Pro Helper.")
         }
-        return needsRestart && !rows.isEmpty ? Note(text: "Restart MCP Pro Helper to apply Full Disk Access.") : nil
+        return needsRestart && !rows.isEmpty ? Note(text: "Restart iMCP Pro Helper to apply Full Disk Access.") : nil
     }
 
     /// Reads everything again, such as when the person comes back from System Settings.
@@ -293,10 +293,10 @@ final class HelperAccessModel {
     /// The error in words that fit any service's pane. Some of Home's messages are about HomeKit.
     static func message(for error: Error) -> String {
         switch error as? HomeService.SetupError {
-        case .notReady, .notAnswering: "MCP Pro Helper isn't answering."
+        case .notReady, .notAnswering: "iMCP Pro Helper isn't answering."
         case .outdatedHelper:
-            "MCP Pro Helper is from another version of MCP Pro, even after MCP Pro restarted it. Reinstall MCP Pro."
-        case .unsignedBuild: "This build of MCP Pro isn't signed with a developer team, so it can't use MCP Pro Helper."
+            "iMCP Pro Helper is from another version of iMCP Pro, even after iMCP Pro restarted it. Reinstall iMCP Pro."
+        case .unsignedBuild: "This build of iMCP Pro isn't signed with a developer team, so it can't use iMCP Pro Helper."
         default: error.localizedDescription
         }
     }

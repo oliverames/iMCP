@@ -159,7 +159,7 @@ struct ContentView: View {
             updater.checkForUpdates()
         case .about:
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "MCP Pro", .credits: Self.aboutCredits])
+            NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "iMCP Pro", .credits: Self.aboutCredits])
         case .quit:
             NSApplication.shared.terminate(nil)
         }

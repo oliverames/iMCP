@@ -552,7 +552,7 @@ final class MobilePairingReviewTests: XCTestCase {
         let review = MobilePairingReview(code: try code(), currentMac: "Office Mac")
         XCTAssertTrue(review.replacesPairing)
         XCTAssertEqual(review.confirmTitle, "Replace")
-        XCTAssertTrue(review.message.contains("MCP Pro on Office Mac"))
+        XCTAssertTrue(review.message.contains("iMCP Pro on Office Mac"))
         XCTAssertTrue(review.message.contains("replaces"))
     }
 

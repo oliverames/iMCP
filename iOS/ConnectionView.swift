@@ -91,7 +91,7 @@ struct ConnectionView: View {
             Button("Unpair", role: .destructive) { Task { await connection.unpair() } }
         } message: {
             Text(
-                "This device stops sending data and asks the Mac to forget it. If no other device is paired, the Mac also deletes its copy of the data. If the Mac can't be reached, remove this device in MCP Pro Settings on the Mac."
+                "This device stops sending data and asks the Mac to forget it. If no other device is paired, the Mac also deletes its copy of the data. If the Mac can't be reached, remove this device in iMCP Pro Settings on the Mac."
             )
         }
     }
@@ -136,7 +136,7 @@ struct ConnectionView: View {
                 Text("Your Mac hasn't sent its routes yet, so this \(UIDevice.current.model) uses the addresses below.")
             } else {
                 Text(
-                    "Your Mac chooses these in MCP Pro Settings > iPhone & iPad."
+                    "Your Mac chooses these in iMCP Pro Settings > iPhone & iPad."
                 )
             }
         }
@@ -264,7 +264,7 @@ struct PairingView: View {
                             }
                     } footer: {
                         Text(
-                            "In MCP Pro on your Mac, open Settings > iPhone & iPad and click Pair a New Device, then point the camera at the code."
+                            "In iMCP Pro on your Mac, open Settings > iPhone & iPad and click Pair a New Device, then point the camera at the code."
                         )
                     }
                 }
@@ -300,7 +300,7 @@ struct PairingView: View {
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
             let code = MobilePairingCode(url: url)
         else {
-            error = "That isn't an MCP Pro pairing code."
+            error = "That isn't an iMCP Pro pairing code."
             return
         }
         error = nil

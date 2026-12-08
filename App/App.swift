@@ -25,7 +25,7 @@ struct App: SwiftUI.App {
     // the SUFeedURL / SUPublicEDKey keys in Info.plist are inert
     // and installs never learn about newer releases,
     // no matter how long they run.
-    // Fork only: MCP Pro follows its own feed on GitHub Releases (oliverames/mcp-pro), signed with its own key.
+    // Fork only: iMCP Pro follows its own feed on GitHub Releases (oliverames/imcp-pro), signed with its own key.
     // Debug builds don't check, so a development build is never replaced by a release. Neither do builds that carry
     // the dev bootstrap: they hold engines that the public release leaves out.
     #if DEBUG
@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     )
                 } catch {
                     let alert = NSAlert()
-                    alert.messageText = "MCP Pro couldn't open the paragraph"
+                    alert.messageText = "iMCP Pro couldn't open the paragraph"
                     alert.informativeText = error.localizedDescription
                     NSApp.activate(ignoringOtherApps: true)
                     alert.runModal()

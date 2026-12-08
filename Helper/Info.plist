@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>MCP Pro Helper</string>
+    <string>iMCP Pro Helper</string>
     <key>iMCPHelper</key>
     <true/>
     <key>LSMultipleInstancesProhibited</key>
@@ -12,12 +12,12 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>MCP Pro Helper asks Notes, Reminders, and Mail to make the changes that you allow in MCP Pro.</string>
+    <string>iMCP Pro Helper asks Notes, Reminders, and Mail to make the changes that you allow in iMCP Pro.</string>
     <key>NSContactsUsageDescription</key>
-    <string>MCP Pro Helper looks up the person that a reminder waits for you to message.</string>
+    <string>iMCP Pro Helper looks up the person that a reminder waits for you to message.</string>
     <key>NSRemindersFullAccessUsageDescription</key>
-    <string>MCP Pro Helper reads and changes your reminders for the tools that you allow in MCP Pro.</string>
+    <string>iMCP Pro Helper reads and changes your reminders for the tools that you allow in iMCP Pro.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>MCP Pro Helper transcribes recordings in your notes on this Mac.</string>
+    <string>iMCP Pro Helper transcribes recordings in your notes on this Mac.</string>
 </dict>
 </plist>

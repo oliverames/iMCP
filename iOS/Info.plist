@@ -18,7 +18,7 @@
 		</dict>
 	</array>
 	<key>NSAlarmKitUsageDescription</key>
-	<string>MCP Pro schedules the alarms and timers that you ask an AI app to set through MCP Pro.</string>
+	<string>iMCP Pro schedules the alarms and timers that you ask an AI app to set through iMCP Pro.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -29,9 +29,9 @@
 		<string>_imcp-mobile._tcp</string>
 	</array>
 	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
-	<string>MCP Pro reads the health records you choose and sends them to MCP Pro on your Mac, where the AI apps you connect can use them.</string>
+	<string>iMCP Pro reads the health records you choose and sends them to iMCP Pro on your Mac, where the AI apps you connect can use them.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>MCP Pro only reads the health data you choose to share. It doesn't write to or change your Health data.</string>
+	<string>iMCP Pro only reads the health data you choose to share. It doesn't write to or change your Health data.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>
