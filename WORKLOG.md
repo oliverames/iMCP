@@ -1,3 +1,8 @@
+## 2026-12-08 - No host frame on any card; cards hidden in old chats
+
+- 922c0fe (#48): Reminders, contacts, events, places, notes lists and folders, files, Home accessories and Mail changes get cards. Both engine widgets now ask for no host frame (the extra square), as iMCP's view already did; iMCP's resource relay keeps that `_meta.ui` setting. A widget that gets a result marked for no card (changes-only on, in a chat with an older tool list) draws nothing. `notes_list_recent` no longer lists a note twice through smart folders.
+- **Verified**: engine resource read returns `prefersBorder: false`; signed Release installed on both Macs.
+
 ## 2026-12-08 - More result cards
 
 - Engines 4e05dd2 (imcp-engines#8): Notes tools that showed only Completed now draw cards: folders as a sidebar tree with counts, tags, attachments by kind and size, links, accounts, features and setup as checklists (only what iMCP uses), batch trash and move with a row per note, open and reveal confirmations, and the note card for a new note with an attachment. The change view has titles for moved, completed, partial, skipped and scheduled, and per-tool words (a folder created no longer reads Note created). The notes list no longer claims attachment, tag and folder rows.
