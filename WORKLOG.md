@@ -1,3 +1,9 @@
+## 2026-12-08 - Cards for transcripts, Messages attachments and Notes overviews
+
+- 0b7293e (closes #50): Reminders batch cards read Completed, Deleted, Moved, and "Marked as not completed".
+- 267e86a (#48): cards for Voice Memos and Voicemail transcripts, Messages attachments, `phone_call` ("Call Requested"), and Notes stats, accounts, smart folders (rules in words), folder tree, default location, `notes_read` (the note card), `notes_fetch` (the notes list, with each note's preview) and `notes_attachments`.
+- **Verified**: rendered with live payloads; ResultCardsTests 8/8; signed Release installed on both Macs (home-server's copy needed three tries); tools answer.
+
 ## 2026-12-08 - Cards for Home, Health, Mail, Terminal; changes say what they did
 
 - 0bb6218, 49ce9d0 (#48): cards for zones, automations (trigger in words: "At sunset, 30 min before", "When everyone leaves"), Health statistics (bars per day with the average), workouts, Health samples (or why none came back), Safari bookmark folders, Mail stats and mailboxes, shared Files folders, Messages tapbacks, and Terminal output. Changes that drew a bare "Completed" now get a titled card through a `done:<Title>` kind: event deleted, file saved, moved, copied, trashed, playlist changes, Safari open and close, shortcut ran (with its output), and others.
