@@ -312,6 +312,8 @@ private struct HubSettingsSection: View {
     @State private var nickname = ""
     @State private var forgetting: String?
     @State private var trusting: String?
+    /// The key shown when Trust was pressed, which is the only key that Trust pins.
+    @State private var trustingKey: String?
 
     var body: some View {
         Section {
@@ -382,11 +384,13 @@ private struct HubSettingsSection: View {
                 isPresented: isTrusting
             ) {
                 Button("Trust") {
-                    if let node = trusting { Task { await hub.trust(node) } }
+                    if let node = trusting, let key = trustingKey {
+                        Task { await hub.trust(node, expectedKey: key) }
+                    }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(trustMessage(trusting))
+                Text(trustMessage(trusting, key: trustingKey))
             }
         }
     }
@@ -398,7 +402,10 @@ private struct HubSettingsSection: View {
         LabeledContent {
             HStack {
                 if !isThisMac && needsTrust(node) {
-                    Button("Trust…") { trusting = node }
+                    Button("Trust…") {
+                        trustingKey = hub.peers.first { $0.node == node }?.signingKey
+                        trusting = node
+                    }
                 }
                 Menu {
                     Button("Rename…") {
@@ -460,17 +467,27 @@ private struct HubSettingsSection: View {
         }
     }
 
-    private func trustMessage(_ node: String?) -> String {
+    private func trustMessage(_ node: String?, key: String?) -> String {
         let check = "Check that this matches the key shown for This Mac in MCP Pro on that Mac."
-        switch node.flatMap(trust(of:)) {
-        case .keyChanged(let fingerprint):
+        guard let node, let key else { return check }
+        let fingerprint = HubSigning.fingerprint(key)
+        if hub.trustStore.pins[node] != nil {
             return
                 "Its key changed to \(fingerprint). Trust the new key only if you reset MCP Pro on that Mac. \(check)"
-        case .notTrusted(let fingerprint):
-            return "Its key is \(fingerprint). \(check) MCP Pro then shares settings and app approvals with it."
-        default:
-            return check
         }
+        return "Its key is \(fingerprint). \(check) MCP Pro then shares settings and app approvals with it."
+    }
+
+    /// How this Mac came to trust `node`'s key, and the key, to compare with that Mac's own line.
+    private func trustedText(_ node: String) -> String? {
+        guard let pinned = hub.trustStore.pins[node] else { return nil }
+        let how =
+            switch hub.trustStore.origins[node] {
+            case .automatic: "trusted automatically on first use"
+            case .owner: "trusted by you"
+            case nil: "trusted"
+            }
+        return "\(how), key \(HubSigning.fingerprint(pinned))"
     }
 
     private func macHealthy(_ node: String, identity: HubIdentity) -> Bool {
@@ -492,7 +509,8 @@ private struct HubSettingsSection: View {
             case .notTrusted(let fingerprint): parts.append("not trusted, key \(fingerprint)")
             case .keyChanged(let fingerprint): parts.append("key changed to \(fingerprint), not trusted")
             case .noKey: parts.append("not trusted until MCP Pro is updated on it")
-            case .trusted, nil: break
+            case .trusted: if let text = trustedText(node) { parts.append(text) }
+            case nil: break
             }
         }
         if paused { parts.append("paused") }

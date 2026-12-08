@@ -179,9 +179,10 @@ enum HubSigning {
     private static func field(_ text: String) -> String { "\(text.utf8.count):\(text)" }
 
     /// The bytes signed for a grant snapshot: the whole snapshot JSON (grants, tombstones, clients and access
-    /// tokens) as uploaded, and the Mac's name.
-    static func grantsMessage(node: String, json: String) -> Data {
-        Data("imcp-hub-grants-v1\n\(field(node))\(json)".utf8)
+    /// tokens) as uploaded, the Mac's name, and the snapshot's issue stamp, which only ever grows, so an older
+    /// snapshot can't be replayed in place of a newer one.
+    static func grantsMessage(node: String, issuedAt: Int64, json: String) -> Data {
+        Data("imcp-hub-grants-v2\n\(field(node))\(field(String(issuedAt)))\(json)".utf8)
     }
 
     /// The bytes signed for one setting change: the Mac, the key, the value or its removal, and the exact stamp.
@@ -251,15 +252,46 @@ enum HubPeerTrust: Equatable, Sendable {
     case noKey
 }
 
+/// How a Mac's key came to be pinned.
+enum HubTrustOrigin: String, Codable, Sendable {
+    /// Trusted on first use, as one of the owner's Macs that the dev bootstrap names.
+    case automatic
+    /// Trusted by the owner in Settings.
+    case owner
+}
+
+/// The newest grant snapshot this Mac took from another Mac.
+struct HubAcceptedGrants: Codable, Equatable, Sendable {
+    var issuedAt: Int64
+    var hash: String
+}
+
 /// The public signing key pinned for each other Mac, kept on this Mac (not synced). It holds public keys only.
 ///
-/// A Mac gets a pin in two ways: on first use, only for the Macs that the dev bootstrap names as the owner's, and
-/// only while no key is pinned for that name; or when the owner presses Trust in Settings. A pin never changes on
-/// its own.
+/// A Mac gets a pin in two ways: on first use, only for a Mac that the dev bootstrap names as the owner's and only if
+/// no key was ever pinned for that name on this Mac; or when the owner presses Trust in Settings. A pin never changes
+/// on its own, and after Forget or a key change only the owner pins again.
 struct HubTrustStore: Codable, Equatable, Sendable {
     var pins: [String: String] = [:]
+    /// Every name that ever had a pin here, so first-use pinning happens at most once per name.
+    var everPinned: Set<String> = []
+    var origins: [String: HubTrustOrigin] = [:]
+    /// The newest grant snapshot taken from each Mac, so an older one can't be replayed.
+    var acceptedGrants: [String: HubAcceptedGrants] = [:]
 
     static let defaultsKey = "hubTrustedSigningKeys"
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        pins = try container.decodeIfPresent([String: String].self, forKey: .pins) ?? [:]
+        everPinned = try container.decodeIfPresent(Set<String>.self, forKey: .everPinned) ?? []
+        everPinned.formUnion(pins.keys)
+        origins = try container.decodeIfPresent([String: HubTrustOrigin].self, forKey: .origins) ?? [:]
+        acceptedGrants =
+            try container.decodeIfPresent([String: HubAcceptedGrants].self, forKey: .acceptedGrants) ?? [:]
+    }
 
     static func load(from defaults: UserDefaults) -> HubTrustStore {
         defaults.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode(HubTrustStore.self, from: $0) }
@@ -286,11 +318,26 @@ struct HubTrustStore: Codable, Equatable, Sendable {
         }
     }
 
-    /// Pins `key` for `node` on first use if `node` is one of `allowed` and has no pin yet. Returns whether it did.
+    /// Pins `key` for `node` on first use if `node` is one of `allowed` and never had a pin here. Returns whether it
+    /// did.
     mutating func pinOnFirstUse(_ node: String, key: String, allowed: Set<String>) -> Bool {
-        guard allowed.contains(node), pins[node] == nil, HubSigning.isPublicKey(key) else { return false }
-        pins[node] = key
+        guard allowed.contains(node), pins[node] == nil, !everPinned.contains(node), HubSigning.isPublicKey(key)
+        else { return false }
+        pin(node, key: key, origin: .automatic)
         return true
+    }
+
+    mutating func pin(_ node: String, key: String, origin: HubTrustOrigin) {
+        pins[node] = key
+        everPinned.insert(node)
+        origins[node] = origin
+    }
+
+    /// Drops the pin. The name stays in ``everPinned``, so it is never pinned again on first use.
+    @discardableResult
+    mutating func unpin(_ node: String) -> Bool {
+        origins[node] = nil
+        return pins.removeValue(forKey: node) != nil
     }
 }
 
@@ -525,8 +572,10 @@ struct HubSyncRequest: Encodable, Sendable {
     /// This Mac's OAuth snapshot as JSON, only when it changed since the hub last took it.
     var grants: String?
     var grantsHash: String?
-    /// This Mac's signature over `grants` (see ``HubSigning/grantsMessage(node:json:)``).
+    /// This Mac's signature over `grants` (see ``HubSigning/grantsMessage(node:issuedAt:json:)``).
     var grantsSignature: String?
+    /// When this Mac issued `grants`, in whole milliseconds since 1970; signed with them and always growing.
+    var grantsIssuedAt: Int64?
     /// The grant hash of each other Mac that this Mac already merged, so the hub leaves those out.
     var knownGrants: [String: String]
     /// This Mac's public signing key, which the hub relays to the other Macs.
@@ -541,6 +590,7 @@ struct HubPeer: Decodable, Equatable, Sendable {
     var grantsHash: String?
     var grants: String?
     var grantsSignature: String?
+    var grantsIssuedAt: Int64?
     /// The public signing key the Mac sent with its last sync.
     var signingKey: String?
 }
@@ -706,6 +756,13 @@ final class HubController: ObservableObject {
     private var signingKey: Curve25519.Signing.PrivateKey?
     /// The Macs that are trusted on first use: the owner's Macs as the dev bootstrap names them.
     private let autoTrustedNodes: Set<String>
+    /// The last issue stamp this Mac gave its grants, so the next is always later even if the clock steps back.
+    private var lastGrantsIssuedAt: Int64 = 0
+    /// How many syncs in a row each setting change didn't take at the hub.
+    private var settingRetries: [String: Int] = [:]
+    /// Syncs to keep re-sending a change that didn't take, restamped each time. Ten syncs outlast the 60 s that a
+    /// planted entry can be stamped ahead.
+    static let maximumSettingRetries = 10
     /// Skipped settings and grant snapshots already logged, so a refused one isn't logged every sync.
     private var reportedSkips: Set<String> = []
 
@@ -818,23 +875,28 @@ final class HubController: ObservableObject {
         await save(next)
     }
 
-    /// Trusts the key that `node` presents now, replacing any key pinned for it. Only the owner does this.
-    func trust(_ node: String) async {
-        guard node != identity?.node, let key = peers.first(where: { $0.node == node })?.signingKey,
-            HubSigning.isPublicKey(key)
-        else { return }
-        trustStore.pins[node] = key
+    /// Trusts `expectedKey` for `node`, the key the owner was shown, replacing any key pinned for it. Refused if the
+    /// Mac presents another key by now. Only the owner does this. Returns whether the key was pinned.
+    @discardableResult
+    func trust(_ node: String, expectedKey key: String) async -> Bool {
+        guard node != identity?.node, HubSigning.isPublicKey(key) else { return false }
+        guard peers.first(where: { $0.node == node })?.signingKey == key else {
+            lastError = "\(macs.name(for: node)) shows another key now. Check its key again before trusting it."
+            return false
+        }
+        trustStore.pin(node, key: key, origin: .owner)
         trustStore.save(to: defaults)
         log.notice("Trusted \(node, privacy: .public)'s signing key \(HubSigning.fingerprint(key), privacy: .public)")
         refreshTrust()
         await syncNow()
+        return true
     }
 
     /// Drops another Mac from the hub, and this Mac's trust in its key. It joins again at its next sync if it is
     /// still running.
     func forget(_ node: String) async {
         guard node != identity?.node else { return }
-        if trustStore.pins.removeValue(forKey: node) != nil {
+        if trustStore.unpin(node) {
             trustStore.save(to: defaults)
             refreshTrust()
         }
@@ -893,9 +955,12 @@ final class HubController: ObservableObject {
         let snapshot = Self.encodedSnapshot(oauth.peerSnapshot())
         let sendsGrants = snapshot != nil && snapshot?.hash != lastUploadedGrantsHash
         var grantsSignature: String?
+        var grantsIssuedAt: Int64?
         if sendsGrants, let snapshot, let signingKey {
-            let message = HubSigning.grantsMessage(node: identity.node, json: snapshot.json)
+            let issuedAt = max(Int64(now), lastGrantsIssuedAt + 1)
+            let message = HubSigning.grantsMessage(node: identity.node, issuedAt: issuedAt, json: snapshot.json)
             grantsSignature = HubSigning.sign(message, with: signingKey)
+            grantsIssuedAt = issuedAt
         }
         let request = HubSyncRequest(
             node: identity.node,
@@ -905,6 +970,7 @@ final class HubController: ObservableObject {
             grants: sendsGrants ? snapshot?.json : nil,
             grantsHash: sendsGrants ? snapshot?.hash : nil,
             grantsSignature: grantsSignature,
+            grantsIssuedAt: grantsIssuedAt,
             knownGrants: knownGrants,
             signingKey: signingPublicKey
         )
@@ -921,16 +987,25 @@ final class HubController: ObservableObject {
         lastSync = Date()
         serving = response.serving
         if let macs = response.macs { self.macs = macs }
-        state.markSent(changes.map(\.key))
         if resigns { defaults.set(true, forKey: Self.resignedDefaultsKey) }
-        if sendsGrants { lastUploadedGrantsHash = snapshot?.hash }
+        if sendsGrants {
+            lastUploadedGrantsHash = snapshot?.hash
+            if let grantsIssuedAt { lastGrantsIssuedAt = grantsIssuedAt }
+        }
 
         pinOnFirstUse(response.peers)
         let presented = Dictionary(
             response.peers.compactMap { peer in peer.signingKey.map { (peer.node, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
-        applySettings(response.settings, names: names, presented: presented, now: Date().timeIntervalSince1970 * 1000)
+        let received = Date().timeIntervalSince1970 * 1000
+        // Only settings that a trusted Mac signed: an unsigned or unverifiable entry is neither applied nor counted
+        // as newer than this Mac's value.
+        let verified = HubSigning.verifiedSettings(response.settings, now: received) { node in
+            verifyingKey(for: node, presented: presented[node])
+        }
+        settleSentChanges(changes, response: response.settings, verified: verified, node: identity.node, now: received)
+        applySettings(response.settings, verified: verified, names: names)
         mergeGrants(from: response.peers)
         peers = response.peers.map {
             PeerStatus(
@@ -1018,17 +1093,49 @@ final class HubController: ObservableObject {
         return values
     }
 
-    private func applySettings(
-        _ remote: [String: HubSettingEntry],
-        names: [String: CalendarNames],
-        presented: [String: String],
+    /// Marks the changes the hub took as sent. A change that didn't take, where the hub holds neither this Mac's
+    /// value nor one that a trusted Mac signed, is restamped and sent again for a few syncs, so an entry planted at
+    /// the hub can't silently swallow it.
+    private func settleSentChanges(
+        _ changes: [HubSettingChange],
+        response: [String: HubSettingEntry],
+        verified: [String: HubSettingEntry],
+        node: String,
         now: Double
     ) {
-        // Only settings that a trusted Mac signed: an unsigned or unverifiable entry is neither applied nor counted
-        // as newer than this Mac's value.
-        let verified = HubSigning.verifiedSettings(remote, now: now) { node in
-            verifyingKey(for: node, presented: presented[node])
+        var sent: [String] = []
+        for change in changes {
+            var took = false
+            if let entry = response[change.key] {
+                took = entry.node == node && entry.updatedAt == change.updatedAt && entry.value == change.value
+            }
+            guard !took, verified[change.key] == nil, change.sig != nil else {
+                settingRetries[change.key] = nil
+                reportedSkips.remove("unsent:\(change.key)")
+                sent.append(change.key)
+                continue
+            }
+            let attempts = settingRetries[change.key, default: 0] + 1
+            if firstReport("unsent:\(change.key)") {
+                log.notice("The hub didn't take this Mac's change to \(change.key, privacy: .public); sending it again")
+            }
+            if attempts > Self.maximumSettingRetries {
+                log.error("Gave up re-sending \(change.key, privacy: .public) until it changes here again")
+                settingRetries[change.key] = nil
+                sent.append(change.key)
+            } else {
+                settingRetries[change.key] = attempts
+                state.stamps[change.key] = max(now.rounded(), change.updatedAt + 1)
+            }
         }
+        state.markSent(sent)
+    }
+
+    private func applySettings(
+        _ remote: [String: HubSettingEntry],
+        verified: [String: HubSettingEntry],
+        names: [String: CalendarNames]
+    ) {
         for (key, entry) in remote where verified[key] == nil && entry.updatedAt > (state.stamps[key] ?? -1) {
             guard firstReport("setting:\(key)@\(entry.updatedAt)") else { continue }
             log.notice(
@@ -1089,14 +1196,16 @@ final class HubController: ObservableObject {
         let resources = grantResources()
         // With nothing to accept, a merge would drop every grant and still count the snapshot as seen.
         guard !resources.isEmpty else { return }
+        let now = Date().timeIntervalSince1970 * 1000
         for peer in peers {
             guard let json = peer.grants, let hash = peer.grantsHash else { continue }
             // Only a snapshot that a trusted Mac signed under its own name. A refused one isn't counted as seen, so
             // it is checked again once the Mac is trusted.
             guard let publicKey = verifyingKey(for: peer.node, presented: peer.signingKey),
+                let issuedAt = peer.grantsIssuedAt,
                 HubSigning.verify(
                     peer.grantsSignature,
-                    message: HubSigning.grantsMessage(node: peer.node, json: json),
+                    message: HubSigning.grantsMessage(node: peer.node, issuedAt: issuedAt, json: json),
                     publicKey: publicKey
                 )
             else {
@@ -1105,10 +1214,26 @@ final class HubController: ObservableObject {
                 }
                 continue
             }
+            // Only a snapshot newer than the last one taken from that Mac, and not from the future. The same
+            // snapshot sent again is harmless.
+            let last = trustStore.acceptedGrants[peer.node]
+            if let last, issuedAt == last.issuedAt, hash == last.hash {
+                knownGrants[peer.node] = hash
+                continue
+            }
+            guard Double(issuedAt) <= now + HubSigning.maximumClockLead, last.map({ issuedAt > $0.issuedAt }) ?? true
+            else {
+                if firstReport("stale-grants:\(peer.node)@\(issuedAt)") {
+                    log.notice("Skipped \(peer.node, privacy: .public)'s grants: an older or future-dated snapshot")
+                }
+                continue
+            }
             do {
                 let snapshot = try decoder.decode(OAuthPeerSnapshot.self, from: Data(json.utf8))
                 try oauth.mergePeerSnapshot(snapshot, publicResources: resources)
                 knownGrants[peer.node] = hash
+                trustStore.acceptedGrants[peer.node] = HubAcceptedGrants(issuedAt: issuedAt, hash: hash)
+                trustStore.save(to: defaults)
             } catch {
                 log.error(
                     "Merging \(peer.node, privacy: .public)'s grants failed: \(error.localizedDescription, privacy: .public)"

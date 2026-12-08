@@ -744,7 +744,7 @@ final class CalendarPortabilityTests: XCTestCase {
 private final class FakeHub: @unchecked Sendable {
     private let lock = NSLock()
     private var settings: [String: [String: Any]] = [:]
-    private var grants: [String: (hash: String, json: String, signature: String?)] = [:]
+    private var grants: [String: (hash: String, json: String, signature: String?, issuedAt: Int64?)] = [:]
     private var seen: [String: Double] = [:]
     private var signingKeys: [String: String] = [:]
     private(set) var tokens: [String] = []
@@ -754,9 +754,16 @@ private final class FakeHub: @unchecked Sendable {
     func node(of key: String) -> String? { lock.withLock { settings[key]?["node"] as? String } }
 
     /// What someone holding only the hub key can post: grants and a signing key under any Mac's name.
-    func plantGrants(node: String, json: String, hash: String, signature: String?, signingKey: String? = nil) {
+    func plantGrants(
+        node: String,
+        json: String,
+        hash: String,
+        signature: String?,
+        issuedAt: Int64?,
+        signingKey: String? = nil
+    ) {
         lock.withLock {
-            grants[node] = (hash, json, signature)
+            grants[node] = (hash, json, signature, issuedAt)
             seen[node] = now
             if let signingKey { signingKeys[node] = signingKey }
         }
@@ -773,6 +780,8 @@ private final class FakeHub: @unchecked Sendable {
 
     var transport: HubClient.Transport {
         { request in
+            let ok = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.url?.path.hasSuffix("/forget") == true { return (Data("{}".utf8), ok) }
             let body = try XCTUnwrap(request.httpBody)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let answer = self.lock.withLock {
@@ -794,15 +803,18 @@ private final class FakeHub: @unchecked Sendable {
             guard let key = change["key"] as? String, let at = change["updatedAt"] as? Double else { continue }
             let sig = change["sig"] as? String
             if let existing = settings[key], let existingAt = existing["updatedAt"] as? Double {
-                if at < existingAt { continue }
-                if at == existingAt && (existing["sig"] != nil || sig == nil) { continue }
+                let existingSigned = existing["sig"] != nil
+                if existingSigned && sig == nil { continue }
+                if existingSigned == (sig != nil) && at <= existingAt { continue }
             }
             var entry: [String: Any] = ["value": change["value"] ?? NSNull(), "updatedAt": at, "node": node]
             if let sig { entry["sig"] = sig }
             settings[key] = entry
         }
         if let json = body["grants"] as? String, let hash = body["grantsHash"] as? String {
-            grants[node] = (hash, json, body["grantsSignature"] as? String)
+            grants[node] = (
+                hash, json, body["grantsSignature"] as? String, (body["grantsIssuedAt"] as? NSNumber)?.int64Value
+            )
         }
         let known = body["knownGrants"] as? [String: String] ?? [:]
         let peers: [[String: Any]] = Set(seen.keys).union(grants.keys).subtracting([node]).sorted().map { peer in
@@ -814,6 +826,7 @@ private final class FakeHub: @unchecked Sendable {
                 if known[peer] != stored.hash {
                     entry["grants"] = stored.json
                     entry["grantsSignature"] = stored.signature ?? NSNull()
+                    entry["grantsIssuedAt"] = stored.issuedAt.map { NSNumber(value: $0) } ?? NSNull()
                 }
             }
             return entry
@@ -971,8 +984,20 @@ final class HubControllerTests: XCTestCase {
         try XCTUnwrap(HubController.encodedSnapshot(OAuthPeerSnapshot(grants: grants, tombstones: [:])))
     }
 
-    private func grantsSignature(_ json: String, node: String, key: Curve25519.Signing.PrivateKey) -> String? {
-        HubSigning.sign(HubSigning.grantsMessage(node: node, json: json), with: key)
+    private func grantsSignature(
+        _ json: String,
+        node: String,
+        issuedAt: Int64,
+        key: Curve25519.Signing.PrivateKey
+    ) -> String? {
+        HubSigning.sign(HubSigning.grantsMessage(node: node, issuedAt: issuedAt, json: json), with: key)
+    }
+
+    /// An issue stamp a little after anything a Mac has issued so far, and within the minute a Mac accepts.
+    private var issued: Int64 = 0
+    private func nextIssuedAt() -> Int64 {
+        issued = max(issued + 1, Int64(Date().timeIntervalSince1970 * 1000) + 1_000)
+        return issued
     }
 
     func testAPeerSnapshotIsMergedOnlyWhenATrustedMacSignedItUnderItsOwnName() async throws {
@@ -995,17 +1020,25 @@ final class HubControllerTests: XCTestCase {
 
         // Unsigned, under a trusted Mac's name.
         let unsigned = try upload([makeGrant()])
-        hub.plantGrants(node: "mac-a", json: unsigned.json, hash: unsigned.hash, signature: nil)
+        hub.plantGrants(
+            node: "mac-a",
+            json: unsigned.json,
+            hash: unsigned.hash,
+            signature: nil,
+            issuedAt: nextIssuedAt()
+        )
         await macB.syncNow()
         XCTAssertTrue(oauthB.peerSnapshot().grants.isEmpty)
 
         // Signed with another key, under a trusted Mac's name.
         let forged = try upload([makeGrant()])
+        let forgedAt = nextIssuedAt()
         hub.plantGrants(
             node: "mac-a",
             json: forged.json,
             hash: forged.hash,
-            signature: grantsSignature(forged.json, node: "mac-a", key: intruder)
+            signature: grantsSignature(forged.json, node: "mac-a", issuedAt: forgedAt, key: intruder),
+            issuedAt: forgedAt
         )
         await macB.syncNow()
         XCTAssertTrue(oauthB.peerSnapshot().grants.isEmpty)
@@ -1013,11 +1046,13 @@ final class HubControllerTests: XCTestCase {
         // Signed by a Mac that nobody trusted.
         let stranger = try upload([makeGrant()])
         let intruderKey = HubSigning.publicKey(of: intruder)
+        let strangerAt = nextIssuedAt()
         hub.plantGrants(
             node: "intruder",
             json: stranger.json,
             hash: stranger.hash,
-            signature: grantsSignature(stranger.json, node: "intruder", key: intruder),
+            signature: grantsSignature(stranger.json, node: "intruder", issuedAt: strangerAt, key: intruder),
+            issuedAt: strangerAt,
             signingKey: intruderKey
         )
         await macB.syncNow()
@@ -1030,11 +1065,13 @@ final class HubControllerTests: XCTestCase {
 
         // A's own signature, replayed under another of the owner's Macs that presents A's key.
         let replayed = try upload([makeGrant()])
+        let replayedAt = nextIssuedAt()
         hub.plantGrants(
             node: "mac-d",
             json: replayed.json,
             hash: replayed.hash,
-            signature: grantsSignature(replayed.json, node: "mac-a", key: keyA),
+            signature: grantsSignature(replayed.json, node: "mac-a", issuedAt: replayedAt, key: keyA),
+            issuedAt: replayedAt,
             signingKey: HubSigning.publicKey(of: keyA)
         )
         await macB.syncNow()
@@ -1043,11 +1080,13 @@ final class HubControllerTests: XCTestCase {
         // Signed by the trusted Mac under its own name.
         let good = makeGrant()
         let signed = try upload([good])
+        let signedAt = nextIssuedAt()
         hub.plantGrants(
             node: "mac-a",
             json: signed.json,
             hash: signed.hash,
-            signature: grantsSignature(signed.json, node: "mac-a", key: keyA)
+            signature: grantsSignature(signed.json, node: "mac-a", issuedAt: signedAt, key: keyA),
+            issuedAt: signedAt
         )
         await macB.syncNow()
         XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [good.id])
@@ -1079,7 +1118,7 @@ final class HubControllerTests: XCTestCase {
             .notTrusted(fingerprint: HubSigning.fingerprint(key))
         )
 
-        await macB.trust("office")
+        await macB.trust("office", expectedKey: key)
         XCTAssertEqual(macB.trustStore.pins["office"], key)
         XCTAssertEqual(macB.peers.first { $0.node == "office" }?.trust, .trusted)
         XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [grant.id])
@@ -1179,8 +1218,136 @@ final class HubControllerTests: XCTestCase {
             .keyChanged(fingerprint: HubSigning.fingerprint(HubSigning.publicKey(of: replacement)))
         )
 
-        await macB.trust("mac-a")
+        let trusted = await macB.trust("mac-a", expectedKey: HubSigning.publicKey(of: replacement))
+        XCTAssertTrue(trusted)
         XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [grant.id])
         XCTAssertTrue(defaultsB.bool(forKey: "resultCardsChangesOnly"))
+    }
+
+    func testFirstUsePinningHappensAtMostOncePerName() async throws {
+        let hub = FakeHub()
+        let (macA, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await macA.syncNow()
+        await macB.syncNow()
+        let key = try XCTUnwrap(macA.signingPublicKey)
+        XCTAssertEqual(macB.trustStore.pins["mac-a"], key)
+        XCTAssertEqual(macB.trustStore.origins["mac-a"], .automatic)
+
+        // After Forget, the name comes back but isn't pinned again on its own.
+        await macB.forget("mac-a")
+        await macA.syncNow()
+        await macB.syncNow()
+        XCTAssertNil(macB.trustStore.pins["mac-a"])
+        XCTAssertEqual(
+            macB.peers.first { $0.node == "mac-a" }?.trust,
+            .notTrusted(fingerprint: HubSigning.fingerprint(key))
+        )
+        let trusted = await macB.trust("mac-a", expectedKey: key)
+        XCTAssertTrue(trusted)
+        XCTAssertEqual(macB.trustStore.origins["mac-a"], .owner)
+
+        // A store saved before names were recorded counts its pins as already used.
+        var old = try JSONDecoder().decode(HubTrustStore.self, from: Data(#"{"pins":{"mac-a":"x"}}"#.utf8))
+        XCTAssertEqual(old.everPinned, ["mac-a"])
+        old.unpin("mac-a")
+        XCTAssertFalse(old.pinOnFirstUse("mac-a", key: key, allowed: ["mac-a"]))
+        var fresh = HubTrustStore()
+        XCTAssertTrue(fresh.pinOnFirstUse("mac-a", key: key, allowed: ["mac-a"]))
+        fresh.unpin("mac-a")
+        XCTAssertFalse(fresh.pinOnFirstUse("mac-a", key: key, allowed: ["mac-a"]))
+    }
+
+    func testTrustPinsOnlyTheKeyTheOwnerWasShown() async throws {
+        let hub = FakeHub()
+        let (office, _) = try makeMac(
+            "office",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await office.syncNow()
+        await macB.syncNow()
+        let shown = try XCTUnwrap(macB.peers.first { $0.node == "office" }?.signingKey)
+
+        let replacement = Curve25519.Signing.PrivateKey()
+        office.useSigningKey(replacement)
+        await office.syncNow()
+        await macB.syncNow()
+        let refused = await macB.trust("office", expectedKey: shown)
+        XCTAssertFalse(refused)
+        XCTAssertNil(macB.trustStore.pins["office"])
+
+        let now = HubSigning.publicKey(of: replacement)
+        let accepted = await macB.trust("office", expectedKey: now)
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(macB.trustStore.pins["office"], now)
+    }
+
+    func testAnOlderOrFutureSnapshotIsNotTaken() async throws {
+        let hub = FakeHub()
+        let keyA = Curve25519.Signing.PrivateKey()
+        let oauthB = OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        let (macA, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            resources: [signedResource]
+        )
+        macA.useSigningKey(keyA)
+        let (macB, _) = try makeMac("mac-b", role: .fallback, hub: hub, oauth: oauthB, resources: [signedResource])
+        await macA.syncNow()
+        await macB.syncNow()
+
+        func plant(_ grant: OAuthGrant, at issuedAt: Int64) throws {
+            let snapshot = try upload([grant])
+            hub.plantGrants(
+                node: "mac-a",
+                json: snapshot.json,
+                hash: snapshot.hash,
+                signature: grantsSignature(snapshot.json, node: "mac-a", issuedAt: issuedAt, key: keyA),
+                issuedAt: issuedAt
+            )
+        }
+
+        let current = makeGrant()
+        let issuedAt = nextIssuedAt()
+        try plant(current, at: issuedAt)
+        await macB.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id])
+
+        try plant(makeGrant(), at: issuedAt - 500)
+        await macB.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id], "An older snapshot")
+
+        try plant(makeGrant(), at: issuedAt)
+        await macB.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id], "Another snapshot at the same stamp")
+
+        try plant(makeGrant(), at: Int64(Date().timeIntervalSince1970 * 1000) + 5 * 60_000)
+        await macB.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id], "A snapshot from the future")
+
+        try plant(current, at: issuedAt)
+        await macB.syncNow()
+        XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id], "The same snapshot again")
+        XCTAssertNil(macB.lastError)
     }
 }
