@@ -33,6 +33,7 @@ DRY_RUN="${DRY_RUN:-}"
 export GH_REPO="${GH_REPO:-oliverames/mcp-pro}"
 BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
 BOOTSTRAP_VALUES_FILE=""
+BOOTSTRAP_BACKUP_DIR=""
 SPARKLE_KEY_TEMP=""
 PUBLIC_BOOTSTRAP_ACTIVE=""
 NOTARY_KEY_TEMP=""
@@ -49,6 +50,7 @@ Commands:
   all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default); the Release workflow publishes
   local       MCP Pro: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
   check       Quick release build check
+  verify-public Refuse an exported app that carries the dev bootstrap or the engines
   bump        Bump version/build numbers
   archive     Create an Xcode archive for direct distribution
   export      Export a Developer ID signed app from the archive
@@ -267,16 +269,19 @@ release_zip() {
 
 cleanup() {
   rm -f "${NOTARY_ZIP}"
+  # A failed public build must not leave this checkout without its dev bootstrap.
+  [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]] && restore_dev_bootstrap
   [[ -n "${BOOTSTRAP_VALUES_FILE}" ]] && rm -f "${BOOTSTRAP_VALUES_FILE}"
   [[ -n "${SPARKLE_KEY_TEMP}" ]] && rm -f "${SPARKLE_KEY_TEMP}"
   [[ -n "${NOTARY_KEY_TEMP}" ]] && rm -f "${NOTARY_KEY_TEMP}"
   [[ -n "${EMPTY_ENGINES_DIR}" ]] && rm -rf "${EMPTY_ENGINES_DIR}"
-  # A failed public build must not leave this checkout without its dev bootstrap.
-  [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]] && restore_dev_bootstrap
   return 0
 }
 
 trap cleanup EXIT
+# An interrupted build exits through the EXIT trap too, so the dev bootstrap comes back.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 bump_version() {
   require_version
@@ -363,14 +368,23 @@ archive_signing_args() {
   fi
 }
 
+# MCP Pro (fork): every archive is a public build, without the dev bootstrap or the engines,
+# here and in the Release workflow.
 archive_app() {
   ensure_dist_dir
   local signing_args=()
   while IFS= read -r line; do
     [[ -n "${line}" ]] && signing_args+=("${line}")
   done <<< "$(archive_signing_args)"
+  use_public_bootstrap
+  use_no_engines
   echo "Archiving app to ${ARCHIVE_PATH}"
-  xcodebuild -quiet -scheme "${SCHEME}" -configuration "${CONFIGURATION}" -destination "generic/platform=macOS" archive -archivePath "${ARCHIVE_PATH}" ${signing_args[@]+"${signing_args[@]}"}
+  # IMCP_OMIT_BOOTSTRAP compiles the bootstrap out (DevBootstrap.isEnabled), on top of the empty secrets file.
+  # shellcheck disable=SC2016 # $(inherited) is for xcodebuild to expand.
+  xcodebuild -quiet -scheme "${SCHEME}" -configuration "${CONFIGURATION}" -destination "generic/platform=macOS" archive -archivePath "${ARCHIVE_PATH}" \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) IMCP_OMIT_BOOTSTRAP' \
+    ${signing_args[@]+"${signing_args[@]}"}
+  restore_dev_bootstrap
 }
 
 write_export_options() {
@@ -739,6 +753,7 @@ all() {
   bump_version
   archive_app
   export_app
+  verify_public
   notarize
   staple
   package_release
@@ -755,17 +770,21 @@ appcast() {
 }
 
 # MCP Pro (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
-# Remember the real values so the exported app can be searched for them, then generate the empty file.
+# The developer's own secrets file is moved aside to a private folder for the build and put back afterwards,
+# by restore_dev_bootstrap or, if the build fails or is interrupted, by the EXIT trap.
 use_public_bootstrap() {
-  BOOTSTRAP_VALUES_FILE="$(mktemp)"
-  chmod 600 "${BOOTSTRAP_VALUES_FILE}"
-  if [[ -f "${BOOTSTRAP_FILE}" ]]; then
-    # String literals of 8 or more characters are the values worth searching for.
-    # A value that also appears in tracked source isn't a secret, so leave it out of the search.
-    local value
-    while IFS= read -r value; do
-      git grep -qF -- "${value}" -- ':!'"${BOOTSTRAP_FILE}" 2>/dev/null || printf '%s\n' "${value}" >> "${BOOTSTRAP_VALUES_FILE}"
-    done < <(grep -oE '"[^"]{8,}"' "${BOOTSTRAP_FILE}" | sed 's/^"//; s/"$//' || true)
+  [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]] && return 0
+  if [[ -e "${BOOTSTRAP_FILE}" ]]; then
+    BOOTSTRAP_BACKUP_DIR="$(mktemp -d)"
+    chmod 700 "${BOOTSTRAP_BACKUP_DIR}"
+    if ! cp -p "${BOOTSTRAP_FILE}" "${BOOTSTRAP_BACKUP_DIR}/secrets.swift" ||
+      ! cmp -s "${BOOTSTRAP_FILE}" "${BOOTSTRAP_BACKUP_DIR}/secrets.swift"; then
+      rm -rf "${BOOTSTRAP_BACKUP_DIR}"
+      BOOTSTRAP_BACKUP_DIR=""
+      echo "Couldn't set the dev bootstrap aside safely, so not building." >&2
+      exit 1
+    fi
+    echo "Dev bootstrap set aside in ${BOOTSTRAP_BACKUP_DIR} for the build"
   fi
   PUBLIC_BOOTSTRAP_ACTIVE=1
   IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh >/dev/null
@@ -776,21 +795,43 @@ use_public_bootstrap() {
   echo "Building without dev bootstrap secrets"
 }
 
+# Puts the developer's own secrets file back. A checkout that had none keeps the empty one the build needs.
 restore_dev_bootstrap() {
+  [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]] || return 0
+  if [[ -n "${BOOTSTRAP_BACKUP_DIR}" ]]; then
+    if cp -p "${BOOTSTRAP_BACKUP_DIR}/secrets.swift" "${BOOTSTRAP_FILE}.restore" &&
+      mv -f "${BOOTSTRAP_FILE}.restore" "${BOOTSTRAP_FILE}"; then
+      rm -rf "${BOOTSTRAP_BACKUP_DIR}"
+      BOOTSTRAP_BACKUP_DIR=""
+    else
+      echo "Couldn't restore the dev bootstrap. Copy ${BOOTSTRAP_BACKUP_DIR}/secrets.swift to ${BOOTSTRAP_FILE}." >&2
+      PUBLIC_BOOTSTRAP_ACTIVE=""
+      return 1
+    fi
+  fi
   PUBLIC_BOOTSTRAP_ACTIVE=""
-  Scripts/generate-bootstrap-secrets.sh >/dev/null || echo "Run Scripts/generate-bootstrap-secrets.sh to restore the dev bootstrap." >&2
 }
 
+# Searches every file of the exported app, Mach-O executables included, for the values of the developer's own
+# secrets file, when this checkout has one, by value and without printing them. A checkout without one (CI)
+# can't have put them in the build: archive_app built from the empty file with the bootstrap compiled out.
 require_no_bootstrap_in_app() {
   require_app_bundle
-  local value found=0
-  while IFS= read -r value; do
-    [[ -z "${value}" ]] && continue
-    if grep -rqF -- "${value}" "${APP_BUNDLE}"; then
-      found=1
+  if [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]]; then
+    echo "The dev bootstrap is still set aside; not checking the app against it." >&2
+    exit 1
+  fi
+  BOOTSTRAP_VALUES_FILE="$(mktemp)"
+  Scripts/bootstrap-values.sh "${BOOTSTRAP_FILE}" "${BOOTSTRAP_VALUES_FILE}"
+  if [[ ! -s "${BOOTSTRAP_VALUES_FILE}" ]]; then
+    if [[ -f "${BOOTSTRAP_FILE}" ]] && ! grep -q 'isConfigured: Bool = false' "${BOOTSTRAP_FILE}"; then
+      echo "Can't read ${BOOTSTRAP_FILE}, so can't check the app for its values." >&2
+      exit 1
     fi
-  done < "${BOOTSTRAP_VALUES_FILE}"
-  if [[ "${found}" -ne 0 ]]; then
+    echo "No dev bootstrap in this checkout; the app was built without one"
+    return 0
+  fi
+  if grep -rqF -f "${BOOTSTRAP_VALUES_FILE}" "${APP_BUNDLE}"; then
     echo "The exported app contains a dev bootstrap value. Not releasing it." >&2
     exit 1
   fi
@@ -848,13 +889,9 @@ local_release() {
   build_check
   require_clean_tree
   bump_version
-  use_public_bootstrap
-  use_no_engines
   archive_app
-  restore_dev_bootstrap
   export_app
-  require_no_bootstrap_in_app
-  require_no_engines_in_app
+  verify_public
   notarize
   staple
   package_release
@@ -868,6 +905,11 @@ local_release() {
   upload_asset
   upload_appcast
   echo "Draft release ${VERSION} is ready on ${GH_REPO}. Check it, then run: VERSION=${VERSION} Scripts/release.sh publish"
+}
+
+verify_public() {
+  require_no_bootstrap_in_app
+  require_no_engines_in_app
 }
 
 release() {
@@ -888,6 +930,9 @@ case "${COMMAND}" in
     ;;
   check)
     build_check
+    ;;
+  verify-public)
+    verify_public
     ;;
   bump)
     bump_version

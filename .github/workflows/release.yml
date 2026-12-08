@@ -152,6 +152,11 @@ jobs:
             - name: Export
               run: ./Scripts/release.sh export
 
+            # The archive step builds with the empty bootstrap file and IMCP_OMIT_BOOTSTRAP,
+            # since this runner has no dev bootstrap; this refuses an app that carries one or the engines anyway.
+            - name: Require a public build
+              run: ./Scripts/release.sh verify-public
+
             - name: Notarize
               env:
                   NOTARY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
