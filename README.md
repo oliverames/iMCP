@@ -12,6 +12,22 @@ local models served by [llama.cpp][llama-cpp],
 and a [growing list of clients][mcp-clients] that support the
 [Model Context Protocol (MCP)][mcp].
 
+## What's different in MCP Pro
+
+MCP Pro tracks iMCP and adds features iMCP doesn't carry, mostly because they use private Apple frameworks, a helper that runs outside the sandbox, or services beyond your Mac. If you want only what Mattt ships and supports, use [iMCP](https://github.com/mattt/iMCP).
+
+- **Notes:** edit, move, delete and export notes, and work with tags, checklists, tables, pins and links through Apple's private NotesShared framework.
+- **Reminders:** tags, sections, subtasks, smart lists, list groups and icons through the private ReminderKit framework, with tools ported from [RemCTL](https://github.com/viticci/remctl).
+- **Mail:** organize messages and save drafts, alongside iMCP's search and reading.
+- **Safari:** tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List.
+- **Music:** create playlists and add or remove their tracks.
+- **Terminal:** offer your own command-line tools to AI apps, each with typed arguments and no shell.
+- **MCP Pro Helper:** one helper outside the sandbox that keeps HomeKit working and runs the Notes, Reminders and Mail engines.
+- **iPhone and iPad:** an app that shares Health and Alarms, shows every tool call, and answers approvals from your phone.
+- **Approvals:** single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use.
+- **Result cards:** in clients that support MCP Apps, results look like the Apple apps they came from.
+- **Remote access:** cloud apps like claude.ai reach your Macs from anywhere. Today that runs through my own hub, and a free setup for everyone is planned in [#51](https://github.com/oliverames/iMCP/issues/51).
+
 ## Capabilities
 
 <table>
