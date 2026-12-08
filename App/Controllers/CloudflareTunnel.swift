@@ -818,30 +818,62 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         "/opt/local/bin/cloudflared",
     ]
 
+    private let bundleURL: URL
+    private let fallbackPaths: [String]
+    private let isTrusted: (URL) -> Bool
+
+    /// `cloudflared` receives the tunnel token, so it is the copy sealed inside this app.
+    /// Debug builds may fall back to one installed elsewhere only when no copy is bundled
+    /// and that one is signed by this app's own team; Homebrew's ad hoc signed copy doesn't qualify,
+    /// since any process of the user can replace it. Release builds never fall back.
+    init(
+        bundleURL: URL = Bundle.main.bundleURL,
+        fallbackPaths: [String]? = nil,
+        isTrusted: @escaping (URL) -> Bool = { SystemCloudflareProcessRunner.isSignedByOwnTeam($0) }
+    ) {
+        self.bundleURL = bundleURL
+        self.fallbackPaths = fallbackPaths ?? Self.defaultFallbackPaths
+        self.isTrusted = isTrusted
+    }
+
+    private static var defaultFallbackPaths: [String] {
+        #if DEBUG
+            let searchPath = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+            return candidatePaths + searchPath.map { String($0) + "/cloudflared" }
+        #else
+            return []
+        #endif
+    }
+
     func findBinary() -> URL? {
-        if let auxiliary = Bundle.main.url(forAuxiliaryExecutable: "cloudflared"),
-            FileManager.default.isExecutableFile(atPath: auxiliary.path)
-        {
-            return auxiliary
+        for bundled in [
+            bundleURL.appending(path: "Contents/MacOS/cloudflared"),
+            bundleURL.appending(path: "Contents/Helpers/cloudflared"),
+        ] where FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return bundled
         }
-        let bundledHelper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/cloudflared")
-        if FileManager.default.isExecutableFile(atPath: bundledHelper.path) {
-            return bundledHelper
-        }
-        for path in Self.candidatePaths {
-            if FileManager.default.isExecutableFile(atPath: path) {
-                return URL(fileURLWithPath: path)
-            }
-        }
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: ":") {
-                let candidate = URL(fileURLWithPath: String(dir)).appending(path: "cloudflared")
-                if FileManager.default.isExecutableFile(atPath: candidate.path) {
-                    return candidate
-                }
-            }
+        for path in fallbackPaths where FileManager.default.isExecutableFile(atPath: path) {
+            let candidate = URL(fileURLWithPath: path)
+            if isTrusted(candidate) { return candidate }
         }
         return nil
+    }
+
+    /// Whether the program at `url` has a valid signature from the team that signed this app.
+    static func isSignedByOwnTeam(_ url: URL) -> Bool {
+        guard let team = HomeHelperIdentity.ownTeamIdentifier() else { return false }
+        var staticCode: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode) == errSecSuccess, let staticCode,
+            SecRequirementCreateWithString(
+                "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString,
+                [],
+                &requirement
+            ) == errSecSuccess,
+            let requirement
+        else { return false }
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate)
+        return SecStaticCodeCheckValidity(staticCode, flags, requirement) == errSecSuccess
     }
 
     func runBrowserLogin(origincertURL: URL) async throws -> CloudflareAccount {

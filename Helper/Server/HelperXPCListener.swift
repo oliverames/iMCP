@@ -105,13 +105,76 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
     }
 }
 
+/// Validates iMCP Helper's own code signature once per launch, before the first engine runs.
+///
+/// The engines' manifest names the programs, arguments, environment and files that run with the helper's
+/// permissions, and it lives in the helper's bundle with the engines. The check covers the helper's sealed
+/// resources and nested code, so an engine, its runtime or the manifest changed after signing refuses to start.
+/// It pins the helper's own identifier and team, as the XPC peer requirement does.
+final class HelperBundleIntegrity: @unchecked Sendable {
+    static let shared = HelperBundleIntegrity()
+
+    private let lock = NSLock()
+    private var check: Task<Result<Void, EngineError>, Never>?
+
+    /// Throws the reason the engines are refused. The first call validates; later calls reuse its result.
+    func verify() async throws {
+        let check = lock.withLock {
+            if let check = self.check { return check }
+            // Hashing every sealed file takes a moment, so it runs off the main thread.
+            let started = Task.detached(priority: .userInitiated) { Self.validate() }
+            self.check = started
+            return started
+        }
+        try await check.value.get()
+    }
+
+    private static func validate() -> Result<Void, EngineError> {
+        let log = Logger.service("helper.integrity")
+        guard let identifier = Bundle.main.bundleIdentifier,
+            let team = HomeHelperIdentity.ownTeamIdentifier(),
+            let text = HomeHelperIdentity.requirement(identifier: identifier, team: team)
+        else {
+            log.error("iMCP Helper isn't signed with a team identifier, so it won't run engines.")
+            return .failure(EngineError("iMCP Helper isn't signed with a team identifier, so it won't run engines."))
+        }
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+            SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+            SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement
+        else {
+            log.error("iMCP Helper couldn't read its own code signature, so it won't run engines.")
+            return .failure(EngineError("iMCP Helper couldn't read its own code signature, so it won't run engines."))
+        }
+        let flags = SecCSFlags(
+            rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode
+        )
+        var error: Unmanaged<CFError>?
+        let status = SecStaticCodeCheckValidityWithErrors(staticCode, flags, requirement, &error)
+        guard status == errSecSuccess else {
+            let reason = error?.takeRetainedValue().localizedDescription ?? "status \(status)"
+            log.error("iMCP Helper's signature doesn't validate, so it won't run engines: \(reason, privacy: .public)")
+            return .failure(
+                EngineError(
+                    "iMCP Helper's signature doesn't validate (\(reason)), so it won't run engines. Reinstall MCP Pro."
+                )
+            )
+        }
+        log.info("iMCP Helper's code signature validates; engines may run.")
+        return .success(())
+    }
+}
+
 final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
     private let dispatcher: HomeToolDispatcher
     private let status: HelperPublishedStatus
     private let onHomeAccessRequest: @Sendable () async -> Void
     private let engines = EngineHost(
         directory: (Bundle.main.resourceURL ?? Bundle.main.bundleURL)
-            .appendingPathComponent("Engines", isDirectory: true)
+            .appendingPathComponent("Engines", isDirectory: true),
+        integrity: { try await HelperBundleIntegrity.shared.verify() }
     )
 
     init(

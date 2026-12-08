@@ -28,15 +28,24 @@ actor EngineHost {
     private var readingTools: [String: Set<String>] = [:]
     private var surfaces: [String: EngineSurface] = [:]
     private var manifest: EngineManifest?
+    /// Checks that the engines are the ones that were signed, before any manifest is read or engine runs.
+    /// It throws to refuse every request. Nil runs them unchecked, as the tests do.
+    private let integrity: (@Sendable () async throws -> Void)?
 
-    init(directory: URL, home: String = NSHomeDirectory()) {
+    init(
+        directory: URL,
+        home: String = NSHomeDirectory(),
+        integrity: (@Sendable () async throws -> Void)? = nil
+    ) {
         self.directory = directory
         self.home = home
+        self.integrity = integrity
     }
 
     /// Answers one request. A failure is a response with `error`.
     func perform(_ request: EngineRequest) async -> EngineResponse {
         do {
+            if let integrity { try await integrity() }
             let params = request.params ?? [:]
             switch request.operation {
             case .list:
