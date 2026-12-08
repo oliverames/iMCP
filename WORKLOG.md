@@ -1,3 +1,14 @@
+## 2026-12-08 - notes_table row edits, table cards, trash cards, hub arrangement
+
+- #46 (closed): `notes_table` `append_rows`, `insert_rows` (`at`) and `set_cell` on an existing table, run as `notes_edit` object edits (new op `insert_rows`: CRTable `insertRowAtIndex:` on a copy of the table document opened for iMCP's replica, merged as set_cell merges). They need `expectedContentHash`, back up the cells and read every cell back. Fixed on the way: `notes_table` had no attachment guard; cell text read from the table was a live mergeable string, so an edit's `before` and in-memory check changed under it (446f32b).
+- Engines 033d3de, dde93ea: note cards draw native tables (reads, `notes_decode_tables`, changes); `notes_decode_tables` draws the note card instead of Completed.
+- c8507cf: trash and move that iMCP answers for notes with attachments carry the engine's card hints, so they draw the note card, not Completed. Audit of every remaining generic card: #48 (app tools) and oliverames/imcp-engines#8 (engines).
+- 7d8aa1b: Approve on iPhone, its full-access choice and the iPhone's activity history sync between the Macs. Show cards only for changes already synced (checked: home-server took the change within 10 s).
+- #47 (part): Settings, Remote Access lists each Mac in serving order with Rename (shared nickname), Pause or Resume Serving, Move Up or Down, and Forget. The hub (local `../imcp-hub`, f8f8739) keeps the arrangement, routes by it and skips paused Macs; Durable Object code updates are set to immediate because the hub never hibernates (the default deferral kept the old class after the first deploy, and routing lost heartbeats until the read was made optional).
+- **Verified**: imcp-serverTests for Notes, NotesEdit, attachment trash and hub (all pass); engines tests 104/104; hub tests 14/14; live on the MacBook Pro: append, insert at row 1 and two cell edits on a scratch note, each verified and backed up; the widget rendered the table card at narrow and card widths; hub deploy checked (`/` 200, `/mcp` 401, both Macs heartbeating, arrangement round trip). Signed Release installed on both Macs (backups `iMCP-before-table-rows-2026-12-08.app`).
+- **Not verified**: the Remote Access rows on screen (computer use can't capture the menu-bar app); the table card in dark mode; the trash card in Claude.
+- Open: #47 join codes and other server addresses (with #43 accounts and passkeys); #48 and imcp-engines#8 card work.
+
 ## 2026-12-07 - Notes card: Apply button and dark frame
 
 - Engines `ffa2b21`: Apply (and any result action) is a Notes-yellow button on the right of the folder row, with its pending, done and failed states. The widget page declares light and dark: left on light inside a dark host, the browser painted an opaque white backdrop behind the frame.
