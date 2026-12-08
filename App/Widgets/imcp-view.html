@@ -1065,7 +1065,9 @@ body {
     const when = new Date(sent.createdAt || Date.now());
     card.append(el("div", "stamp", el("b", null, "Today"), " " + timeText(isNaN(when) ? new Date() : when)));
     const box = el("div", "msg me" + (/sms|rcs/i.test(service) ? " sms" : ""));
-    box.append(el("div", "bubble", str(sent.text, 4000) || " "));
+    // A file sent alone has no text: show its name.
+    const file = str(sent.name || (sent.attachment && sent.attachment.name) || (data && data.name), 200);
+    box.append(el("div", "bubble", str(sent.text, 4000) || (file ? "📎 " + file : " ")));
     box.append(el("div", "status", "Sent"));
     card.append(box);
     return card;
