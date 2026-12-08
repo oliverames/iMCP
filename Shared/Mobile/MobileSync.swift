@@ -498,6 +498,115 @@ struct MobilePairingCode: Equatable, Sendable {
     }
 }
 
+/// What the phone shows before it dials the Mac that a pairing link or QR code names.
+///
+/// A link can name any server, so nothing is dialled and the saved pairing stays as it is
+/// until the person confirms. When the phone is already paired, the review says which Mac
+/// the new one replaces.
+struct MobilePairingReview: Equatable, Sendable {
+    var code: MobilePairingCode
+    /// The Mac this phone is paired with now, or nil.
+    var currentMac: String?
+
+    var replacesPairing: Bool { currentMac != nil }
+
+    /// The Mac's name as the link gives it. The link chooses it, so the addresses matter more.
+    var macName: String { Self.displayName(ofService: code.service) }
+
+    static func displayName(ofService service: String) -> String {
+        for prefix in ["iMCP on ", "MCP Pro on "] where service.hasPrefix(prefix) {
+            let name = String(service.dropFirst(prefix.count))
+            if !name.isEmpty { return name }
+        }
+        return service
+    }
+
+    /// Every address the phone would dial, one per line.
+    var addresses: [String] {
+        var lines = ["Nearby (Bonjour): \(code.service)"]
+        if let host = code.tailnetHost {
+            lines.append("Tailscale: \(host):\(code.tailnetPort ?? MobileLink.defaultRemotePort)")
+        }
+        if let url = code.funnelURL { lines.append("Tailscale Funnel: \(url)") }
+        if let url = code.cloudflareURL { lines.append("Cloudflare: \(url)") }
+        return lines
+    }
+
+    var title: String { replacesPairing ? "Replace Your Mac?" : "Pair with \(macName)?" }
+
+    var confirmTitle: String { replacesPairing ? "Replace" : "Pair" }
+
+    var message: String {
+        let warning = "Only continue if you opened this from MCP Pro on your own Mac."
+        let summary: String
+        if let currentMac {
+            summary =
+                "This device is paired with MCP Pro on \(currentMac). Pairing with \(macName) replaces it: health data, alarms and approval requests go to the new Mac instead."
+        } else {
+            summary = "This device will send its health data, alarms and approval requests to \(macName)."
+        }
+        return ([summary, warning, "Addresses:"] + addresses).joined(separator: "\n\n")
+    }
+}
+
+extension MobileLink {
+    /// Why `url` can't receive an access token, or nil when it can.
+    ///
+    /// The token is a bearer credential, so it travels over HTTPS. Plain HTTP is accepted only
+    /// where the traffic stays on this device, the local network or the tailnet: loopback,
+    /// `.local` names, and private, link-local or Tailscale IP literals.
+    static func bearerEndpointProblem(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else {
+            return "Enter a full https:// address."
+        }
+        switch scheme {
+        case "https":
+            return nil
+        case "http":
+            if isLocalHost(host) { return nil }
+            return
+                "Use https:// for this address. Plain http:// is only allowed for this device, .local names, and private or Tailscale IP addresses, because the access token would cross the internet unencrypted."
+        default:
+            return "Enter a full https:// address."
+        }
+    }
+
+    /// Whether `host` is loopback, a `.local` name, or a private, link-local or Tailscale IP literal.
+    static func isLocalHost(_ rawHost: String) -> Bool {
+        var host = rawHost.lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host.hasSuffix(".") { host.removeLast() }
+        if host == "localhost" || host.hasSuffix(".localhost") { return true }
+        if host.hasSuffix(".local") { return true }
+        if let octets = ipv4Octets(host) {
+            let (a, b) = (octets[0], octets[1])
+            return a == 127  // loopback
+                || a == 10  // 10.0.0.0/8
+                || (a == 172 && (16 ... 31).contains(b))  // 172.16.0.0/12
+                || (a == 192 && b == 168)  // 192.168.0.0/16
+                || (a == 169 && b == 254)  // link-local
+                || (a == 100 && (64 ... 127).contains(b))  // Tailscale (100.64.0.0/10), encrypted by WireGuard
+        }
+        guard host.contains(":") else { return false }
+        // IPv6: loopback, unique local (fc00::/7, including Tailscale's fd7a:115c:a1e0::/48), link-local.
+        if host == "::1" { return true }
+        if host.hasPrefix("fc") || host.hasPrefix("fd") { return true }
+        return ["fe8", "fe9", "fea", "feb"].contains { host.hasPrefix($0) }
+    }
+
+    private static func ipv4Octets(_ host: String) -> [Int]? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        let octets = parts.compactMap { part -> Int? in
+            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber) else {
+                return nil
+            }
+            return Int(part).flatMap { $0 <= 255 ? $0 : nil }
+        }
+        return octets.count == 4 ? octets : nil
+    }
+}
+
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }

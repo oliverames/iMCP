@@ -84,8 +84,13 @@ struct MacConnectionSection: View {
     private func save() {
         let url = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = tokenText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let parsed = URL(string: url), parsed.scheme == "https" || parsed.scheme == "http" else {
-            error = "Enter a full http:// or https:// address."
+        guard let parsed = URL(string: url) else {
+            error = "Enter a full https:// address."
+            return
+        }
+        // The token is a bearer credential: plain http only where the traffic stays local or on the tailnet.
+        if let problem = MobileLink.bearerEndpointProblem(parsed) {
+            error = problem
             return
         }
         let value = MacEndpoint(url: parsed, token: token)

@@ -8,7 +8,8 @@ import Security
 ///
 /// The token is an iMCP access token (`imcp_…`) created in iMCP Settings > Advanced
 /// on the Mac, stored in the Keychain. The endpoint is the Mac's public `/mcp` URL
-/// (`https://imcp.dev/mcp` via Cloudflare Tunnel, or `http://<tailscale-host>:4627/mcp`).
+/// (`https://imcp.dev/mcp` via Cloudflare Tunnel, or `http://<tailscale-ip>:4627/mcp`).
+/// Plain http is accepted only for local and tailnet addresses (`MobileLink.bearerEndpointProblem`).
 struct MacEndpoint: Codable, Equatable, Sendable {
     var url: URL
     var token: String
@@ -28,6 +29,8 @@ struct MacEndpoint: Codable, Equatable, Sendable {
             let data = result as? Data,
             let stored = try? JSONDecoder().decode(MacEndpoint.self, from: data)
         else { return nil }
+        // An address saved before the https rule never receives the token; Settings asks for a new one.
+        guard MobileLink.bearerEndpointProblem(stored.url) == nil else { return nil }
         return stored
     }
 

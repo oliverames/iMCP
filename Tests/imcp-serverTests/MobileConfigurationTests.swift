@@ -515,3 +515,83 @@ extension MobileRoleTests {
 }
 
 final class MobileRoleTests: XCTestCase {}
+
+final class MobilePairingReviewTests: XCTestCase {
+    private func code() throws -> MobilePairingCode {
+        let link = MobilePairingCode(
+            service: "iMCP on Studio",
+            pairingID: "pair-1",
+            secret: Data(repeating: 7, count: 32),
+            tailnetHost: "100.101.102.103",
+            tailnetPort: 4628,
+            funnelURL: "wss://studio.tail.ts.net/mobile",
+            cloudflareURL: "https://imcp.example.com"
+        ).url
+        return try XCTUnwrap(MobilePairingCode(url: link))
+    }
+
+    func testReviewNamesEveryAddressTheLinkWouldDial() throws {
+        let review = MobilePairingReview(code: try code(), currentMac: nil)
+        XCTAssertFalse(review.replacesPairing)
+        XCTAssertEqual(review.macName, "Studio")
+        XCTAssertEqual(review.confirmTitle, "Pair")
+        XCTAssertEqual(
+            review.addresses,
+            [
+                "Nearby (Bonjour): iMCP on Studio",
+                "Tailscale: 100.101.102.103:4628",
+                "Tailscale Funnel: wss://studio.tail.ts.net/mobile",
+                "Cloudflare: wss://imcp.example.com/mobile",
+            ]
+        )
+        for address in review.addresses { XCTAssertTrue(review.message.contains(address)) }
+        XCTAssertFalse(review.message.contains("replaces"))
+    }
+
+    func testReviewSaysWhichMacItReplaces() throws {
+        let review = MobilePairingReview(code: try code(), currentMac: "Office Mac")
+        XCTAssertTrue(review.replacesPairing)
+        XCTAssertEqual(review.confirmTitle, "Replace")
+        XCTAssertTrue(review.message.contains("MCP Pro on Office Mac"))
+        XCTAssertTrue(review.message.contains("replaces"))
+    }
+
+    func testAccessTokenEndpointNeedsHTTPSOutsideLocalAddresses() throws {
+        let allowed = [
+            "https://imcp.dev/mcp",
+            "https://studio.tail.ts.net/mcp",
+            "http://localhost:4627/mcp",
+            "http://127.0.0.1:4627/mcp",
+            "http://[::1]:4627/mcp",
+            "http://studio.local:4627/mcp",
+            "http://10.0.0.5:4627/mcp",
+            "http://172.16.0.5:4627/mcp",
+            "http://172.31.255.1:4627/mcp",
+            "http://192.168.1.20:4627/mcp",
+            "http://169.254.10.10:4627/mcp",
+            "http://100.101.102.103:4627/mcp",
+            "http://[fd7a:115c:a1e0::1]:4627/mcp",
+            "http://[fe80::1]:4627/mcp",
+        ]
+        for text in allowed {
+            let url = try XCTUnwrap(URL(string: text))
+            XCTAssertNil(MobileLink.bearerEndpointProblem(url), text)
+        }
+        let refused = [
+            "http://imcp.dev/mcp",
+            "http://studio.tail.ts.net:4627/mcp",
+            "http://8.8.8.8/mcp",
+            "http://172.32.0.1/mcp",
+            "http://100.128.0.1/mcp",
+            "http://192.169.1.1/mcp",
+            "http://10.0.0.5.example.com/mcp",
+            "http://[2001:db8::1]/mcp",
+            "ftp://192.168.1.20/mcp",
+            "imcp.dev/mcp",
+        ]
+        for text in refused {
+            let url = try XCTUnwrap(URL(string: text))
+            XCTAssertNotNil(MobileLink.bearerEndpointProblem(url), text)
+        }
+    }
+}
