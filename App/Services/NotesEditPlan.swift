@@ -1651,7 +1651,7 @@ extension NotesEdit {
         if removes, saved == nil {
             throw fail(
                 "backup_failed",
-                "iMCP found no attachment rows for the note in the Notes database to back up, so nothing was changed."
+                "iMCP+ found no attachment rows for the note in the Notes database to back up, so nothing was changed."
             )
         }
         var extra: [String: Any] = [:]
@@ -1723,6 +1723,6 @@ protocol NotesEditing: Sendable {
 /// What a build without the live Notes reader uses.
 struct NotesEditingUnavailable: NotesEditing {
     func edit(_ data: Data, noteIdentifier: String, applying edits: [NoteEdit]) async throws -> Data {
-        throw NotesPrivate.Failure(code: "edit_unavailable", message: "This build of iMCP cannot plan note edits.")
+        throw NotesPrivate.Failure(code: "edit_unavailable", message: "This build of iMCP+ cannot plan note edits.")
     }
 }

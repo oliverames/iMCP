@@ -102,7 +102,7 @@ final class HomeToolsTests: XCTestCase {
         XCTAssertTrue(message.contains("Missing entitlement for API."))
         XCTAssertTrue(message.contains("HMErrorDomain"))
         XCTAssertTrue(message.contains("80"))
-        XCTAssertTrue(message.contains("iMCP Helper"))
+        XCTAssertTrue(message.contains("iMCP+ Helper"))
     }
 
     func testPresencePlansOnlyWhatIsMissing() {

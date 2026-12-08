@@ -1,7 +1,7 @@
 import AppKit
 import XCTest
 
-/// Stands in for iMCP Helper's window, so that concealing it leaves other windows alone.
+/// Stands in for iMCP+ Helper's window, so that concealing it leaves other windows alone.
 private final class ConcealedWindow: NSWindow {}
 
 @MainActor

@@ -92,6 +92,6 @@ enum TerminalProgramPolicy {
         let name = (path as NSString).lastPathComponent.lowercased()
         guard blockedNames.contains(name) else { return nil }
         return
-            "iMCP doesn't run \(name), because its arguments are commands for it to run. Add the program or script that you want instead."
+            "iMCP+ doesn't run \(name), because its arguments are commands for it to run. Add the program or script that you want instead."
     }
 }

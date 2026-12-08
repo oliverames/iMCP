@@ -388,8 +388,8 @@ actor EngineHost {
         let exceptions = offered.filter { $0.key != publicName($0.value, prefix: spec.prefix) }
             .map { "\($0.value) is \($0.key)" }
             .sorted()
-        guard !exceptions.isEmpty else { return "In iMCP, the names of these tools start with \(spec.prefix)." }
-        return "In iMCP, the names of these tools start with \(spec.prefix), except that "
+        guard !exceptions.isEmpty else { return "In iMCP+, the names of these tools start with \(spec.prefix)." }
+        return "In iMCP+, the names of these tools start with \(spec.prefix), except that "
             + exceptions.joined(separator: ", ") + "."
     }
 
@@ -569,7 +569,7 @@ actor EngineHost {
         if let manifest { return manifest }
         let url = directory.appendingPathComponent(Self.manifestName)
         guard let data = try? Data(contentsOf: url) else {
-            throw EngineError("This build of iMCP Helper doesn't include any engines.")
+            throw EngineError("This build of iMCP+ Helper doesn't include any engines.")
         }
         let loaded = try JSONDecoder().decode(EngineManifest.self, from: data)
         manifest = loaded
@@ -578,7 +578,7 @@ actor EngineHost {
 
     private func spec(_ id: String) throws -> EngineSpec {
         guard let spec = try loadManifest().engines.first(where: { $0.id == id }) else {
-            throw EngineError("This build of iMCP Helper doesn't include the \(id) engine.")
+            throw EngineError("This build of iMCP+ Helper doesn't include the \(id) engine.")
         }
         return spec
     }

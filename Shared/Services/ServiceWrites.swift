@@ -156,7 +156,7 @@ struct WritesDisabledError: LocalizedError, CustomStringConvertible, Equatable {
     let tool: String
 
     var description: String {
-        "\(tool) changes things, and \"Allow tools that make changes\" is off for its service in iMCP's settings. Nothing was changed. Ask the person to turn it on in the service's settings if they want this."
+        "\(tool) changes things, and \"Allow tools that make changes\" is off for its service in iMCP+'s settings. Nothing was changed. Ask the person to turn it on in the service's settings if they want this."
     }
 
     var errorDescription: String? { description }

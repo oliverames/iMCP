@@ -102,7 +102,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.contentViewController = controller
-        window.title = "Set Up iMCP"
+        window.title = "Set Up iMCP+"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true

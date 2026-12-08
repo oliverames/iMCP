@@ -173,7 +173,7 @@ final class ClientCredentialsTests: XCTestCase {
             return XCTFail("A connection without a credential must ask")
         }
 
-        // Fork-only: iMCP no longer issues a credential to copy, so the client can only be allowed once.
+        // Fork-only: iMCP+ no longer issues a credential to copy, so the client can only be allowed once.
         XCTAssertFalse(request.canAlwaysAllow)
         XCTAssertNil(request.displayedPairingCode)
         XCTAssertThrowsError(try store.alwaysTrust(request)) { error in
@@ -275,8 +275,8 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(request.displayedPairingCode, ConfirmationCode.grouped(offer.code))
         XCTAssertTrue(request.canAlwaysAllow)
         XCTAssertFalse(request.hasUnrecognizedCredential)
-        XCTAssertEqual(request.identityNote, "iMCP can’t verify the app that calls itself “Cursor”.")
-        XCTAssertEqual(request.alwaysAllowNote, "Allow only if the client’s iMCP log shows this code.")
+        XCTAssertEqual(request.identityNote, "iMCP+ can’t verify the app that calls itself “Cursor”.")
+        XCTAssertEqual(request.alwaysAllowNote, "Allow only if the client’s iMCP+ log shows this code.")
         XCTAssertEqual(request.approvalKey(connectionID: UUID()), "credential:\(request.pairing!.credentialID)")
 
         now += 30
@@ -321,7 +321,7 @@ final class ClientCredentialsTests: XCTestCase {
         XCTAssertEqual(mismatch.pairingFailure, .mismatch)
         XCTAssertNil(mismatch.pairing)
         XCTAssertFalse(mismatch.canAlwaysAllow)
-        XCTAssertEqual(mismatch.alwaysAllowNote, "This client can’t pair with iMCP, so iMCP asks again next time.")
+        XCTAssertEqual(mismatch.alwaysAllowNote, "This client can’t pair with iMCP+, so iMCP+ asks again next time.")
 
         let stale = PairingOffer.make(credential: credential, now: now.addingTimeInterval(-PairingOffer.lifetime - 1))
         guard case .ask(let expired) = store.evaluate(credential: credential, pairing: stale, claimedName: "C")
@@ -562,16 +562,16 @@ final class ClientCredentialsTests: XCTestCase {
             case .ask(let unknown) = store.evaluate(credential: ClientCredential.generate(), claimedName: "Client")
         else { return XCTFail("Every connection must ask") }
 
-        XCTAssertEqual(unnamed.title, "Allow an unverified app to connect to iMCP?")
-        XCTAssertEqual(unnamed.identityNote, "iMCP can’t verify the app that calls itself “Client”.")
+        XCTAssertEqual(unnamed.title, "Allow an unverified app to connect to iMCP+?")
+        XCTAssertEqual(unnamed.identityNote, "iMCP+ can’t verify the app that calls itself “Client”.")
         XCTAssertNil(unnamed.legacyNameNote)
-        XCTAssertEqual(formerlyTrusted.identityNote, "iMCP can’t verify the app that calls itself “Claude”.")
-        XCTAssertEqual(formerlyTrusted.legacyNameNote, "iMCP no longer trusts clients by name.")
-        XCTAssertEqual(unknown.identityNote, "It has a credential that iMCP didn’t create or has removed.")
+        XCTAssertEqual(formerlyTrusted.identityNote, "iMCP+ can’t verify the app that calls itself “Claude”.")
+        XCTAssertEqual(formerlyTrusted.legacyNameNote, "iMCP+ no longer trusts clients by name.")
+        XCTAssertEqual(unknown.identityNote, "It has a credential that iMCP+ didn’t create or has removed.")
         XCTAssertEqual(unknown.alwaysAllowLabel, "Always allow this client")
         // Fork-only: without a pairing offer, the client can only be allowed once.
         XCTAssertFalse(unknown.canAlwaysAllow)
-        XCTAssertEqual(unknown.alwaysAllowNote, "This client can’t pair with iMCP, so iMCP asks again next time.")
+        XCTAssertEqual(unknown.alwaysAllowNote, "This client can’t pair with iMCP+, so iMCP+ asks again next time.")
     }
 
     func testDialogTextForKnownCredential() throws {
@@ -581,8 +581,8 @@ final class ClientCredentialsTests: XCTestCase {
             return XCTFail("An untrusted credential must ask")
         }
 
-        XCTAssertEqual(request.title, "Allow an unverified app to connect to iMCP?")
-        XCTAssertEqual(request.identityNote, "It has the credential that iMCP created for “Claude Desktop”.")
+        XCTAssertEqual(request.title, "Allow an unverified app to connect to iMCP+?")
+        XCTAssertEqual(request.identityNote, "It has the credential that iMCP+ created for “Claude Desktop”.")
         XCTAssertEqual(request.alwaysAllowLabel, "Always allow this client")
         // Trusting the client trusts the credential that it already has, so there's nothing to add.
         XCTAssertNil(request.alwaysAllowNote)
@@ -612,7 +612,7 @@ final class ClientCredentialsTests: XCTestCase {
         else { return XCTFail("Every connection must ask") }
 
         for request in [verified, unverified] {
-            XCTAssertEqual(request.legacyNameNote, "iMCP no longer trusts clients by name.")
+            XCTAssertEqual(request.legacyNameNote, "iMCP+ no longer trusts clients by name.")
         }
         XCTAssertNil(verified.identityNote)
     }
@@ -700,8 +700,8 @@ final class ClientCredentialsTests: XCTestCase {
         else { return XCTFail("A client that fails the checks must ask") }
 
         // The reason for the failure goes to the log; the dialog says only that the app is unverified.
-        XCTAssertEqual(request.title, "Allow an unverified app to connect to iMCP?")
-        XCTAssertEqual(request.identityNote, "iMCP can’t verify the app that calls itself “Code”.")
+        XCTAssertEqual(request.title, "Allow an unverified app to connect to iMCP+?")
+        XCTAssertEqual(request.identityNote, "iMCP+ can’t verify the app that calls itself “Code”.")
         XCTAssertNil(request.verifiedClient)
         XCTAssertFalse(request.canAlwaysAllow)
         XCTAssertThrowsError(try store.alwaysTrust(request))
@@ -833,7 +833,7 @@ final class ClientCredentialsTests: XCTestCase {
             )
         else { return XCTFail("Every connection must ask") }
 
-        XCTAssertEqual(tool.title, "Allow “com.anthropic.claude-code” to connect to iMCP?")
+        XCTAssertEqual(tool.title, "Allow “com.anthropic.claude-code” to connect to iMCP+?")
         XCTAssertEqual(tool.verifiedPublisher, "Anthropic PBC")
         XCTAssertNil(tool.identityNote)
         XCTAssertEqual(tool.sharedAccessNote, "Other apps that run it get the same access.")

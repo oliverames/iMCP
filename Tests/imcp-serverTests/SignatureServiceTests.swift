@@ -260,7 +260,7 @@ final class SignatureServiceTests: XCTestCase {
         guard case .failed(let failure) = verification else { return XCTFail("Expected a failure") }
         XCTAssertEqual(
             failure.logDescription,
-            "invalidSignature: iMCP couldn't examine the running code: the signature service didn't answer in time"
+            "invalidSignature: iMCP+ couldn't examine the running code: the signature service didn't answer in time"
         )
         // The status read gives the same cause, without asking the service again.
         XCTAssertEqual(

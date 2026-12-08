@@ -82,7 +82,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create",
                 description:
-                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
+                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "title": .string(
@@ -165,7 +165,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create_folder",
                 description:
-                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier is the folder's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id. Allowed only while \"Allow tools that make changes\" is on in iMCP's Notes settings.",
+                    "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier is the folder's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "name": .string(

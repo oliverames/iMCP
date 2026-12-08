@@ -98,7 +98,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             if isFirstWarning {
                 log.warning(
-                    "The Messages grant covers chat.db alone, so messages since its last checkpoint are not visible. Switch Messages off and on in the iMCP menu to grant the Messages folder."
+                    "The Messages grant covers chat.db alone, so messages since its last checkpoint are not visible. Switch Messages off and on in the iMCP+ menu to grant the Messages folder."
                 )
             }
             return
@@ -1263,10 +1263,10 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 return "maxBytes must be an integer"
             case .grantMissing:
                 return
-                    "the Attachments folder (~/Library/Messages/Attachments) has not been granted; switch Messages off and on in the iMCP menu and select it when asked"
+                    "the Attachments folder (~/Library/Messages/Attachments) has not been granted; switch Messages off and on in the iMCP+ menu and select it when asked"
             case .grantScopeFailed:
                 return
-                    "could not start reading through the Attachments grant; switch Messages off and on in the iMCP menu to grant the Attachments folder again"
+                    "could not start reading through the Attachments grant; switch Messages off and on in the iMCP+ menu to grant the Attachments folder again"
             case .wrongFolderSelected:
                 return
                     "the selected folder is not the Attachments folder (~/Library/Messages/Attachments)"
@@ -1556,7 +1556,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =
-            "Attachments are stored in a folder the Messages grant cannot reach. Please select the Attachments folder (~/Library/Messages/Attachments) to let iMCP read them"
+            "Attachments are stored in a folder the Messages grant cannot reach. Please select the Attachments folder (~/Library/Messages/Attachments) to let iMCP+ read them"
         openPanel.prompt = "Grant Access"
         openPanel.directoryURL = URL(fileURLWithPath: messagesDirectoryPath)
         openPanel.allowsMultipleSelection = false
@@ -1888,7 +1888,7 @@ extension MessageService {
             if sentMessage == nil {
                 let seconds = MessageService.sentMessageLookupTimeout.components.seconds
                 result["description"] = .string(
-                    "Messages accepted the message, but iMCP couldn't find it in the Messages database within \(seconds) seconds, so it has no @id."
+                    "Messages accepted the message, but iMCP+ couldn't find it in the Messages database within \(seconds) seconds, so it has no @id."
                 )
             }
             switch destination {
@@ -2452,21 +2452,21 @@ extension MessageService {
                 return "Invalid argument: \(message)"
             case .notAuthorized:
                 return
-                    "Allow iMCP to control Messages in System Settings > Privacy & Security > Automation. Nothing was sent."
+                    "Allow iMCP+ to control Messages in System Settings > Privacy & Security > Automation. Nothing was sent."
             case .unknownChat(let id):
                 return "Conversation \(id) wasn't found. Nothing was sent."
             case .chatUnresolved(let id):
                 return
-                    "iMCP couldn't read the participants and service of conversation \(id) from the Messages database, so it can't show who would receive the message. Turn on Messages in iMCP and grant the Messages folder, or send to a recipient instead. Nothing was sent."
+                    "iMCP+ couldn't read the participants and service of conversation \(id) from the Messages database, so it can't show who would receive the message. Turn on Messages in iMCP+ and grant the Messages folder, or send to a recipient instead. Nothing was sent."
             case .chatChanged(let id):
                 return
-                    "Conversation \(id) changed after you confirmed the message, or iMCP couldn't read it again: its participants or service no longer match what you approved. Nothing was sent."
+                    "Conversation \(id) changed after you confirmed the message, or iMCP+ couldn't read it again: its participants or service no longer match what you approved. Nothing was sent."
             case .noAccountOrRecipient(let handle, let service):
                 return
                     "Messages couldn't find a signed-in \(service.rawValue) account or recipient \(handle). Nothing was sent."
             case .stagingFailed(let reason):
                 return
-                    "iMCP couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP app can't write there, so iMCP Helper does; it needs to be running with Full Disk Access. Nothing was sent."
+                    "iMCP+ couldn't put the file in ~/Library/Messages/Attachments/iMCP, where Messages reads files to send: \(reason). The sandboxed iMCP+ app can't write there, so iMCP+ Helper does; it needs to be running with Full Disk Access. Nothing was sent."
             case .appleScript(let number, let message):
                 let code = number.map { " (error \($0))" } ?? ""
                 return "Messages reported a send error: \(message)\(code)"
@@ -2619,7 +2619,7 @@ extension MessageService {
                     throw SendError.stagingFailed(error.localizedDescription)
                 }
                 guard response.error == nil, let path = response.path else {
-                    throw SendError.stagingFailed(response.error ?? "iMCP Helper didn't return a path.")
+                    throw SendError.stagingFailed(response.error ?? "iMCP+ Helper didn't return a path.")
                 }
                 return URL(fileURLWithPath: path)
             },
@@ -2715,7 +2715,7 @@ extension MessageService {
         ]
         if sent == nil {
             result["description"] = .string(
-                "Messages accepted the file, but iMCP couldn't find the message in the Messages database within \(Self.sentMessageLookupTimeout.components.seconds) seconds, so it has no @id."
+                "Messages accepted the file, but iMCP+ couldn't find the message in the Messages database within \(Self.sentMessageLookupTimeout.components.seconds) seconds, so it has no @id."
             )
         }
         switch request.destination {

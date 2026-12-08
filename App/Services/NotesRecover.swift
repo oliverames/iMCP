@@ -38,7 +38,7 @@ enum NotesRecover {
     }
 
     static let privateRequired =
-        "Moving a note that has attachments out of Recently Deleted uses Notes' own recover code, which needs \"Private Notes features\" turned on in iMCP Settings under Notes. They use Apple's unsupported NotesShared framework."
+        "Moving a note that has attachments out of Recently Deleted uses Notes' own recover code, which needs \"Private Notes features\" turned on in iMCP+ Settings under Notes. They use Apple's unsupported NotesShared framework."
 
     // MARK: - Running it
 
@@ -69,7 +69,7 @@ enum NotesRecover {
             throw NotesPrivate.Failure(
                 code: "attachments_unreadable",
                 message:
-                    "iMCP could not read the Notes database to check the note's attachments (\(error.localizedDescription)), so nothing was changed. Restore it in the Notes app with Recover."
+                    "iMCP+ could not read the Notes database to check the note's attachments (\(error.localizedDescription)), so nothing was changed. Restore it in the Notes app with Recover."
             )
         }
         guard state.exists else {

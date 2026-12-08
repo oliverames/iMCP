@@ -21,7 +21,7 @@ struct IMCPEvaluation: Evaluation {
     }
 }
 
-@Suite("iMCP - Siri", .serialized)
+@Suite("iMCP+ - Siri", .serialized)
 struct IMCPSiriEvaluationTests {
     static let appDefinitions = IntentDefinitions(bundleIdentifier: "com.amesconsulting.imcp")
     static let listMacTools = appDefinitions.intents["ListMacToolsIntent"]
@@ -40,7 +40,7 @@ struct IMCPSiriEvaluationTests {
     // imcp-routing is checked by loadsRoutingSkill(), not required here: Siri does
     // not report loading it on a plain list request.
     static let listTools = SiriScenario {
-        UserTurn("In iMCP, list the tools available on my Mac") {
+        UserTurn("In iMCP+, list the tools available on my Mac") {
             Calls { listMacTools }
         }
     }
@@ -48,19 +48,19 @@ struct IMCPSiriEvaluationTests {
     // "What can my Mac do through iMCP?" is deliberately not here: Siri answers it
     // with a summary of the visible actions, however the metadata is written (#34).
     static let listToolsCapability = SiriScenario {
-        UserTurn("In iMCP, what tools does my Mac have?") {
+        UserTurn("In iMCP+, what tools does my Mac have?") {
             Calls { listMacTools }
         }
     }
 
     static let listToolsArea = SiriScenario {
-        UserTurn("In iMCP, list the notes tools on my Mac") {
+        UserTurn("In iMCP+, list the notes tools on my Mac") {
             Calls { listMacTools }
         }
     }
 
     static let listToolsEvaluation = IMCPEvaluation(
-        name: "iMCP - List Mac tools",
+        name: "iMCP+ - List Mac tools",
         dataset: SiriScenarioLoader { listTools }
     )
 
@@ -71,7 +71,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let listToolsCapabilityEvaluation = IMCPEvaluation(
-        name: "iMCP - Mac tools by capability",
+        name: "iMCP+ - Mac tools by capability",
         dataset: SiriScenarioLoader { listToolsCapability }
     )
 
@@ -82,7 +82,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let listToolsAreaEvaluation = IMCPEvaluation(
-        name: "iMCP - Mac tools in one area",
+        name: "iMCP+ - Mac tools in one area",
         dataset: SiriScenarioLoader { listToolsArea }
     )
 
@@ -94,7 +94,7 @@ struct IMCPSiriEvaluationTests {
 
     // A named tool is run by name, even though a typed action covers the same area.
     static let callTool = SiriScenario {
-        UserTurn("In iMCP, run the safari_tabs_list tool on my Mac") {
+        UserTurn("In iMCP+, run the safari_tabs_list tool on my Mac") {
             Calls {
                 callMacTool.expect(
                     toolName: .equals("safari_tabs_list"),
@@ -105,7 +105,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let callToolParaphrase = SiriScenario {
-        UserTurn("Use iMCP to call the Mac tool safari_tabs_list with no arguments") {
+        UserTurn("Use iMCP+ to call the Mac tool safari_tabs_list with no arguments") {
             Calls {
                 callMacTool.expect(
                     toolName: .equals("safari_tabs_list"),
@@ -116,7 +116,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let callEvaluation = IMCPEvaluation(
-        name: "iMCP - Call a Mac tool",
+        name: "iMCP+ - Call a Mac tool",
         dataset: SiriScenarioLoader {
             callTool; callToolParaphrase
         }
@@ -132,27 +132,27 @@ struct IMCPSiriEvaluationTests {
     // answer an app's confirmation (it stops the run there), so the confirmed call itself, signed
     // by the phone and checked by the Mac, is covered by SiriWritesTests and a spoken test.
     static let createNote = SiriScenario {
-        UserTurn("In iMCP, create a note on my Mac titled iMCP Siri write test") {
+        UserTurn("In iMCP+, create a note on my Mac titled iMCP+ Siri write test") {
             SiriResponse(.contains("Create the note"), .contains("on your Mac"))
         }
     }
 
     static let createNoteEvaluation = IMCPEvaluation(
-        name: "iMCP - Confirm a change on the Mac",
+        name: "iMCP+ - Confirm a change on the Mac",
         dataset: SiriScenarioLoader { createNote }
     )
 
     // Siri finds a Mac note by its title in Spotlight and reads it. IMCPMacChangeTests'
     // createsAnIndexedNoteOnTheMac() makes the note and indexes it first.
     static let readNote = SiriScenario {
-        UserTurn("In iMCP, read my Mac note iMCP Siri entity test") {
+        UserTurn("In iMCP+, read my Mac note iMCP+ Siri entity test") {
             Calls { readMacNote.expect(note: macNote).result(.notNil) }
-            Finds { macNote.expect(title: .equals("iMCP Siri entity test")) }
+            Finds { macNote.expect(title: .equals("iMCP+ Siri entity test")) }
         }
     }
 
     static let readNoteEvaluation = IMCPEvaluation(
-        name: "iMCP - Read a Mac note by title",
+        name: "iMCP+ - Read a Mac note by title",
         dataset: SiriScenarioLoader { readNote }
     )
 
@@ -165,19 +165,19 @@ struct IMCPSiriEvaluationTests {
     // A plain request about one Mac app is answered from the Mac. Siri may use the typed action
     // or Run Mac Tool with the same tool, so these check the answer, not which action ran.
     static let safariTabs = SiriScenario {
-        UserTurn("In iMCP, what tabs are open in Safari on my Mac?") {
+        UserTurn("In iMCP+, what tabs are open in Safari on my Mac?") {
             SiriResponse(.contains("tab", caseSensitive: false))
         }
     }
 
     static let remindersDue = SiriScenario {
-        UserTurn("In iMCP, which reminders are due today on my Mac?") {
+        UserTurn("In iMCP+, which reminders are due today on my Mac?") {
             SiriResponse(.contains("remind", caseSensitive: false))
         }
     }
 
     static let typedEvaluation = IMCPEvaluation(
-        name: "iMCP - Typed Mac actions",
+        name: "iMCP+ - Typed Mac actions",
         dataset: SiriScenarioLoader { safariTabs; remindersDue }
     )
 
@@ -195,7 +195,7 @@ struct IMCPSiriEvaluationTests {
     }
 
     static let unrelatedEvaluation = IMCPEvaluation(
-        name: "iMCP - Unrelated requests stay with Siri",
+        name: "iMCP+ - Unrelated requests stay with Siri",
         dataset: SiriScenarioLoader { unrelated }
     )
 
@@ -215,14 +215,14 @@ struct IMCPSiriEvaluationTests {
 // Runs a change the way Siri does once the person has said yes, without Siri: the phone signs
 // the call with its pairing key and the Mac checks it. Needs "Siri can make changes" on for this
 // device on the Mac, and creates a note titled "iMCP Siri write test" there.
-@Suite("iMCP - Mac changes")
+@Suite("iMCP+ - Mac changes")
 struct IMCPMacChangeTests {
     @Test("A note made on the Mac is indexed for Siri")
     func createsAnIndexedNoteOnTheMac() async throws {
         let createMacNote = IMCPSiriEvaluationTests.createMacNote
         let intent = createMacNote.makeIntent(
-            title: "iMCP Siri entity test",
-            body: "Made by the iMCP entity test."
+            title: "iMCP+ Siri entity test",
+            body: "Made by the iMCP+ entity test."
         )
         _ = try await intent.run()
         // Creating a note refreshes the phone's copy; give Spotlight time to take it.
@@ -230,7 +230,7 @@ struct IMCPMacChangeTests {
         var found = false
         for _ in 0..<20 where !found {
             try await Task.sleep(for: .seconds(3))
-            found = try await !macNote.spotlightQuery("iMCP Siri entity test").isEmpty
+            found = try await !macNote.spotlightQuery("iMCP+ Siri entity test").isEmpty
         }
         #expect(found)
     }
@@ -238,7 +238,7 @@ struct IMCPMacChangeTests {
     @Test("A confirmed change creates a note on the Mac")
     func createsANoteOnTheMac() async throws {
         let createMacNote = IMCPSiriEvaluationTests.createMacNote
-        let intent = createMacNote.makeIntent(title: "iMCP Siri write test", body: "Made by the iMCP Mac change test.")
+        let intent = createMacNote.makeIntent(title: "iMCP+ Siri write test", body: "Made by the iMCP+ Mac change test.")
         let result = try await intent.run()
         let value: String = try result.value
         #expect(!value.isEmpty)

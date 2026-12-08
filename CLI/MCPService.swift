@@ -21,7 +21,7 @@ actor MCPService: Service {
                 switch event {
                 case .unavailable(let error):
                     await log.error(
-                        "Couldn't connect to iMCP: \(error). Check that iMCP is open and that its server is turned on."
+                        "Couldn't connect to iMCP+: \(error). Check that iMCP+ is open and that its server is turned on."
                     )
                 case .untrusted(let error):
                     await log.critical("\(error)")
@@ -136,7 +136,7 @@ actor MCPService: Service {
             )
             guard let key else {
                 await log.notice(
-                    "Nothing identifies this client well enough to pair it, so iMCP can allow it only once"
+                    "Nothing identifies this client well enough to pair it, so iMCP+ can allow it only once"
                 )
                 return hello
             }

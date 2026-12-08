@@ -650,9 +650,9 @@ final class ClientCredentialStore {
         /// because any process can send any name.
         var title: String {
             if let verifiedClient {
-                return "Allow “\(verifiedClient.signature.identifier)” to connect to iMCP?"
+                return "Allow “\(verifiedClient.signature.identifier)” to connect to iMCP+?"
             }
-            return "Allow an unverified app to connect to iMCP?"
+            return "Allow an unverified app to connect to iMCP+?"
         }
 
         /// The line under the seal for a verified client:
@@ -677,12 +677,12 @@ final class ClientCredentialStore {
         var identityNote: String? {
             guard verifiedClient == nil else { return nil }
             if let record {
-                return "It has the credential that iMCP created for “\(record.name)”."
+                return "It has the credential that iMCP+ created for “\(record.name)”."
             }
             if hasUnrecognizedCredential {
-                return "It has a credential that iMCP didn’t create or has removed."
+                return "It has a credential that iMCP+ didn’t create or has removed."
             }
-            return "iMCP can’t verify the app that calls itself “\(claimedName)”."
+            return "iMCP+ can’t verify the app that calls itself “\(claimedName)”."
         }
 
         /// Who else gets the access that the person gives a verified client, or `nil`.
@@ -701,7 +701,7 @@ final class ClientCredentialStore {
 
         /// A sentence for a client with a name that an earlier version trusted, or `nil`.
         var legacyNameNote: String? {
-            wasTrustedByName ? "iMCP no longer trusts clients by name." : nil
+            wasTrustedByName ? "iMCP+ no longer trusts clients by name." : nil
         }
 
         /// The label of the checkbox that trusts the client.
@@ -726,10 +726,10 @@ final class ClientCredentialStore {
         /// The sentence under the pairing code, or why the client can't be always allowed.
         var alwaysAllowNote: String? {
             if pairing != nil {
-                return "Allow only if the client’s iMCP log shows this code."
+                return "Allow only if the client’s iMCP+ log shows this code."
             }
             guard !canAlwaysAllow else { return nil }
-            return "This client can’t pair with iMCP, so iMCP asks again next time."
+            return "This client can’t pair with iMCP+, so iMCP+ asks again next time."
         }
 
         /// The sentence that names the services that the client can use.

@@ -653,7 +653,7 @@ enum FilesOperations {
                 && other.st_mtimespec.tv_nsec == checked.st_mtimespec.tv_nsec
         }
         let changed = FilesError.changedSinceRead(
-            "\"\(displayPath)\" was replaced or changed by something else while iMCP wrote it. Nothing was changed. Read it again before writing."
+            "\"\(displayPath)\" was replaced or changed by something else while iMCP+ wrote it. Nothing was changed. Read it again before writing."
         )
 
         if renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 {
@@ -672,7 +672,7 @@ enum FilesOperations {
             // Something else was at the name. Put it back, and drop the new content.
             guard renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 else {
                 throw FilesError.changedSinceRead(
-                    "\"\(displayPath)\" was replaced by something else while iMCP wrote it, and putting that item back failed: \(String(cString: strerror(errno))). The new content is at \"\(displayPath)\" and the other item is named \"\(temporary)\" in the same folder."
+                    "\"\(displayPath)\" was replaced by something else while iMCP+ wrote it, and putting that item back failed: \(String(cString: strerror(errno))). The new content is at \"\(displayPath)\" and the other item is named \"\(temporary)\" in the same folder."
                 )
             }
             unlinkat(parent.fd, temporary, 0)
@@ -790,7 +790,7 @@ enum FilesOperations {
             guard stillHere else {
                 return [
                     "replacedItemNote": .string(
-                        "The file that was replaced was moved, but iMCP couldn't confirm that it reached the Trash: \(error.localizedDescription)"
+                        "The file that was replaced was moved, but iMCP+ couldn't confirm that it reached the Trash: \(error.localizedDescription)"
                     )
                 ]
             }
@@ -897,7 +897,7 @@ enum FilesOperations {
     /// Moves or renames an item, never replacing one that is already there.
     static func move(_ source: FilesAccess.Resolved, to destination: FilesAccess.Resolved) throws -> Value {
         guard !source.isRoot, let sourceName = source.canonicalComponents.last else {
-            throw FilesError.invalidPath("a shared folder can't be moved: remove it in iMCP's Files settings")
+            throw FilesError.invalidPath("a shared folder can't be moved: remove it in iMCP+'s Files settings")
         }
         guard !destination.isRoot, let destinationName = destination.canonicalComponents.last else {
             throw FilesError.alreadyExists(destination.displayPath)
@@ -1516,7 +1516,7 @@ enum FilesOperations {
         afterCheck: () -> Void = {}
     ) throws -> Value {
         guard !item.isRoot, let name = item.canonicalComponents.last else {
-            throw FilesError.invalidPath("a shared folder can't be trashed: remove it in iMCP's Files settings")
+            throw FilesError.invalidPath("a shared folder can't be trashed: remove it in iMCP+'s Files settings")
         }
         let parent = try FilesDirectory.openParent(of: item)
         _ = try trashEntry(

@@ -450,7 +450,7 @@ extension MessageService {
                     "group renames", "adding or removing people", "leaving a group", "Send Later",
                 ],
                 "description":
-                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation, and no other scripting, App Intents, or supported programmatic route covers the rest. The private route (BlueBubbles injects a helper into Messages) needs System Integrity Protection turned off, and the only other way is driving the Messages window, which iMCP never does because the Mac is usually in use. So tapbacks, threaded replies, edits, and unsends are not available.",
+                    "Messages' scripting dictionary has one send command, for text or a file to a person or a conversation, and no other scripting, App Intents, or supported programmatic route covers the rest. The private route (BlueBubbles injects a helper into Messages) needs System Integrity Protection turned off, and the only other way is driving the Messages window, which iMCP+ never does because the Mac is usually in use. So tapbacks, threaded replies, edits, and unsends are not available.",
             ],
         ]
         return result

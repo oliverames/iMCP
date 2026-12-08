@@ -448,13 +448,13 @@ enum InvalidSignatureCause: Error, Hashable, Sendable, CustomStringConvertible {
         case .missingIdentity:
             return "the report has no usable identifier or team"
         case .unexamined(let status):
-            return "iMCP couldn't examine the running code (OSStatus \(status))"
+            return "iMCP+ couldn't examine the running code (OSStatus \(status))"
         case .unsatisfied(let status):
             return "the code doesn't satisfy the requirement (OSStatus \(status))"
         case .invalidRequirement(let status):
             return "the requirement didn't compile (OSStatus \(status))"
         case .service(let reason):
-            return "iMCP couldn't examine the running code: \(reason)"
+            return "iMCP+ couldn't examine the running code: \(reason)"
         }
     }
 }

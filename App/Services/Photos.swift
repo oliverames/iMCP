@@ -1683,7 +1683,7 @@ final class PhotosService: Service {
             } else {
                 content.title = "A client asks for photos"
             }
-            content.body = "Choose in the iMCP window \"\(title)\"."
+            content.body = "Choose in the iMCP+ window \"\(title)\"."
             let request = UNNotificationRequest(
                 identifier: "photos-pick-\(UUID().uuidString)",
                 content: content,
@@ -2380,7 +2380,7 @@ final class PhotosService: Service {
             switch self {
             case .accessDenied:
                 return
-                    "iMCP does not have access to Photos; allow it in System Settings > Privacy & Security > Photos, then switch Photos off and on in the iMCP menu"
+                    "iMCP+ does not have access to Photos; allow it in System Settings > Privacy & Security > Photos, then switch Photos off and on in the iMCP+ menu"
             case .invalidArgument(let message):
                 return "Invalid argument: \(message)"
             case .queryNeedsMacOS27:

@@ -14,7 +14,7 @@ extension HomeError {
     /// and says what is known about the cause.
     static func unexplainedRefusal(_ error: NSError) -> HomeError {
         HomeError(
-            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit refused this call. It has refused an iMCP Helper that had no window, likely because it counted the helper as running in the background. Whether the helper's hidden window prevents this isn't confirmed."
+            "\(error.localizedDescription) (\(error.domain) \(error.code)) HomeKit refused this call. It has refused an iMCP+ Helper that had no window, likely because it counted the helper as running in the background. Whether the helper's hidden window prevents this isn't confirmed."
         )
     }
 

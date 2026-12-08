@@ -24,7 +24,7 @@
                 f.dateFormat = "yyyyMMdd-HHmmss"
                 return f.string(from: Date())
             }()
-            let listName = "iMCP test \(stamp)"
+            let listName = "iMCP+ test \(stamp)"
             var steps: [[String: Any]] = []
 
             func record(_ name: String, _ result: Result<[String: Any], Error>) {
@@ -146,7 +146,7 @@
                 await call("list icon", tool: "reminders_list_appearance", ["list_id": listID, "icon": "education3"])
                 await call("list emoji", tool: "reminders_list_appearance", ["list_id": listID, "emoji": "🎯"])
 
-                let groupName = "iMCP test group \(stamp)"
+                let groupName = "iMCP+ test group \(stamp)"
                 await call(
                     "group create with list",
                     tool: "reminders_groups",
@@ -170,7 +170,7 @@
                 )
                 await call("group delete", tool: "reminders_groups", ["action": "delete", "group": groupName + " 2"])
 
-                let smartName = "iMCP test smart \(stamp)"
+                let smartName = "iMCP+ test smart \(stamp)"
                 await call(
                     "smart list create",
                     tool: "reminders_smart_lists",
@@ -183,7 +183,7 @@
                     ["action": "delete", "smart_list": smartName]
                 )
 
-                let templateName = "iMCP test template \(stamp)"
+                let templateName = "iMCP+ test template \(stamp)"
                 await call(
                     "template create",
                     tool: "reminders_templates",
@@ -216,7 +216,7 @@
             if let left = await raw("leftovers", "debug.leftovers", [:], quiet: true) {
                 let items = (left["leftovers"] as? [[String: Any]]) ?? []
                 steps.append([
-                    "step": "no leftover lists, groups, smart lists, or templates named iMCP test", "ok": items.isEmpty,
+                    "step": "no leftover lists, groups, smart lists, or templates named iMCP+ test", "ok": items.isEmpty,
                     "detail": items,
                 ])
             }

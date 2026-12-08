@@ -254,7 +254,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "voice_memo_rename",
             description:
-                "Rename a recording in Voice Memos. Name it with the identifier that voice_memos_fetch returned. Before it changes anything, iMCP copies the Voice Memos library to a backup folder, and the result says where. Recordings in Recently Deleted can't be renamed. The result shows the title before and after, and verified is true when voice_memos_fetch shows the new title. Needs iMCP Helper. Allowed only while \"Allow tools that make changes\" is on in iMCP's Voice Memos settings.",
+                "Rename a recording in Voice Memos. Name it with the identifier that voice_memos_fetch returned. Before it changes anything, iMCP+ copies the Voice Memos library to a backup folder, and the result says where. Recordings in Recently Deleted can't be renamed. The result shows the title before and after, and verified is true when voice_memos_fetch shows the new title. Needs iMCP+ Helper. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Voice Memos settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -290,7 +290,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 VoiceMemoRenameRequest(uniqueID: uniqueID, expectedTitle: current.title, title: newTitle)
             )
             guard response.ok else {
-                throw RecordingError.renameRefused(response.error ?? "iMCP Helper gave no reason.")
+                throw RecordingError.renameRefused(response.error ?? "iMCP+ Helper gave no reason.")
             }
 
             let reread = try await self.withStore { store in try await store.recording(for: id) }
@@ -557,10 +557,10 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             switch underlying {
             case .storeNotFound:
                 return
-                    "The selected folder has no Voice Memos library; switch Voice Memos off and on in the iMCP menu and select the Recordings folder"
+                    "The selected folder has no Voice Memos library; switch Voice Memos off and on in the iMCP+ menu and select the Recordings folder"
             case .storeNotReadable:
                 return
-                    "The Voice Memos library or its write-ahead log files cannot be read; switch Voice Memos off and on in the iMCP menu to grant the Recordings folder again"
+                    "The Voice Memos library or its write-ahead log files cannot be read; switch Voice Memos off and on in the iMCP+ menu to grant the Recordings folder again"
             case .audioFileNotFound(let id):
                 return
                     "The audio file of the recording with identifier \(id) is not on this Mac; open the recording in Voice Memos to download it"

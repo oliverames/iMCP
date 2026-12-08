@@ -1121,10 +1121,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 return "User declined to grant access to the Notes database"
             case .accessNotGranted:
                 return
-                    "The Notes folder (~/Library/Group Containers/group.com.apple.notes) has not been granted; switch Notes off and on in the iMCP menu and select it when asked"
+                    "The Notes folder (~/Library/Group Containers/group.com.apple.notes) has not been granted; switch Notes off and on in the iMCP+ menu and select it when asked"
             case .grantUnusable:
                 return
-                    "Could not read the Notes database through the stored grant; switch Notes off and on in the iMCP menu to grant the Notes folder again"
+                    "Could not read the Notes database through the stored grant; switch Notes off and on in the iMCP+ menu to grant the Notes folder again"
             case .invalidFolderSelected:
                 return
                     "Notes database access denied or the selection is not the group.com.apple.notes folder"
@@ -1157,10 +1157,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             switch underlying {
             case TopoText.NotesError.storeNotFound:
                 return
-                    "The Notes folder has no Notes database; switch Notes off and on in the iMCP menu and select the group.com.apple.notes folder"
+                    "The Notes folder has no Notes database; switch Notes off and on in the iMCP+ menu and select the group.com.apple.notes folder"
             case TopoText.NotesError.storeNotReadable:
                 return
-                    "The Notes database or its write-ahead log files cannot be read; switch Notes off and on in the iMCP menu to grant the Notes folder again"
+                    "The Notes database or its write-ahead log files cannot be read; switch Notes off and on in the iMCP+ menu to grant the Notes folder again"
             case TopoText.NotesError.timedOut:
                 return
                     "Reading the Notes database stopped at its time limit, so it isn't held open while Notes is busy. Try again, or narrow the search with a folder, dates, or other filters"

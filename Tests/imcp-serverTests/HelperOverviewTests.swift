@@ -12,13 +12,13 @@ final class HelperOverviewTests: XCTestCase {
     }
 
     func testTheServiceLineSaysHowManyOfItsToolsRunInTheHelper() {
-        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 55, of: 70), "55 of these 70 tools run in iMCP Helper.")
-        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 1, of: 9), "1 of these 9 tools runs in iMCP Helper.")
-        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 4, of: 4), "All of these tools run in iMCP Helper.")
-        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 1, of: 1), "This tool runs in iMCP Helper.")
+        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 55, of: 70), "55 of these 70 tools run in iMCP+ Helper.")
+        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 1, of: 9), "1 of these 9 tools runs in iMCP+ Helper.")
+        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 4, of: 4), "All of these tools run in iMCP+ Helper.")
+        XCTAssertEqual(HelperOverview.serviceLine(toolCount: 1, of: 1), "This tool runs in iMCP+ Helper.")
         XCTAssertEqual(
             HelperOverview.serviceLine(toolCount: 0, of: 30),
-            "iMCP Helper hasn't listed these tools yet."
+            "iMCP+ Helper hasn't listed these tools yet."
         )
     }
 
@@ -44,8 +44,8 @@ final class HelperOverviewTests: XCTestCase {
         XCTAssertEqual(HelperStatus(state: .registered, answer: .unknown), .registered)
         XCTAssertEqual(HelperStatus(state: .registered, answer: .answered), .running)
         XCTAssertEqual(
-            HelperStatus(state: .registered, answer: .failed("iMCP Helper isn't answering.")),
-            .notAnswering("iMCP Helper isn't answering.")
+            HelperStatus(state: .registered, answer: .failed("iMCP+ Helper isn't answering.")),
+            .notAnswering("iMCP+ Helper isn't answering.")
         )
         XCTAssertTrue(HelperStatus.notAnswering("x").needsAttention)
         XCTAssertFalse(HelperStatus.running.needsAttention)
@@ -57,12 +57,12 @@ final class HelperOverviewTests: XCTestCase {
         XCTAssertNil(HelperOverview.serviceProblem(helperState: .registered, rows: [granted, notChecked]))
         XCTAssertEqual(
             HelperOverview.serviceProblem(helperState: .notRegistered, rows: [granted]),
-            "iMCP Helper is off, so these tools can't run."
+            "iMCP+ Helper is off, so these tools can't run."
         )
         let denied = HelperAccessModel.Row(permission: .fullDiskAccess, state: .denied)
         XCTAssertEqual(
             HelperOverview.serviceProblem(helperState: .registered, rows: [denied, notChecked]),
-            "iMCP Helper needs Full Disk Access for these tools."
+            "iMCP+ Helper needs Full Disk Access for these tools."
         )
     }
 

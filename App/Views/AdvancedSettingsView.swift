@@ -747,7 +747,7 @@ private struct AccessTokenSecretView: View {
                 }
                 if let endpoint {
                     let command =
-                        "claude mcp add --transport http iMCP \(endpoint) --header \"Authorization: Bearer \(secret)\""
+                        "claude mcp add --transport http iMCP+ \(endpoint) --header \"Authorization: Bearer \(secret)\""
                     LabeledContent("Claude Code") {
                         Button("Copy Command") {
                             copyToSettingsPasteboard(command)

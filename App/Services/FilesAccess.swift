@@ -47,7 +47,7 @@ enum FilesError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .noFolders:
-            return "No folders are shared. Add a folder in iMCP's Files settings first."
+            return "No folders are shared. Add a folder in iMCP+'s Files settings first."
         case .unknownFolder(let name, let available):
             let names = available.isEmpty ? "none" : available.joined(separator: ", ")
             return
@@ -55,14 +55,14 @@ enum FilesError: Error, LocalizedError, Equatable {
         case .invalidPath(let reason):
             return "Invalid path: \(reason)"
         case .escapesFolder(let path):
-            return "\"\(path)\" resolves to a place outside the shared folders, so iMCP won't touch it."
+            return "\"\(path)\" resolves to a place outside the shared folders, so iMCP+ won't touch it."
         case .photosLibrary(let path):
-            return "\"\(path)\" is in a Photos library. iMCP never reads or changes Photos libraries."
+            return "\"\(path)\" is in a Photos library. iMCP+ never reads or changes Photos libraries."
         case .danglingSymlink(let path):
             return "\"\(path)\" is a symbolic link whose target doesn't exist."
         case .folderUnavailable(let name):
             return
-                "The shared folder \"\(name)\" is unavailable: it moved, was replaced, or needs to be added again in iMCP's Files settings."
+                "The shared folder \"\(name)\" is unavailable: it moved, was replaced, or needs to be added again in iMCP+'s Files settings."
         case .notFound(let path):
             return "\"\(path)\" doesn't exist."
         case .notAFile(let path):
@@ -72,7 +72,7 @@ enum FilesError: Error, LocalizedError, Equatable {
         case .alreadyExists(let path):
             return "\"\(path)\" already exists."
         case .hardLinked(let path):
-            return "\"\(path)\" has more than one hard link, so iMCP won't append to it in place."
+            return "\"\(path)\" has more than one hard link, so iMCP+ won't append to it in place."
         case .tooLarge(let message):
             return message
         case .binaryFile(let path, let size, let limit):
@@ -82,10 +82,10 @@ enum FilesError: Error, LocalizedError, Equatable {
             return message
         case .changedWhileWorking(let path):
             return
-                "\"\(path)\" changed while iMCP worked on it: a folder or file in its path is now a link or is somewhere else. Nothing was changed. Try again."
+                "\"\(path)\" changed while iMCP+ worked on it: a folder or file in its path is now a link or is somewhere else. Nothing was changed. Try again."
         case .trashUnverified(let path):
             return
-                "\"\(path)\" was moved to the Trash, but iMCP could not confirm where it went. Check the Trash before trying again."
+                "\"\(path)\" was moved to the Trash, but iMCP+ could not confirm where it went. Check the Trash before trying again."
         case .trashRestoreFailed(let path, let reason):
             return
                 "Another item was moved to the Trash in the place of \"\(path)\", and putting it back failed: \(reason). Check the Trash for the item that was moved."

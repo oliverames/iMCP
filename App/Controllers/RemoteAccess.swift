@@ -483,7 +483,7 @@ actor RemoteAccessServer {
         } catch {
             log.error("Couldn't log the remote access node out: \(error)")
             guard current == generation else { return }
-            state = .failed("iMCP couldn't log out of Tailscale: \(error.localizedDescription)")
+            state = .failed("iMCP+ couldn't log out of Tailscale: \(error.localizedDescription)")
             return
         }
         // A new start asks the control server for a new login URL.
@@ -554,7 +554,7 @@ actor RemoteAccessServer {
         } catch {
             log.error("Remote access node failed to start: \(error)")
             guard current == generation else { return }
-            state = .failed("iMCP couldn't start its Tailscale node: \(error.localizedDescription)")
+            state = .failed("iMCP+ couldn't start its Tailscale node: \(error.localizedDescription)")
             return
         }
         guard current == generation, !Task.isCancelled else {
@@ -578,7 +578,7 @@ actor RemoteAccessServer {
         } catch {
             log.error("Couldn't read the remote access node's status: \(error)")
             guard current == generation else { return }
-            state = .failed("iMCP couldn't read its Tailscale node's status: \(error.localizedDescription)")
+            state = .failed("iMCP+ couldn't read its Tailscale node's status: \(error.localizedDescription)")
             return
         }
         guard current == generation, state != .loggingOut else { return }
@@ -612,7 +612,7 @@ actor RemoteAccessServer {
                 await closeAllSessions()
             }
             state = .failed(
-                "This node has tags, so iMCP can't tell which user owns it. Log out, then log in with your own account."
+                "This node has tags, so iMCP+ can't tell which user owns it. Log out, then log in with your own account."
             )
             return
         }
@@ -637,7 +637,7 @@ actor RemoteAccessServer {
             } catch {
                 log.error("Remote access listener failed: \(error)")
                 guard current == generation else { return }
-                state = .failed("iMCP couldn't listen on port \(configuration.port): \(error.localizedDescription)")
+                state = .failed("iMCP+ couldn't listen on port \(configuration.port): \(error.localizedDescription)")
                 return
             }
         }
@@ -729,7 +729,7 @@ actor RemoteAccessServer {
         } catch {
             log.error("Public access listener failed: \(error)")
             guard current == generation else { return }
-            funnelState = .failed("iMCP couldn't listen for public connections: \(error.localizedDescription)")
+            funnelState = .failed("iMCP+ couldn't listen for public connections: \(error.localizedDescription)")
             return
         }
         guard current == generation else {
@@ -829,7 +829,7 @@ actor RemoteAccessServer {
                         let busy = ServedResponse.mcp(
                             .error(
                                 statusCode: 503,
-                                .invalidRequest("Service Unavailable: iMCP is busy. Try again shortly."),
+                                .invalidRequest("Service Unavailable: iMCP+ is busy. Try again shortly."),
                                 extraHeaders: ["Retry-After": "5"]
                             )
                         )
@@ -1483,7 +1483,7 @@ actor RemoteAccessServer {
             case is AccessTokenStore.StorageError:
                 // A binding that isn't saved could let another device claim the token later.
                 log.error("Couldn't save a remote access token's device: \(error)")
-                return .error(statusCode: 503, .internalError("Service Unavailable: iMCP couldn't save the token."))
+                return .error(statusCode: 503, .internalError("Service Unavailable: iMCP+ couldn't save the token."))
             default:
                 return Self.unauthorizedResponse
             }
@@ -1522,7 +1522,7 @@ actor RemoteAccessServer {
     private static var unauthorizedResponse: MCP.HTTPResponse {
         .error(
             statusCode: 401,
-            .invalidRequest("Unauthorized: Send an iMCP access token in the Authorization header."),
+            .invalidRequest("Unauthorized: Send an iMCP+ access token in the Authorization header."),
             extraHeaders: [HTTPHeaderName.wwwAuthenticate: #"Bearer realm="iMCP""#]
         )
     }

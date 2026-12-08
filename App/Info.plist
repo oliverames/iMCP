@@ -13,10 +13,23 @@
 			</array>
 		</dict>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>iMCP</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>eye M C P</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>iMCP Plus</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>eye M C P plus</string>
+		</dict>
+	</array>
 	<key>LSMultipleInstancesProhibited</key>
 	<true/>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>iMCP+ transcribes recordings in your notes on this Mac, for the Notes tools that you allow.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>iMCP+ uses Apple Events to control and read now playing data from Music, to create notes and folders in Notes when you allow it, to ask Notes and Reminders to make the changes that you allow, to organize messages and save drafts in Mail when you allow it, to send messages through Messages after you confirm each one, to list, open, and close Safari tabs and add pages to the Safari Reading List, and to read and change your playlists in Music when you allow it.</string>
 	<key>NSAppleMusicUsageDescription</key>
@@ -25,6 +38,8 @@
 	<array>
 		<string>_imcp-mobile._tcp</string>
 	</array>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>iMCP+ transcribes recordings in your notes on this Mac, for the Notes tools that you allow.</string>
 	<key>SUEnableInstallerLauncherService</key>
 	<true/>
 	<key>SUFeedURL</key>

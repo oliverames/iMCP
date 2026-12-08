@@ -122,7 +122,7 @@ struct NotesAttachmentTrash: Sendable {
                 tool,
                 code: "attachments_at_risk",
                 message:
-                    "This change names a note that has attachments (or one iMCP could not check), which iMCP handles itself so that Notes doesn't lose them. Nothing was changed. Call \(inner) directly instead."
+                    "This change names a note that has attachments (or one iMCP+ could not check), which iMCP+ handles itself so that Notes doesn't lose them. Nothing was changed. Call \(inner) directly instead."
             )
         case "notes_run":
             let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -134,7 +134,7 @@ struct NotesAttachmentTrash: Sendable {
                 tool,
                 code: "attachments_at_risk",
                 message:
-                    "That note has attachments (or iMCP could not check), so it was not moved here. Use notes_move_reviewed or notes_move, which keep its attachments."
+                    "That note has attachments (or iMCP+ could not check), so it was not moved here. Use notes_move_reviewed or notes_move, which keep its attachments."
             )
         default:
             return nil
@@ -279,10 +279,10 @@ struct NotesAttachmentTrash: Sendable {
     }
 
     private static let trashPlan =
-        "This note has attachments, so iMCP moves it to Recently Deleted with Notes' own delete, as the Notes app does, and then watches its attachments for a while and clears any mark Notes puts on them. Recover it with notes_recover, or Recover in the Notes app; it can be recovered for about 30 days."
+        "This note has attachments, so iMCP+ moves it to Recently Deleted with Notes' own delete, as the Notes app does, and then watches its attachments for a while and clears any mark Notes puts on them. Recover it with notes_recover, or Recover in the Notes app; it can be recovered for about 30 days."
 
     private static let movePlan =
-        "This note has attachments, so iMCP moves it with notes_move's code: a note in Recently Deleted leaves through Notes' own recover code (notes_recover, which needs Private Notes features), and any other note has its attachments backed up first and checked afterwards."
+        "This note has attachments, so iMCP+ moves it with notes_move's code: a note in Recently Deleted leaves through Notes' own recover code (notes_recover, which needs Private Notes features), and any other note has its attachments backed up first and checked afterwards."
 
     /// A preview: the token for the apply step, and how many attachments the note has.
     private func plan(
@@ -315,7 +315,7 @@ struct NotesAttachmentTrash: Sendable {
         receipt["attachmentsCheckedAt"] = .string(ISO8601DateFormatter().string(from: Date()))
         if snapshot.warning == nil {
             var text =
-                "iMCP read the note's \(snapshot.rows.count) attachments again for about \(String(format: "%.1f", seconds)) seconds after the delete, and none was missing or marked then. Notes' delete has marked a trashed note's attachments about 45 seconds later, which that check can't see."
+                "iMCP+ read the note's \(snapshot.rows.count) attachments again for about \(String(format: "%.1f", seconds)) seconds after the delete, and none was missing or marked then. Notes' delete has marked a trashed note's attachments about 45 seconds later, which that check can't see."
             if snapshot.watchSeconds == nil {
                 text +=
                     " If the note is restored with notes_recover, it clears Notes' marks; Recover in the Notes app may not."

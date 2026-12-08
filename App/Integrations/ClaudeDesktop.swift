@@ -30,7 +30,7 @@ enum ClaudeDesktop {
             let bookmarkedURL = try? getSecurityScopedConfigURL()
             let configURL = bookmarkedURL ?? URL(fileURLWithPath: configPath)
             let alert = NSAlert()
-            alert.messageText = "Set Up iMCP Server"
+            alert.messageText = "Set Up iMCP+ Server"
             alert.informativeText = """
                 This will set up the iMCP server in Claude Desktop. \
                 iMCP identifies Claude Desktop by its code signature.
@@ -133,7 +133,7 @@ private func updateConfig(at url: URL, hasBookmark: Bool, write: (URL) throws ->
     }
 
     let savePanel = NSSavePanel()
-    savePanel.message = "Choose where to save the iMCP server settings."
+    savePanel.message = "Choose where to save the iMCP+ server settings."
     savePanel.prompt = "Set Up"
     savePanel.allowedContentTypes = [.json]
     savePanel.directoryURL = url.deletingLastPathComponent()

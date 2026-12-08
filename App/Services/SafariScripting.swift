@@ -28,26 +28,26 @@ enum SafariError: LocalizedError, CustomStringConvertible, Equatable {
         case .invalid(let message):
             return "Invalid argument: \(message)"
         case .notRunning:
-            return "Safari isn't open. iMCP doesn't start it. Open Safari and try again."
+            return "Safari isn't open. iMCP+ doesn't start it. Open Safari and try again."
         case .automationDenied:
             return
-                "Not authorized to send Apple events to Safari. Enable iMCP in System Settings > Privacy & Security > Automation."
+                "Not authorized to send Apple events to Safari. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .scriptFailed(let message):
             return "Safari could not complete the request: \(message)"
         case .noExport:
             return
-                "iMCP has no exported bookmarks file. In Safari, choose File > Export > Bookmarks and save the file. Then switch the Safari service off and on in iMCP, and choose that file."
+                "iMCP+ has no exported bookmarks file. In Safari, choose File > Export > Bookmarks and save the file. Then switch the Safari service off and on in iMCP+, and choose that file."
         case .exportUnreadable(let reason):
             return
-                "The exported bookmarks file can't be read: \(reason). Export the bookmarks again from Safari, then switch the Safari service off and on in iMCP and choose the file."
+                "The exported bookmarks file can't be read: \(reason). Export the bookmarks again from Safari, then switch the Safari service off and on in iMCP+ and choose the file."
         case .noBookmarks(let reason):
             return
-                "iMCP can't read Safari's bookmarks (\(reason)), and no exported bookmarks file is chosen. Give iMCP Full Disk Access in System Settings > Privacy & Security, or export the bookmarks from Safari with File > Export > Bookmarks, then switch the Safari service off and on in iMCP and choose that file."
+                "iMCP+ can't read Safari's bookmarks (\(reason)), and no exported bookmarks file is chosen. Give iMCP+ Full Disk Access in System Settings > Privacy & Security, or export the bookmarks from Safari with File > Export > Bookmarks, then switch the Safari service off and on in iMCP+ and choose that file."
         case .libraryMissing(let file):
             return "Safari has no \(file) on this Mac yet."
         case .libraryUnreadable(let file, let reason):
             return
-                "iMCP can't read Safari's \(file): \(reason). Reading it needs Full Disk Access for iMCP in System Settings > Privacy & Security > Full Disk Access."
+                "iMCP+ can't read Safari's \(file): \(reason). Reading it needs Full Disk Access for iMCP+ in System Settings > Privacy & Security > Full Disk Access."
         case .noSuchTab:
             return
                 "Safari has no tab at that window and position any more. List the tabs again and use what the list says."

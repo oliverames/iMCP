@@ -248,7 +248,7 @@ final class EngineServer: @unchecked Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             exitMessage =
                 oversized
-                ? "The engine sent a message that is too large, so iMCP Helper stopped it."
+                ? "The engine sent a message that is too large, so iMCP+ Helper stopped it."
                 : "The engine exited with status \(code). \(detail.suffix(600))"
             defer { pending = [:] }
             return Array(pending.values)

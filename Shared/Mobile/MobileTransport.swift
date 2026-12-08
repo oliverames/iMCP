@@ -138,7 +138,7 @@ actor MobileChannel: MobileTransportChannel {
         guard suite == MobileTLS.cipherSuite else {
             await finish()
             throw MobileError(
-                "The connection didn't negotiate forward secrecy (cipher suite \(suite.map { String(format: "0x%04X", $0) } ?? "unknown")), so iMCP closed it."
+                "The connection didn't negotiate forward secrecy (cipher suite \(suite.map { String(format: "0x%04X", $0) } ?? "unknown")), so iMCP+ closed it."
             )
         }
         cipherSuite = suite

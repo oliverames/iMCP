@@ -159,12 +159,12 @@ enum CalendarSelectionError: LocalizedError, Equatable {
         switch self {
         case .notShared(let title, .calendar):
             return
-                "The calendar \"\(title)\" isn't shared with iMCP. "
-                + "The person using iMCP can choose calendars in Settings, under Calendar."
+                "The calendar \"\(title)\" isn't shared with iMCP+. "
+                + "The person using iMCP+ can choose calendars in Settings, under Calendar."
         case .notShared(let title, .reminderList):
             return
-                "The reminder list \"\(title)\" isn't shared with iMCP. "
-                + "The person using iMCP can choose reminder lists in Settings, under Reminders."
+                "The reminder list \"\(title)\" isn't shared with iMCP+. "
+                + "The person using iMCP+ can choose reminder lists in Settings, under Reminders."
         }
     }
 }

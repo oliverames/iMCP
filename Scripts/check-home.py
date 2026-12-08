@@ -33,7 +33,7 @@ class HomeClient:
                 {
                     "protocolVersion": "2025-11-25",
                     "capabilities": {},
-                    "clientInfo": {"name": "iMCP Helper checks", "version": "1.0"},
+                    "clientInfo": {"name": "iMCP+ Helper checks", "version": "1.0"},
                 },
             )
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})

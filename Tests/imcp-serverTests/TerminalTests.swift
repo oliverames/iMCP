@@ -852,7 +852,7 @@ final class TerminalCatalogTests: XCTestCase {
 }
 
 final class TerminalDiscoverToolTests: XCTestCase {
-    /// A Mac with some programs installed, answering as iMCP Helper does.
+    /// A Mac with some programs installed, answering as iMCP+ Helper does.
     private actor Mac {
         var installed: [String: String]
         var unreachable = false
@@ -874,7 +874,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
                 if let path, request.program.hasPrefix("/") ? installed.values.contains(path) : true {
                     return TerminalResponse(path: path)
                 }
-                return TerminalResponse(error: "iMCP Helper found no program named \(request.program).")
+                return TerminalResponse(error: "iMCP+ Helper found no program named \(request.program).")
             }
             return TerminalResponse(
                 result: TerminalResult(
@@ -1001,7 +1001,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
             _ = try await call(service, "terminal_discover")
             XCTFail("Discovery must say that the helper can't be reached.")
         } catch let error as TerminalError {
-            XCTAssertTrue(error.message.contains("couldn't reach iMCP Helper"), error.message)
+            XCTAssertTrue(error.message.contains("couldn't reach iMCP+ Helper"), error.message)
         }
         let none = Mac([:])
         let empty = try await call(try makeService(mac: none), "terminal_discover")

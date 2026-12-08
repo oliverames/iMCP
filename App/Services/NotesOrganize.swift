@@ -838,7 +838,7 @@ enum NotesRewriteGuard {
     }
 
     static let settingHint =
-        "Or turn on \"Private Notes features\" in iMCP Settings under Notes: then notes_update and notes_append make this change through Notes' own editor and keep the note's structure."
+        "Or turn on \"Private Notes features\" in iMCP+ Settings under Notes: then notes_update and notes_append make this change through Notes' own editor and keep the note's structure."
 
     /// What stands in the way of a scripting rewrite of this note.
     static func check(_ note: NotesScriptNote, lookup: NotesTraitLookup) async -> Verdict {

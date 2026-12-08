@@ -39,7 +39,7 @@ enum NotesOrganizeTools {
                 "The note's id: either its UUID (the identifier or @id that any Notes tool returns) or the Notes app's id such as x-coredata://…/ICNote/p12 (scriptIdentifier)"
         )
     private static let changesNotice =
-        "Allowed only while iMCP's Notes settings allow changes."
+        "Allowed only while iMCP+'s Notes settings allow changes."
     private static let lossNotice =
         "Setting a note's text through Notes' scripting interface drops what that interface can't carry: checklist state, native tags, tables, link previews, and attachments. So a note that has any of those, links, or inline objects, or is shared, goes through Notes' own editor instead (notes_edit's native path) while Private Notes features are on, and is refused while they are off. That path keeps everything it doesn't replace and refuses a change to a table or an attachment. A note with a password is refused."
 
@@ -767,7 +767,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete_folder",
                 description:
-                    "Delete a folder in the Notes app, with the folders inside it. A folder that holds notes or folders is refused unless deleteContents is true; then every note in it and in its folders first goes to Recently Deleted with notes_delete's checks (attachments backed up and watched), and the run stops before any folder is deleted if a note can't be moved safely. The folders are then deleted deepest first, once Notes has saved the notes' move (it waits up to 90 seconds for that, and otherwise says to run it again). The result lists the notes moved (notesTrashed, with their backups) and the folders deleted (foldersDeleted). An account's default folder, Recently Deleted, smart folders and shared folders are never deleted. It needs iMCP Helper and is refused, with nothing changed, without it. The Notes app may keep showing a deleted folder until it relaunches. \(changesNotice)",
+                    "Delete a folder in the Notes app, with the folders inside it. A folder that holds notes or folders is refused unless deleteContents is true; then every note in it and in its folders first goes to Recently Deleted with notes_delete's checks (attachments backed up and watched), and the run stops before any folder is deleted if a note can't be moved safely. The folders are then deleted deepest first, once Notes has saved the notes' move (it waits up to 90 seconds for that, and otherwise says to run it again). The result lists the notes moved (notesTrashed, with their backups) and the folders deleted (foldersDeleted). An account's default folder, Recently Deleted, smart folders and shared folders are never deleted. It needs iMCP+ Helper and is refused, with nothing changed, without it. The Notes app may keep showing a deleted folder until it relaunches. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "folder": .string(description: "The folder, written as Parent/Child"),
@@ -1338,7 +1338,7 @@ enum NotesAttachmentFolder {
     /// `Documents/iMCP Notes Attachments` in iMCP's own container.
     static var defaultURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("iMCP Notes Attachments", isDirectory: true)
+            .appendingPathComponent("iMCP+ Notes Attachments", isDirectory: true)
     }
 
     private static func resolvedFolder(_ folder: URL) throws -> String {
@@ -1431,8 +1431,8 @@ struct NotesFolderEngine: Sendable {
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
     static let unavailable = NotesFolderEngine(
-        unavailableReason: { "this copy of iMCP has no Notes engine" },
-        call: { _, _ in throw EngineError("iMCP Helper isn't available.") }
+        unavailableReason: { "this copy of iMCP+ has no Notes engine" },
+        call: { _, _ in throw EngineError("iMCP+ Helper isn't available.") }
     )
 
     static func catalog(_ catalog: EngineCatalog) -> NotesFolderEngine {
@@ -1475,7 +1475,7 @@ extension NotesOrganizeTools {
         if let reason = engine.unavailableReason() {
             throw NotesFolderDeleteError(
                 message:
-                    "Nothing was changed. Notes' scripting can't delete an iCloud folder, so iMCP deletes folders through iMCP Helper, which isn't available: \(reason)."
+                    "Nothing was changed. Notes' scripting can't delete an iCloud folder, so iMCP+ deletes folders through iMCP+ Helper, which isn't available: \(reason)."
             )
         }
         let fields = try await runner.run(
@@ -1493,7 +1493,7 @@ extension NotesOrganizeTools {
         } catch {
             throw NotesFolderDeleteError(
                 message:
-                    "Nothing was changed. iMCP reads the folder from the Notes database to delete it, and could not (\(error.localizedDescription)). \(NotesAttachmentGuard.accessAdvice)"
+                    "Nothing was changed. iMCP+ reads the folder from the Notes database to delete it, and could not (\(error.localizedDescription)). \(NotesAttachmentGuard.accessAdvice)"
             )
         }
         try requireDeletable(tree, name: name)
@@ -1615,7 +1615,7 @@ extension NotesOrganizeTools {
         } catch {
             throw NotesFolderDeleteError(
                 message:
-                    "Nothing was changed. iMCP Helper's Notes engine didn't answer, and iMCP deletes folders through it: \(error.localizedDescription)"
+                    "Nothing was changed. iMCP+ Helper's Notes engine didn't answer, and iMCP+ deletes folders through it: \(error.localizedDescription)"
             )
         }
         let envelope = help.structuredContent?.objectValue ?? [:]
@@ -1623,7 +1623,7 @@ extension NotesOrganizeTools {
         guard answered || engineText(help).contains("rmfolder") else {
             throw NotesFolderDeleteError(
                 message:
-                    "Nothing was changed. iMCP Helper's Notes engine can't delete folders: \(engineMessage(help, payload: nil))"
+                    "Nothing was changed. iMCP+ Helper's Notes engine can't delete folders: \(engineMessage(help, payload: nil))"
             )
         }
     }
@@ -1660,7 +1660,7 @@ extension NotesOrganizeTools {
                     let waited = engine.retryInterval * engine.saveRetries
                     throw NotesFolderDeleteError(
                         message:
-                            "Notes hasn't yet saved the move of its notes to Recently Deleted (iMCP waited \(waited.formatted(.units(allowed: [.seconds])))), so the database still lists notes in it. Run notes_delete_folder again in a minute or two; the notes already moved stay in Recently Deleted. Don't quit Notes to hurry it."
+                            "Notes hasn't yet saved the move of its notes to Recently Deleted (iMCP+ waited \(waited.formatted(.units(allowed: [.seconds])))), so the database still lists notes in it. Run notes_delete_folder again in a minute or two; the notes already moved stay in Recently Deleted. Don't quit Notes to hurry it."
                     )
                 }
                 attempt += 1

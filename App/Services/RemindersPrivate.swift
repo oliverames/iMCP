@@ -42,7 +42,7 @@ enum RemindersPrivate {
     }
 
     static let disabledMessage =
-        "Private Reminders features are off. Turn on \"Private Reminders features\" in iMCP Settings under Reminders. They use Apple's unsupported ReminderKit framework, which can change in any macOS update."
+        "Private Reminders features are off. Turn on \"Private Reminders features\" in iMCP+ Settings under Reminders. They use Apple's unsupported ReminderKit framework, which can change in any macOS update."
 
     /// One call into the bridge.
     struct Request {
@@ -954,7 +954,7 @@ enum RemindersPrivate {
     /// Runs one request on a private serial queue and returns the parsed result.
     static func perform(_ request: Request) async throws -> [String: Any] {
         guard let bridge = NSClassFromString("IMCPReminderKitBridge") as AnyObject? else {
-            throw fail("bridge_missing", "This build of iMCP does not include the ReminderKit bridge.")
+            throw fail("bridge_missing", "This build of iMCP+ does not include the ReminderKit bridge.")
         }
         let json = request.json
         let reply: String = await withCheckedContinuation { continuation in
@@ -1130,7 +1130,7 @@ struct ReminderListGate {
             throw RemindersInputError(
                 code: "lists_unchecked",
                 message:
-                    "Some reminder lists aren't shared with iMCP, and iMCP can't check which they are "
+                    "Some reminder lists aren't shared with iMCP+, and iMCP+ can't check which they are "
                     + "until it has full access to Reminders. Allow it in System Settings, under Privacy & Security."
             )
         }
@@ -1180,8 +1180,8 @@ struct ReminderListGate {
             throw RemindersInputError(
                 code: "list_unknown",
                 message:
-                    "iMCP can't tell which reminder list that reminder is in, and some lists aren't shared with iMCP, "
-                    + "so it was left alone. The person using iMCP can choose reminder lists in Settings, under Reminders."
+                    "iMCP+ can't tell which reminder list that reminder is in, and some lists aren't shared with iMCP+, "
+                    + "so it was left alone. The person using iMCP+ can choose reminder lists in Settings, under Reminders."
             )
         }
         if let list = all.first(where: { $0.identifier.lowercased() == listID.lowercased() }) {
@@ -1194,8 +1194,8 @@ struct ReminderListGate {
     static let unsharedList = RemindersInputError(
         code: "list_not_shared",
         message:
-            "That belongs to a reminder list that isn't shared with iMCP. "
-            + "The person using iMCP can choose reminder lists in Settings, under Reminders."
+            "That belongs to a reminder list that isn't shared with iMCP+. "
+            + "The person using iMCP+ can choose reminder lists in Settings, under Reminders."
     )
 
     /// Whether the list with this identifier is shared. A list that EventKit doesn't know follows the selection.
@@ -1283,8 +1283,8 @@ struct ReminderListGate {
                 throw RemindersInputError(
                     code: "group_holds_unshared_lists",
                     message:
-                        "The group holds reminder lists that aren't shared with iMCP, and deleting a group moves its lists out. "
-                        + "The person using iMCP can choose reminder lists in Settings, under Reminders."
+                        "The group holds reminder lists that aren't shared with iMCP+, and deleting a group moves its lists out. "
+                        + "The person using iMCP+ can choose reminder lists in Settings, under Reminders."
                 )
             }
         }
@@ -1333,7 +1333,7 @@ struct ReminderListGate {
             out["leftOut"] = deleted.count - kept.count
             if kept.count < deleted.count {
                 out["leftOutNote"] =
-                    "Some reminder lists aren't shared with iMCP, so deleted reminders from them, "
+                    "Some reminder lists aren't shared with iMCP+, so deleted reminders from them, "
                     + "and ones whose list ReminderKit can't name, were left out."
             }
         }
@@ -1446,7 +1446,7 @@ enum RemindersStatus {
         performer: (RemindersPrivate.Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
     ) async -> Probe {
         guard RemindersPrivate.isEnabled(defaults: defaults) else {
-            return .skipped("Turn on Private Reminders features in iMCP Settings to check ReminderKit.")
+            return .skipped("Turn on Private Reminders features in iMCP+ Settings to check ReminderKit.")
         }
         do {
             return .answered(try await performer(RemindersPrivate.Request(action: "probe", args: [:])))

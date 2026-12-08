@@ -115,7 +115,7 @@ struct ToolNotAllowedError: LocalizedError, CustomStringConvertible, Equatable {
     let tool: String
 
     var description: String {
-        "The iMCP access token for this client doesn't allow the tool \(tool)."
+        "The iMCP+ access token for this client doesn't allow the tool \(tool)."
     }
 
     var errorDescription: String? { description }

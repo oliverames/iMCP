@@ -1741,7 +1741,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_status",
             description:
-                "Report how the Reminders tools stand, without reading any reminder: whether iMCP may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
+                "Report how the Reminders tools stand, without reading any reminder: whether iMCP+ may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP+ uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false

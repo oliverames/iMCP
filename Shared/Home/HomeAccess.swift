@@ -18,7 +18,7 @@ enum HomeAccess: String, Codable, Sendable {
 @MainActor
 final class HomeAccessGate {
     nonisolated static let requestedKey = "homeAccessRequested"
-    nonisolated static let notRequestedMessage = "Press Allow in iMCP's Home settings to give it Home access."
+    nonisolated static let notRequestedMessage = "Press Allow in iMCP+'s Home settings to give it Home access."
 
     /// What the gate asks of HomeKit, which tests replace.
     struct HomeKit {

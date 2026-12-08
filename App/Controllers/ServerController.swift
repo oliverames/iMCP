@@ -1617,7 +1617,7 @@ final class ServerController: ObservableObject {
 
     private func showTrustError(_ error: any Swift.Error, clientName: String) {
         let alert = NSAlert()
-        alert.messageText = "iMCP Couldn't Trust \(clientName)"
+        alert.messageText = "iMCP+ Couldn't Trust \(clientName)"
         alert.informativeText = """
             The connection is allowed this time, \
             but iMCP couldn't save its trust in the client's signature or credential: \(error)
@@ -1986,7 +1986,7 @@ actor ServerNetworkManager {
                 SiriWrites.isAllowed(for: device.id)
                     ? "Siri on this iPhone can't run \(tool)."
                     : "Siri on this iPhone only reads from the Mac, so it can't run \(tool). "
-                        + "To let Siri make changes, turn on \"Siri can make changes\" for this iPhone in iMCP's iPhone & iPad settings on the Mac."
+                        + "To let Siri make changes, turn on \"Siri can make changes\" for this iPhone in iMCP+'s iPhone & iPad settings on the Mac."
             }
         )
         return server
@@ -2057,7 +2057,7 @@ actor ServerNetworkManager {
             listenerFailure = failure
             if case .notASocket = error as? LocalSocket.Error {
                 log.fault(
-                    "Clients can't connect: a file that isn't a socket is at \(path, privacy: .public). iMCP listens there again after the file is removed."
+                    "Clients can't connect: a file that isn't a socket is at \(path, privacy: .public). iMCP+ listens there again after the file is removed."
                 )
             } else {
                 log.error("Failed to listen at \(path, privacy: .public): \(failure, privacy: .public)")
@@ -2489,11 +2489,11 @@ actor ServerNetworkManager {
 
             guard await self.isEnabledState else {
                 log.notice("Tool call rejected: iMCP is disabled")
-                await record(.denied, detail: "iMCP is disabled")
+                await record(.denied, detail: "iMCP+ is disabled")
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "iMCP is currently disabled. Please enable it to use tools.",
+                            text: "iMCP+ is currently disabled. Please enable it to use tools.",
                             annotations: nil,
                             _meta: nil
                         )
@@ -2529,7 +2529,7 @@ actor ServerNetworkManager {
                 return CallTool.Result(
                     content: [
                         .text(
-                            text: "Tool \(params.name) is currently disabled in iMCP settings.",
+                            text: "Tool \(params.name) is currently disabled in iMCP+ settings.",
                             annotations: nil,
                             _meta: nil
                         )
@@ -2579,7 +2579,7 @@ actor ServerNetworkManager {
                         content: [
                             .text(
                                 text: notAllowedMessage?(params.name)
-                                    ?? "The iMCP access token for this client doesn't allow the tool \(params.name).",
+                                    ?? "The iMCP+ access token for this client doesn't allow the tool \(params.name).",
                                 annotations: nil,
                                 _meta: nil
                             )

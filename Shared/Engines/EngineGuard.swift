@@ -63,7 +63,7 @@ struct EngineArgumentCheck {
             }
             guard rule.options?.contains(name) == true || rule.inputFiles?.contains(name) == true else {
                 throw EngineError(
-                    "\(name) isn't allowed with this command in iMCP. Spell each option in full."
+                    "\(name) isn't allowed with this command in iMCP+. Spell each option in full."
                 )
             }
             let value: String
@@ -86,7 +86,7 @@ struct EngineArgumentCheck {
         }
         var input = standardInput
         if let text = standardInput, !text.isEmpty {
-            guard takesInput else { throw EngineError("This command doesn't take standard input in iMCP.") }
+            guard takesInput else { throw EngineError("This command doesn't take standard input in iMCP+.") }
             input = try refusing(rule.refusedKeys, in: text, from: "Standard input")
         }
         return Checked(arguments: checked, standardInput: input)
@@ -114,7 +114,7 @@ struct EngineArgumentCheck {
 
     private func checkedValue(_ value: String, for option: String, rule: EngineCommandRule) throws -> String {
         if let prefix = rule.refusedPrefixes?[option], value.hasPrefix(prefix) {
-            throw EngineError("A value of \(option) can't start with \(prefix) in iMCP.")
+            throw EngineError("A value of \(option) can't start with \(prefix) in iMCP+.")
         }
         var value = value
         if let keys = rule.itemKeys?[option] {
@@ -137,7 +137,7 @@ struct EngineArgumentCheck {
     func readablePath(_ value: String) throws -> String {
         let expanded = value.hasPrefix("~/") ? home + value.dropFirst() : value
         let refusal = EngineError(
-            "iMCP reads only a regular file that isn't hidden or a link, inside: "
+            "iMCP+ reads only a regular file that isn't hidden or a link, inside: "
                 + (readRoots.isEmpty ? "no folders" : readRoots.joined(separator: ", ")) + "."
         )
         var information = stat()
@@ -188,7 +188,7 @@ struct EngineArgumentCheck {
         while let value = pending.popLast() {
             if let object = value as? [String: Any] {
                 if let key = keys.first(where: { object[$0] != nil }) {
-                    throw EngineError("\(source) can't use \"\(key)\" in iMCP, which would read a file.")
+                    throw EngineError("\(source) can't use \"\(key)\" in iMCP+, which would read a file.")
                 }
                 pending += Array(object.values)
             } else if let array = value as? [Any] {
@@ -267,7 +267,7 @@ extension EngineToolGuard {
         guard let arguments else { return checked }
         let known = Set([arguments, standardInput].compactMap { $0 })
         if let extra = values.keys.sorted().first(where: { !known.contains($0) }) {
-            throw EngineError("\(extra) isn't an argument that iMCP passes to this tool.")
+            throw EngineError("\(extra) isn't an argument that iMCP+ passes to this tool.")
         }
         guard let items = values[arguments]?.arrayValue else { throw EngineError("\(arguments) is required.") }
         let words = try items.map { item -> String in
@@ -375,7 +375,7 @@ extension EngineSpec {
         for rule in remoteTools where rule.tool == tool {
             try rule.check(arguments)
         }
-        let unchecked = EngineError("iMCP can't check what \(tool) would read.")
+        let unchecked = EngineError("iMCP+ can't check what \(tool) would read.")
         // A list of objects that each may name a path, such as attachments, needs a rule for its keys.
         if !remoteTools.contains(where: { $0.tool == tool }),
             Self.listsPaths(schema) || Self.sendsPathObjects(arguments)

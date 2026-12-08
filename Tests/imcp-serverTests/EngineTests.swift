@@ -193,7 +193,7 @@ final class EngineTests: XCTestCase {
 
     func testAMissingEngineIsReported() async {
         let response = await host.perform(EngineRequest(operation: .list, engine: "absent"))
-        XCTAssertEqual(response.error, "This build of iMCP Helper doesn't include the absent engine.")
+        XCTAssertEqual(response.error, "This build of iMCP+ Helper doesn't include the absent engine.")
     }
 
     func testAnInterceptorAnswersACallInTheAppOrLetsTheEngineRunIt() async throws {
@@ -242,7 +242,7 @@ final class EngineTests: XCTestCase {
         let unconnected = EngineCatalog(bundled: ["fake"], defaults: defaults)
         XCTAssertEqual(
             unconnected.callUnavailableReason("fake_echo", engine: "fake"),
-            "iMCP isn't connected to iMCP Helper"
+            "iMCP+ isn't connected to iMCP+ Helper"
         )
     }
 
@@ -573,7 +573,7 @@ final class EngineGuardTests: XCTestCase {
         )
         XCTAssertEqual(
             note,
-            "In iMCP, the names of these tools start with reminders_, except that today is reminders_today_numbered."
+            "In iMCP+, the names of these tools start with reminders_, except that today is reminders_today_numbered."
         )
         XCTAssertNil(EngineHost.namingNote(for: spec, offered: ["notes_show": "notes_show"]))
     }
@@ -1081,7 +1081,7 @@ final class EngineGuardTests: XCTestCase {
         let catalog = try catalogWithEngineTools(["reminders_today_numbered", "reminders_read"])
         XCTAssertEqual(catalog.heldTools(listsHidden: true), ["reminders_today_numbered", "reminders_read"])
         let refusal = try XCTUnwrap(catalog.listHoldRefusal(for: "reminders_read", listsHidden: true))
-        XCTAssertTrue(refusal.contains("reminder lists are hidden from iMCP in Settings"), refusal)
+        XCTAssertTrue(refusal.contains("reminder lists are hidden from iMCP+ in Settings"), refusal)
         XCTAssertTrue(refusal.contains("until every list is shared again"), refusal)
         // iMCP's own tools, and tools of other engines, are never held.
         XCTAssertNil(catalog.listHoldRefusal(for: "reminders_lists", listsHidden: true))

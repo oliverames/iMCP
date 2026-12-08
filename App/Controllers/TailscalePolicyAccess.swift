@@ -22,9 +22,9 @@ enum TailscalePolicyEdit {
         var errorDescription: String? {
             switch self {
             case .notPlainJSON:
-                "Your Tailscale policy has comments or other extras, so iMCP will not rewrite it. Use the Tailscale page instead."
+                "Your Tailscale policy has comments or other extras, so iMCP+ will not rewrite it. Use the Tailscale page instead."
             case .unexpectedShape:
-                "Your Tailscale policy has a nodeAttrs section that iMCP does not understand. Use the Tailscale page instead."
+                "Your Tailscale policy has a nodeAttrs section that iMCP+ does not understand. Use the Tailscale page instead."
             }
         }
     }
@@ -247,7 +247,7 @@ enum TailscaleAPIError: Error, Equatable, LocalizedError, Sendable {
         case .unexpected(let status, let message):
             message.isEmpty ? "Tailscale answered with an error (HTTP \(status))." : "Tailscale said: \(message)"
         case .invalidResponse:
-            "Tailscale sent an answer that iMCP could not read."
+            "Tailscale sent an answer that iMCP+ could not read."
         }
     }
 }

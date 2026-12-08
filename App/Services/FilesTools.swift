@@ -131,7 +131,7 @@ enum FilesTools {
             Tool(
                 name: "files_roots",
                 description:
-                    "List the folders that the person shared with iMCP, and whether each can be used. Every other Files tool takes a path that starts with one of these names. Also says whether changing files is allowed (\"Allow tools that make changes\" in Files settings).",
+                    "List the folders that the person shared with iMCP+, and whether each can be used. Every other Files tool takes a path that starts with one of these names. Also says whether changing files is allowed (\"Allow tools that make changes\" in Files settings).",
                 inputSchema: .object(properties: [:], additionalProperties: false),
                 annotations: .init(title: "List Shared Folders", readOnlyHint: true, openWorldHint: false)
             ) { _ in
@@ -344,7 +344,7 @@ enum FilesTools {
         ]
     }
 
-    private static let settingName = "\"Allow tools that make changes\" in iMCP's Files settings"
+    private static let settingName = "\"Allow tools that make changes\" in iMCP+'s Files settings"
 
     static func writeTools(
         provider: any FilesRootProviding,
@@ -552,7 +552,7 @@ enum FilesTools {
             Tool(
                 name: "files_trash",
                 description:
-                    "Move a file or folder to the Trash, where the person can put it back. iMCP never deletes anything for good. A symbolic link is trashed itself. Allowed only while \(settingName) is on.",
+                    "Move a file or folder to the Trash, where the person can put it back. iMCP+ never deletes anything for good. A symbolic link is trashed itself. Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: ["path": .string(description: pathDescription)],
                     required: ["path"],

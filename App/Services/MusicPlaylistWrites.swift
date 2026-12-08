@@ -31,7 +31,7 @@ enum MusicPlaylistWriteError: LocalizedError, CustomStringConvertible, Equatable
             return message
         case .automationDenied:
             return
-                "Not authorized to send Apple events to Music. Enable iMCP in System Settings > Privacy & Security > Automation."
+                "Not authorized to send Apple events to Music. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .scriptFailed(let message):
             return "Music could not complete the request: \(message)"
         }
@@ -97,7 +97,7 @@ enum MusicPlaylistScripts {
         on requireplain(thePlaylist)
             tell application id "com.apple.Music"
                 if (class of thePlaylist) is not user playlist then
-                    error "That playlist can't be changed through iMCP." number \(MusicPlaylistWrites.notEditableNumber)
+                    error "That playlist can't be changed through iMCP+." number \(MusicPlaylistWrites.notEditableNumber)
                 end if
                 if smart of thePlaylist then
                     error "That is a smart playlist, which Music fills by its rules. Only playlists that you filled yourself can be changed." number \(MusicPlaylistWrites.notEditableNumber)

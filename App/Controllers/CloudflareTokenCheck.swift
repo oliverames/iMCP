@@ -39,7 +39,7 @@ enum CloudflareTokenVerification: Equatable, Sendable {
         }
 
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
-            return .rejected("Cloudflare sent an answer that iMCP could not read (HTTP \(statusCode)).")
+            return .rejected("Cloudflare sent an answer that iMCP+ could not read (HTTP \(statusCode)).")
         }
         if envelope.success == true, (200 ..< 300).contains(statusCode), let result = envelope.result {
             switch result.status?.lowercased() {

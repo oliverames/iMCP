@@ -253,7 +253,7 @@ final class ShortcutsCreateTests: XCTestCase {
 
     // MARK: - The real signing tool
 
-    /// Signs the bytes of a built file, as iMCP Helper does, and adds nothing to the library.
+    /// Signs the bytes of a built file, as iMCP+ Helper does, and adds nothing to the library.
     func testTheSigningToolAcceptsTheFileThatIsBuilt() throws {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ShortcutSigning.toolPath))
         let data = try ShortcutsCreate.serialized(

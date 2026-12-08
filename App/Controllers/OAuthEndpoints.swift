@@ -216,7 +216,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             return Self.registrationError("invalid_client_metadata", "Send a JSON object with redirect_uris.")
         }
         if let method = object["token_endpoint_auth_method"] as? String, method != "none" {
-            return Self.registrationError("invalid_client_metadata", "iMCP supports public clients only: use none.")
+            return Self.registrationError("invalid_client_metadata", "iMCP+ supports public clients only: use none.")
         }
         if let grants = object["grant_types"] as? [String],
             !Set(grants).isSubset(of: ["authorization_code", "refresh_token"])
@@ -285,7 +285,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             )
         }
         guard let clientID = query["client_id"], let client = await authority.resolveClient(id: clientID) else {
-            return Self.errorPage("The app that sent you here isn't registered with iMCP.")
+            return Self.errorPage("The app that sent you here isn't registered with iMCP+.")
         }
         guard let redirectURI = query["redirect_uri"],
             client.redirectURIs.contains(where: { OAuthAuthority.redirectURI(redirectURI, matches: $0) })

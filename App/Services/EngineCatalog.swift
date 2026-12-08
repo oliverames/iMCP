@@ -141,11 +141,11 @@ final class EngineCatalog: @unchecked Sendable {
     /// bundled, iMCP connected to iMCP Helper, and the tool among those the engine listed.
     /// A call can still fail if the helper stopped since.
     func callUnavailableReason(_ tool: String, engine: String) -> String? {
-        guard bundled.contains(engine) else { return "this copy of iMCP has no \(engine) engine" }
+        guard bundled.contains(engine) else { return "this copy of iMCP+ has no \(engine) engine" }
         return lock.withLock {
-            guard transport != nil else { return "iMCP isn't connected to iMCP Helper" }
+            guard transport != nil else { return "iMCP+ isn't connected to iMCP+ Helper" }
             guard (cache[engine] ?? []).contains(where: { $0.name == tool }) else {
-                return "iMCP Helper hasn't listed the engine's \(tool) tool (is iMCP Helper running?)"
+                return "iMCP+ Helper hasn't listed the engine's \(tool) tool (is iMCP+ Helper running?)"
             }
             return nil
         }
@@ -254,7 +254,7 @@ final class EngineCatalog: @unchecked Sendable {
     func listHoldRefusal(for tool: String, listsHidden: Bool) -> String? {
         guard heldTools(listsHidden: listsHidden).contains(tool) else { return nil }
         return
-            "Some reminder lists are hidden from iMCP in Settings, under Reminders, "
+            "Some reminder lists are hidden from iMCP+ in Settings, under Reminders, "
             + "and \(tool) can't leave them out, so these tools are off until every list is shared again."
     }
 
@@ -276,7 +276,7 @@ final class EngineCatalog: @unchecked Sendable {
         }
         guard let found else { return nil }
         guard let spec = specs.first(where: { $0.id == found.engine }) else {
-            return "iMCP can't check what \(tool) would read for a client on another device."
+            return "iMCP+ can't check what \(tool) would read for a client on another device."
         }
         return spec.remoteRefusal(of: arguments, tool: tool, schema: found.schema)
     }
@@ -328,7 +328,7 @@ final class EngineCatalog: @unchecked Sendable {
     func refresh(_ engine: String) async throws -> Bool {
         guard bundled.contains(engine) else { return false }
         let response = try await send(EngineRequest(operation: .list, engine: engine))
-        guard let tools = response.tools else { throw EngineError("iMCP Helper listed no tools.") }
+        guard let tools = response.tools else { throw EngineError("iMCP+ Helper listed no tools.") }
         let toolsChanged = lock.withLock {
             guard cache[engine] != tools else { return false }
             cache[engine] = tools
@@ -476,7 +476,7 @@ final class EngineCatalog: @unchecked Sendable {
 
     private func send(_ request: EngineRequest) async throws -> EngineResponse {
         guard let transport = lock.withLock({ transport }) else {
-            throw EngineError("iMCP isn't connected to iMCP Helper yet.")
+            throw EngineError("iMCP+ isn't connected to iMCP+ Helper yet.")
         }
         let response = try await transport(request)
         if let message = response.error { throw EngineError(message) }

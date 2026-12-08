@@ -31,7 +31,7 @@ struct OAuthError: Error, Equatable, Sendable {
     static func invalidScope(_ description: String) -> Self { .init(code: "invalid_scope", description: description) }
     static let unavailable = OAuthError(
         code: "server_error",
-        description: "iMCP couldn't save or read its grants. Try again.",
+        description: "iMCP+ couldn't save or read its grants. Try again.",
         status: 503
     )
 }

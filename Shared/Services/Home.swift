@@ -59,23 +59,23 @@ actor HomeService: Service, HomeBackend {
         var errorDescription: String? {
             switch self {
             case .notBundled:
-                "This build of iMCP doesn't include iMCP Helper. Use a build that embeds it, which needs a team with the HomeKit capability."
+                "This build of iMCP+ doesn't include iMCP+ Helper. Use a build that embeds it, which needs a team with the HomeKit capability."
             case .needsApproval:
-                "Allow iMCP in System Settings > General > Login Items & Extensions, then turn Home on again."
+                "Allow iMCP+ in System Settings > General > Login Items & Extensions, then turn Home on again."
             case .unsignedBuild:
-                "This build of iMCP isn't signed with a developer team, so it can't verify iMCP Helper. Sign it with your team, then turn Home on again."
+                "This build of iMCP+ isn't signed with a developer team, so it can't verify iMCP+ Helper. Sign it with your team, then turn Home on again."
             case .outdatedHelper:
-                "iMCP Helper doesn't match this version of iMCP, even after iMCP registered it again. Reinstall iMCP."
+                "iMCP+ Helper doesn't match this version of iMCP+, even after iMCP+ registered it again. Reinstall iMCP+."
             case .notAnswering:
-                "iMCP Helper didn't answer, even after iMCP registered it again. Check that it is signed with the same team as iMCP."
+                "iMCP+ Helper didn't answer, even after iMCP+ registered it again. Check that it is signed with the same team as iMCP+."
             case .notReady(let detail):
-                "HomeKit isn't ready in iMCP Helper: \(detail) If macOS asks to allow Home access for iMCP, allow it, then turn Home on again."
+                "HomeKit isn't ready in iMCP+ Helper: \(detail) If macOS asks to allow Home access for iMCP+, allow it, then turn Home on again."
             case .registrationFailed(let message):
-                "iMCP couldn't register iMCP Helper: \(message)"
+                "iMCP+ couldn't register iMCP+ Helper: \(message)"
             case .accessNotRequested:
                 HomeAccessGate.notRequestedMessage
             case .accessDenied:
-                "Turn on iMCP in System Settings > Privacy & Security > HomeKit, then turn Home on again."
+                "Turn on iMCP+ in System Settings > Privacy & Security > HomeKit, then turn Home on again."
             }
         }
     }
@@ -239,20 +239,20 @@ actor HomeService: Service, HomeBackend {
 
     private func perform(_ tool: String, _ input: [String: Value]) async throws -> Value {
         try await activate()
-        guard let active = connection else { throw HomeError("iMCP Helper is not connected.") }
+        guard let active = connection else { throw HomeError("iMCP+ Helper is not connected.") }
         do { return try await send(tool, input, over: active) } catch is ConnectionLost {
             drop(active)
             // A lost response does not prove that a write failed. Never duplicate a write.
             guard tools.first(where: { $0.name == tool })?.annotations.readOnlyHint == true else {
                 throw HomeError(
-                    "The iMCP Helper connection was lost. The write may have completed. Inspect the home before retrying."
+                    "The iMCP+ Helper connection was lost. The write may have completed. Inspect the home before retrying."
                 )
             }
             try await activate()
-            guard let renewed = connection else { throw HomeError("iMCP Helper could not reconnect.") }
+            guard let renewed = connection else { throw HomeError("iMCP+ Helper could not reconnect.") }
             do { return try await send(tool, input, over: renewed) } catch is ConnectionLost {
                 drop(renewed)
-                throw HomeError("iMCP Helper stopped answering. Turn Home off and on again.")
+                throw HomeError("iMCP+ Helper stopped answering. Turn Home off and on again.")
             }
         }
     }
@@ -266,14 +266,14 @@ actor HomeService: Service, HomeBackend {
         let reply = try await Self.ask(connection) { proxy, reply in proxy.callTool(request, reply: reply) }
         let response: HomeXPCResponse
         do { response = try JSONDecoder().decode(HomeXPCResponse.self, from: reply) } catch {
-            throw HomeError("iMCP Helper returned an unreadable response.")
+            throw HomeError("iMCP+ Helper returned an unreadable response.")
         }
         if let message = response.error { throw HomeError(message) }
         guard let text = response.result, let data = text.data(using: .utf8) else {
-            throw HomeError("iMCP Helper returned no JSON text.")
+            throw HomeError("iMCP+ Helper returned no JSON text.")
         }
         do { return try JSONDecoder().decode(Value.self, from: data) } catch {
-            throw HomeError("iMCP Helper returned invalid JSON: \(error.localizedDescription)")
+            throw HomeError("iMCP+ Helper returned invalid JSON: \(error.localizedDescription)")
         }
     }
 
@@ -324,7 +324,7 @@ actor HomeService: Service, HomeBackend {
                 try await task.value
             }
         }
-        guard let connection else { throw HomeError("iMCP Helper is not connected.") }
+        guard let connection else { throw HomeError("iMCP+ Helper is not connected.") }
         return connection
     }
 
@@ -337,7 +337,7 @@ actor HomeService: Service, HomeBackend {
             // (EX_CONFIG), until the helper is registered again. That used to be done by hand with
             // Unregister and Register in Home settings; doing it here makes it automatic.
             log.notice(
-                "iMCP Helper didn't answer (\(error.localizedDescription, privacy: .public)); registering it again"
+                "iMCP+ Helper didn't answer (\(error.localizedDescription, privacy: .public)); registering it again"
             )
             try await registerAgain()
             try await makeLinkOnce(timeout: .seconds(30))
@@ -490,12 +490,12 @@ actor HomeService: Service, HomeBackend {
             drop(link)
             // A lost response does not prove that a write failed. Never send it again.
             throw EngineError(
-                "The iMCP Helper connection was lost. A change may have completed. Check before trying again."
+                "The iMCP+ Helper connection was lost. A change may have completed. Check before trying again."
             )
         }
         let response: EngineResponse
         do { response = try JSONDecoder().decode(EngineResponse.self, from: reply) } catch {
-            throw EngineError("iMCP Helper returned an unreadable response.")
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
         }
         if let message = response.error { throw EngineError(message) }
         return response
@@ -514,11 +514,11 @@ actor HomeService: Service, HomeBackend {
             drop(link)
             // A lost response does not prove that a command didn't run. Never send it again.
             throw TerminalError(
-                "The iMCP Helper connection was lost. The command may have run. Check before trying again."
+                "The iMCP+ Helper connection was lost. The command may have run. Check before trying again."
             )
         }
         do { return try JSONDecoder().decode(TerminalResponse.self, from: reply) } catch {
-            throw TerminalError("iMCP Helper returned an unreadable response.")
+            throw TerminalError("iMCP+ Helper returned an unreadable response.")
         }
     }
 
@@ -533,10 +533,10 @@ actor HomeService: Service, HomeBackend {
             reply = try await Self.ask(link) { proxy, reply in proxy.stageFile(data, reply: reply) }
         } catch is ConnectionLost {
             drop(link)
-            throw EngineError("The iMCP Helper connection was lost. Nothing was sent.")
+            throw EngineError("The iMCP+ Helper connection was lost. Nothing was sent.")
         }
         do { return try JSONDecoder().decode(StageFileResponse.self, from: reply) } catch {
-            throw EngineError("iMCP Helper returned an unreadable response.")
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
         }
     }
 
@@ -550,11 +550,11 @@ actor HomeService: Service, HomeBackend {
         } catch is ConnectionLost {
             drop(link)
             throw EngineError(
-                "The iMCP Helper connection was lost. Check the title with voice_memos_fetch before trying again."
+                "The iMCP+ Helper connection was lost. Check the title with voice_memos_fetch before trying again."
             )
         }
         do { return try JSONDecoder().decode(VoiceMemoRenameResponse.self, from: reply) } catch {
-            throw EngineError("iMCP Helper returned an unreadable response.")
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
         }
     }
 
@@ -567,10 +567,10 @@ actor HomeService: Service, HomeBackend {
             reply = try await Self.ask(link) { proxy, reply in proxy.signShortcut(data, reply: reply) }
         } catch is ConnectionLost {
             drop(link)
-            throw EngineError("The iMCP Helper connection was lost. Nothing was added to Shortcuts.")
+            throw EngineError("The iMCP+ Helper connection was lost. Nothing was added to Shortcuts.")
         }
         do { return try JSONDecoder().decode(ShortcutSignResponse.self, from: reply) } catch {
-            throw EngineError("iMCP Helper returned an unreadable response.")
+            throw EngineError("iMCP+ Helper returned an unreadable response.")
         }
     }
 
@@ -595,7 +595,7 @@ actor HomeService: Service, HomeBackend {
                 detail = status.detail ?? "it is still loading."
             } catch is ConnectionLost {
                 // The helper may still be starting, or its signature failed the requirement.
-                detail = "it didn't answer. Check that it is signed with the same team as iMCP."
+                detail = "it didn't answer. Check that it is signed with the same team as iMCP+."
             }
             guard clock.now < deadline else { throw SetupError.notReady(detail) }
             try await Task.sleep(for: .milliseconds(500))

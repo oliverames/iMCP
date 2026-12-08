@@ -117,7 +117,7 @@ enum MessagesFileStaging {
     /// Removes the folder `stage` made for `path`. Anything else is refused.
     static func remove(path: String, in directory: URL) throws {
         guard let folder = stagedFolder(of: path, in: directory) else {
-            throw StagingError("That path isn't a file iMCP staged.")
+            throw StagingError("That path isn't a file iMCP+ staged.")
         }
         try FileManager.default.removeItem(at: folder)
     }

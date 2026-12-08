@@ -338,7 +338,7 @@ struct ListSafariTabsIntent {
 struct ReadMacFileIntent {
     static let title: LocalizedStringResource = "Read Mac File"
     static let description = IntentDescription(
-        "Reads a file from a folder the user shared with iMCP on the computer. The path starts with the shared folder's name, then the file inside it, such as Documents/notes.txt.",
+        "Reads a file from a folder the user shared with iMCP+ on the computer. The path starts with the shared folder's name, then the file inside it, such as Documents/notes.txt.",
         searchKeywords: ["file", "read", "document", "computer", "files"]
     )
     static var supportedModes: IntentModes { .background }
@@ -385,7 +385,7 @@ struct RunShortcutIntent {
 struct SearchMacFilesIntent {
     static let title: LocalizedStringResource = "Search Mac Files"
     static let description = IntentDescription(
-        "Searches the folders shared with iMCP on the computer for files by name and, optionally, for text inside them. Leave the path out to search every shared folder.",
+        "Searches the folders shared with iMCP+ on the computer for files by name and, optionally, for text inside them. Leave the path out to search every shared folder.",
         searchKeywords: ["file", "search", "find", "document", "computer", "files"]
     )
     static var supportedModes: IntentModes { .background }

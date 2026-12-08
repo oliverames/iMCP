@@ -314,7 +314,7 @@ struct NotesAttachmentGuard: Sendable {
         "Restore it in the Notes app instead: open Recently Deleted and use Recover (the Edit menu's Recover, or the Recover button)."
 
     static let accessAdvice =
-        "iMCP reads the Notes database to check a note's attachments, which needs Full Disk Access for iMCP (System Settings, Privacy & Security, Full Disk Access)."
+        "iMCP+ reads the Notes database to check a note's attachments, which needs Full Disk Access for iMCP+ (System Settings, Privacy & Security, Full Disk Access)."
 
     /// How many attachments a note has that a move out of Recently Deleted could lose, or nil when the note is
     /// not in Recently Deleted or has none. Such a move goes through `NotesRecover`, not scripting.
@@ -335,7 +335,7 @@ struct NotesAttachmentGuard: Sendable {
             guard let folderName, NotesFolderNames.isRecentlyDeleted(folderName) else { return nil }
             throw NotesAttachmentGuardError(
                 message:
-                    "\"\(title)\" is in Recently Deleted and iMCP could not check whether it has attachments (\(error.localizedDescription)), so it was not moved. \(Self.restoreAdvice)"
+                    "\"\(title)\" is in Recently Deleted and iMCP+ could not check whether it has attachments (\(error.localizedDescription)), so it was not moved. \(Self.restoreAdvice)"
             )
         }
         let inTrash = state.inRecentlyDeleted || folderName.map(NotesFolderNames.isRecentlyDeleted) == true
@@ -366,7 +366,7 @@ struct NotesAttachmentGuard: Sendable {
                 ?? "may have attachments (Notes could not count them)"
             throw NotesAttachmentGuardError(
                 message:
-                    "\"\(title)\" \(what), and iMCP could not read the Notes database to back them up first (\(error.localizedDescription)), so nothing was changed. \(Self.accessAdvice)"
+                    "\"\(title)\" \(what), and iMCP+ could not read the Notes database to back them up first (\(error.localizedDescription)), so nothing was changed. \(Self.accessAdvice)"
             )
         }
         guard !state.rows.isEmpty else { return nil }
@@ -376,7 +376,7 @@ struct NotesAttachmentGuard: Sendable {
         } catch {
             throw NotesAttachmentGuardError(
                 message:
-                    "\"\(title)\" has attachments and iMCP could not save a backup of them first (\(error.localizedDescription)), so nothing was changed."
+                    "\"\(title)\" has attachments and iMCP+ could not save a backup of them first (\(error.localizedDescription)), so nothing was changed."
             )
         }
     }
@@ -415,7 +415,7 @@ struct NotesAttachmentGuard: Sendable {
 
     /// The warning for a change that was made but whose attachments could not be read back.
     static func unverified(_ snapshot: NotesAttachmentSnapshot, title: String, action: String, error: Error) -> String {
-        "\(action) \"\(title)\" was carried out, but iMCP could not read the Notes database afterwards to check its \(snapshot.rows.count) attachments (\(error.localizedDescription)), so they are unverified. Check the note in Notes before quitting Notes. The attachments' details are saved in \(snapshot.backup.path)."
+        "\(action) \"\(title)\" was carried out, but iMCP+ could not read the Notes database afterwards to check its \(snapshot.rows.count) attachments (\(error.localizedDescription)), so they are unverified. Check the note in Notes before quitting Notes. The attachments' details are saved in \(snapshot.backup.path)."
     }
 
     /// The attachments that are gone or marked for deletion, each described.
@@ -675,7 +675,7 @@ struct NotesAttachmentGuard: Sendable {
 
     /// What a trash reply says about a running watch.
     static func watchNotice(seconds: Int) -> String {
-        "iMCP is watching the note's attachments in the background for about \(seconds) seconds and clears any mark Notes puts on them, because Notes' delete has marked a trashed note's attachments about 45 seconds later. If the note is restored after that, notes_recover clears Notes' marks."
+        "iMCP+ is watching the note's attachments in the background for about \(seconds) seconds and clears any mark Notes puts on them, because Notes' delete has marked a trashed note's attachments about 45 seconds later. If the note is restored after that, notes_recover clears Notes' marks."
     }
 }
 

@@ -505,7 +505,7 @@ actor MobileService: MobileBackend {
                     gate.resume(returning: listener?.port?.rawValue ?? 0)
                 case .failed(let error):
                     gate.resume(
-                        throwing: MobileError("iMCP can't listen for an iPhone or iPad: \(error.localizedDescription)")
+                        throwing: MobileError("iMCP+ can't listen for an iPhone or iPad: \(error.localizedDescription)")
                     )
                 case .cancelled:
                     gate.resume(throwing: MobileError("The listener for iPhone and iPad connections stopped."))
@@ -537,7 +537,7 @@ actor MobileService: MobileBackend {
                     gate.resume(returning: listener?.port?.rawValue ?? 0)
                 case .failed(let error):
                     gate.resume(
-                        throwing: MobileError("iMCP can't listen for WebSocket tunnels: \(error.localizedDescription)")
+                        throwing: MobileError("iMCP+ can't listen for WebSocket tunnels: \(error.localizedDescription)")
                     )
                 case .cancelled:
                     gate.resume(throwing: MobileError("The WebSocket tunnel listener stopped."))
@@ -593,7 +593,7 @@ actor MobileService: MobileBackend {
             secret.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) })
                 == errSecSuccess,
             id.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 9, $0.baseAddress!) }) == errSecSuccess
-        else { throw MobileError("iMCP couldn't create a pairing code.") }
+        else { throw MobileError("iMCP+ couldn't create a pairing code.") }
         let endpoints = currentEndpoints
         let code = MobilePairingCode(
             service: Self.serviceName,
@@ -718,7 +718,7 @@ actor MobileService: MobileBackend {
         }
         if let pairing = hello.pairing {
             guard let pending = pendingPairing, pending.code.pairingID == pairing, pending.expires > Date() else {
-                throw Refusal("This pairing code expired or was already used. Show a new code in iMCP Settings.")
+                throw Refusal("This pairing code expired or was already used. Show a new code in iMCP+ Settings.")
             }
             let key = MobileLink.pairingKey(secret: pending.code.secret)
             guard let phone = hello.exchange,
@@ -730,7 +730,7 @@ actor MobileService: MobileBackend {
                     context: phone
                 )
             else {
-                throw Refusal("The pairing code doesn't match. Scan the code in iMCP Settings again.")
+                throw Refusal("The pairing code doesn't match. Scan the code in iMCP+ Settings again.")
             }
             // Derive the device key from a key exchange, so it never crosses the network.
             let exchange = Curve25519.KeyAgreement.PrivateKey()
@@ -759,7 +759,7 @@ actor MobileService: MobileBackend {
                     )
                     : nil
             } catch {
-                throw Refusal("The device sent an invalid pairing key. Scan the code in iMCP Settings again.")
+                throw Refusal("The device sent an invalid pairing key. Scan the code in iMCP+ Settings again.")
             }
             let device = MobileDevice(id: hello.device, name: hello.name, pairedAt: Date())
             try pairings.save(device, key: deviceKey)
@@ -802,7 +802,7 @@ actor MobileService: MobileBackend {
             log.notice(
                 "Refused \(hello.role == .client ? "a tool" : "a sync", privacy: .public) connection from \(hello.name, privacy: .public): \(reason, privacy: .public)"
             )
-            throw Refusal("This device isn't paired with this Mac. Pair it again from iMCP Settings.")
+            throw Refusal("This device isn't paired with this Mac. Pair it again from iMCP+ Settings.")
         }
 
         var macExchange: Data?
@@ -1083,7 +1083,7 @@ actor MobileService: MobileBackend {
             let client = MCP.Client(name: "iMCP", version: Bundle.main.shortVersionString ?? "unknown")
             let result = try await client.connect(transport: channel)
             guard result.serverInfo.name == MobileLink.serverName else {
-                throw MobileError("The connected app isn't iMCP for iOS.")
+                throw MobileError("The connected app isn't iMCP+ for iOS.")
             }
             let link = MobileRemoteLink(
                 device: device,
@@ -1463,7 +1463,7 @@ actor MobileService: MobileBackend {
             let interval = args.string("interval") ?? "day"
             guard interval == "day" else {
                 throw MobileError(
-                    "The Mac keeps daily statistics only. Use interval day, or open iMCP on the iPhone or iPad for \(interval) buckets."
+                    "The Mac keeps daily statistics only. Use interval day, or open iMCP+ on the iPhone or iPad for \(interval) buckets."
                 )
             }
             rows = try await cache.records(
@@ -1497,7 +1497,7 @@ actor MobileService: MobileBackend {
             rows = try await cache.records(.alarm, ascending: true)
         default:
             throw MobileError(
-                "\(tool) needs iMCP to be open on the iPhone or iPad and connected to this Mac."
+                "\(tool) needs iMCP+ to be open on the iPhone or iPad and connected to this Mac."
             )
         }
         // The phone reports when a service can't run there, with a note that says why.

@@ -648,7 +648,7 @@ struct HubClient: Sendable {
             switch self {
             case .badStatus(401), .badStatus(404): "The hub didn't accept this Mac's key."
             case .badStatus(let code): "The hub answered with HTTP \(code)."
-            case .tooLarge: "The hub's answer was larger than iMCP reads."
+            case .tooLarge: "The hub's answer was larger than iMCP+ reads."
             }
         }
     }

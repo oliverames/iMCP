@@ -104,7 +104,7 @@ struct TerminalRunner: Sendable {
             throw TerminalError(
                 program.contains("/")
                     ? "There is no program at \(program) that can run."
-                    : "iMCP Helper found no program named \(program). Give its full path."
+                    : "iMCP+ Helper found no program named \(program). Give its full path."
             )
         }
         // A link with another name doesn't get a shell past the rule.
@@ -282,7 +282,7 @@ struct TerminalRunner: Sendable {
             unsafeBitCast(symbol, to: SetDisclaim.self)(&attributes, 1) == 0
         else {
             throw TerminalError(
-                "This version of macOS can't keep iMCP's permissions away from the program, so it wasn't run. Turn on \"Use iMCP's permissions\" for the tool to run it with them."
+                "This version of macOS can't keep iMCP+'s permissions away from the program, so it wasn't run. Turn on \"Use iMCP+'s permissions\" for the tool to run it with them."
             )
         }
     }

@@ -211,7 +211,7 @@ final class MusicService: Service {
         Tool(
             name: "music_playlist_create",
             description:
-                "Create an empty playlist in the user's Music library, at the top level. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. Allowed only while \"Allow tools that make changes\" is on in iMCP's Music settings.",
+                "Create an empty playlist in the user's Music library, at the top level. Music allows several playlists with the same name, so check music_playlists_list first to avoid a second one. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -242,7 +242,7 @@ final class MusicService: Service {
         Tool(
             name: "music_playlist_add_tracks",
             description:
-                "Add tracks from the user's library to a playlist that they filled themselves, by track ID. Get track IDs from music_playlist_tracks of the library playlist or of another playlist. IDs that aren't in the library are reported in notFound and skipped. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP's Music settings.",
+                "Add tracks from the user's library to a playlist that they filled themselves, by track ID. Get track IDs from music_playlist_tracks of the library playlist or of another playlist. IDs that aren't in the library are reported in notFound and skipped. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
@@ -276,7 +276,7 @@ final class MusicService: Service {
         Tool(
             name: "music_playlist_remove_tracks",
             description:
-                "Remove tracks from a playlist that the user filled themselves, by track ID, as music_playlist_tracks lists them for that playlist. It removes every copy of each track from the playlist, and never deletes a track from the library. A track that exists only in the playlist is gone from Music once it is removed. IDs that aren't in the playlist are reported in notFound. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may bring a removed track back a few seconds later, so read the playlist again to confirm. There is no tool to delete a playlist. Allowed only while \"Allow tools that make changes\" is on in iMCP's Music settings.",
+                "Remove tracks from a playlist that the user filled themselves, by track ID, as music_playlist_tracks lists them for that playlist. It removes every copy of each track from the playlist, and never deletes a track from the library. A track that exists only in the playlist is gone from Music once it is removed. IDs that aren't in the playlist are reported in notFound. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may bring a removed track back a few seconds later, so read the playlist again to confirm. There is no tool to delete a playlist. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
@@ -509,7 +509,7 @@ extension MusicService {
                 code: 1,
                 userInfo: [
                     NSLocalizedDescriptionKey:
-                        "Apple Music access not authorized. Allow iMCP in System Settings > Privacy & Security > Media & Apple Music."
+                        "Apple Music access not authorized. Allow iMCP+ in System Settings > Privacy & Security > Media & Apple Music."
                 ]
             )
         }
@@ -556,7 +556,7 @@ extension MusicService {
                     code: 4,
                     userInfo: [
                         NSLocalizedDescriptionKey:
-                            "Not authorized to send Apple events to Music. Enable iMCP in System Settings > Privacy & Security > Automation."
+                            "Not authorized to send Apple events to Music. Enable iMCP+ in System Settings > Privacy & Security > Automation."
                     ]
                 )
             }

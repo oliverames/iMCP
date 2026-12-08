@@ -1439,7 +1439,7 @@ final class CloudflareTunnelController: ObservableObject {
             }
             return verdict
         } catch {
-            return .rejected("iMCP could not reach Cloudflare: \(error.localizedDescription)")
+            return .rejected("iMCP+ could not reach Cloudflare: \(error.localizedDescription)")
         }
     }
 

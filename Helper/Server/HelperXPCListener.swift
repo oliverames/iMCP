@@ -47,7 +47,7 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         requestHomeAccess: @escaping @Sendable () async -> Void
     ) throws {
         guard let helperIdentifier = Bundle.main.bundleIdentifier else {
-            throw HomeError("iMCP Helper has no bundle identifier.")
+            throw HomeError("iMCP+ Helper has no bundle identifier.")
         }
         let appIdentifier = HomeHelperIdentity.appBundleIdentifier(helperBundleIdentifier: helperIdentifier)
         listener = Self.makeListener(
@@ -136,7 +136,7 @@ final class HelperBundleIntegrity: @unchecked Sendable {
             let text = HomeHelperIdentity.requirement(identifier: identifier, team: team)
         else {
             log.error("iMCP Helper isn't signed with a team identifier, so it won't run engines.")
-            return .failure(EngineError("iMCP Helper isn't signed with a team identifier, so it won't run engines."))
+            return .failure(EngineError("iMCP+ Helper isn't signed with a team identifier, so it won't run engines."))
         }
         var code: SecCode?
         var staticCode: SecStaticCode?
@@ -146,7 +146,7 @@ final class HelperBundleIntegrity: @unchecked Sendable {
             SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement
         else {
             log.error("iMCP Helper couldn't read its own code signature, so it won't run engines.")
-            return .failure(EngineError("iMCP Helper couldn't read its own code signature, so it won't run engines."))
+            return .failure(EngineError("iMCP+ Helper couldn't read its own code signature, so it won't run engines."))
         }
         let flags = SecCSFlags(
             rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode
@@ -158,7 +158,7 @@ final class HelperBundleIntegrity: @unchecked Sendable {
             log.error("iMCP Helper's signature doesn't validate, so it won't run engines: \(reason, privacy: .public)")
             return .failure(
                 EngineError(
-                    "iMCP Helper's signature doesn't validate (\(reason)), so it won't run engines. Reinstall iMCP+."
+                    "iMCP+ Helper's signature doesn't validate (\(reason)), so it won't run engines. Reinstall iMCP+."
                 )
             )
         }
@@ -203,7 +203,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
             if let decoded = try? JSONDecoder().decode(EngineRequest.self, from: request) {
                 response = await engines.perform(decoded)
             } else {
-                response = EngineResponse(error: "iMCP Helper couldn't read the request.")
+                response = EngineResponse(error: "iMCP+ Helper couldn't read the request.")
             }
             let data =
                 (try? JSONEncoder().encode(response))
@@ -218,7 +218,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
             if let decoded = try? JSONDecoder().decode(TerminalRequest.self, from: request) {
                 response = await TerminalRunner().perform(decoded)
             } else {
-                response = TerminalResponse(error: "iMCP Helper couldn't read the request.")
+                response = TerminalResponse(error: "iMCP+ Helper couldn't read the request.")
             }
             let data =
                 (try? JSONEncoder().encode(response))
@@ -235,7 +235,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
                 in: MessagesFileStaging.directory(home: URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true))
             )
         } else {
-            response = StageFileResponse(error: "iMCP Helper couldn't read the request.")
+            response = StageFileResponse(error: "iMCP+ Helper couldn't read the request.")
         }
         reply(
             (try? JSONEncoder().encode(response))
@@ -259,7 +259,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
                 )
             )
         } else {
-            response = .failure("iMCP Helper couldn't read the request.")
+            response = .failure("iMCP+ Helper couldn't read the request.")
         }
         reply(
             (try? JSONEncoder().encode(response))
@@ -272,7 +272,7 @@ final class HelperXPCService: NSObject, HomeHelperXPC, @unchecked Sendable {
         if let decoded = try? JSONDecoder().decode(ShortcutSignRequest.self, from: request) {
             response = ShortcutSigning.perform(decoded)
         } else {
-            response = .failure("iMCP Helper couldn't read the request.")
+            response = .failure("iMCP+ Helper couldn't read the request.")
         }
         reply(
             (try? JSONEncoder().encode(response))

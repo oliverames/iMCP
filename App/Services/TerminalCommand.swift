@@ -256,7 +256,7 @@ struct TerminalCommand: Equatable, Sendable {
             .map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "_" }
             .joined()
         guard !name.isEmpty, name.contains(where: { $0 != "_" }) else {
-            throw TerminalError("iMCP can't name the switch [\(first)]. Start the group with an option.")
+            throw TerminalError("iMCP+ can't name the switch [\(first)]. Start the group with an option.")
         }
         return String(name.prefix(64))
     }

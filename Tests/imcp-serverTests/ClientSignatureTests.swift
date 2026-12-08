@@ -400,7 +400,7 @@ final class ClientSignatureTests: XCTestCase {
         guard case .failed(let failure) = verification else { return XCTFail("Expected a failure") }
         XCTAssertEqual(
             failure.logDescription,
-            "launcher: invalidSignature: iMCP couldn't examine the running code (OSStatus 100001)"
+            "launcher: invalidSignature: iMCP+ couldn't examine the running code (OSStatus 100001)"
         )
     }
 
@@ -648,7 +648,7 @@ final class ClientSignatureTests: XCTestCase {
         guard case .failed(let failure) = verification else { return XCTFail("Expected a failure") }
         XCTAssertEqual(
             failure.logDescription,
-            "invalidSignature: iMCP couldn't examine the running code (OSStatus 100001)"
+            "invalidSignature: iMCP+ couldn't examine the running code (OSStatus 100001)"
         )
         XCTAssertEqual(
             ClientSignatureFailure.invalidSignature(.unsatisfied(errSecCSReqFailed)).logDescription,
@@ -666,7 +666,7 @@ final class ClientSignatureTests: XCTestCase {
         guard case .failed(let failure) = verification else { return XCTFail("Expected a failure") }
         XCTAssertEqual(
             failure.logDescription,
-            "statusUnavailable: iMCP couldn't examine the running code (OSStatus 100001)"
+            "statusUnavailable: iMCP+ couldn't examine the running code (OSStatus 100001)"
         )
 
         let (launched, launchedBase) = launcherEvidence()
@@ -809,7 +809,7 @@ final class ClientSignatureTests: XCTestCase {
         XCTAssertEqual(
             verification.logDescription(evidence: evidence, unidentifiedReason: nil),
             "is from codex (team \(Self.team), publisher Anthropic PBC), which fails the signature check: "
-                + "invalidSignature: iMCP couldn't examine the running code (OSStatus 100001)"
+                + "invalidSignature: iMCP+ couldn't examine the running code (OSStatus 100001)"
         )
     }
 

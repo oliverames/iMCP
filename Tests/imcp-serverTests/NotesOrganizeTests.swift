@@ -1449,11 +1449,11 @@ final class NotesOrganizeTests: XCTestCase {
             XCTFail("expected a refusal")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Nothing was changed"), error.localizedDescription)
-            XCTAssertTrue(error.localizedDescription.contains("iMCP Helper"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("iMCP+ Helper"), error.localizedDescription)
         }
         let unanswered = NotesFolderEngine(
             unavailableReason: { nil },
-            call: { _, _ in throw EngineError("iMCP isn't connected to iMCP Helper yet.") }
+            call: { _, _ in throw EngineError("iMCP isn't connected to iMCP+ Helper yet.") }
         )
         do {
             _ = try await tools(runner: runner, folderEngine: unanswered, folderTree: oldTree)["notes_delete_folder"]!(

@@ -246,7 +246,7 @@ extension TerminalService {
         if found.isEmpty, let message = failures.withLock({ $0 }).first,
             failures.withLock({ $0.count }) >= TerminalCatalog.entries.count
         {
-            throw TerminalError("iMCP couldn't reach iMCP Helper to look for tools. \(message)")
+            throw TerminalError("iMCP+ couldn't reach iMCP+ Helper to look for tools. \(message)")
         }
         // Other tools are a bonus: a Helper that can't list them still gives the catalog result.
         var listed: [TerminalListedProgram] = []

@@ -372,7 +372,7 @@ final class TerminalService: Service {
                     ),
                     "use_imcp_permissions": .boolean(
                         description:
-                            "Give the program iMCP's macOS permissions, such as Full Disk Access. Off by default."
+                            "Give the program iMCP+'s macOS permissions, such as Full Disk Access. Off by default."
                     ),
                     "working_folder": .string(description: "A full path, or one starting with ~/."),
                     "timeout_seconds": .integer(
@@ -474,7 +474,7 @@ final class TerminalService: Service {
             )
         }
         if definition.inheritsPermissions {
-            details.append(.init(label: "Access", value: "iMCP's permissions, including Full Disk Access"))
+            details.append(.init(label: "Access", value: "iMCP+'s permissions, including Full Disk Access"))
         }
         if !definition.workingDirectory.isEmpty {
             details.append(.init(label: "Folder", value: definition.workingDirectory, isIdentifier: true))
@@ -492,7 +492,7 @@ final class TerminalService: Service {
     func resolve(_ program: String) async throws -> String {
         let response = try await transport(TerminalRequest(operation: .resolve, program: program))
         if let message = response.error { throw TerminalError(message) }
-        guard let path = response.path else { throw TerminalError("iMCP Helper found no program.") }
+        guard let path = response.path else { throw TerminalError("iMCP+ Helper found no program.") }
         return path
     }
 
@@ -589,7 +589,7 @@ final class TerminalService: Service {
             )
         }
         if let message = response.error { throw TerminalError(message) }
-        guard let result = response.result else { throw TerminalError("iMCP Helper returned no result.") }
+        guard let result = response.result else { throw TerminalError("iMCP+ Helper returned no result.") }
         return try Self.value(from: result, timeoutSeconds: request.timeoutSeconds)
     }
 
@@ -643,7 +643,7 @@ final class TerminalService: Service {
             details.append(.init(label: "Folder", value: folder, isIdentifier: true))
         }
         if request.inheritsPermissions {
-            details.append(.init(label: "Access", value: "iMCP's permissions, including Full Disk Access"))
+            details.append(.init(label: "Access", value: "iMCP+'s permissions, including Full Disk Access"))
         }
         // Quotes show where each argument starts and ends, so that spaces can't fake another line.
         let arguments = request.arguments.enumerated()
@@ -689,7 +689,7 @@ final class TerminalService: Service {
                 : "The command ended with exit status \(result.exitCode)."
             if !result.errorOutput.isEmpty { message += "\n\nStandard error:\n\(result.errorOutput)" }
             if !result.output.isEmpty { message += "\n\nOutput:\n\(result.output)" }
-            if result.truncated { message += "\n\n(Output was cut at iMCP's limit.)" }
+            if result.truncated { message += "\n\n(Output was cut at iMCP+'s limit.)" }
             throw TerminalError(message)
         }
         var value: [String: Value] = ["output": .string(result.output)]

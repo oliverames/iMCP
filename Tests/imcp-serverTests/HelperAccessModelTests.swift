@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class HelperAccessModelTests: XCTestCase {
-    /// Stands in for macOS and iMCP Helper, and records what the model asks of them.
+    /// Stands in for macOS and iMCP+ Helper, and records what the model asks of them.
     @MainActor
     private final class Fake {
         var helperState = HomeHelperLocator.State.registered
@@ -155,7 +155,7 @@ final class HelperAccessModelTests: XCTestCase {
         let model = fake.model()
         let failures: [(any Error, String)] = [
             (EngineError("It exited."), "Couldn't list the tools. It exited."),
-            (HomeService.SetupError.notReady("HomeKit detail"), "iMCP Helper isn't answering."),
+            (HomeService.SetupError.notReady("HomeKit detail"), "iMCP+ Helper isn't answering."),
         ]
         for (error, message) in failures {
             fake.refreshError = error
@@ -175,13 +175,13 @@ final class HelperAccessModelTests: XCTestCase {
         fake.states[.fullDiskAccess] = .denied
         let model = fake.model()
         await model.check()
-        XCTAssertEqual(model.note?.text, "In Full Disk Access, turn on iMCP. Then restart iMCP Helper.")
+        XCTAssertEqual(model.note?.text, "In Full Disk Access, turn on iMCP+. Then restart iMCP+ Helper.")
 
         // macOS can reopen iMCP after the grant, so a new model still asks.
         fake.states[.fullDiskAccess] = .granted
         let reopened = fake.model()
         await reopened.check()
-        XCTAssertEqual(reopened.note?.text, "Restart iMCP Helper to apply Full Disk Access.")
+        XCTAssertEqual(reopened.note?.text, "Restart iMCP+ Helper to apply Full Disk Access.")
 
         await reopened.restart()
         XCTAssertNil(reopened.note)
@@ -195,7 +195,7 @@ final class HelperAccessModelTests: XCTestCase {
         let model = fake.model()
         await model.restart()
         XCTAssertEqual(model.helperState, .notRegistered)
-        let message = "iMCP couldn't register iMCP Helper: Launch denied."
+        let message = "iMCP+ couldn't register iMCP+ Helper: Launch denied."
         XCTAssertEqual(model.note, HelperAccessModel.Note(text: message, isError: true))
         XCTAssertEqual(fake.requests, ["restart"])
     }
@@ -212,7 +212,7 @@ final class HelperAccessModelTests: XCTestCase {
 
 @MainActor
 final class HomeAccessModelTests: XCTestCase {
-    /// Stands in for iMCP Helper and records what the model asks of it.
+    /// Stands in for iMCP+ Helper and records what the model asks of it.
     @MainActor
     private final class Fake {
         var helperState = HomeHelperLocator.State.registered
@@ -305,7 +305,7 @@ final class HomeAccessModelTests: XCTestCase {
 
         fake.statusError = HomeService.SetupError.notReady("it didn't answer.")
         await model.check()
-        XCTAssertEqual(model.status, .unavailable("iMCP Helper isn't answering."))
+        XCTAssertEqual(model.status, .unavailable("iMCP+ Helper isn't answering."))
         XCTAssertEqual(fake.requests, ["allow", "status"])
     }
 }

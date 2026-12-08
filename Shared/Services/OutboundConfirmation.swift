@@ -126,11 +126,11 @@ enum OutboundConfirmationError: LocalizedError, CustomStringConvertible, Equatab
     var errorDescription: String? {
         switch self {
         case .declined(let action):
-            "The user declined \"\(action)\" in iMCP. Nothing was done."
+            "The user declined \"\(action)\" in iMCP+. Nothing was done."
         case .timedOut(let action):
             "The confirmation for \"\(action)\" timed out after \(OutboundConfirmation.timeout.components.seconds) seconds. Nothing was done."
         case .busy(let action):
-            "Another confirmation is waiting in iMCP, and only one is shown at a time, so \"\(action)\" wasn't shown. Try again after the user answers it. Nothing was done."
+            "Another confirmation is waiting in iMCP+, and only one is shown at a time, so \"\(action)\" wasn't shown. Try again after the user answers it. Nothing was done."
         }
     }
 

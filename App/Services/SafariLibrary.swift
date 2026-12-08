@@ -366,7 +366,7 @@ enum SafariCloudTabs {
         let deviceColumns = try database.columns(of: "cloud_tab_devices")
         let tabColumns = try database.columns(of: "cloud_tabs")
         guard deviceColumns.contains("device_uuid"), tabColumns.isSuperset(of: ["device_uuid", "url"]) else {
-            throw SafariError.libraryUnreadable("CloudTabs.db", "it doesn't have the tables that iMCP knows")
+            throw SafariError.libraryUnreadable("CloudTabs.db", "it doesn't have the tables that iMCP+ knows")
         }
 
         func column(_ name: String, in columns: Set<String>) -> String {

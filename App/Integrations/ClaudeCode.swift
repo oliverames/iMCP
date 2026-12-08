@@ -71,7 +71,7 @@ enum ClaudeCode {
     @MainActor
     static func showConfigurationPanel() {
         let alert = NSAlert()
-        alert.messageText = "Set Up iMCP Server"
+        alert.messageText = "Set Up iMCP+ Server"
         alert.informativeText = """
             This adds iMCP to Claude Code's MCP servers in ~/.claude.json. \
             iMCP identifies Claude Code by its code signature.
@@ -110,7 +110,7 @@ enum ClaudeCode {
         }
 
         let panel = NSOpenPanel()
-        panel.message = "Choose .claude.json in your home folder so that iMCP can add itself to Claude Code."
+        panel.message = "Choose .claude.json in your home folder so that iMCP+ can add itself to Claude Code."
         panel.prompt = "Choose"
         panel.directoryURL = FileManager.userHomeDirectoryURL
         panel.nameFieldStringValue = ".claude.json"

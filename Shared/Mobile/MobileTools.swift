@@ -93,7 +93,7 @@ enum MobileTools {
             tools = [
                 tool(
                     "health_fetch",
-                    "Fetch HealthKit samples of one type, newest first. HealthKit doesn't tell apps when read access is denied, so an empty result means no samples or denied access. Raw quantity samples, such as heart rate, need iMCP on the iPhone or iPad to be reachable; use health_statistics for daily totals at other times. \(sync)",
+                    "Fetch HealthKit samples of one type, newest first. HealthKit doesn't tell apps when read access is denied, so an empty result means no samples or denied access. Raw quantity samples, such as heart rate, need iMCP+ on the iPhone or iPad to be reachable; use health_statistics for daily totals at other times. \(sync)",
                     [
                         "type": healthType, "start": start, "end": end, "limit": limit,
                         "ascending": .boolean(description: "Return the oldest samples first.", default: false),
@@ -147,14 +147,14 @@ enum MobileTools {
             tools = [
                 tool(
                     "alarms_list",
-                    "List the alarms and timers that iMCP created on the user's iPhone or iPad. AlarmKit doesn't give apps access to Clock app alarms. When the iPhone or iPad isn't connected, the list is the last state it sent. Results include synced_at and stale.",
+                    "List the alarms and timers that iMCP+ created on the user's iPhone or iPad. AlarmKit doesn't give apps access to Clock app alarms. When the iPhone or iPad isn't connected, the list is the last state it sent. Results include synced_at and stale.",
                     read: true
                 ),
                 // Clients reject the whole tool list if a schema's root isn't an object,
                 // so `checkAlarmSchedule` enforces the two forms instead of an `anyOf` here.
                 tool(
                     "alarms_create",
-                    "Schedule an alarm on the user's iPhone or iPad. It sounds even in silent mode and Focus, and the user can cancel it in iMCP on that device. Give fire_at for a one-time alarm on a date, or hour and minute for the next occurrence of a time, with optional weekdays to repeat weekly. Needs iMCP on the iPhone or iPad to be reachable.",
+                    "Schedule an alarm on the user's iPhone or iPad. It sounds even in silent mode and Focus, and the user can cancel it in iMCP+ on that device. Give fire_at for a one-time alarm on a date, or hour and minute for the next occurrence of a time, with optional weekdays to repeat weekly. Needs iMCP+ on the iPhone or iPad to be reachable.",
                     [
                         "id": id, "title": title,
                         "fire_at": .string(
@@ -175,7 +175,7 @@ enum MobileTools {
                 ),
                 tool(
                     "timers_create",
-                    "Start a countdown timer on the user's iPhone or iPad that alerts when it ends, even in silent mode and Focus. Needs iMCP on the iPhone or iPad to be reachable.",
+                    "Start a countdown timer on the user's iPhone or iPad that alerts when it ends, even in silent mode and Focus. Needs iMCP+ on the iPhone or iPad to be reachable.",
                     [
                         "id": id, "title": title,
                         "duration_seconds": .integer(description: "Length of the timer.", minimum: 1, maximum: 86_400),
@@ -184,7 +184,7 @@ enum MobileTools {
                 ),
                 tool(
                     "alarms_cancel",
-                    "Cancel an alarm or timer that iMCP on the iPhone or iPad created. Needs iMCP on the iPhone or iPad to be reachable.",
+                    "Cancel an alarm or timer that iMCP+ on the iPhone or iPad created. Needs iMCP+ on the iPhone or iPad to be reachable.",
                     ["id": identifier],
                     required: ["id"],
                     idempotent: true,
@@ -309,7 +309,7 @@ enum MobileEnvelope {
     ]
 
     static let emptyHealthNote =
-        "No samples were found. HealthKit doesn't tell apps whether read access was denied, so this can also mean that access to this type is off in the Health app or in iMCP on the iPhone or iPad."
+        "No samples were found. HealthKit doesn't tell apps whether read access was denied, so this can also mean that access to this type is off in the Health app or in iMCP+ on the iPhone or iPad."
 
     static func isStale(_ domain: MobileDomain, syncedAt: Date?, now: Date) -> Bool {
         guard let syncedAt else { return true }

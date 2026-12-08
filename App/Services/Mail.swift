@@ -266,7 +266,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             return [
                 "@context": "https://schema.org",
                 "@type": "CommunicateAction",
-                "description": "Opened the compose URL in the default email app. No message was saved or sent by iMCP.",
+                "description": "Opened the compose URL in the default email app. No message was saved or sent by iMCP+.",
             ]
         }
     }
@@ -493,9 +493,9 @@ struct MailToolError: LocalizedError, CustomStringConvertible {
                 "Mail access is unavailable. The index and its live WAL files must be readable. Switch Mail off and on to retry folder access."
         case Envelope.MailError.unsupportedJournalMode:
             return
-                "Mail reading is unavailable because the index is not in WAL mode. iMCP will not change Mail's database settings."
+                "Mail reading is unavailable because the index is not in WAL mode. iMCP+ will not change Mail's database settings."
         case Envelope.MailError.databaseBusy:
-            return "Mail reading is busy. Try again later; iMCP does not wait for database locks."
+            return "Mail reading is busy. Try again later; iMCP+ does not wait for database locks."
         case Envelope.MailError.unsupportedMailbox:
             return "Unsupported mailbox storage mapping. Metadata search and composition remain available."
         default:

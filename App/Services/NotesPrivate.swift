@@ -23,10 +23,10 @@ enum NotesPrivate {
     }
 
     static let disabledMessage =
-        "Private Notes features are off. Turn on \"Private Notes features\" in iMCP Settings under Notes. They use Apple's unsupported NotesShared framework, which can change in any macOS update."
+        "Private Notes features are off. Turn on \"Private Notes features\" in iMCP+ Settings under Notes. They use Apple's unsupported NotesShared framework, which can change in any macOS update."
 
     static let writesDisabledMessage =
-        "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP's Notes settings to use this."
+        "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP+'s Notes settings to use this."
 
     /// An input or bridge error with a stable code.
     struct Failure: LocalizedError, CustomStringConvertible, Equatable {
@@ -686,7 +686,7 @@ enum NotesPrivate {
     /// Runs one request on a private serial queue and returns the parsed result.
     static func perform(_ request: Request) async throws -> [String: Any] {
         guard let bridge = NSClassFromString("IMCPNotesSharedBridge") as AnyObject? else {
-            throw fail("bridge_missing", "This build of iMCP does not include the NotesShared bridge.")
+            throw fail("bridge_missing", "This build of iMCP+ does not include the NotesShared bridge.")
         }
         let json = request.json
         let reply: String = await withCheckedContinuation { continuation in
@@ -831,7 +831,7 @@ enum NotesLinkCards {
     }
 
     static let fallbackNote =
-        "iMCP could not get a preview of the page in time, so the address was added as a line of text that is a tappable link, not a card."
+        "iMCP+ could not get a preview of the page in time, so the address was added as a line of text that is a tappable link, not a card."
 
     /// A request for a link card with the page's preview added. When the preview can't be had, the request
     /// asks for a plain link instead, and a note says why.

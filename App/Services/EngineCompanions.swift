@@ -131,7 +131,7 @@ struct ClipboardFile: Equatable, Sendable {
         if let url = urls.first {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
             guard values?.isRegularFile == true else {
-                throw EngineError("iMCP can't read the item on the clipboard as a file.")
+                throw EngineError("iMCP+ can't read the item on the clipboard as a file.")
             }
             guard (values?.fileSize ?? 0) <= maximumBytes else { throw tooLarge }
             return try checked(name: url.lastPathComponent, data: Data(contentsOf: url))

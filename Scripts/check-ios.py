@@ -55,7 +55,7 @@ class Client:
                 {
                     "protocolVersion": "2025-11-25",
                     "capabilities": {},
-                    "clientInfo": {"name": "iMCP iOS checks", "version": "1.0"},
+                    "clientInfo": {"name": "iMCP+ iOS checks", "version": "1.0"},
                 },
             )
             self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -129,7 +129,7 @@ def check(client):
     tools = {tool["name"]: tool for tool in client.request("tools/list", {})["tools"]}
     present = TOOLS & tools.keys()
     assert "mobile_status" in present, (
-        "No mobile tools are listed. Turn on Health or Alarms in iMCP."
+        "No mobile tools are listed. Turn on Health or Alarms in iMCP+."
     )
     for name in present:
         annotations = tools[name]["annotations"]

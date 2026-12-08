@@ -31,10 +31,10 @@ enum NotesWriteError: LocalizedError, CustomStringConvertible, Equatable {
             return "Invalid argument: \(message)"
         case .writesDisabled:
             return
-                "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP's Notes settings to use this tool."
+                "Changing notes is turned off. Turn on \"Allow tools that make changes\" in iMCP+'s Notes settings to use this tool."
         case .automationDenied:
             return
-                "Not authorized to send Apple events to Notes. Enable iMCP in System Settings > Privacy & Security > Automation."
+                "Not authorized to send Apple events to Notes. Enable iMCP+ in System Settings > Privacy & Security > Automation."
         case .stale:
             return
                 "The note changed after it was read, so nothing was written. Read the note again, and make the change to its current text."

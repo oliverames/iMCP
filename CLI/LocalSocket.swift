@@ -36,7 +36,7 @@ enum LocalSocket {
             case .pathTooLong(let path):
                 return "The socket path is longer than \(LocalSocket.maximumPathLength) bytes: \(path)"
             case .addressInUse(let path):
-                return "Another copy of iMCP is listening at \(path)"
+                return "Another copy of iMCP+ is listening at \(path)"
             case .notASocket(let path):
                 return "Something other than a socket exists at \(path)"
             case .posix(let call, let code):
@@ -716,7 +716,7 @@ enum CodeRequirement {
         let underlying: any Swift.Error
 
         var description: String {
-            "The process listening at \(path) isn't a signed copy of iMCP (\(underlying))"
+            "The process listening at \(path) isn't a signed copy of iMCP+ (\(underlying))"
         }
     }
 

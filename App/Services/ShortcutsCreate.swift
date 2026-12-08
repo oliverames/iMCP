@@ -305,7 +305,7 @@ struct SystemShortcutsImportSteps: ShortcutsImportSteps {
             throw ShortcutsCreateError.signingFailed(error.localizedDescription)
         }
         guard let signed = response.signed, response.error == nil else {
-            throw ShortcutsCreateError.signingFailed(response.error ?? "iMCP Helper returned no file")
+            throw ShortcutsCreateError.signingFailed(response.error ?? "iMCP+ Helper returned no file")
         }
         try signed.write(to: output, options: .atomic)
     }

@@ -98,7 +98,7 @@ enum NotesParagraphLinks {
         else { throw failure("bridge_failed", "Notes returned no paragraphs for this note.") }
         let paragraphs = try entries.map { entry -> Paragraph in
             guard let index = entry["index"] as? Int, let text = entry["text"] as? String else {
-                throw failure("bridge_failed", "Notes returned a paragraph that iMCP can't read.")
+                throw failure("bridge_failed", "Notes returned a paragraph that iMCP+ can't read.")
             }
             return Paragraph(
                 index: index,
@@ -526,9 +526,9 @@ enum NotesParagraphLinkTools {
         return Tool(
             name: "notes_paragraph_links",
             description:
-                "Read the links to single paragraphs that iMCP keeps. Without link, lists them. With link, says where it points now: ready (with the noteLink that Notes opens), needs_repair, ambiguous, or missing. It changes nothing. Requires Private Notes features.",
+                "Read the links to single paragraphs that iMCP+ keeps. Without link, lists them. With link, says where it points now: ready (with the noteLink that Notes opens), needs_repair, ambiguous, or missing. It changes nothing. Requires Private Notes features.",
             inputSchema: .object(
-                properties: ["link": .string(description: "A paragraph link that iMCP made")],
+                properties: ["link": .string(description: "A paragraph link that iMCP+ made")],
                 additionalProperties: false
             ),
             annotations: .init(title: "Read Paragraph Links", readOnlyHint: true, openWorldHint: false)
@@ -615,8 +615,8 @@ enum NotesParagraphLinkTools {
     /// Why a link that the person clicked can't be opened now, or `nil` if it can.
     /// A click doesn't need "Allow tools that make changes" unless the link needs repair.
     static func clickRefusal(defaults: UserDefaults) -> String? {
-        if defaults.object(forKey: "isEnabled") as? Bool == false { return "iMCP is turned off." }
-        guard defaults.bool(forKey: "notesEnabled") else { return "Turn on Notes in iMCP first." }
+        if defaults.object(forKey: "isEnabled") as? Bool == false { return "iMCP+ is turned off." }
+        guard defaults.bool(forKey: "notesEnabled") else { return "Turn on Notes in iMCP+ first." }
         return NotesPrivate.isEnabled(defaults: defaults) ? nil : NotesPrivate.disabledMessage
     }
 

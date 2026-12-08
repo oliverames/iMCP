@@ -105,7 +105,7 @@ enum VoiceMemoWriter {
         else { throw Refusal("This Mac's Voice Memos model can't be read, so nothing was changed.") }
         guard current == supportedModelVersion else {
             throw Refusal(
-                "This Mac's Voice Memos uses model \(current), and iMCP was checked only against \(supportedModelVersion), so nothing was changed."
+                "This Mac's Voice Memos uses model \(current), and iMCP+ was checked only against \(supportedModelVersion), so nothing was changed."
             )
         }
         guard

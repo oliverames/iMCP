@@ -37,7 +37,7 @@
                 f.dateFormat = "yyyyMMdd-HHmmss"
                 return f.string(from: Date())
             }()
-            let folderName = "iMCP test \(stamp)"
+            let folderName = "iMCP+ test \(stamp)"
             var steps: [[String: Any]] = []
 
             func record(_ name: String, _ result: Result<[String: Any], Error>, expectFailure: Bool = false) {
@@ -324,7 +324,7 @@
                 await call(
                     "create markdown in missing folder refused",
                     tool: "notes_create_markdown",
-                    ["markdown": "x", "folder": "iMCP test nonexistent \(stamp)"],
+                    ["markdown": "x", "folder": "iMCP+ test nonexistent \(stamp)"],
                     expectFailure: true
                 )
                 await raw("fresh text of A", "debug.fresh_text", ["id": aID])

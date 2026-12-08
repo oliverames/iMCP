@@ -28,7 +28,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         if manager == nil {
             // A Mac Catalyst app that made its manager before it had any scene has been reported to abort.
             guard await HelperWindow.ensureScene() else {
-                throw HomeError("iMCP Helper's window isn't open yet, so HomeKit can't load. Retry in a few seconds.")
+                throw HomeError("iMCP+ Helper's window isn't open yet, so HomeKit can't load. Retry in a few seconds.")
             }
             // Another call may have made the manager while this one waited.
             if manager == nil {
@@ -54,7 +54,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         try checkAuthorization()
         guard manager?.authorizationStatus.contains(.authorized) == true else {
             throw HomeError(
-                "HomeKit access is not authorized. Turn on iMCP in System Settings → Privacy & Security → HomeKit."
+                "HomeKit access is not authorized. Turn on iMCP+ in System Settings → Privacy & Security → HomeKit."
             )
         }
     }
@@ -63,7 +63,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         guard let status = manager?.authorizationStatus else { return }
         if Self.isRefused(status) {
             throw HomeError(
-                "HomeKit access is not authorized. Turn on iMCP in System Settings → Privacy & Security → HomeKit."
+                "HomeKit access is not authorized. Turn on iMCP+ in System Settings → Privacy & Security → HomeKit."
             )
         }
     }

@@ -17,6 +17,21 @@
 			</array>
 		</dict>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>iMCP</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>eye M C P</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>iMCP Plus</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>eye M C P plus</string>
+		</dict>
+	</array>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>iMCP+ schedules the alarms and timers that you ask an AI app to set through iMCP+.</string>
 	<key>NSAppTransportSecurity</key>

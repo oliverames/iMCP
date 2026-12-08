@@ -33,7 +33,7 @@ final class FilesRootStore: FilesRootProviding, @unchecked Sendable {
             case .notAFolder: return "Choose a folder."
             case .wholeDisk: return "Choose a folder, not the whole disk."
             case .photosLibrary:
-                return "iMCP never opens a Photos library, so it can't share one or a folder inside one."
+                return "iMCP+ never opens a Photos library, so it can't share one or a folder inside one."
             case .alreadyShared(let name): return "That folder is already shared as \"\(name)\"."
             }
         }
