@@ -73,7 +73,7 @@ struct RemoteAccessSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your devices can't connect until MCP Pro logs in again.")
+            Text("Your devices can't connect until iMCP Pro logs in again.")
         }
         .alert("Log out of Cloudflare?", isPresented: $isConfirmingCloudflareLogOut) {
             Button("Log Out", role: .destructive) {
@@ -87,13 +87,13 @@ struct RemoteAccessSettingsView: View {
 
     // MARK: Tailscale
 
-    /// Tailscale is the default way in: MCP Pro joins the person's tailnet as its own device, and Funnel gives it a
+    /// Tailscale is the default way in: iMCP Pro joins the person's tailnet as its own device, and Funnel gives it a
     /// public https address that cloud apps can reach. Tailscale's free Personal plan covers it.
     private var tailscaleSection: some View {
         Section {
             switch serverController.remoteAccessState {
             case .running(let endpoint):
-                RowLabel(title: "Tailscale is on", subtitle: "MCP Pro is a device on your tailnet") {
+                RowLabel(title: "Tailscale is on", subtitle: "iMCP Pro is a device on your tailnet") {
                     SettingsIcon(symbol: "lock.shield", color: .indigo)
                 }
                 if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted == false {
@@ -114,7 +114,7 @@ struct RemoteAccessSettingsView: View {
                 }
                 logOutOfTailscaleButton
             case .needsApproval:
-                RowLabel(title: "Waiting for approval", subtitle: "An admin of your tailnet needs to approve MCP Pro") {
+                RowLabel(title: "Waiting for approval", subtitle: "An admin of your tailnet needs to approve iMCP Pro") {
                     SettingsIcon(symbol: "hourglass", color: .orange)
                 }
                 logOutOfTailscaleButton
@@ -134,7 +134,7 @@ struct RemoteAccessSettingsView: View {
         } header: {
             Text("Tailscale")
         } footer: {
-            Text("MCP Pro joins your tailnet as its own device. Tailscale's free Personal plan covers it.")
+            Text("iMCP Pro joins your tailnet as its own device. Tailscale's free Personal plan covers it.")
         }
     }
 
@@ -249,7 +249,7 @@ struct RemoteAccessSettingsView: View {
             Text("Cloudflare Tunnel")
         } footer: {
             Text(
-                "MCP Pro creates one tunnel and one address on your domain, and nothing else. Turning it off deletes both."
+                "iMCP Pro creates one tunnel and one address on your domain, and nothing else. Turning it off deletes both."
             )
         }
     }
@@ -472,7 +472,7 @@ private struct HubSettingsSection: View {
     }
 }
 
-/// The sheet that signs MCP Pro in to Tailscale and turns on Funnel, step by step.
+/// The sheet that signs iMCP Pro in to Tailscale and turns on Funnel, step by step.
 private struct TailscaleSignInSheet: View {
     @ObservedObject var remote: OnboardingModel
     @ObservedObject var serverController: ServerController
@@ -484,7 +484,7 @@ private struct TailscaleSignInSheet: View {
                 SettingsIcon(symbol: "person.badge.key.fill", color: .indigo)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sign In with Tailscale").font(.title3.bold())
-                    Text("MCP Pro joins your tailnet as its own device, and Funnel gives it a public address.")
+                    Text("iMCP Pro joins your tailnet as its own device, and Funnel gives it a public address.")
                         .foregroundStyle(.secondary)
                 }
             }

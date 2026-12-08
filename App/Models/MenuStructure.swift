@@ -11,8 +11,8 @@ enum MenuAction: String, CaseIterable, Equatable {
         switch self {
         case .settings: "Settings…"
         case .checkForUpdates: "Check for Updates…"
-        case .about: "About MCP Pro"
-        case .quit: "Quit MCP Pro"
+        case .about: "About iMCP Pro"
+        case .quit: "Quit iMCP Pro"
         }
     }
 }

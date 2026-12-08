@@ -237,7 +237,7 @@ struct MobileSettingsView: View {
                     .accessibilityLabel("Pairing code")
             }
             VStack(spacing: 4) {
-                Text("Scan in MCP Pro on your iPhone or iPad")
+                Text("Scan in iMCP Pro on your iPhone or iPad")
                     .font(.headline)
                 Text("Works once, until \(expires.formatted(date: .omitted, time: .shortened))")
                     .font(.caption)

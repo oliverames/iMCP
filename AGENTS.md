@@ -1,7 +1,7 @@
 # Standing rules for this fork
 
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
-`origin` is `oliverames/mcp-pro` (formerly `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
+`origin` is `oliverames/imcp-pro` (formerly `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
 
 ## Where things live
 
@@ -149,13 +149,13 @@ to `mattt/iMCP`:
   `SettingsModel`, which the fork's Settings window doesn't use; the fork's Debug captures are
   in `App/Debug`. `mattt/pairing-xwing` seals a network pairing key the fork's XPC helper
   doesn't have. The fork's `messages_fetch` follows #411: `threadRootId` with `chatId`, upstream's rules, on the fork's store.
-- **The MCP Pro name and icon** (Oliver, 2026-12-08): the fork is called MCP Pro in everything people
+- **The iMCP Pro name and icon** (Oliver, 2026-12-08): the fork is called iMCP Pro in everything people
   read (display names, Settings, alerts, permission prompts, About, README) and its icons use its own glyph, an upright M drawn
   as one continuous line in glass (`m.svg` in each `.icon`, the menu bar icons, `App/PublicIcons`, and the hub's
   `public/` favicons). The Dev icon has a blueprint background with no badge. Its source is
-  `../iMCP-assets/MCP Pro M thick.icon`. Identifiers stay `iMCP`: bundle IDs, `iMCP.app` and
+  `../iMCP-assets/iMCP Pro M thick.icon`. Identifiers stay `iMCP`: bundle IDs, `iMCP.app` and
   `iMCP Helper.app`, the `iMCP` key in client settings, the MCP server name, and the `iMCP on <Mac>` Bonjour name
-  the iPhone looks for. On merge, keep MCP Pro in UI text over upstream's iMCP.
+  the iPhone looks for. On merge, keep iMCP Pro in UI text over upstream's iMCP.
 - **Plain wording in the Mac app** (Oliver, 2026-12-07): "AI Apps" for the Clients tab, "Let AI Apps Connect"
   for the server switch, "Turn On/Off" for iMCP Helper, and "Replace" for re-rolling a token. On merge,
   keep these words over upstream's.
@@ -207,17 +207,17 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
   -derivedDataPath <scratch> build`, then `codesign --verify --deep --strict` on the app. Copy it only after both pass.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
-- MCP Pro releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
+- iMCP Pro releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
   bootstrap and with only the Reminders engine (public RemCTL), and refuses an app that carries the bootstrap or the
   Notes or Mail engine. It notarizes (keychain profile, or the Ames Consulting
-  App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "MCP Pro Sparkle EdDSA"
-  from 1Password, and leaves a draft release on `oliverames/mcp-pro`. Publish it with `VERSION=<x.y.z>
+  App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "iMCP Pro Sparkle EdDSA"
+  from 1Password, and leaves a draft release on `oliverames/imcp-pro`. Publish it with `VERSION=<x.y.z>
   Scripts/release.sh publish` only after Oliver says so. Apps check
-  `https://github.com/oliverames/mcp-pro/releases/latest/download/appcast.xml`; Debug builds and builds with the dev
+  `https://github.com/oliverames/imcp-pro/releases/latest/download/appcast.xml`; Debug builds and builds with the dev
   bootstrap (Oliver's Macs, which keep the Notes and Mail engines) never check.
 - An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
   Before pushing, this prints nothing:
-  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|MCP Pro|Assets/m\.svg|blueprint-grid'`
+  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP Pro|Assets/m\.svg|blueprint-grid'`
 
 ## Working rules
 

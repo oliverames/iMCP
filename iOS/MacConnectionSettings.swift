@@ -63,7 +63,7 @@ struct MacConnectionSection: View {
         } footer: {
             Text(
                 isPaired
-                    ? "To let Siri make changes after you confirm them, turn on \"Siri can make changes\" for this iPhone in MCP Pro on your Mac, under Settings > iPhone & iPad."
+                    ? "To let Siri make changes after you confirm them, turn on \"Siri can make changes\" for this iPhone in iMCP Pro on your Mac, under Settings > iPhone & iPad."
                     : "Enter the Mac address and an access token from iMCP on your Mac (Settings > Advanced), or pair from the Mac tab. The token stays in the Keychain and is only sent to that Mac."
             )
         }

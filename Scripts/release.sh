@@ -26,11 +26,11 @@ SPARKLE_BIN="${SPARKLE_BIN:-}"
 SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_PRIVATE_KEY_FILE:-}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-umlRf4J6cuPFofoJw3+v4hORbEAxJ63KO2FYeevnCf0=}"
 APPCAST_DIR="${APPCAST_DIR:-${DIST_DIR}/appcast}"
-APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/mcp-pro}"
-RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/mcp-pro/releases/download}"
+APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/imcp-pro}"
+RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/imcp-pro/releases/download}"
 DRY_RUN="${DRY_RUN:-}"
-# MCP Pro (fork): gh would otherwise pick the upstream remote in this checkout.
-export GH_REPO="${GH_REPO:-oliverames/mcp-pro}"
+# iMCP Pro (fork): gh would otherwise pick the upstream remote in this checkout.
+export GH_REPO="${GH_REPO:-oliverames/imcp-pro}"
 BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
 BOOTSTRAP_VALUES_FILE=""
 SPARKLE_KEY_TEMP=""
@@ -47,7 +47,7 @@ Usage: Scripts/release.sh [command]
 
 Commands:
   all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default); the Release workflow publishes
-  local       MCP Pro: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
+  local       iMCP Pro: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
   check       Quick release build check
   bump        Bump version/build numbers
   archive     Create an Xcode archive for direct distribution
@@ -754,7 +754,7 @@ appcast() {
   build_appcast
 }
 
-# MCP Pro (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
+# iMCP Pro (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
 # Remember the real values so the exported app can be searched for them, then generate the empty file.
 use_public_bootstrap() {
   BOOTSTRAP_VALUES_FILE="$(mktemp)"
@@ -857,7 +857,7 @@ use_sparkle_key_from_1password() {
   fi
   SPARKLE_KEY_TEMP="$(mktemp)"
   chmod 600 "${SPARKLE_KEY_TEMP}"
-  op read "op://Development/MCP Pro Sparkle EdDSA/credential" > "${SPARKLE_KEY_TEMP}"
+  op read "op://Development/iMCP Pro Sparkle EdDSA/credential" > "${SPARKLE_KEY_TEMP}"
   SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_KEY_TEMP}"
 }
 

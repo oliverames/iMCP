@@ -35,10 +35,10 @@ extension MobileDomain {
         switch self {
         case .health:
             return
-                "Sends the Health data you allow to MCP Pro on your Mac. Any AI app that you approve in MCP Pro can read it while Health is on in MCP Pro."
+                "Sends the Health data you allow to iMCP Pro on your Mac. Any AI app that you approve in iMCP Pro can read it while Health is on in iMCP Pro."
         case .alarms:
             return
-                "Lets AI apps that you approve in MCP Pro set alarms and timers on this device. They sound even in silent mode and Focus, and you can cancel them here."
+                "Lets AI apps that you approve in iMCP Pro set alarms and timers on this device. They sound even in silent mode and Focus, and you can cancel them here."
         }
     }
 }
@@ -150,7 +150,7 @@ actor PhoneBackend: MobileBackend {
         }
         guard PhoneSettings.isEnabled(domain) else {
             throw MobileError(
-                "\(domain.title) is off in MCP Pro on the iPhone or iPad. Turn it on there to use \(tool)."
+                "\(domain.title) is off in iMCP Pro on the iPhone or iPad. Turn it on there to use \(tool)."
             )
         }
         return try await service.call(tool, MobileArguments(input))
