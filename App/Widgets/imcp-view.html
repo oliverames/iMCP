@@ -1570,9 +1570,11 @@ body {
     // A change to several reminders: how many, and which failed.
     if (data && typeof data === "object" && !Array.isArray(data) && Array.isArray(data.succeeded) && Array.isArray(data.results)) {
       const n = data.succeeded.length, bad = (data.failed || []).length + (data.uncertain || []).length;
-      const verb = humanize(String(data.operation || "Updated"));
+      const op = String(data.operation || "");
+      const verb = { complete: "Completed", delete: "Deleted", flag: "Flagged", unflag: "Unflagged", restore: "Restored", move: "Moved", update: "Updated" }[op] || humanize(op || "Updated");
+      const title = op === "uncomplete" ? "Marked " + count(n, "reminder", "reminders") + " as not completed" : verb + " " + count(n, "reminder", "reminders");
       card.append(el("div", "ahead", el("div", "ok", okIcon()),
-        el("div", null, el("div", "atitle", verb + " " + count(n, "reminder", "reminders")),
+        el("div", null, el("div", "atitle", title),
           bad ? el("div", "asub missed", count(bad, "reminder", "reminders") + " not changed") : null)));
       return card;
     }
