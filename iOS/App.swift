@@ -24,6 +24,7 @@ struct MobileApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                activity.loadIfNeeded()
                 connection.start()
                 Task { await PhoneBackend.shared.syncAll() }
                 // Keep Siri's copy of the Mac's notes and contacts current.

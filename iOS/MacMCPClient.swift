@@ -435,25 +435,42 @@ enum MacMCPClient: Sendable {
 }
 
 /// What each Siri tool call did, for a run on a device. os_log can't be read from a physical
-/// device, so every build also appends to the App Group's mac-client.log, which devicectl can
-/// copy off. It names routes, tools, and durations, and never holds a key or token.
+/// device, so every build also appends to the App Group's mac-client.log. Debug builds mirror it
+/// into Documents, which devicectl can copy off. It names routes, tools, and durations, and never
+/// holds a key or token.
 enum MacCallLog {
     private static let queue = DispatchQueue(label: "co.dododo.iMCP.iOS.mac-call-log")
     private static let limit = 256 * 1024
+    private static let fileName = "mac-client.log"
 
     static func note(_ message: String) {
         MacMCPClient.log.info("\(message, privacy: .public)")
         queue.async {
             let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
             guard let directory = MobileAppGroup.containerURL() else { return }
-            let url = directory.appendingPathComponent("mac-client.log")
-            let old = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            let url = directory.appendingPathComponent(fileName)
+            let old: String
+            if FileManager.default.fileExists(atPath: url.path) {
+                // Protected while the phone is locked: skip the line rather than start the log over.
+                guard let saved = try? Data(contentsOf: url) else { return }
+                old = String(decoding: saved, as: UTF8.self)
+            } else {
+                old = ""
+            }
             let kept = old.utf8.count > limit ? "" : old
-            try? (kept + line).write(to: url, atomically: true, encoding: .utf8)
-            // The App Group is outside what devicectl can copy, so mirror the log into Documents.
+            let data = Data((kept + line).utf8)
+            // Only read on demand while the device is unlocked, so it gets complete protection.
+            try? data.write(to: url, options: [.atomic, .completeFileProtection])
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("mac-client.log")
-            try? (kept + line).write(to: documents, atomically: true, encoding: .utf8)
+                .appendingPathComponent(fileName)
+            #if DEBUG
+                try? data.write(to: documents, options: [.atomic, .completeFileProtection])
+            #else
+                // Release builds don't mirror the log; remove a copy an earlier build left.
+                if FileManager.default.fileExists(atPath: documents.path) {
+                    try? FileManager.default.removeItem(at: documents)
+                }
+            #endif
         }
     }
 }
