@@ -23,9 +23,8 @@
       "layers" : [
         {
           "glass" : true,
-          "image-name" : "knot.svg",
-          "name" : "knot",
-          "fill" : { "solid" : "srgb:1.00000,1.00000,1.00000,1.00000" }
+          "image-name" : "mcp.svg",
+          "name" : "mcp"
         }
       ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
