@@ -319,6 +319,10 @@ bump_version() {
     fi
   done < "${PROJECT_FILE}"
   mv "${tmp_file}" "${PROJECT_FILE}"
+  # App Store Connect takes only numbers in an iOS version, so the iOS targets get 2.0.0 for 2.0.0-beta.1.
+  IOS_VERSION="${VERSION%%-*}" perl -0pi -e \
+    's/(isa = XCBuildConfiguration;.*?\n\t\t\};)/my $b = $1; $b =~ s{MARKETING_VERSION = [^;]+;}{MARKETING_VERSION = $ENV{IOS_VERSION};} if $b =~ m{SDKROOT = iphoneos;}; $b/gse' \
+    "${PROJECT_FILE}"
 }
 
 build_zip() {
