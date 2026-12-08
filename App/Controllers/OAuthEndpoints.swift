@@ -269,7 +269,13 @@ final class OAuthEndpoints: @unchecked Sendable {
         if let pending = query["pending"] {
             return await continuePending(pending, cookie: message.header("Cookie"), host: host)
         }
-        if let wait = authority.admitAuthorization(remote: remote) { return tooManyRequests(wait, json: false) }
+        // A request counts against the sender's budget only once its client and redirect check out, so junk
+        // can't spend the budget that requests without a sender address share. The exception is a client ID that
+        // is a URL: resolving it may fetch from a host the sender picked, so that counts before the fetch.
+        let fetchesMetadata = query["client_id"].map { OAuthAuthority.metadataURL(for: $0) != nil } ?? false
+        if fetchesMetadata, allowsMetadataClients, let wait = authority.admitAuthorization(remote: remote) {
+            return tooManyRequests(wait, json: false)
+        }
         // Errors about the client or the redirect URI show a page, and never redirect,
         // because the redirect URI isn't trusted until it matches a registered one.
         if !allowsMetadataClients, let clientID = query["client_id"], OAuthAuthority.metadataURL(for: clientID) != nil {
@@ -285,6 +291,9 @@ final class OAuthEndpoints: @unchecked Sendable {
             client.redirectURIs.contains(where: { OAuthAuthority.redirectURI(redirectURI, matches: $0) })
         else {
             return Self.errorPage("The app's redirect address doesn't match its registration.")
+        }
+        if !fetchesMetadata, let wait = authority.admitAuthorization(remote: remote) {
+            return tooManyRequests(wait, json: false)
         }
         let state = query["state"]
         // Registration is open to anyone, so a redirect URI says nothing about its owner. Until the owner has

@@ -237,7 +237,6 @@ struct OAuthApprovalView: View {
             redirectsToThisMac: false,
             clientID: "imcpc_IWvdupAbCdEf",
             redirectURI: "https://claude.ai/api/mcp/auth_callback",
-            verificationCode: "292982",
             isNewSelfRegisteredApp: true
         ),
         enabledServiceNames: ["Calendar", "Contacts", "Mail", "Notes", "Reminders"],
@@ -257,7 +256,6 @@ struct OAuthApprovalView: View {
             redirectsToThisMac: false,
             clientID: "imcpc_xyz",
             redirectURI: "https://tool.example/callback",
-            verificationCode: "104857",
             isNewSelfRegisteredApp: true,
             requestedScope: "mcp:read"
         ),

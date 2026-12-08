@@ -1161,14 +1161,31 @@ final class OAuthTests: XCTestCase {
     func testAuthorizeLimitDoesNotCountOtherSenders() async throws {
         let authority = makeAuthority()
         let endpoints = OAuthEndpoints(authority: authority)
+        let client = try register(authority)
+        // A known client and redirect, but no response_type: counted, then refused.
+        let counted = "client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
         var junkStatus = 0
         for _ in 0 ..< 12 {
-            junkStatus = await endpoints.handle(get("/authorize", query: "client_id=x"), host: host, remote: "v4:junk")
+            junkStatus = await endpoints.handle(get("/authorize", query: counted), host: host, remote: "v4:junk")
                 .statusCode
         }
         XCTAssertEqual(junkStatus, 429)
-        let real = await endpoints.handle(get("/authorize", query: "client_id=x"), host: host, remote: "v4:real")
+        let real = await endpoints.handle(get("/authorize", query: counted), host: host, remote: "v4:real")
         XCTAssertEqual(real.statusCode, 400)
+    }
+
+    func testUnknownClientsDoNotSpendTheSharedBudget() async throws {
+        let authority = makeAuthority()
+        let endpoints = OAuthEndpoints(authority: authority)
+        // Requests without a sender address share one budget; ones for an unknown client never touch it.
+        for _ in 0 ..< 30 {
+            let junk = await endpoints.handle(get("/authorize", query: "client_id=x"), host: host)
+            XCTAssertEqual(junk.statusCode, 400)
+        }
+        let client = try register(authority)
+        let counted = "client_id=\(client.id)&redirect_uri=\(OAuthEndpoints.formEncode(redirect))"
+        let real = await endpoints.handle(get("/authorize", query: counted), host: host)
+        XCTAssertEqual(real.statusCode, 400, "Refused for its missing response_type, not rate-limited")
     }
 
     func testMetadataFetchGivesUpWhenNameLookupHangs() async throws {
@@ -1685,9 +1702,9 @@ final class OAuthTests: XCTestCase {
         XCTAssertTrue(bare.defaultReadOnly)
         XCTAssertTrue(bare.canGrantFullAccess)
         XCTAssertFalse(bare.requestsReadOnlyOnly)
-        // Asking for mcp:write starts the choice on full access.
+        // Even asking for mcp:write starts the choice on read-only; the owner turns on changes.
         let write = try request("mcp mcp:write")
-        XCTAssertFalse(write.defaultReadOnly)
+        XCTAssertTrue(write.defaultReadOnly)
         XCTAssertTrue(write.canGrantFullAccess)
         // Asking for mcp:read offers read-only only.
         let read = try request("mcp:read")
@@ -1698,10 +1715,11 @@ final class OAuthTests: XCTestCase {
         let both = try request("mcp:read mcp:write")
         XCTAssertFalse(both.requestsReadOnlyOnly)
         XCTAssertTrue(both.canGrantFullAccess)
-        // claude.ai sends only `mcp`, which asks for full access, so its choice starts there.
+        // A claude.ai redirect proves nothing, so it doesn't start the choice on full access either.
         let claude = try request("mcp", redirect: redirect)
         XCTAssertNotNil(claude.knownApp)
-        XCTAssertFalse(claude.defaultReadOnly)
+        XCTAssertTrue(claude.defaultReadOnly)
+        XCTAssertTrue(claude.canGrantFullAccess)
         // A well-known app that asks for read-only still gets only that.
         let claudeRead = try request("mcp:read", redirect: redirect)
         XCTAssertTrue(claudeRead.defaultReadOnly)
@@ -2084,19 +2102,38 @@ extension OAuthTests {
             return XCTFail("Expected a started request")
         }
         clock.advance(OAuthFloodLimits.standard.registrationProtection + 1)
-        for _ in 1 ..< OAuthAuthority.maximumRegisteredClients { _ = try register(authority) }
-        // Every other client registered moments ago, so there is nothing to evict.
-        XCTAssertThrowsError(try register(authority)) { XCTAssertEqual(($0 as? OAuthError)?.status, 503) }
-        let resolved = await authority.resolveClient(id: waiting.id)
-        XCTAssertEqual(resolved?.id, waiting.id)
-        // Later, an old unused registration makes room, and the app, asking again, still stays.
+        let early = try register(authority)
+        clock.advance(1)
+        for _ in 2 ..< OAuthAuthority.maximumRegisteredClients { _ = try register(authority) }
+        // Every other client registered moments ago. A new one still gets in, by evicting the oldest of them,
+        // so a flood can't lock out registration; the waiting app stays.
+        clock.advance(1)
+        let newest = try register(authority)
+        let waitingStays = await authority.resolveClient(id: waiting.id)
+        XCTAssertEqual(waitingStays?.id, waiting.id)
+        let earlyGone = await authority.resolveClient(id: early.id)
+        XCTAssertNil(earlyGone)
+        // Once some are older than the protection time, those go first, and the newest stays.
         guard case .started = pendingRequest(authority, waiting, remote: "v4:owner") else {
             return XCTFail("Expected a started request")
         }
         clock.advance(OAuthFloodLimits.standard.registrationProtection + 1)
-        XCTAssertNoThrow(try register(authority))
+        _ = try register(authority)
+        let newestStays = await authority.resolveClient(id: newest.id)
+        XCTAssertEqual(newestStays?.id, newest.id)
         let stillThere = await authority.resolveClient(id: waiting.id)
         XCTAssertEqual(stillThere?.id, waiting.id)
+    }
+
+    func testNoisySendersCannotLockAnotherSenderOutOfRegistration() {
+        let authority = standardAuthority(clock: Clock())
+        var wait: Int?
+        for noisy in ["v4:noisy-1", "v4:noisy-2", "v4:noisy-3"] {
+            for _ in 0 ..< 25 { wait = authority.admitRegistration(remote: noisy) }
+            XCTAssertNotNil(wait, noisy)
+        }
+        XCTAssertNil(authority.admitRegistration(remote: "v4:owner"))
+        XCTAssertNil(authority.admitRegistration())
     }
 
     func testRefreshTokensStopWorkingAfterNinetyIdleDays() throws {

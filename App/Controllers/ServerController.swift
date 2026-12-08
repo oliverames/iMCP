@@ -902,8 +902,8 @@ final class ServerController: ObservableObject {
 
     private func presentOAuthApproval(_ entry: ApprovalQueue<OAuthApprovalRequest, OAuthApprovalWaiter>.Entry) {
         let key = entry.key
-        let request = entry.request
-        // The authority holds the code and compares it; the window and the phone never see it.
+        // The authority holds the code and compares it by request ID; the window and the phone never get it.
+        let request = entry.request.withoutCode
         let authority = OAuthAuthority.shared
         approvalWindowController.showOAuthApprovalWindow(
             id: key,

@@ -161,14 +161,10 @@ struct OAuthApprovalRequest: Equatable, Sendable {
 
     /// Where the dialog's access choice starts.
     ///
-    /// `mcp` asks for full access, as `mcp:write` does, but most apps send only `mcp` (claude.ai does),
-    /// so starting every such request on read-only left owners with read-only grants they never chose.
-    /// The choice starts on full access for a request that asked for `mcp:write`, or that comes from a
-    /// well-known product (judged by its redirect, see ``knownApp``). Other apps start on read-only.
-    var defaultReadOnly: Bool {
-        if requestsReadOnlyOnly { return true }
-        return !(requestedScopes.contains(OAuthScope.write) || knownApp != nil)
-    }
+    /// Always read-only. Full access needs the owner to turn on "Allow it to make changes" (and the app not to
+    /// have asked for read-only). Nothing in the request, the redirect host least of all, starts it on full
+    /// access, since the sender controls all of it.
+    var defaultReadOnly: Bool { true }
 
     /// Whether the owner may approve full access: not when the app asked for read-only.
     var canGrantFullAccess: Bool { !requestsReadOnlyOnly }
@@ -177,11 +173,18 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     static let newSelfRegisteredAppWarning =
         "New app that registered itself. Approve only if you just started connecting it."
 
-    /// The well-known product whose site the redirect URI names. It only picks a logo and where the access
-    /// choice starts. It proves nothing: anyone can register a client with a claude.ai redirect URI and run the
+    /// The well-known product whose site the redirect URI names. It only picks a logo. It proves nothing: anyone can register a client with a claude.ai redirect URI and run the
     /// authorization from their own HTTP client, which then receives the code. So it never renames the app,
     /// hides the redirect, or drops a warning. The code that the owner types is what ties a request to them.
     var knownApp: KnownOAuthApp? { KnownOAuthApp.match(redirectURI: redirectURI, clientName: clientName) }
+
+    /// This request with its code removed, for the approval window and the iPhone prompt. They check a typed
+    /// code through the authority by the request's ID, so they never need, or get, the code itself.
+    var withoutCode: OAuthApprovalRequest {
+        var copy = self
+        copy.verificationCode = ""
+        return copy
+    }
 
     /// The warnings that the approval window and the iPhone prompt show, most important first.
     var warnings: [String] {
@@ -386,10 +389,10 @@ final class OAuthAuthority: @unchecked Sendable {
     private var registrations = KeyedAuthLimiter(maximumFailures: 20, window: 60, blockDuration: 60)
     /// Registrations without a sender address, which all share one smaller budget.
     private var anonymousRegistrations = KeyedAuthLimiter(maximumFailures: 10, window: 60, blockDuration: 60)
-    /// Registrations from everyone together. With ``OAuthFloodLimits/registrationProtection`` of two minutes,
-    /// this keeps the protected registrations well under ``maximumRegisteredClients``, so there is always an
-    /// old, unused one to evict for a new app.
-    private var allRegistrations = KeyedAuthLimiter(maximumFailures: 40, window: 60, blockDuration: 60)
+    /// Registrations from everyone together. Only a guard against runaway work (each registration writes to the
+    /// Keychain): it sits far above what the per-sender budgets let a few senders reach, so noisy senders can't
+    /// use it up and lock out another sender's registration.
+    private var allRegistrations = KeyedAuthLimiter(maximumFailures: 600, window: 60, blockDuration: 60)
     private var authorizations = KeyedAuthLimiter(maximumFailures: 10, window: 60, blockDuration: 60)
     /// When each recent prompt without a sender address started, for ``OAuthFloodLimits/anonymousPromptsPerMinute``.
     private var anonymousPromptStarts: [Date] = []
@@ -565,7 +568,7 @@ final class OAuthAuthority: @unchecked Sendable {
 
     /// Counts a registration from `remote` and returns the seconds to wait if it made too many.
     /// Each known sender has its own count, so one sender's traffic doesn't block the others. Senders without
-    /// an address share a smaller count, and everyone together has a ceiling too (see ``allRegistrations``).
+    /// an address share a smaller count. A high overall ceiling only guards against runaway work (see ``allRegistrations``).
     func admitRegistration(remote: String = "") -> Int? {
         lock.withLock {
             let time = now()
@@ -603,18 +606,19 @@ final class OAuthAuthority: @unchecked Sendable {
             let time = now()
             if registered.count >= Self.maximumRegisteredClients {
                 // A client with a grant stays: its owner would have to connect again. So does one with a request
-                // waiting for the owner, or one that registered moments ago and is about to start one, so that a
-                // flood of registrations can't push out the app the owner is connecting. Only the rest can go,
-                // oldest first.
+                // waiting for the owner, so that a flood of registrations can't push out the app the owner is
+                // connecting. The rest go oldest first, preferring ones older than the protection time; when every
+                // one is newer, the oldest still goes, so a flood can't lock out a new registration either.
                 _ = try? loadIfNeeded()
                 var kept = Set(grants.map(\.clientID))
                 kept.formUnion(pending.values.filter { $0.expires > time }.map(\.client.id))
+                let evictable = registered.filter { !kept.contains($0.key) }
+                let settled = evictable.filter {
+                    time.timeIntervalSince($0.value.at) >= floodLimits.registrationProtection
+                }
                 guard
-                    let oldest = registered.filter({
-                        !kept.contains($0.key)
-                            && time.timeIntervalSince($0.value.at) >= floodLimits.registrationProtection
-                    })
-                    .min(by: { $0.value.at < $1.value.at })
+                    let oldest = (settled.isEmpty ? evictable : settled)
+                        .min(by: { $0.value.at < $1.value.at })
                 else {
                     throw OAuthError(
                         code: "temporarily_unavailable",
@@ -1448,10 +1452,21 @@ final class OAuthAuthority: @unchecked Sendable {
         do {
             grants = try storage.load()
             // A grant saved before idle expiry existed counts as used now, so the update that adds the expiry
-            // can't end it. The time reaches storage with the next save.
+            // can't end it. The time is saved at once, so the idle clock starts once, not at every launch.
             let loadedAt = now()
+            var stamped = false
             for index in grants.indices where grants[index].refreshUsedAt == nil {
                 grants[index].refreshUsedAt = loadedAt
+                stamped = true
+            }
+            if stamped {
+                do {
+                    try storage.save(grants)
+                } catch {
+                    log.error(
+                        "Failed to save when OAuth grants were last refreshed: \(String(describing: error), privacy: .public)"
+                    )
+                }
             }
             do {
                 tombstones = try storage.loadTombstones().merging(tombstones) { max($0, $1) }
