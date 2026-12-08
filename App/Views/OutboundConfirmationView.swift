@@ -153,7 +153,7 @@ final class OutboundConfirmationWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Treat closing a window with the title bar button as Cancel.
-    func windowWillClose(_ notification: Notification) {
+    func windowWillClose(_ notification: Foundation.Notification) {
         guard let window = notification.object as? NSWindow,
             let id = windows.first(where: { $0.value === window })?.key
         else { return }
