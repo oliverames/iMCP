@@ -27,7 +27,6 @@ enum DevBootstrap {
 
     static let iosUnpairedDefaultsKey = "devBootstrap.iosUnpaired"
     static let macUnpairedDeviceIDsKey = "devBootstrap.macUnpairedDeviceIDs"
-    static let macUnattendedSeededKey = "devBootstrap.macApprovalModeSeeded"
     static let macCloudflareSeededKey = "devBootstrap.macCloudflareSeeded"
     /// Set once a Mac that was seeded with the old hostname has moved to the bootstrap's current one.
     static let macCloudflareHostMigratedKey = "devBootstrap.macCloudflareHostMigrated.v2"
@@ -168,7 +167,9 @@ enum DevBootstrap {
 
     #if os(macOS)
         /// Seeds Cloudflare `cert.pem`, default Cloudflare hostname, mobile Cloudflare URL, and default
-        /// approval mode on Oliver's Mac dev builds if not already configured.
+        /// services on Oliver's Mac dev builds if not already configured.
+        /// It never turns on Approve automatically, which stays off for new installs; an install keeps the
+        /// value it already has, including one an older bootstrap seeded.
         static func seedMacDefaultsAndCertIfNeeded(
             defaults: UserDefaults = .standard,
             containerCertURL: URL
@@ -318,15 +319,6 @@ enum DevBootstrap {
                 ] where defaults.object(forKey: serviceKey) == nil {
                     defaults.set(true, forKey: serviceKey)
                 }
-            }
-
-            if !defaults.bool(forKey: macUnattendedSeededKey) {
-                if defaults.object(forKey: Unattended.defaultsKey) == nil,
-                    defaults.string(forKey: Unattended.legacyDefaultsKey) == nil
-                {
-                    defaults.set(true, forKey: Unattended.defaultsKey)
-                }
-                defaults.set(true, forKey: macUnattendedSeededKey)
             }
         }
 

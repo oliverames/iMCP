@@ -2188,6 +2188,34 @@ final class CloudflareTunnelTests: XCTestCase {
         XCTAssertThrowsError(try CloudflareAccount.parseCertPEM("not valid base64!!!"))
     }
 
+    func testFindBinaryPrefersBundledCloudflaredAndTrustsNoOtherUnchecked() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "cloudflared-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("iMCP.app", isDirectory: true)
+        let helpers = app.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let installed = root.appendingPathComponent("cloudflared")
+        let bundled = helpers.appendingPathComponent("cloudflared")
+        for url in [installed, bundled] {
+            try Data("#!/bin/sh\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        let trusting = SystemCloudflareProcessRunner(bundleURL: app, fallbackPaths: [installed.path]) { _ in true }
+        XCTAssertEqual(trusting.findBinary()?.standardizedFileURL, bundled.standardizedFileURL)
+
+        // Without a bundled copy, an installed one is used only if its signature is trusted.
+        try FileManager.default.removeItem(at: bundled)
+        XCTAssertEqual(trusting.findBinary()?.standardizedFileURL, installed.standardizedFileURL)
+        let untrusting = SystemCloudflareProcessRunner(bundleURL: app, fallbackPaths: [installed.path]) { _ in false }
+        XCTAssertNil(untrusting.findBinary())
+        // An unsigned script doesn't pass the real signature check.
+        XCTAssertFalse(SystemCloudflareProcessRunner.isSignedByOwnTeam(installed))
+    }
+
     func testDiscoverZonesFallsBackToSingleZoneOnListForbidden() async throws {
         let recorder = MockCloudflareTransport { request in
             let path = request.url?.path ?? ""

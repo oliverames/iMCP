@@ -203,13 +203,19 @@ way in, Settings → Remote Access hides the Tailscale, Funnel and custom Cloudf
 - The gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` must exist (`Scripts/generate-bootstrap-secrets.sh`
   makes it). Never commit it.
 - Tests: scheme `imcp-serverTests`. A stale `../engines/dist` fails the build; run `../engines/assemble.sh`.
+  A Release build stops if it would embed engines without that check; Debug only warns.
 - Signed app: `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES
-  -derivedDataPath <scratch> build`, then `codesign --verify --deep --strict` on the app. Copy it only after both pass.
+  -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>`, which runs `codesign --verify --deep
+  --strict` and fails on `get-task-allow` in any Mach-O or a main executable without the hardened runtime. Copy the app
+  only after both pass. Release builds carry no `get-task-allow` (`CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` on the Mac
+  targets; `Scripts/embed-engines.sh` strips it from the Catalyst helper), so no process can attach a debugger and use
+  iMCP Helper's permissions. iMCP Helper refuses to run engines unless its own signature, engines included, validates.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - MCP Pro releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
   bootstrap and with only the Reminders engine (public RemCTL), and refuses an app that carries the bootstrap or the
-  Notes or Mail engine. It notarizes (keychain profile, or the Ames Consulting
+  Notes or Mail engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
+  back, even after a failure. It notarizes (keychain profile, or the Ames Consulting
   App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "MCP Pro Sparkle EdDSA"
   from 1Password, and leaves a draft release on `oliverames/mcp-pro`. Publish it with `VERSION=<x.y.z>
   Scripts/release.sh publish` only after Oliver says so. Apps check

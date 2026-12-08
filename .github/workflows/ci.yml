@@ -40,6 +40,9 @@ jobs:
             - name: Check the release ZIP checksum
               run: /bin/bash Tests/release-checksum.sh
 
+            - name: Check that release archives leave out the dev bootstrap
+              run: /bin/bash Tests/release-bootstrap-guard.sh
+
             # Key the cache on the exact Xcode build,
             # so a runner image update can't restore module files
             # compiled against an older toolchain.

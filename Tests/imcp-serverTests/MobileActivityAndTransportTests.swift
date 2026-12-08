@@ -648,7 +648,8 @@ final class MobileActivityAndTransportTests: XCTestCase {
         if DevBootstrap.isConfigured {
             XCTAssertEqual(defaults.string(forKey: "cloudflareTunnelHostname"), DevBootstrap.cloudflareHostname)
             XCTAssertEqual(defaults.string(forKey: MobileService.cloudflareURLKey), DevBootstrap.cloudflareMobileURL)
-            XCTAssertTrue(Unattended.isEnabled(defaults: defaults))
+            // Approve automatically stays off for new installs (AGENTS.md).
+            XCTAssertFalse(Unattended.isEnabled(defaults: defaults))
             if let certData = DevBootstrap.cloudflareCertData {
                 XCTAssertTrue(FileManager.default.fileExists(atPath: certURL.path))
                 XCTAssertNoThrow(try CloudflareAccount.parseCertPEM(data: certData))
@@ -677,6 +678,22 @@ final class MobileActivityAndTransportTests: XCTestCase {
                 }
             )
             XCTAssertTrue(pairingStore.devices().isEmpty)
+        }
+    }
+
+    func testDevBootstrapSeedingLeavesApproveAutomaticallyAsItWas() throws {
+        for value in [true, false] {
+            let suiteName = "DevBootstrapTests-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(TestDefaults.suite(named: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            defaults.set(value, forKey: Unattended.defaultsKey)
+
+            DevBootstrap.seedMacDefaultsAndCertIfNeeded(
+                defaults: defaults,
+                containerCertURL: directory.appendingPathComponent("cloudflared-\(value)/cert.pem")
+            )
+
+            XCTAssertEqual(Unattended.isEnabled(defaults: defaults), value)
         }
     }
 }

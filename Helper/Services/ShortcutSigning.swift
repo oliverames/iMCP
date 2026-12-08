@@ -17,6 +17,19 @@ enum ShortcutSigning {
     static let toolPath = "/usr/bin/shortcuts"
     static let maximumBytes = 5_000_000
 
+    /// A fixed environment, as TerminalRunner and the engines use,
+    /// so that nothing from the helper's own environment reaches the tool.
+    static var environment: [String: String] {
+        [
+            "HOME": NSHomeDirectory(),
+            "USER": NSUserName(),
+            "LOGNAME": NSUserName(),
+            "TMPDIR": NSTemporaryDirectory(),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "LANG": "en_US.UTF-8",
+        ]
+    }
+
     /// Signs the file at `input` so that anyone can import it, and writes the result to `output`.
     /// `shortcuts sign` accepts only an input whose name ends in `.shortcut`.
     static func sign(input: URL, output: URL, toolPath: String = toolPath) throws {
@@ -25,7 +38,7 @@ enum ShortcutSigning {
             child = try EngineChild(
                 executable: toolPath,
                 arguments: ["sign", "--mode", "anyone", "--input", input.path, "--output", output.path],
-                environment: ProcessInfo.processInfo.environment
+                environment: environment
             )
         } catch {
             throw ShortcutSigningError(message: error.localizedDescription)
