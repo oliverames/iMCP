@@ -1,3 +1,8 @@
+## 2026-12-08 - Live test of upstream #419 in Claude Desktop
+
+- Built `feat/result-cards` (7518f7e) as a Debug app under a throwaway bundle ID and ran its `imcp-server` as a local Claude Desktop server. Nine reads and a reminder create, complete and delete all worked; results posted on mattt/iMCP#419. Cards weren't observed (the chat lacked the local server, and Code sessions show text). Test build, worktree, branch and config entry removed.
+- **Learned**: an xcodebuild Debug `imcp-server` comes out ad-hoc as `imcp-server-<hash>`, which the app rejects (-67050) until it's signed with identifier `imcp-server`; an AppleScript `quit app "iMCP"` also quits a test copy with the same name.
+
 ## 2026-12-08 - Every tool has a result card (closes #48)
 
 - 00ee2ea: the last cards. Reminders groups, smart lists, templates, sections, sharing, tags, icons and status; Notes structure, tags, paragraph links, Markdown and attachments; the Messages export, a resolved place and file info; titled changes for list and note writes. Multi-action tools use `collection:<Title>`: a list action draws its items, and a change says whether anything changed.
