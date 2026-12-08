@@ -230,7 +230,8 @@ private struct FunnelACLGuidanceView: View {
 
 /// The hub at the shared address: where connectors and the iPhone connect, which Mac serves them now, and each Mac
 /// in the order they serve, with its nickname. Each Mac's menu renames it, pauses it, moves it, or forgets it.
-/// The arrangement is kept by the hub, so every Mac shows the same.
+/// The arrangement is kept by the hub, so every Mac shows the same. Trust is per Mac: another Mac's settings and
+/// approvals are taken only once this Mac trusts its signing key.
 private struct HubSettingsSection: View {
     @ObservedObject var hub: HubController
     @ObservedObject var cloudflare: CloudflareTunnelController
@@ -238,6 +239,7 @@ private struct HubSettingsSection: View {
     @State private var renaming: String?
     @State private var nickname = ""
     @State private var forgetting: String?
+    @State private var trusting: String?
 
     var body: some View {
         Section {
@@ -299,8 +301,20 @@ private struct HubSettingsSection: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(
-                    "The hub stops sending it requests and drops its approvals. If it is still running, it joins again."
+                    "The hub stops sending it requests and drops its approvals, and this Mac stops trusting its key. "
+                        + "If it is still running, it joins again."
                 )
+            }
+            .alert(
+                "Trust \(trusting.map(hub.macs.name(for:)) ?? "this Mac")?",
+                isPresented: isTrusting
+            ) {
+                Button("Trust") {
+                    if let node = trusting { Task { await hub.trust(node) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(trustMessage(trusting))
             }
         }
     }
@@ -310,35 +324,41 @@ private struct HubSettingsSection: View {
         let isThisMac = node == identity.node
         let paused = hub.macs.isPaused(node)
         LabeledContent {
-            Menu {
-                Button("Rename…") {
-                    nickname = hub.macs.nicknames[node] ?? ""
-                    renaming = node
+            HStack {
+                if !isThisMac && needsTrust(node) {
+                    Button("Trust…") { trusting = node }
                 }
-                Button(paused ? "Resume Serving" : "Pause Serving") {
-                    Task { await hub.setPaused(node, !paused) }
-                }
-                Divider()
-                Button("Move Up") { Task { await hub.move(node, by: -1) } }
-                    .disabled(index == 0)
-                Button("Move Down") { Task { await hub.move(node, by: 1) } }
-                    .disabled(index == count - 1)
-                if !isThisMac {
+                Menu {
+                    Button("Rename…") {
+                        nickname = hub.macs.nicknames[node] ?? ""
+                        renaming = node
+                    }
+                    Button(paused ? "Resume Serving" : "Pause Serving") {
+                        Task { await hub.setPaused(node, !paused) }
+                    }
                     Divider()
-                    Button("Forget…", role: .destructive) { forgetting = node }
+                    Button("Move Up") { Task { await hub.move(node, by: -1) } }
+                        .disabled(index == 0)
+                    Button("Move Down") { Task { await hub.move(node, by: 1) } }
+                        .disabled(index == count - 1)
+                    if !isThisMac {
+                        Divider()
+                        Button("Forget…", role: .destructive) { forgetting = node }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Actions for \(hub.macs.name(for: node))")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel("Actions for \(hub.macs.name(for: node))")
         } label: {
             RowLabel(title: hub.macs.name(for: node), subtitle: macSubtitle(node, identity: identity, paused: paused)) {
                 SettingsIcon(
                     symbol: isThisMac ? "laptopcomputer" : "desktopcomputer",
-                    color: paused ? .gray : (macHealthy(node, identity: identity) ? .green : .orange)
+                    color: paused
+                        ? .gray : (macHealthy(node, identity: identity) && !needsTrust(node) ? .green : .orange)
                 )
             }
         }
@@ -350,6 +370,35 @@ private struct HubSettingsSection: View {
 
     private var isForgetting: Binding<Bool> {
         Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })
+    }
+
+    private var isTrusting: Binding<Bool> {
+        Binding(get: { trusting != nil }, set: { if !$0 { trusting = nil } })
+    }
+
+    private func trust(of node: String) -> HubPeerTrust? {
+        hub.peers.first { $0.node == node }?.trust
+    }
+
+    /// A Mac whose key this Mac doesn't trust, so its settings and approvals aren't taken.
+    private func needsTrust(_ node: String) -> Bool {
+        switch trust(of: node) {
+        case .notTrusted, .keyChanged: true
+        default: false
+        }
+    }
+
+    private func trustMessage(_ node: String?) -> String {
+        let check = "Check that this matches the key shown for This Mac in MCP Pro on that Mac."
+        switch node.flatMap(trust(of:)) {
+        case .keyChanged(let fingerprint):
+            return
+                "Its key changed to \(fingerprint). Trust the new key only if you reset MCP Pro on that Mac. \(check)"
+        case .notTrusted(let fingerprint):
+            return "Its key is \(fingerprint). \(check) MCP Pro then shares settings and app approvals with it."
+        default:
+            return check
+        }
     }
 
     private func macHealthy(_ node: String, identity: HubIdentity) -> Bool {
@@ -364,8 +413,15 @@ private struct HubSettingsSection: View {
         if node == identity.node {
             parts.append("This Mac")
             parts.append(thisMacText(identity))
+            if let key = hub.signingPublicKey { parts.append("key \(HubSigning.fingerprint(key))") }
         } else {
             parts.append(seenText(hub.peers.first { $0.node == node }?.lastSeen))
+            switch trust(of: node) {
+            case .notTrusted(let fingerprint): parts.append("not trusted, key \(fingerprint)")
+            case .keyChanged(let fingerprint): parts.append("key changed to \(fingerprint), not trusted")
+            case .noKey: parts.append("not trusted until MCP Pro is updated on it")
+            case .trusted, nil: break
+            }
         }
         if paused { parts.append("paused") }
         return parts.joined(separator: ", ")
