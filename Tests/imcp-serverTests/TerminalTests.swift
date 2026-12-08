@@ -447,7 +447,7 @@ final class TerminalServiceTests: XCTestCase {
     func testReadOnlyFormsOfAnAnyArgumentsToolRunWithoutAsking() async throws {
         var git = TerminalService.definition(forProgramAt: "/usr/bin/git")
         // Commands saved with the tool, by hand or from an earlier catalog, don't run without asking.
-        git.readOnlyCommands = ["git -C {repo} status --short"]
+        git.readOnlyCommands = ["git -C {repo} status --porcelain"]
         let (folder, path) = try makeFolder()
         let repo = path + "/r"
         try FileManager.default.createDirectory(atPath: repo + "/.git/objects", withIntermediateDirectories: true)
@@ -459,7 +459,7 @@ final class TerminalServiceTests: XCTestCase {
         let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
         XCTAssertTrue(tool.isWrite)
         XCTAssertFalse(ToolPermissions.readOnly.allows(tool))
-        XCTAssertFalse(tool.description.contains("-C {repo} status --short"))
+        XCTAssertFalse(tool.description.contains("--porcelain"))
 
         func history(_ repo: String) throws -> [Value] {
             try TerminalCommand(TerminalCatalog.gitLog).arguments(for: ["repo": .string(repo), "count": 5], home: "/h")
