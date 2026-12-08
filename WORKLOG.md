@@ -1,3 +1,8 @@
+## 2026-12-08 - Cards for the minute forecast, Home lists, Shortcuts folders and Mail accounts
+
+- a0df4b5 (#48): `weather_minute`, `homes_list`, `rooms_list`, `scenes_list`, `shortcuts_folders` and `mail_accounts` get cards. The upstream offer is #49.
+- **Verified**: rendered with live payloads; ResultCardsTests 8/8; signed Release installed on both Macs; tools answer after the restart.
+
 ## 2026-12-08 - No host frame on any card; cards hidden in old chats
 
 - 922c0fe (#48): Reminders, contacts, events, places, notes lists and folders, files, Home accessories and Mail changes get cards. Both engine widgets now ask for no host frame (the extra square), as iMCP's view already did; iMCP's resource relay keeps that `_meta.ui` setting. A widget that gets a result marked for no card (changes-only on, in a chat with an older tool list) draws nothing. `notes_list_recent` no longer lists a note twice through smart folders.
