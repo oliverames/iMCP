@@ -51,13 +51,13 @@ fi
 [[ -n "$identity" ]] || exit 0
 
 # Sign the nested code first, then the helper, which seals it.
-# The engines are signed without the hardened runtime: the bundled Python (python-build-standalone) loads
-# extension modules and uses ctypes, and no one has tested it under library validation and W^X limits.
+# The engines get the hardened runtime too, so that nothing can attach to an engine process, which runs with the
+# helper's permissions. Everything they load is signed here with the same identity, so library validation holds.
 # The helper checks its own seal, these files included, before it runs an engine.
 if [[ -d "$destination" ]]; then
     while IFS= read -r -d '' file; do
         if grep -q 'Mach-O' <<<"$(/usr/bin/file -b "$file")"; then
-            codesign --force --sign "$identity" --timestamp=none "$file"
+            codesign --force --options runtime --sign "$identity" --timestamp=none "$file"
         fi
     done < <(find "$destination" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0)
 fi

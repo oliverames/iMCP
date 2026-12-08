@@ -923,6 +923,8 @@ local_release() {
   echo "Draft release ${VERSION} is ready on ${GH_REPO}. Check it, then run: VERSION=${VERSION} Scripts/release.sh publish"
 }
 
+# Every step that exports, notarizes, packages or uploads an app runs this first, so no path publishes an app
+# that was archived some other way.
 verify_public() {
   require_no_bootstrap_in_app
   require_only_public_engines
@@ -958,14 +960,17 @@ case "${COMMAND}" in
     ;;
   export)
     export_app
+    verify_public
     ;;
   profiles)
     list_profiles
     ;;
   package)
+    verify_public
     package_release
     ;;
   notarize)
+    verify_public
     notarize
     ;;
   staple)
@@ -978,9 +983,11 @@ case "${COMMAND}" in
     push_tags
     ;;
   release)
+    verify_public
     release
     ;;
   upload)
+    verify_public
     upload
     ;;
   appcast)

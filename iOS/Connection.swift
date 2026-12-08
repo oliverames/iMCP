@@ -475,7 +475,8 @@ final class PhoneConnection: ObservableObject {
     /// Asks before pairing with the Mac that `code` names: a link can name any server,
     /// and pairing replaces the Mac this device works for.
     func requestPairing(_ code: MobilePairingCode) {
-        guard !isPairing else { return }
+        // A second link while a question is showing must not swap the Mac the person is about to confirm.
+        guard !isPairing, pendingPairing == nil else { return }
         pendingPairing = MobilePairingReview(code: code, currentMac: credentials?.macName)
     }
 
