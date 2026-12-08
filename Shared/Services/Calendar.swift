@@ -115,6 +115,8 @@ final class CalendarService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "events")
         ) { arguments in
+            let filters = try FetchFilters(arguments)
+
             guard try await self.eventStore.requestFullAccessToEvents() else {
                 log.error("Calendar access not authorized")
                 throw NSError(
@@ -126,11 +128,9 @@ final class CalendarService: Service {
 
             // Filter calendars based on provided names
             var calendars = self.sharedCalendars()
-            if case .array(let calendarNames) = arguments["calendars"],
-                !calendarNames.isEmpty
-            {
+            if !filters.calendars.isEmpty {
                 calendars = try self.calendarSelectionStore.selection.resolve(
-                    names: calendarNames.compactMap { $0.stringValue },
+                    names: filters.calendars,
                     in: self.eventStore.calendars(for: .event)
                 )
             }
@@ -145,34 +145,16 @@ final class CalendarService: Service {
             var startIsDateOnly = false
             var endIsDateOnly = false
 
-            if case .string(let start) = arguments["start"] {
-                guard
-                    let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
-                        fromISO8601String: start
-                    )
-                else {
-                    throw NSError(
-                        domain: "CalendarError",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Invalid start date format. Expected ISO 8601 format."
-                        ]
-                    )
-                }
+            if let start = filters.start {
                 hasStart = true
-                startDate = parsedStart.date
-                startIsDateOnly = parsedStart.isDateOnly
+                startDate = start.date
+                startIsDateOnly = start.isDateOnly
             }
 
-            if case .string(let end) = arguments["end"],
-                let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
-                    fromISO8601String: end
-                )
-            {
+            if let end = filters.end {
                 hasEnd = true
-                endDate = parsedEnd.date
-                endIsDateOnly = parsedEnd.isDateOnly
+                endDate = end.date
+                endIsDateOnly = end.isDateOnly
             }
 
             if !hasStart, endIsDateOnly {
@@ -210,36 +192,32 @@ final class CalendarService: Service {
                 .filter { allowed.contains($0.calendar.calendarIdentifier) }
 
             // Apply additional filters
-            if case .bool(let includeAllDay) = arguments["includeAllDay"],
-                !includeAllDay
-            {
+            if !filters.includeAllDay {
                 events = events.filter { !$0.isAllDay }
             }
 
-            if case .string(let searchText) = arguments["query"],
-                !searchText.isEmpty
-            {
+            if let searchText = filters.query, !searchText.isEmpty {
                 events = events.filter {
                     ($0.title?.localizedCaseInsensitiveContains(searchText) == true)
                         || ($0.location?.localizedCaseInsensitiveContains(searchText) == true)
                 }
             }
 
-            if case .string(let status) = arguments["status"] {
+            if let status = filters.status {
                 let statusValue = EKEventStatus(status)
                 events = events.filter { $0.status == statusValue }
             }
 
-            if case .string(let availability) = arguments["availability"] {
+            if let availability = filters.availability {
                 let availabilityValue = EKEventAvailability(availability)
                 events = events.filter { $0.availability == availabilityValue }
             }
 
-            if case .bool(let hasAlarms) = arguments["hasAlarms"] {
+            if let hasAlarms = filters.hasAlarms {
                 events = events.filter { ($0.hasAlarms) == hasAlarms }
             }
 
-            if case .bool(let isRecurring) = arguments["isRecurring"] {
+            if let isRecurring = filters.isRecurring {
                 events = events.filter { ($0.hasRecurrenceRules) == isRecurring }
             }
 
@@ -1627,5 +1605,33 @@ final class CalendarService: Service {
         let prefix = String(identifier[..<separator.lowerBound])
         guard let event = eventStore.event(withIdentifier: prefix) else { return nil }
         return (event, prefix)
+    }
+}
+
+extension CalendarService {
+    /// The arguments of `events_fetch`.
+    struct FetchFilters {
+        let start: (date: Date, isDateOnly: Bool)?
+        let end: (date: Date, isDateOnly: Bool)?
+        /// The names of the calendars to fetch from, or an empty array for every shared calendar.
+        let calendars: [String]
+        let query: String?
+        let includeAllDay: Bool
+        let status: String?
+        let availability: String?
+        let hasAlarms: Bool?
+        let isRecurring: Bool?
+
+        init(_ arguments: [String: Value]) throws {
+            start = try arguments.date("start")
+            end = try arguments.date("end")
+            calendars = try arguments.strings("calendars") ?? []
+            query = try arguments.string("query")
+            includeAllDay = try arguments.bool("includeAllDay") ?? true
+            status = try arguments.string("status")
+            availability = try arguments.string("availability")
+            hasAlarms = try arguments.bool("hasAlarms")
+            isRecurring = try arguments.bool("isRecurring")
+        }
     }
 }

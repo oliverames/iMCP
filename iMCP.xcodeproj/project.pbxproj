@@ -7,6 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5A1F00000000000000000040 /* ToolArgumentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000010 /* ToolArgumentsTests.swift */; };
+		5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000011 /* ISO8601DateTests.swift */; };
+		5A1F00000000000000000042 /* PhoneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000012 /* PhoneTests.swift */; };
+		5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */; };
+		5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */; };
+		5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000015 /* ../../App/Services/Phone.swift */; };
+		5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */; };
+		5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */; };
+		5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */; };
 		0C442369FEFC71CA64EFDDCD /* MobileCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70399C0AD0A7EF1C0755801 /* MobileCacheTests.swift */; };
 		0EBDDCD81AB193D1DCDA3616 /* ../../Shared/Mobile/MobileDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 528763F26319BDDB15541474 /* ../../Shared/Mobile/MobileDatabase.swift */; };
 		1201B5B17FF1368F8E9CD48F /* ../../Shared/Mobile/MobileTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEA9566F574C683C4FB198FB /* ../../Shared/Mobile/MobileTransport.swift */; };
@@ -333,6 +342,15 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		5A1F00000000000000000010 /* ToolArgumentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolArgumentsTests.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000011 /* ISO8601DateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ISO8601DateTests.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000012 /* PhoneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTests.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ToolArguments.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/PhoneNumberMatch.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000015 /* ../../App/Services/Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Phone.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Calendar.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Contacts.swift; sourceTree = "<group>"; };
+		5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ContactsExtensions.swift; sourceTree = "<group>"; };
 		09284CEAE710F67F75A9D584 /* ../../Shared/Mobile/MobileSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileSync.swift; sourceTree = "<group>"; };
 		273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileToolsTests.swift; sourceTree = "<group>"; };
 		30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileOutbox.swift; sourceTree = "<group>"; };
@@ -835,6 +853,15 @@
 		9784E568F0621136136A0EAC /* imcp-serverTests */ = {
 			isa = PBXGroup;
 			children = (
+				5A1F00000000000000000010 /* ToolArgumentsTests.swift */,
+				5A1F00000000000000000011 /* ISO8601DateTests.swift */,
+				5A1F00000000000000000012 /* PhoneTests.swift */,
+				5A1F00000000000000000013 /* ../../Shared/Services/ToolArguments.swift */,
+				5A1F00000000000000000014 /* ../../App/Shared/PhoneNumberMatch.swift */,
+				5A1F00000000000000000015 /* ../../App/Services/Phone.swift */,
+				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
+				5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */,
+				5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */,
 				A40000000000000000000010 /* HomeXPCTests.swift */,
 				59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */,
 				30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */,
@@ -1483,6 +1510,15 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5A1F00000000000000000040 /* ToolArgumentsTests.swift in Sources */,
+				5A1F00000000000000000041 /* ISO8601DateTests.swift in Sources */,
+				5A1F00000000000000000042 /* PhoneTests.swift in Sources */,
+				5A1F00000000000000000043 /* ../../Shared/Services/ToolArguments.swift in Sources */,
+				5A1F00000000000000000044 /* ../../App/Shared/PhoneNumberMatch.swift in Sources */,
+				5A1F00000000000000000045 /* ../../App/Services/Phone.swift in Sources */,
+				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,
+				5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */,
+				5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */,
 				A40000000000000000000020 /* HomeXPCTests.swift in Sources */,
 				F26A5BE8BADF564840BB4AE9 /* ../../Shared/Mobile/MobileAlarmRequest.swift in Sources */,
 				8172E39E4AC809B22EE49411 /* ../../Shared/Mobile/MobileOutbox.swift in Sources */,
@@ -2486,8 +2522,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/sparkle-project/Sparkle";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.6.0;
+				kind = exactVersion;
+				version = "2.11.0-beta.2";
 			};
 		};
 		7A115CA1E000000000000001 /* XCRemoteSwiftPackageReference "libtailscale" */ = {
@@ -2527,7 +2563,7 @@
 			repositoryURL = "https://github.com/mattt/Madrid";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 0.5.0;
+				minimumVersion = 0.6.0;
 			};
 		};
 		F825BDBD2D9AD00E0063ADD7 /* XCRemoteSwiftPackageReference "swift-service-lifecycle" */ = {
