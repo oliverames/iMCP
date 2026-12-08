@@ -101,6 +101,13 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "scenes_list": return "home-scenes"
         case "shortcuts_folders": return "shortcut-folders"
         case "mail_accounts": return "mail-accounts"
+        case "zones_list": return "home-zones"
+        case "automations_list": return "home-automations"
+        case "health_statistics": return "health-stats"
+        case "workouts_fetch": return "workouts"
+        case "health_fetch": return "health-samples"
+        case "safari_bookmark_folders": return "safari-folders"
+        case "mail_stats": return "mail-stats"
         default: return "auto"
         }
     }

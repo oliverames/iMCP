@@ -253,6 +253,17 @@ body {
 .reminders .rcaldot { flex: none; width: 12px; height: 12px; margin: 4px 8px 0; border-radius: 50%; }
 .reminders .rtitle.strong { font-weight: 600; }
 .reminders .rfile { flex: none; width: 22px; font-size: 16px; line-height: 1.2; }
+.health .hbars { display: flex; align-items: flex-end; gap: 6px; height: 96px; padding: 8px 16px 0; }
+.health .hcol { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.health .hbar { width: 100%; max-width: 28px; border-radius: 4px 4px 2px 2px; background: var(--hcolor, #ff2d55); min-height: 2px; }
+.health .hday { font-size: 11px; color: var(--text2); padding-top: 4px; }
+.health .hsum { padding: 4px 16px 10px; font-size: 13px; color: var(--text2); }
+.health .hbig { font-size: 28px; font-weight: 600; color: var(--text); letter-spacing: -.01em; padding: 0 16px; }
+.health .hnote { padding: 0 16px 12px; font-size: 12px; color: var(--text2); }
+.mailstats .mgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 4px 16px 12px; text-align: center; }
+.mailstats .mnum { font-size: 22px; font-weight: 600; }
+.mailstats .mlab { font-size: 12px; color: var(--text2); }
+.reminders .rnote { padding: 6px 16px 12px; font-size: 12px; color: var(--text2); }
 .reminders .rcount { margin-left: auto; font-size: 14px; color: var(--text2); align-self: center; }
 .ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
 .bad { background: #ff3b30; }
@@ -1864,6 +1875,211 @@ body {
     return card;
   }
 
+
+  /* ════════ Home zones and automations, Health, Safari bookmark folders, Mail stats ════════ */
+  function renderZones(data) {
+    const zones = itemsOf(data).filter((z) => z && typeof z === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Zones", count(zones.length, "zone", "zones")));
+    if (!zones.length) { card.append(el("div", "empty", "No zones")); return card; }
+    const rows = el("div", "rrows");
+    for (const z of zones) {
+      const n = Array.isArray(z.rooms) ? z.rooms.length : null;
+      rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(z.name, 120) || "Zone"),
+        n == null ? null : el("div", "rmeta", count(n, "room", "rooms")))));
+    }
+    card.append(rows);
+    return card;
+  }
+  const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  function automationTrigger(a) {
+    const d = a && a.details && typeof a.details === "object" ? a.details : {};
+    const parts = [];
+    for (const e of Array.isArray(d.events) ? d.events : []) {
+      if (!e || typeof e !== "object") continue;
+      if (e.kind === "HMSignificantTimeEvent") {
+        const at = e.event === "sunrise" ? "sunrise" : e.event === "sunset" ? "sunset" : humanize(e.event || "a set time").toLowerCase();
+        const m = e.offset && typeof e.offset.minute === "number" ? e.offset.minute + 60 * (e.offset.hour || 0) : 0;
+        parts.push(m ? "At " + at + ", " + Math.abs(m) + " min " + (m < 0 ? "before" : "after") : "At " + at);
+      } else if (e.kind === "HMPresenceEvent") {
+        const t = String(e.description || "");
+        parts.push(/NoUserAtHome|NotAtHome/.test(t) ? "When everyone leaves" : /AtHome/.test(t) ? "When people arrive" : "When people come or go");
+      } else if (e.kind === "HMCharacteristicEvent") parts.push("When an accessory " + (e.value === true ? "turns on" : e.value === false ? "turns off" : "changes"));
+      else if (e.kind === "HMLocationEvent") parts.push("When a location is reached");
+      else if (e.kind === "HMCalendarEvent") parts.push("At a set time");
+    }
+    const days = (Array.isArray(d.recurrences) ? d.recurrences : []).map((r) => r && r.weekday).filter((w) => typeof w === "number");
+    if (days.length === 7) parts.push("Every day");
+    else if (days.length) parts.push(days.sort().map((w) => (WEEKDAYS[(w - 1 + 7) % 7] || "").slice(0, 3)).join(", "));
+    return parts.join(" · ");
+  }
+  function renderAutomations(data) {
+    const items = itemsOf(data).filter((a) => a && typeof a === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Automations", count(items.length, "automation", "automations")));
+    if (!items.length) { card.append(el("div", "empty", "No automations")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const a of items) {
+      const trigger = automationTrigger(a);
+      const off = a.isEnabled === false;
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(a.name, 160) || "Automation"),
+        el("div", "rmeta", off ? el("span", "missed", "Off") : null, off && trigger ? " · " : null, trigger)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  const HEALTH_TYPES = { stepCount: ["Steps", "#ff9500"], distanceWalkingRunning: ["Walking + Running Distance", "#ff9500"],
+    activeEnergyBurned: ["Active Energy", "#ff2d55"], basalEnergyBurned: ["Resting Energy", "#ff2d55"], heartRate: ["Heart Rate", "#ff2d55"],
+    restingHeartRate: ["Resting Heart Rate", "#ff2d55"], flightsClimbed: ["Flights Climbed", "#ff9500"], bodyMass: ["Weight", "#af52de"],
+    appleExerciseTime: ["Exercise Minutes", "#34c759"], appleStandTime: ["Stand Minutes", "#5ac8fa"], sleepAnalysis: ["Sleep", "#5e5ce6"],
+    heartRateVariabilitySDNN: ["Heart Rate Variability", "#ff2d55"], oxygenSaturation: ["Blood Oxygen", "#5ac8fa"], respiratoryRate: ["Respiratory Rate", "#5ac8fa"] };
+  const healthName = (type) => { const t = String(type || "").replace(/^HK(Quantity|Category)TypeIdentifier/, "").replace(/^./, (c) => c.toLowerCase());
+    return (HEALTH_TYPES[t] || [humanize(t || "Health")])[0]; };
+  const healthColor = (type) => { const t = String(type || "").replace(/^HK(Quantity|Category)TypeIdentifier/, "").replace(/^./, (c) => c.toLowerCase());
+    return (HEALTH_TYPES[t] || [null, "#ff2d55"])[1]; };
+  const healthUnit = (u) => ({ count: "", "count/min": "BPM", kcal: "kcal", m: "m", km: "km", kg: "kg", lb: "lb", min: "min", "%": "%" })[u] ?? (u ? String(u) : "");
+  const healthNumber = (v, unit) => {
+    if (!isFinite(v)) return "";
+    if (unit === "m" && v >= 1000) return (v / 1000).toLocaleString(locale, { maximumFractionDigits: 2 }) + " km";
+    const digits = Math.abs(v) >= 100 ? 0 : 1;
+    const u = healthUnit(unit);
+    return v.toLocaleString(locale, { maximumFractionDigits: digits }) + (u ? " " + u : "");
+  };
+  function healthCacheNote(data) {
+    if (!data || typeof data !== "object") return "";
+    const synced = new Date(data.synced_at || "");
+    if (data.source !== "cache" && !data.stale) return "";
+    return "From the iPhone's last sync" + (isNaN(synced) ? "" : ", " + shortDate(synced.toISOString()));
+  }
+  function renderHealthStats(data) {
+    const results = (data && Array.isArray(data.results) ? data.results : itemsOf(data)).filter((r) => r && typeof r === "object" && r.start);
+    if (!results.length) return renderHealthSamples(data);
+    const type = results[0].type, unit = results[0].unit;
+    const cumulative = results.some((r) => typeof r.sum === "number");
+    const value = (r) => Number(cumulative ? r.sum : (r.average ?? r.maximum ?? r.minimum));
+    const values = results.map(value).filter(isFinite);
+    const total = values.reduce((a, b) => a + b, 0), avg = values.length ? total / values.length : NaN;
+    const card = el("article", "card mac health");
+    card.style.setProperty("--hcolor", healthColor(type));
+    card.append(header(healthName(type), null));
+    card.append(el("div", "hbig", healthNumber(avg, unit)));
+    const spanHours = (new Date(results[0].end) - new Date(results[0].start)) / 36e5;
+    const per = spanHours <= 1.5 ? "hour" : spanHours <= 30 ? "day" : spanHours <= 200 ? "week" : "month";
+    card.append(el("div", "hsum", "Last " + count(results.length, per, per + "s") + " · " + (cumulative ? "average per " + per + " · " + healthNumber(total, unit) + " in all" : "average")));
+    const shown = results.slice(-31), peak = Math.max(...shown.map(value).filter(isFinite), 0);
+    const bars = el("div", "hbars");
+    for (const r of shown) {
+      const v = value(r), d = new Date(r.start);
+      const bar = el("div", "hbar"); bar.style.height = peak > 0 && isFinite(v) ? Math.max(2, Math.round(v / peak * 72)) + "px" : "2px";
+      bar.title = healthNumber(v, unit);
+      const label = per === "hour" ? d.toLocaleTimeString(locale, { hour: "numeric" }) : per === "month" ? d.toLocaleDateString(locale, { month: "short" })
+        : shown.length > 10 ? String(d.getDate()) : d.toLocaleDateString(locale, { weekday: "short" }).slice(0, 3);
+      bars.append(el("div", "hcol", bar, el("div", "hday", label)));
+    }
+    card.append(bars);
+    const note = healthCacheNote(data);
+    card.append(el("div", "hnote", note || " "));
+    return card;
+  }
+  const WORKOUT_NAMES = { crossTraining: "Cross Training", traditionalStrengthTraining: "Strength Training",
+    functionalStrengthTraining: "Functional Strength Training", highIntensityIntervalTraining: "HIIT", mixedCardio: "Mixed Cardio" };
+  const durationText = (s) => { const v = Number(s); if (!isFinite(v)) return ""; const h = Math.floor(v / 3600), m = Math.round((v % 3600) / 60);
+    return h ? h + " hr " + m + " min" : m + " min"; };
+  function renderWorkouts(data) {
+    const items = (data && Array.isArray(data.results) ? data.results : itemsOf(data)).filter((w) => w && typeof w === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Workouts", count(items.length, "workout", "workouts")));
+    if (!items.length) { card.append(el("div", "empty", "No workouts")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const w of items) {
+      const kind = str(w.activity_type, 60);
+      const name = WORKOUT_NAMES[kind] || humanize(kind || "Workout");
+      const d = new Date(w.start || "");
+      const meta = [durationText(w.duration_seconds), isFinite(Number(w.energy_kcal)) ? Math.round(w.energy_kcal) + " kcal" : "",
+        Number(w.distance_m) > 0 ? healthNumber(Number(w.distance_m), "m") : ""].filter(Boolean).join(" · ");
+      const when = isNaN(d) ? "" : d.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" }) + ", " + timeText(d);
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", name), meta ? el("div", "rmeta", meta) : null,
+        when ? el("div", "rmeta", when) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 10);
+    const note = healthCacheNote(data);
+    if (note) card.append(el("div", "rnote", note));
+    return card;
+  }
+  function renderHealthSamples(data) {
+    const items = (data && Array.isArray(data.results) ? data.results : itemsOf(data)).filter((x) => x && typeof x === "object");
+    const card = el("article", "card mac reminders");
+    const type = items[0] && (items[0].type || items[0].sampleType);
+    card.append(header(type ? healthName(type) : "Health", count(items.length, "sample", "samples")));
+    if (!items.length) {
+      // The note explains why nothing came back, which matters more than an empty list.
+      card.append(el("div", "empty", str(data && data.note, 400) || "No samples"));
+      return card;
+    }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const x of items) {
+      const d = new Date(x.start || x.date || "");
+      const v = typeof x.value === "number" ? healthNumber(x.value, x.unit) : str(x.value, 80) || healthNumber(Number(x.quantity), x.unit);
+      const when = isNaN(d) ? "" : d.toLocaleDateString(locale, { month: "short", day: "numeric" }) + ", " + timeText(d);
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", v || "Sample"), when ? el("div", "rmeta", [when, str(x.source, 80)].filter(Boolean).join(" · ")) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderSafariFolders(data) {
+    const folders = (data && Array.isArray(data.folders) ? data.folders : itemsOf(data)).filter((f) => f && typeof f === "object" && f.path);
+    const card = el("article", "card mac reminders");
+    card.append(header("Bookmarks", count(folders.length, "folder", "folders")));
+    if (!folders.length) { card.append(el("div", "empty", "No folders")); return card; }
+    const rows = el("div", "rrows");
+    for (const f of folders) {
+      const parts = String(f.path).split("/");
+      const row = el("div", "rrow lead", el("div", "rfile", "📁"), el("div", "rmain", el("div", "rtitle", str(parts[parts.length - 1], 120))),
+        typeof f.bookmarks === "number" ? el("div", "rcount", String(f.bookmarks)) : null);
+      if (parts.length > 1) row.style.paddingLeft = (16 + 18 * Math.min(parts.length - 1, 6)) + "px";
+      rows.append(row);
+    }
+    card.append(rows);
+    return card;
+  }
+  const MAIL_STAT_ROLES = ["inbox", "drafts", "sent", "archive", "junk", "trash", "send-later", "outbox"];
+  function renderMailStats(data) {
+    const r = data && data.result && typeof data.result === "object" ? data.result : data;
+    if (!r || !r.messages) return renderAuto(data);
+    const card = el("article", "card mac reminders mailstats");
+    card.append(header("Mail", Number(r.messages.total || 0).toLocaleString(locale) + (Number(r.messages.total) === 1 ? " message" : " messages")));
+    const stat = (n, label) => el("div", null, el("div", "mnum", Number(n || 0).toLocaleString(locale)), el("div", "mlab", label));
+    card.append(el("div", "mgrid", stat(r.messages.total, "Messages"), stat(r.messages.unread, "Unread"), stat(r.messages.flagged, "Flagged")));
+    const accounts = (Array.isArray(r.accounts) ? r.accounts : []).filter((a) => a && !/^OrphanedAccount/.test(String(a.name || "")));
+    if (accounts.length) {
+      card.append(el("div", "grouplabel", "Accounts"));
+      const rows = el("div", "rrows");
+      for (const a of accounts) rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(a.name, 120))), el("div", "rcount", Number(a.messages || 0).toLocaleString(locale))));
+      card.append(rows);
+    }
+    const roles = r.roles && typeof r.roles === "object" ? MAIL_STAT_ROLES.filter((k) => Number(r.roles[k]) > 0) : [];
+    if (roles.length) {
+      card.append(el("div", "grouplabel", "Mailboxes"));
+      const rows = el("div", "rrows");
+      for (const k of roles) rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", humanize(k))), el("div", "rcount", Number(r.roles[k]).toLocaleString(locale))));
+      card.append(rows);
+    }
+    const cats = r.categories && typeof r.categories === "object" ? ["primary", "transactions", "updates", "promotions"].filter((k) => Number(r.categories[k]) > 0) : [];
+    if (cats.length) {
+      card.append(el("div", "grouplabel", "Categories"));
+      const rows = el("div", "rrows");
+      for (const k of cats) rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", humanize(k))), el("div", "rcount", Number(r.categories[k]).toLocaleString(locale))));
+      card.append(rows);
+    }
+    return card;
+  }
+
   const RENDERERS = {
     note: renderNote,
     events: renderEvents,
@@ -1902,6 +2118,13 @@ body {
     "home-scenes": renderScenes,
     "shortcut-folders": renderShortcutFolders,
     "mail-accounts": renderMailAccounts,
+    "home-zones": renderZones,
+    "home-automations": renderAutomations,
+    "health-stats": renderHealthStats,
+    "workouts": renderWorkouts,
+    "health-samples": renderHealthSamples,
+    "safari-folders": renderSafariFolders,
+    "mail-stats": renderMailStats,
     auto: renderAuto
   };
 
