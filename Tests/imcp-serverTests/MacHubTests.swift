@@ -72,7 +72,7 @@ final class OAuthPeerMergeTests: XCTestCase {
             )
         )
         let secret = authority.takePollSecret(forPending: request.id)
-        authority.setDecision(.approved(readOnly: true), for: request.id)
+        authority.setDecision(.approved(readOnly: true, code: request.verificationCode), for: request.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
             throw XCTSkip("Not approved")
         }

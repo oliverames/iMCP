@@ -83,9 +83,47 @@ enum OAuthScope {
 
 /// What the owner decided about an authorization request.
 enum OAuthDecision: Equatable, Sendable {
-    /// `readOnly` limits the grant to tools that don't change anything.
-    case approved(readOnly: Bool)
+    /// `readOnly` limits the grant to tools that don't change anything. `code` is the six-digit code that the
+    /// owner typed from the browser that started the request; an approval whose code doesn't match is a denial.
+    case approved(readOnly: Bool, code: String)
     case denied
+}
+
+/// The result of checking a code that the owner typed for an authorization request.
+enum OAuthCodeCheck: Equatable, Sendable {
+    case accepted
+    /// The code is wrong. The owner may try again this many more times.
+    case rejected(attemptsLeft: Int)
+    /// Too many wrong codes, or the request already ended. The request is denied.
+    case exhausted
+}
+
+/// Limits that keep senders iMCP can't tell apart from flooding the owner with prompts, or from pushing the
+/// owner's own app out of the registered clients. Fork-only.
+///
+/// A request with no sender address (Funnel, or a forwarded address that can't be trusted) could come from
+/// anyone, so those requests share small budgets of their own. Requests whose sender is known keep the rest,
+/// so anonymous traffic can only ever crowd out other anonymous traffic.
+struct OAuthFloodLimits: Sendable {
+    /// The most undecided prompts at once for requests without a sender address.
+    var anonymousPending: Int
+    /// The most prompts that requests without a sender address can start in a minute.
+    var anonymousPromptsPerMinute: Int
+    /// How long a new registration is safe from eviction, so that a flood of registrations can't drop an app
+    /// between its `/register` and its `/authorize`.
+    var registrationProtection: TimeInterval
+
+    static let standard = OAuthFloodLimits(
+        anonymousPending: 4,
+        anonymousPromptsPerMinute: 6,
+        registrationProtection: 120
+    )
+    /// No limits beyond the per-sender ones, for tests that don't look at flooding.
+    static let none = OAuthFloodLimits(
+        anonymousPending: .max,
+        anonymousPromptsPerMinute: .max,
+        registrationProtection: 0
+    )
 }
 
 /// What iMCP shows the owner when an app asks for access.
@@ -102,7 +140,9 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     var clientID: String = ""
     /// The redirect URI, in full, that the approval goes back to.
     var redirectURI: String = ""
-    /// A short code that the browser that started the request shows. The owner confirms that it matches.
+    /// A short code that the browser that started the request shows. The owner types it on the Mac or iPhone
+    /// to approve. Only the browser page shows it: the approval window and the iPhone prompt never do, and it
+    /// is never logged, so that a prompt someone else started can't be approved by copying a code from it.
     var verificationCode: String = ""
     /// The sender's address where it's known, or `""`. A denial applies to this sender and app together.
     var remote: String = ""
@@ -137,14 +177,13 @@ struct OAuthApprovalRequest: Equatable, Sendable {
     static let newSelfRegisteredAppWarning =
         "New app that registered itself. Approve only if you just started connecting it."
 
-    /// The well-known product that this request comes from, judged by where the approval goes back to.
-    /// The app's name is whatever it chose, but only that product's own site can receive the response.
+    /// The well-known product whose site the redirect URI names. It only picks a logo and where the access
+    /// choice starts. It proves nothing: anyone can register a client with a claude.ai redirect URI and run the
+    /// authorization from their own HTTP client, which then receives the code. So it never renames the app,
+    /// hides the redirect, or drops a warning. The code that the owner types is what ties a request to them.
     var knownApp: KnownOAuthApp? { KnownOAuthApp.match(redirectURI: redirectURI, clientName: clientName) }
 
-    /// The warnings that the approval window shows, most important first.
-    ///
-    /// A well-known redirect host drops the "registered itself" warning: it's the real signal,
-    /// and sites such as claude.ai register a new client every time.
+    /// The warnings that the approval window and the iPhone prompt show, most important first.
     var warnings: [String] {
         var result: [String] = []
         if redirectsToThisMac {
@@ -157,22 +196,24 @@ struct OAuthApprovalRequest: Equatable, Sendable {
                 "This address belongs to an app on a device, and any app there can claim it. Only allow an app that you started."
             )
         }
-        if isNewSelfRegisteredApp && knownApp == nil {
+        if isNewSelfRegisteredApp {
             result.append(Self.newSelfRegisteredAppWarning)
         }
         return result
     }
 
-    /// The address to show for where the approval goes: the host for a well-known product, the full URI otherwise.
-    var displayedRedirect: String { knownApp != nil ? redirectHost : redirectURI }
+    /// The address to show for where the approval goes: always the full URI, for every app.
+    var displayedRedirect: String { redirectURI }
 
     /// What the approval window asks the owner, here so the iPhone approval can ask the same.
+    /// It never contains the code: the owner reads that in their own browser.
     var confirmationPrompt: String {
-        "Allow only if your browser is waiting on iMCP and shows the code \(ConfirmationCode.grouped(verificationCode))."
+        "To allow, type the six-digit code that your browser shows. If no browser of yours is showing a code, don't allow."
     }
 }
 
-/// A product that iMCP recognizes by the site its approval goes back to.
+/// A product whose site a redirect URI names. A hint for the icon only, never proof of who is asking
+/// (see ``OAuthApprovalRequest/knownApp``).
 struct KnownOAuthApp: Equatable, Sendable {
     /// The name to show.
     var name: String
@@ -230,6 +271,10 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
     static let maximumRegisteredClients = 100
+    /// Wrong codes that the owner may type for one request, on the Mac and iPhone together, before it is denied.
+    static let maximumCodeAttempts = 5
+    /// How long a refresh token may go unused before it stops working. Each refresh starts the time again.
+    static let refreshIdleLifetime: TimeInterval = 90 * 24 * 3600
     /// The most grants that iMCP reads from a peer Mac's snapshot. Each client may hold a grant for each
     /// public address, so this is far more than a real snapshot holds.
     static let maximumPeerGrants = 500
@@ -278,6 +323,8 @@ final class OAuthAuthority: @unchecked Sendable {
         var pollSecretHash: Data
         /// The sender's address, or `""` where it isn't known.
         var remote: String
+        /// Wrong codes typed so far.
+        var failedCodeAttempts = 0
 
         var throttleKey: String { OAuthAuthority.throttleKey(clientID: client.id, remote: remote) }
     }
@@ -307,6 +354,7 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long a refresh token lasts without being used, or `nil` for no limit.
     /// Each refresh issues a new token, so a client that keeps using its grant never reaches it.
     private let refreshLifetime: TimeInterval?
+    private let floodLimits: OAuthFloodLimits
     private let refreshGrace: TimeInterval
     private let lastUsedSaveDelay: TimeInterval
     private let lock = NSLock()
@@ -334,8 +382,17 @@ final class OAuthAuthority: @unchecked Sendable {
     private var accessTokens: [Data: AccessEntry] = [:]
     private var changeHandler: (@Sendable () -> Void)?
     private var tokenFailures = FailedAuthLimiter()
+    /// Registrations from each known sender.
     private var registrations = KeyedAuthLimiter(maximumFailures: 20, window: 60, blockDuration: 60)
+    /// Registrations without a sender address, which all share one smaller budget.
+    private var anonymousRegistrations = KeyedAuthLimiter(maximumFailures: 10, window: 60, blockDuration: 60)
+    /// Registrations from everyone together. With ``OAuthFloodLimits/registrationProtection`` of two minutes,
+    /// this keeps the protected registrations well under ``maximumRegisteredClients``, so there is always an
+    /// old, unused one to evict for a new app.
+    private var allRegistrations = KeyedAuthLimiter(maximumFailures: 40, window: 60, blockDuration: 60)
     private var authorizations = KeyedAuthLimiter(maximumFailures: 10, window: 60, blockDuration: 60)
+    /// When each recent prompt without a sender address started, for ``OAuthFloodLimits/anonymousPromptsPerMinute``.
+    private var anonymousPromptStarts: [Date] = []
     /// When iMCP may ask the owner again about an app and sender that the owner denied.
     private var denials: [String: Date] = [:]
 
@@ -343,14 +400,16 @@ final class OAuthAuthority: @unchecked Sendable {
         storage: any OAuthGrantStorage = KeychainOAuthGrantStorage(),
         fetchMetadata: @escaping MetadataFetch = { try await ClientMetadataFetcher.fetch($0) },
         now: @escaping @Sendable () -> Date = { Date() },
-        refreshLifetime: TimeInterval? = nil,
+        refreshLifetime: TimeInterval? = OAuthAuthority.refreshIdleLifetime,
         refreshGrace: TimeInterval = OAuthAuthority.refreshGraceWindow,
-        lastUsedSaveDelay: TimeInterval = OAuthAuthority.lastUsedSaveDelay
+        lastUsedSaveDelay: TimeInterval = OAuthAuthority.lastUsedSaveDelay,
+        floodLimits: OAuthFloodLimits = .standard
     ) {
         self.storage = storage
         self.fetchMetadata = fetchMetadata
         self.now = now
         self.refreshLifetime = refreshLifetime
+        self.floodLimits = floodLimits
         self.refreshGrace = refreshGrace
         self.lastUsedSaveDelay = lastUsedSaveDelay
         lock.withLock { _ = try? loadIfNeeded(force: true) }
@@ -505,9 +564,18 @@ final class OAuthAuthority: @unchecked Sendable {
     }
 
     /// Counts a registration from `remote` and returns the seconds to wait if it made too many.
-    /// Each sender has its own count, so one sender's traffic doesn't block the others.
+    /// Each known sender has its own count, so one sender's traffic doesn't block the others. Senders without
+    /// an address share a smaller count, and everyone together has a ceiling too (see ``allRegistrations``).
     func admitRegistration(remote: String = "") -> Int? {
-        lock.withLock { registrations.admit(key: remote, now: now()) }
+        lock.withLock {
+            let time = now()
+            let own =
+                remote.isEmpty
+                ? anonymousRegistrations.admit(key: "", now: time)
+                : registrations.admit(key: remote, now: time)
+            if let own { return own }
+            return allRegistrations.admit(key: "*", now: time)
+        }
     }
 
     /// Counts a new authorization request from `remote` and returns the seconds to wait if it made too many.
@@ -532,14 +600,21 @@ final class OAuthAuthority: @unchecked Sendable {
             redirectURIs: redirectURIs
         )
         try lock.withLock {
+            let time = now()
             if registered.count >= Self.maximumRegisteredClients {
-                // A client with a grant stays: its owner would have to connect again. Only registrations
-                // that no grant uses can go, oldest first.
+                // A client with a grant stays: its owner would have to connect again. So does one with a request
+                // waiting for the owner, or one that registered moments ago and is about to start one, so that a
+                // flood of registrations can't push out the app the owner is connecting. Only the rest can go,
+                // oldest first.
                 _ = try? loadIfNeeded()
-                let connected = Set(grants.map(\.clientID))
+                var kept = Set(grants.map(\.clientID))
+                kept.formUnion(pending.values.filter { $0.expires > time }.map(\.client.id))
                 guard
-                    let oldest = registered.filter({ !connected.contains($0.key) })
-                        .min(by: { $0.value.at < $1.value.at })
+                    let oldest = registered.filter({
+                        !kept.contains($0.key)
+                            && time.timeIntervalSince($0.value.at) >= floodLimits.registrationProtection
+                    })
+                    .min(by: { $0.value.at < $1.value.at })
                 else {
                     throw OAuthError(
                         code: "temporarily_unavailable",
@@ -549,7 +624,7 @@ final class OAuthAuthority: @unchecked Sendable {
                 }
                 registered.removeValue(forKey: oldest.key)
             }
-            registered[client.id] = (client, now())
+            registered[client.id] = (client, time)
             saveClients()
         }
         return client
@@ -666,6 +741,17 @@ final class OAuthAuthority: @unchecked Sendable {
                 ? pending.values.count(where: { $0.throttleKey == throttleKey })
                 : pending.values.count(where: { $0.remote == remote })
             if held >= Self.maximumPendingPerRemote { return .full }
+            if remote.isEmpty {
+                // Without a sender address anyone can send these, and `/register` hands out new client IDs
+                // freely, so the per-app limit above doesn't hold a flood back. All such requests share a
+                // few prompts at once and a few a minute, and never take the slots that known senders use.
+                anonymousPromptStarts = anonymousPromptStarts.filter { time.timeIntervalSince($0) < 60 }
+                let waiting = pending.values.count(where: { $0.remote.isEmpty && $0.decision == nil })
+                guard waiting < floodLimits.anonymousPending,
+                    anonymousPromptStarts.count < floodLimits.anonymousPromptsPerMinute
+                else { return .full }
+                anonymousPromptStarts.append(time)
+            }
             let request = OAuthApprovalRequest(
                 id: Self.makeSecret(prefix: "imcpa_"),
                 clientName: client.name,
@@ -701,19 +787,65 @@ final class OAuthAuthority: @unchecked Sendable {
     /// What a denial or a limit is kept against: the app, and the sender where its address is known.
     static func throttleKey(clientID: String, remote: String) -> String { "\(clientID)|\(remote)" }
 
+    /// Records the owner's decision. An approval counts only if it carries the code that the starting browser
+    /// shows; any other approval, including one for a request that already ended or ran out of tries, is a denial.
     func setDecision(_ decision: OAuthDecision, for id: String) {
         lock.withLock {
             guard let entry = pending[id] else { return }
             var decision = decision
-            // An app that asked for read-only access gets nothing more, whatever answers for the owner.
-            if case .approved = decision, entry.request.requestsReadOnlyOnly { decision = .approved(readOnly: true) }
-            pending[id]?.decision = decision
-            if decision == .denied, let entry = pending[id] {
-                // Don't ask again about this app for a while, so that it can't keep prompting the owner.
-                denials[Self.throttleKey(clientID: entry.client.id, remote: entry.remote)] =
-                    now().addingTimeInterval(Self.denialCooldown)
+            if case .approved(let readOnly, let code) = decision {
+                if checkCodeLocked(code, forPending: id) != .accepted {
+                    decision = .denied
+                } else if entry.request.requestsReadOnlyOnly, !readOnly {
+                    // An app that asked for read-only access gets nothing more, whatever answers for the owner.
+                    decision = .approved(readOnly: true, code: code)
+                }
             }
+            decideLocked(id, decision: decision)
         }
+    }
+
+    /// Checks a code that the owner typed for a waiting request, as they type it, so that Allow turns on only
+    /// for the right code. Wrong codes count against ``maximumCodeAttempts``, shared by the Mac and the iPhone;
+    /// the last one denies the request. The code is compared here, never in a view.
+    func checkVerificationCode(_ code: String, forPending id: String) -> OAuthCodeCheck {
+        lock.withLock { checkCodeLocked(code, forPending: id) }
+    }
+
+    /// The caller holds the lock.
+    private func checkCodeLocked(_ code: String, forPending id: String) -> OAuthCodeCheck {
+        guard let entry = pending[id], entry.decision == nil, entry.expires > now() else { return .exhausted }
+        if Self.codesMatch(code, entry.request.verificationCode) { return .accepted }
+        let failures = entry.failedCodeAttempts + 1
+        pending[id]?.failedCodeAttempts = failures
+        guard failures < Self.maximumCodeAttempts else {
+            log.notice("Too many wrong codes for an authorization request, so iMCP denied it")
+            decideLocked(id, decision: .denied)
+            return .exhausted
+        }
+        return .rejected(attemptsLeft: Self.maximumCodeAttempts - failures)
+    }
+
+    /// Sets the decision, and after a denial keeps the app quiet for a while. The caller holds the lock.
+    private func decideLocked(_ id: String, decision: OAuthDecision) {
+        guard let entry = pending[id] else { return }
+        pending[id]?.decision = decision
+        if decision == .denied {
+            // Don't ask again about this app for a while, so that it can't keep prompting the owner.
+            denials[Self.throttleKey(clientID: entry.client.id, remote: entry.remote)] =
+                now().addingTimeInterval(Self.denialCooldown)
+        }
+    }
+
+    /// Whether a typed code is the request's code. Spaces are ignored, so "123 456" works.
+    /// Every byte is compared, so the time doesn't show how much matched.
+    static func codesMatch(_ typed: String, _ expected: String) -> Bool {
+        let typed = Data(typed.filter { !$0.isWhitespace }.utf8)
+        let expected = Data(expected.utf8)
+        guard ConfirmationCode.isWellFormed(String(decoding: expected, as: UTF8.self)),
+            typed.count == expected.count
+        else { return false }
+        return zip(typed, expected).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     /// Where a pending request stands.
@@ -736,7 +868,8 @@ final class OAuthAuthority: @unchecked Sendable {
             case .denied:
                 pending.removeValue(forKey: id)
                 return .denied(redirectURI: entry.redirectURI, state: entry.state, clientID: entry.client.id)
-            case .approved(let readOnly):
+            case .approved(let readOnly, _):
+                // ``setDecision(_:for:)`` stores an approval only after its code matched.
                 pending.removeValue(forKey: id)
                 let code = Self.makeSecret(prefix: "imcpx_")
                 codes = codes.filter { $0.value.expires > time }
@@ -823,7 +956,8 @@ final class OAuthAuthority: @unchecked Sendable {
                 permissions: entry.readOnly ? .readOnly : .allTools,
                 createdAt: time,
                 refreshHash: Self.hash(refresh),
-                scope: OAuthScope.granted(readOnly: entry.readOnly)
+                scope: OAuthScope.granted(readOnly: entry.readOnly),
+                refreshUsedAt: time
             )
             // An app that connects again replaces its earlier grant for the same endpoint.
             let replaced = grants.filter { $0.clientID == grant.clientID && $0.resource == grant.resource }
@@ -883,7 +1017,9 @@ final class OAuthAuthority: @unchecked Sendable {
             guard !suspended.contains(grant.id), grant.clientID == clientID else {
                 throw OAuthError.invalidGrant("The refresh token isn't valid.")
             }
-            if let refreshLifetime, time.timeIntervalSince(grant.rotatedAt ?? grant.createdAt) > refreshLifetime {
+            // A grant without the time (a peer's copy from an older iMCP) counts as used now. Grants loaded
+            // from storage get the time when they load (see ``loadIfNeeded(force:)``).
+            if let refreshLifetime, time.timeIntervalSince(grant.refreshUsedAt ?? time) > refreshLifetime {
                 try? revokeLocked(grant.id)
                 log.notice("A refresh token expired unused, so iMCP ended its grant")
                 throw OAuthError.invalidGrant("The refresh token expired.")
@@ -912,6 +1048,7 @@ final class OAuthAuthority: @unchecked Sendable {
             rotated.refreshHash = Self.hash(next)
             rotated.lastUsedAt = time
             rotated.rotatedAt = time
+            rotated.refreshUsedAt = time
             rotated.graceRotatedAt = viaGrace ? time : nil
             var changed = grants
             changed[index] = rotated
@@ -1310,6 +1447,12 @@ final class OAuthAuthority: @unchecked Sendable {
         guard force || loadError != nil else { return }
         do {
             grants = try storage.load()
+            // A grant saved before idle expiry existed counts as used now, so the update that adds the expiry
+            // can't end it. The time reaches storage with the next save.
+            let loadedAt = now()
+            for index in grants.indices where grants[index].refreshUsedAt == nil {
+                grants[index].refreshUsedAt = loadedAt
+            }
             do {
                 tombstones = try storage.loadTombstones().merging(tombstones) { max($0, $1) }
                 tombstonesUnreadable = false

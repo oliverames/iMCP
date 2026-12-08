@@ -202,28 +202,77 @@ final class RemoteApprovalTests: XCTestCase {
     func testPhoneApprovalIsReadOnlyWhileTheSettingIsOff() {
         let request = oauthRequest(scope: "mcp")
         XCTAssertFalse(request.offersFullAccessOnPhone(allowsFullAccess: false))
-        XCTAssertEqual(request.phoneDecision(for: .approved, allowsFullAccess: false), .approved(readOnly: true))
+        XCTAssertEqual(
+            request.phoneDecision(for: .approved, code: "123456", allowsFullAccess: false),
+            .approved(readOnly: true, code: "123456")
+        )
         // Even a full-access answer is read-only: the Mac checks the setting again when the answer arrives.
         XCTAssertEqual(
-            request.phoneDecision(for: .approvedFullAccess, allowsFullAccess: false),
-            .approved(readOnly: true)
+            request.phoneDecision(for: .approvedFullAccess, code: "123456", allowsFullAccess: false),
+            .approved(readOnly: true, code: "123456")
         )
-        XCTAssertEqual(request.phoneDecision(for: .denied, allowsFullAccess: false), .denied)
-        XCTAssertEqual(request.phoneDecision(for: .expired, allowsFullAccess: false), .denied)
+        XCTAssertEqual(request.phoneDecision(for: .denied, code: nil, allowsFullAccess: false), .denied)
+        XCTAssertEqual(request.phoneDecision(for: .expired, code: nil, allowsFullAccess: false), .denied)
     }
 
     func testPhoneCanGrantFullAccessOnlyWhenTheSettingIsOnAndTheAppDidNotAskForReadOnly() {
         let full = oauthRequest(scope: "mcp mcp:write")
         XCTAssertTrue(full.offersFullAccessOnPhone(allowsFullAccess: true))
-        XCTAssertEqual(full.phoneDecision(for: .approved, allowsFullAccess: true), .approved(readOnly: true))
-        XCTAssertEqual(full.phoneDecision(for: .approvedFullAccess, allowsFullAccess: true), .approved(readOnly: false))
+        XCTAssertEqual(
+            full.phoneDecision(for: .approved, code: "123456", allowsFullAccess: true),
+            .approved(readOnly: true, code: "123456")
+        )
+        XCTAssertEqual(
+            full.phoneDecision(for: .approvedFullAccess, code: "123456", allowsFullAccess: true),
+            .approved(readOnly: false, code: "123456")
+        )
 
         let readOnly = oauthRequest(scope: "mcp:read")
         XCTAssertFalse(readOnly.offersFullAccessOnPhone(allowsFullAccess: true))
         XCTAssertEqual(
-            readOnly.phoneDecision(for: .approvedFullAccess, allowsFullAccess: true),
-            .approved(readOnly: true)
+            readOnly.phoneDecision(for: .approvedFullAccess, code: "123456", allowsFullAccess: true),
+            .approved(readOnly: true, code: "123456")
         )
+    }
+
+    func testAPhoneApprovalWithoutACodeNeverApprovesASignIn() throws {
+        let request = oauthRequest(scope: "mcp mcp:write")
+        for outcome in [RemoteApprovalOutcome.approved, .approvedFullAccess] {
+            XCTAssertEqual(request.phoneDecision(for: outcome, code: nil, allowsFullAccess: true), .denied)
+            XCTAssertEqual(request.phoneDecision(for: outcome, code: "", allowsFullAccess: true), .denied)
+        }
+        // An older phone's answer has no code field, and decodes without one.
+        let json = Data(#"{"id":"r","decision":"approve"}"#.utf8)
+        let old = try JSONDecoder().decode(RemoteApprovalAnswer.self, from: json)
+        XCTAssertNil(old.code)
+    }
+
+    func testTheCodeTypedOnThePhoneReachesTheMacWithTheAnswer() {
+        let inbox = ApprovalInbox(now: { self.clock.now })
+        var signIn = request("s1")
+        signIn.kind = .oauth
+        _ = inbox.sync(pending: [signIn, request("r2")], ack: [])
+        XCTAssertTrue(inbox.answer("s1", .approve, code: "123456"))
+        XCTAssertTrue(inbox.answer("r2", .deny, code: "999999"))
+        let answers = inbox.sync(pending: [signIn, request("r2")], ack: []).answers
+        XCTAssertEqual(
+            answers,
+            [.init(id: "r2", decision: .deny), .init(id: "s1", decision: .approve, code: "123456")]
+        )
+
+        let broker = makeBroker()
+        let received = LockedCodes()
+        broker.open(signIn) { outcome, code in received.add(outcome, code) }
+        XCTAssertEqual(broker.receive(answers[1], from: "phone"), .accepted)
+        XCTAssertEqual(received.all.map { $0.0 }, [.approved])
+        XCTAssertEqual(received.all.map { $0.1 }, ["123456"])
+    }
+
+    private final class LockedCodes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [(RemoteApprovalOutcome, String?)] = []
+        var all: [(RemoteApprovalOutcome, String?)] { lock.withLock { values } }
+        func add(_ outcome: RemoteApprovalOutcome, _ code: String?) { lock.withLock { values.append((outcome, code)) } }
     }
 
     func testBrokerOnlyAcceptsFullAccessForARequestThatOfferedIt() {

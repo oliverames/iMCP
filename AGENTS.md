@@ -137,8 +137,8 @@ to `mattt/iMCP`:
   hasn't answered within 0.75 s (`DelayedNotice` in `StdioProxy`; the window keeps Allow
   off for 1 s), and "Always allow" trusts that credential. A missing, mismatched, replayed or expired offer fails closed (allow once
   only). Signed clients keep upstream's signature path, and credentials already in a
-  client's settings keep working. The OAuth consent page and window use the same six-digit
-  codes. The approval window is restyled as a macOS 26+ alert panel. When merging upstream
+  client's settings keep working. The OAuth consent page shows a six-digit code that the owner
+  types in the Mac window or on the iPhone; neither of those shows it. The approval window is restyled as a macOS 26+ alert panel. When merging upstream
   changes to `ClientCredentials.swift`, `ConnectionApprovalView.swift` or the hello, keep
   these and drop upstream's `showNewCredential` window.
 - **Setup/onboarding**: `OnboardingFlow` and `RemoteAccessChecklist` stay here only

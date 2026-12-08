@@ -1193,7 +1193,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 resource: "https://\(host)/mcp"
             )
         )
-        authority.setDecision(.approved(readOnly: true), for: pending.id)
+        authority.setDecision(.approved(readOnly: true, code: pending.verificationCode), for: pending.id)
         let secret = authority.takePollSecret(forPending: pending.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: pending.id, pollSecret: secret) else {
             return XCTFail("Expected approval")
@@ -1772,7 +1772,7 @@ final class RemoteAccessAuthorizationTests: XCTestCase {
                 resource: "https://\(cfHost)/mcp"
             )
         )
-        authority.setDecision(.approved(readOnly: true), for: pending.id)
+        authority.setDecision(.approved(readOnly: true, code: pending.verificationCode), for: pending.id)
         let pollSecret = authority.takePollSecret(forPending: pending.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: pending.id, pollSecret: pollSecret) else {
             return XCTFail("Expected OAuth approval")

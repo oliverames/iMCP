@@ -2,65 +2,66 @@ import AppKit
 import SwiftUI
 
 /// Asks the owner to let a cloud app use iMCP, in the same alert as ``ConnectionApprovalView``:
-/// the app's icon, a bold question, the site it comes from, the confirmation code,
-/// a checkbox that lets it make changes, and Don't Allow and Allow.
+/// the app's icon, a bold question, where the approval goes back to, a field for the code that the
+/// owner's browser shows, a checkbox that lets it make changes, and Don't Allow and Allow.
 ///
-/// The app chooses its name freely, so the site that the approval goes back to is the part to check.
-/// A well-known product shows its own name and logo, and no warning about having registered itself.
+/// Registration is open, so the name, and even a claude.ai redirect, can come from anyone: the authorization
+/// code goes to whoever polls for it, not to the redirect's site. The window therefore shows the name only as
+/// the app's claim, shows the full redirect, and never shows the code. Allow turns on only after the owner
+/// types the code from their own browser, and the authority, not this view, compares it.
 struct OAuthApprovalView: View {
     let request: OAuthApprovalRequest
     let enabledServiceNames: [String]
-    /// The parameter is whether the app may only read.
-    let onApprove: (Bool) -> Void
+    /// Compares a typed code with the request's code, in the authority.
+    let checkCode: (String) -> OAuthCodeCheck
+    /// The parameters are whether the app may only read, and the code that the owner typed.
+    let onApprove: (Bool, String) -> Void
     let onDeny: () -> Void
+
+    private enum CodeState: Equatable {
+        case incomplete
+        case matched
+        case wrong(attemptsLeft: Int)
+    }
 
     @State private var readOnly: Bool
     @State private var canAllow = false
+    @State private var typedCode = ""
+    @State private var codeState = CodeState.incomplete
 
     init(
         request: OAuthApprovalRequest,
         enabledServiceNames: [String],
-        onApprove: @escaping (Bool) -> Void,
+        checkCode: @escaping (String) -> OAuthCodeCheck,
+        onApprove: @escaping (Bool, String) -> Void,
         onDeny: @escaping () -> Void
     ) {
         self.request = request
         self.enabledServiceNames = enabledServiceNames
+        self.checkCode = checkCode
         self.onApprove = onApprove
         self.onDeny = onDeny
         // The choice starts where the app's request is: read-only unless it asked for `mcp:write`.
         _readOnly = State(initialValue: request.defaultReadOnly)
     }
 
-    private var displayName: String { request.knownApp?.name ?? request.clientName }
-
     var body: some View {
         VStack(spacing: 14) {
             icon
 
             VStack(spacing: 6) {
-                Text("Allow “\(displayName)” to use MCP Pro?")
+                Text("Allow “\(request.clientName)” to use MCP Pro?")
                     .font(.headline)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
 
-                if request.knownApp != nil {
-                    Label {
-                        Text(request.displayedRedirect)
-                    } icon: {
-                        Image(systemName: "checkmark.seal.fill")
-                            .foregroundStyle(.green)
-                    }
+                Text("That is the name the app gave itself. It returns to \(request.displayedRedirect)")
                     .font(.callout)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Connecting through \(request.displayedRedirect)")
-                } else {
-                    Text("Connecting through \(request.displayedRedirect)")
-                        .font(.callout)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                }
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
 
                 Text("It will use MCP Pro over the internet. Access lasts until you revoke it in Settings.")
                     .font(.callout)
@@ -76,14 +77,17 @@ struct OAuthApprovalView: View {
                 }
             }
 
-            VStack(spacing: 2) {
-                Text(ConfirmationCode.grouped(request.verificationCode))
-                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                    .textSelection(.enabled)
-                    .accessibilityLabel("Confirmation code \(ConfirmationCode.grouped(request.verificationCode))")
-                Text("Allow only if your browser shows this code.")
+            VStack(spacing: 4) {
+                TextField("Code from your browser", text: $typedCode)
+                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    .multilineTextAlignment(.center)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 200)
+                    .accessibilityLabel("Six-digit code from your browser")
+                    .onChange(of: typedCode) { _, newValue in codeChanged(newValue) }
+                Text(codeNote)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(codeState == .incomplete || codeState == .matched ? Color.secondary : Color.orange)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -134,11 +138,11 @@ struct OAuthApprovalView: View {
                 .keyboardShortcut(.cancelAction)
 
                 Button {
-                    onApprove(readOnly || !request.canGrantFullAccess)
+                    onApprove(readOnly || !request.canGrantFullAccess, typedCode)
                 } label: {
                     Text("Allow").frame(maxWidth: .infinity)
                 }
-                .disabled(!canAllow)
+                .disabled(!canAllow || codeState != .matched)
             }
             .alertButtons()
             .padding(.top, 4)
@@ -150,11 +154,48 @@ struct OAuthApprovalView: View {
         .approvalAlertFrame()
     }
 
+    /// Keeps the field to six digits, and asks the authority once all six are there.
+    private func codeChanged(_ value: String) {
+        let digits = String(value.filter(\.isASCII).filter(\.isNumber).prefix(ConfirmationCode.digitCount))
+        guard digits == value else {
+            // Setting the text runs this again with the cleaned value.
+            typedCode = digits
+            return
+        }
+        guard digits.count == ConfirmationCode.digitCount else {
+            if codeState == .matched { codeState = .incomplete }
+            return
+        }
+        switch checkCode(digits) {
+        case .accepted:
+            codeState = .matched
+        case .rejected(let left):
+            codeState = .wrong(attemptsLeft: left)
+            typedCode = ""
+        case .exhausted:
+            // Too many wrong codes, or the request ended: the authority has denied it.
+            onDeny()
+        }
+    }
+
+    private var codeNote: String {
+        switch codeState {
+        case .incomplete:
+            return "Type the code that your browser shows. If no browser of yours is showing one, don’t allow."
+        case .matched:
+            return "The code matches."
+        case .wrong(let left):
+            return "That code didn’t match. \(left) \(left == 1 ? "try" : "tries") left."
+        }
+    }
+
     @ViewBuilder
     private var icon: some View {
-        let needsCaution = request.knownApp == nil
+        // A redirect to a known product's site may pick its logo, but nothing about it is verified,
+        // so the caution badge shows whenever there is a warning.
+        let needsCaution = !request.warnings.isEmpty
         if let known = request.knownApp {
-            AppIcon(label: known.name, isUnverified: false) {
+            AppIcon(label: request.clientName, isUnverified: needsCaution) {
                 if let client = known.client {
                     ClientLogo(client: client, size: 64)
                 } else {
@@ -200,7 +241,8 @@ struct OAuthApprovalView: View {
             isNewSelfRegisteredApp: true
         ),
         enabledServiceNames: ["Calendar", "Contacts", "Mail", "Notes", "Reminders"],
-        onApprove: { _ in },
+        checkCode: { $0 == "292982" ? .accepted : .rejected(attemptsLeft: 4) },
+        onApprove: { _, _ in },
         onDeny: {}
     )
 }
@@ -220,7 +262,8 @@ struct OAuthApprovalView: View {
             requestedScope: "mcp:read"
         ),
         enabledServiceNames: ["Calendar"],
-        onApprove: { _ in },
+        checkCode: { _ in .rejected(attemptsLeft: 4) },
+        onApprove: { _, _ in },
         onDeny: {}
     )
 }

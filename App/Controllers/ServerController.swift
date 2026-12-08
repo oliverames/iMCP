@@ -902,30 +902,40 @@ final class ServerController: ObservableObject {
 
     private func presentOAuthApproval(_ entry: ApprovalQueue<OAuthApprovalRequest, OAuthApprovalWaiter>.Entry) {
         let key = entry.key
+        let request = entry.request
+        // The authority holds the code and compares it; the window and the phone never see it.
+        let authority = OAuthAuthority.shared
         approvalWindowController.showOAuthApprovalWindow(
             id: key,
-            request: entry.request,
+            request: request,
             enabledServiceNames: computedServiceConfigs.filter { $0.binding.wrappedValue }.map { $0.name },
-            onApprove: { readOnly in self.finishOAuthApproval(key: key, decision: .approved(readOnly: readOnly)) },
+            checkCode: { authority.checkVerificationCode($0, forPending: request.id) },
+            onApprove: { readOnly, code in
+                self.finishOAuthApproval(key: key, decision: .approved(readOnly: readOnly, code: code))
+            },
             onDeny: { self.finishOAuthApproval(key: key, decision: .denied) }
         )
-        let request = entry.request
+        offerOAuthOnPhone(key: key, request: request, authority: authority)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Offers an OAuth approval to the phone. The phone must send back the code that the owner typed;
+    /// a wrong one leaves the request open there with a note, until the tries run out.
+    private func offerOAuthOnPhone(
+        key: String,
+        request: OAuthApprovalRequest,
+        authority: OAuthAuthority,
+        expiresAt: Date? = nil,
+        note: String? = nil
+    ) {
         var details = [
-            "App: \(request.clientName)",
+            "App (the name it gave itself): \(request.clientName)",
+            "Returns to: \(request.redirectURI)",
             "Client ID: \(request.clientID)",
-            "Redirect URI: \(request.redirectURI)",
-            "Verification code: \(ConfirmationCode.grouped(request.verificationCode))",
             request.confirmationPrompt,
         ]
-        if request.redirectsToThisMac {
-            details.append("The response goes to this Mac, so any app on it could receive it.")
-        }
-        if request.redirectsToCustomScheme {
-            details.append("The response goes to an app's own address, so any app that claims it could receive it.")
-        }
-        if request.isNewSelfRegisteredApp {
-            details.append(OAuthApprovalRequest.newSelfRegisteredAppWarning)
-        }
+        if let note { details.insert(note, at: 0) }
+        details.append(contentsOf: request.warnings)
         // The setting is read when the prompt goes out and again when the answer arrives.
         let offersFull = request.offersFullAccessOnPhone(allowsFullAccess: RemoteApprovals.allowsFullAccess)
         if request.requestsReadOnlyOnly {
@@ -935,18 +945,74 @@ final class ServerController: ObservableObject {
         } else {
             details.append("Approving on iPhone gives read-only access. Approve on the Mac to allow changes.")
         }
+        let deadline =
+            expiresAt ?? Date().addingTimeInterval(Double(oauthApprovals.policy.expiry.components.seconds))
         offerOnPhone(
             key: key,
             kind: .oauth,
-            title: "Allow \(request.clientName) public access?",
+            title: "Allow “\(request.clientName)” to use MCP Pro over the internet?",
             details: details,
-            lifetime: oauthApprovals.policy.expiry,
-            offersFullAccess: offersFull
-        ) { [weak self] outcome in
-            let decision = request.phoneDecision(for: outcome, allowsFullAccess: RemoteApprovals.allowsFullAccess)
-            self?.finishOAuthApproval(key: key, decision: decision)
+            expiresAt: deadline,
+            offersFullAccess: offersFull,
+            // A wrong code leaves the request open, so the Mac's window stays until the request ends.
+            closesWindow: false
+        ) { [weak self] outcome, code in
+            self?.answerOAuthFromPhone(
+                key: key,
+                request: request,
+                authority: authority,
+                expiresAt: deadline,
+                outcome: outcome,
+                code: code
+            )
         }
-        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Applies the phone's answer to an OAuth request. An approval needs the right code: a missing or wrong one
+    /// asks again on the phone, and the last wrong one denies the request.
+    private func answerOAuthFromPhone(
+        key: String,
+        request: OAuthApprovalRequest,
+        authority: OAuthAuthority,
+        expiresAt: Date,
+        outcome: RemoteApprovalOutcome,
+        code: String?
+    ) {
+        var decision = request.phoneDecision(
+            for: outcome,
+            code: code,
+            allowsFullAccess: RemoteApprovals.allowsFullAccess
+        )
+        if outcome.isApproved {
+            guard let code, !code.isEmpty else {
+                // An older iPhone sends no code, so it can't approve a sign-in. Ask again there instead.
+                offerOAuthOnPhone(
+                    key: key,
+                    request: request,
+                    authority: authority,
+                    expiresAt: expiresAt,
+                    note: "Update MCP Pro on this iPhone to approve sign-ins here, or approve on the Mac."
+                )
+                return
+            }
+            switch authority.checkVerificationCode(code, forPending: request.id) {
+            case .accepted:
+                break
+            case .rejected(let left):
+                offerOAuthOnPhone(
+                    key: key,
+                    request: request,
+                    authority: authority,
+                    expiresAt: expiresAt,
+                    note: "That code didn’t match. \(left) \(left == 1 ? "try" : "tries") left."
+                )
+                return
+            case .exhausted:
+                decision = .denied
+            }
+        }
+        finishOAuthApproval(key: key, decision: decision)
+        approvalWindowController.closeWindow(for: key)
     }
 
     /// Closes the prompt for a request that a newer one from the same app replaced. It isn't a denial.
@@ -1033,18 +1099,40 @@ final class ServerController: ObservableObject {
         offersFullAccess: Bool? = nil,
         onResolved: @escaping @MainActor (RemoteApprovalOutcome) -> Void
     ) {
+        offerOnPhone(
+            key: key,
+            kind: kind,
+            title: title,
+            details: details,
+            expiresAt: Date().addingTimeInterval(Double(lifetime.components.seconds)),
+            offersFullAccess: offersFullAccess
+        ) { outcome, _ in onResolved(outcome) }
+    }
+
+    /// Offers an approval to the phone. `onAnswer` also gets the code that an approval carries.
+    /// `closesWindow` closes the Mac's window when the phone answers; an answer that may only ask again
+    /// (an OAuth approval with a wrong code) leaves it to `onAnswer`.
+    private func offerOnPhone(
+        key: String,
+        kind: RemoteApprovalKind,
+        title: String,
+        details: [String],
+        expiresAt: Date,
+        offersFullAccess: Bool? = nil,
+        closesWindow: Bool = true,
+        onAnswer: @escaping @MainActor (RemoteApprovalOutcome, String?) -> Void
+    ) {
         let id = phoneApprovals.register(key)
-        let seconds = Double(lifetime.components.seconds)
         RemoteApprovals.shared.offer(
             RemoteApprovalRequest(
                 id: id,
                 kind: kind,
                 title: title,
                 details: details,
-                expiresAt: Date().addingTimeInterval(seconds),
+                expiresAt: expiresAt,
                 offersFullAccess: offersFullAccess
             )
-        ) { [weak self] outcome in
+        ) { [weak self] (outcome: RemoteApprovalOutcome, code: String?) in
             // Runs on the main actor, after the hop from the broker:
             // the answer counts only for this request, not a later one with the same key.
             guard let self else { return }
@@ -1052,8 +1140,8 @@ final class ServerController: ObservableObject {
                 key: key,
                 id: id,
                 outcome: outcome,
-                resolve: onResolved,
-                closeWindow: { self.approvalWindowController.closeWindow(for: key) }
+                resolve: { onAnswer($0, code) },
+                closeWindow: { if closesWindow { self.approvalWindowController.closeWindow(for: key) } }
             )
         }
     }

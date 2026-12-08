@@ -60,6 +60,10 @@ struct RemoteApprovalRequest: Codable, Equatable, Identifiable, Sendable {
 struct RemoteApprovalAnswer: Codable, Equatable, Sendable {
     var id: String
     var decision: RemoteApprovalDecision
+    /// For an OAuth request, the six-digit code that the person typed from the browser that started it.
+    /// The Mac compares it and approves only if it matches, so an answer without one (from an older phone)
+    /// never approves an OAuth request. Other requests ignore it. Absent from an older phone's answer.
+    var code: String? = nil
 }
 
 /// The Mac's call to the phone that carries approvals in both directions.
@@ -113,7 +117,8 @@ enum RemoteApprovalReceipt: Equatable, Sendable {
 final class ApprovalBroker: @unchecked Sendable {
     private struct Entry {
         var request: RemoteApprovalRequest
-        var onResolved: @Sendable (RemoteApprovalOutcome) -> Void
+        /// The outcome, and for an approval, the code that the phone sent, if any.
+        var onAnswer: @Sendable (RemoteApprovalOutcome, String?) -> Void
     }
 
     private let lock = NSLock()
@@ -133,7 +138,16 @@ final class ApprovalBroker: @unchecked Sendable {
     /// `onResolved` runs once, if the phone answers or the request expires first.
     /// It doesn't run when the Mac answers or `withdraw` removes the request.
     func open(_ request: RemoteApprovalRequest, onResolved: @escaping @Sendable (RemoteApprovalOutcome) -> Void) {
-        lock.withLock { entries[request.id] = Entry(request: request, onResolved: onResolved) }
+        open(request) { outcome, _ in onResolved(outcome) }
+    }
+
+    /// Like ``open(_:onResolved:)``, but also passes on the code that an approving answer carries,
+    /// for a request whose approval the Mac checks against a code (an OAuth request).
+    func open(
+        _ request: RemoteApprovalRequest,
+        onAnswer: @escaping @Sendable (RemoteApprovalOutcome, String?) -> Void
+    ) {
+        lock.withLock { entries[request.id] = Entry(request: request, onAnswer: onAnswer) }
     }
 
     /// The open requests that haven't expired.
@@ -152,11 +166,11 @@ final class ApprovalBroker: @unchecked Sendable {
             return .unknownRequest
         }
         switch answer.decision {
-        case .approve: entry.onResolved(.approved)
+        case .approve: entry.onAnswer(.approved, answer.code)
         case .approveFull:
             // Only a request that offered full access can be answered that way.
-            entry.onResolved(entry.request.offersFullAccess == true ? .approvedFullAccess : .approved)
-        case .deny: entry.onResolved(.denied)
+            entry.onAnswer(entry.request.offersFullAccess == true ? .approvedFullAccess : .approved, answer.code)
+        case .deny: entry.onAnswer(.denied, nil)
         }
         return .accepted
     }
@@ -176,7 +190,7 @@ final class ApprovalBroker: @unchecked Sendable {
             for entry in due { entries.removeValue(forKey: entry.request.id) }
             return due
         }
-        for entry in expired { entry.onResolved(.expired) }
+        for entry in expired { entry.onAnswer(.expired, nil) }
     }
 }
 
@@ -190,6 +204,8 @@ final class ApprovalInbox: @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [String: RemoteApprovalRequest] = [:]
     private var answers: [String: RemoteApprovalDecision] = [:]
+    /// Codes typed with approvals of OAuth requests, by request ID, until the Mac acknowledges them.
+    private var codes: [String: String] = [:]
     /// IDs in the order they first arrived, so rows never move under a finger.
     private var arrival: [String] = []
     private let now: @Sendable () -> Date
@@ -216,7 +232,10 @@ final class ApprovalInbox: @unchecked Sendable {
             requests = incoming
             for request in added where !arrival.contains(request.id) { arrival.append(request.id) }
             arrival.removeAll { incoming[$0] == nil }
-            for id in ack { answers.removeValue(forKey: id) }
+            for id in ack {
+                answers.removeValue(forKey: id)
+                codes.removeValue(forKey: id)
+            }
             return SyncResult(added: added, removed: Array(removed), answers: undelivered())
         }
     }
@@ -230,14 +249,15 @@ final class ApprovalInbox: @unchecked Sendable {
         }
     }
 
-    /// Records the person's answer. The Mac gets it on its next sync.
+    /// Records the person's answer, with the code they typed for an OAuth request. The Mac gets it on its next sync.
     /// Returns false if the request is gone, expired, or already answered.
     @discardableResult
-    func answer(_ id: String, _ decision: RemoteApprovalDecision) -> Bool {
+    func answer(_ id: String, _ decision: RemoteApprovalDecision, code: String? = nil) -> Bool {
         let date = now()
         return lock.withLock {
             guard let request = requests[id], request.expiresAt > date, answers[id] == nil else { return false }
             answers[id] = decision
+            if let code, decision != .deny { codes[id] = code }
             return true
         }
     }
@@ -253,6 +273,7 @@ final class ApprovalInbox: @unchecked Sendable {
     var hasUndeliveredAnswers: Bool { lock.withLock { !answers.isEmpty } }
 
     private func undelivered() -> [RemoteApprovalAnswer] {
-        answers.map { RemoteApprovalAnswer(id: $0.key, decision: $0.value) }.sorted { $0.id < $1.id }
+        answers.map { RemoteApprovalAnswer(id: $0.key, decision: $0.value, code: codes[$0.key]) }
+            .sorted { $0.id < $1.id }
     }
 }
