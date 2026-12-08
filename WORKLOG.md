@@ -1,3 +1,9 @@
+## 2026-12-08 - Every tool has a result card (closes #48)
+
+- 00ee2ea: the last cards. Reminders groups, smart lists, templates, sections, sharing, tags, icons and status; Notes structure, tags, paragraph links, Markdown and attachments; the Messages export, a resolved place and file info; titled changes for list and note writes. Multi-action tools use `collection:<Title>`: a list action draws its items, and a change says whether anything changed.
+- **Verified**: every tool name in the sources maps to a kind except binary results and Photos; rendered with live payloads; ResultCardsTests 8/8; signed Release installed on both Macs; tools answer.
+- **Open**: live claude.ai checks on #13.
+
 # Worklog
 
 Open work is in GitHub issues: `oliverames/iMCP` for the app, `oliverames/imcp-engines` for the engines.
