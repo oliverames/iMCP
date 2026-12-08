@@ -1,3 +1,9 @@
+## 2026-12-08 - Lighter card outlines; notes listed once, for real
+
+- engines 0d44937, 0ff6f71: Notes and Reminders cards draw their outline in iMCP's light grey instead of the host's darker border color.
+- `notes_list_recent` skipped no smart folder: Notes can't read `id of container of note 1 of scope` in one step, and the `try` hid the error. Read in two steps, it skips Recents and No Quick Notes and keeps the 30 real folders.
+- **Verified**: computed `--line` in both widgets; `notes_list_recent` lists each note once; installed on both Macs.
+
 ## 2026-12-08 - Cards for the minute forecast, Home lists, Shortcuts folders and Mail accounts
 
 - a0df4b5 (#48): `weather_minute`, `homes_list`, `rooms_list`, `scenes_list`, `shortcuts_folders` and `mail_accounts` get cards. The upstream offer is #49.
