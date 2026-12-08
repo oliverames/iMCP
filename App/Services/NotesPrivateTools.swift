@@ -103,7 +103,7 @@ enum NotesPrivateTools {
     }
 
     /// The tools, for the Notes service to append to its own. `editor` plans `notes_edit` with TopoText.
-    /// `attachmentGuard` reads and saves a note's attachment rows for `notes_recover`.
+    /// `attachmentGuard` reads and saves a note's attachment rows for `notes_recover`, `notes_edit` and `notes_table`.
     static func tools(editor: any NotesEditing, attachmentGuard: NotesAttachmentGuard = .unreadable) -> [Tool] {
         all(defaults: .standard, editor: editor, attachmentGuard: attachmentGuard)
     }
@@ -116,7 +116,8 @@ enum NotesPrivateTools {
     ) -> [Tool] {
         [
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
-            checklist(defaults: defaults), table(defaults: defaults), link(defaults: defaults),
+            checklist(defaults: defaults), table(defaults: defaults, attachmentGuard: attachmentGuard),
+            link(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor, attachmentGuard: attachmentGuard),
             recover(defaults: defaults, attachmentGuard: attachmentGuard),
@@ -240,7 +241,8 @@ enum NotesPrivateTools {
         )
     }
 
-    static func table(defaults: UserDefaults) -> Tool {
+    /// `attachmentGuard` backs the note's attachment rows up before an edit to an existing table.
+    static func table(defaults: UserDefaults, attachmentGuard: NotesAttachmentGuard = .unreadable) -> Tool {
         make(
             name: "notes_table",
             title: "Note Table",
@@ -279,7 +281,8 @@ enum NotesPrivateTools {
                 "expectedContentHash": hashHelp,
             ],
             required: ["action", "id"],
-            defaults: defaults
+            defaults: defaults,
+            attachmentGuard: attachmentGuard
         )
     }
 
