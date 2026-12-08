@@ -13,15 +13,29 @@
       "layers" : [
         {
           "glass" : true,
-          "image-name" : "mcp.svg",
-          "name" : "mcp",
-          "position" : {
-            "scale" : 1.2,
-            "translation-in-points" : [
-              -0.0007249500001762499,
-              -2.025000014782563e-05
-            ]
-          }
+          "image-name" : "m.svg",
+          "name" : "m",
+          "position-specializations" : [
+            {
+              "value" : {
+                "scale" : 1.2,
+                "translation-in-points" : [
+                  -0.0007249500001762499,
+                  -2.025000014782563e-05
+                ]
+              }
+            },
+            {
+              "appearance" : "light",
+              "value" : {
+                "scale" : 1.2,
+                "translation-in-points" : [
+                  -0.0007249500001762499,
+                  -2.025000014782563e-05
+                ]
+              }
+            }
+          ]
         }
       ],
       "lighting" : "combined",

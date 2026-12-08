@@ -4,41 +4,48 @@
   ],
   "fill" : {
     "linear-gradient" : [
-      "srgb:0.61176,0.61176,0.62745,1.00000",
-      "srgb:0.47843,0.47843,0.49804,1.00000"
-    ]
+      "srgb:0.12157,0.39216,0.78431,1.00000",
+      "srgb:0.04314,0.22745,0.52157,1.00000"
+    ],
+    "orientation" : {
+      "start" : {
+        "x" : 0.5,
+        "y" : 0
+      },
+      "stop" : {
+        "x" : 0.5,
+        "y" : 1
+      }
+    }
   },
   "groups" : [
     {
       "layers" : [
         {
-          "glass" : false,
-          "image-name" : "dev-badge.svg",
-          "name" : "dev-badge"
-        }
-      ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
-      },
-      "translucency" : {
-        "enabled" : false,
-        "value" : 0.5
-      }
-    },
-    {
-      "layers" : [
-        {
           "glass" : true,
-          "image-name" : "mcp.svg",
-          "name" : "mcp",
-          "position" : {
-            "scale" : 1.2,
-            "translation-in-points" : [
-              -0.0007249500001762499,
-              -2.025000014782563e-05
-            ]
-          }
+          "image-name" : "m.svg",
+          "name" : "m",
+          "position-specializations" : [
+            {
+              "value" : {
+                "scale" : 1.2,
+                "translation-in-points" : [
+                  -0.0007249500001762499,
+                  -2.025000014782563e-05
+                ]
+              }
+            },
+            {
+              "appearance" : "light",
+              "value" : {
+                "scale" : 1.2,
+                "translation-in-points" : [
+                  -0.0007249500001762499,
+                  -2.025000014782563e-05
+                ]
+              }
+            }
+          ]
         }
       ],
       "lighting" : "combined",
@@ -56,6 +63,15 @@
         "enabled" : true,
         "value" : 0.4
       }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "blueprint-grid.svg",
+          "name" : "blueprint-grid"
+        }
+      ]
     }
   ],
   "supported-platforms" : {
