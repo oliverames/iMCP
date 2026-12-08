@@ -178,6 +178,12 @@ final class UnattendedTests: XCTestCase {
         XCTAssertEqual(allTools, "may change")
         let local = try await call(nil)
         XCTAssertEqual(local, "may change")
+        // A token that names the reader gets the reader, not changes through it.
+        let named = try await call { ToolPermissions.custom(["reader"]).allows($0) }
+        XCTAssertEqual(named, "reads only")
+        // A call that didn't come through the approval can't make changes.
+        let direct = try await service.tools[0].callAsFunction([:])
+        XCTAssertEqual(direct, "reads only")
     }
 
     // MARK: - Test Doubles

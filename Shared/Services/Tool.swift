@@ -117,7 +117,8 @@ public enum ToolCallContext {
     /// A tool offered as a reader can find, for one call, that it would act outside what reads may do,
     /// such as a Terminal command with a path outside the shared folders. It then needs what a change needs,
     /// and a caller whose access only reads must get no further.
-    @TaskLocal public static var mayMakeChanges: Bool = true
+    /// Only `ToolCallApproval.execute` sets it, so a call that didn't come through it can't make changes.
+    @TaskLocal public static var mayMakeChanges: Bool = false
 
     /// Where a tool puts data that only the view of its result reads, such as calendar colors.
     @TaskLocal static var viewData: ToolViewDataBox?

@@ -63,9 +63,15 @@ enum ToolCallApproval {
         if tool.isWrite, !service.areWritesEnabled(defaults: defaults) {
             throw WritesDisabledError(tool: tool.name)
         }
-        var mayMakeChanges = true
-        if let isToolAllowed, !tool.isWrite {
+        // A write tool has passed the token check and the switch. A reader may change things only if
+        // the token allows changes through a tool it can't name; a local client without a token may.
+        let mayMakeChanges: Bool
+        if tool.isWrite {
+            mayMakeChanges = true
+        } else if let isToolAllowed {
             mayMakeChanges = await isToolAllowed(changing(tool))
+        } else {
+            mayMakeChanges = true
         }
 
         return try await ToolCallContext.$mayMakeChanges.withValue(mayMakeChanges) {
@@ -79,11 +85,15 @@ enum ToolCallApproval {
     }
 
     /// `tool` as one that changes things, to ask the caller's permissions about it. It is never called.
+    ///
+    /// Its name is one that no token lists, so a token that names its tools gets changes only through
+    /// the tools it named as they are offered: naming a reader doesn't let that reader make changes.
+    /// Only a token that allows every tool, and checks by kind rather than name, allows the copy.
     static func changing(_ tool: Tool) -> Tool {
         var annotations = tool.annotations
         annotations.readOnlyHint = false
         return Tool(
-            name: tool.name,
+            name: tool.name + changingSuffix,
             description: tool.description,
             inputSchema: tool.inputSchema,
             rawInputSchema: tool.rawInputSchema,
@@ -93,6 +103,11 @@ enum ToolCallApproval {
             try await tool.callAsFunction(arguments)
         }
     }
+}
+
+extension ToolCallApproval {
+    /// Ends the name of a tool's changing copy. Tool names never hold `#`.
+    static let changingSuffix = "#changes"
 }
 
 /// The client's access token doesn't allow the tool it called.

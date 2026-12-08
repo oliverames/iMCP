@@ -271,10 +271,11 @@ final class TerminalServiceTests: XCTestCase {
         return (FilesRoot(name: "Shared", url: URL(fileURLWithPath: path)), path)
     }
 
+    /// A tool for one of the catalog's read-only commands, the only kind that can be read-only.
     private let reader = TerminalToolDefinition(
         name: "read",
         summary: "Reads.",
-        command: "cat {file}",
+        command: "/usr/bin/plutil -p {file}",
         isReadOnly: true
     )
     private let writer = TerminalToolDefinition(
@@ -325,14 +326,14 @@ final class TerminalServiceTests: XCTestCase {
 
     func testTheSavedPathIsTheOneThatRuns() async throws {
         var pinned = reader
-        pinned.programPath = "/bin/cat"
+        pinned.programPath = "/usr/bin/plutil"
         let (folder, path) = try makeFolder()
         FileManager.default.createFile(atPath: path + "/x", contents: Data())
         let (service, helper, _, _) = try makeService([pinned], roots: [folder])
         _ = try await XCTUnwrap(service.tools.first { $0.name == "terminal_read" })
             .callAsFunction(["file": .string(path + "/x")])
         let run = await helper.runs.first
-        XCTAssertEqual(run?.program, "/bin/cat")
+        XCTAssertEqual(run?.program, "/usr/bin/plutil")
     }
 
     func testReadOnlyToolsDoNotAskOnlyInsideTheSharedFolders() async throws {
@@ -346,22 +347,34 @@ final class TerminalServiceTests: XCTestCase {
         let runs = await helper.runs
         XCTAssertEqual(runs.count, 1)
 
-        // Outside the shared folders it is a change: refused while changes are off, and asked about when on.
+        // Outside the shared folders it is a change. A call that didn't come through `ToolCallApproval`,
+        // or whose caller may only read, never gets as far as the setting or the approval.
+        for mayMakeChanges in [nil, false] as [Bool?] {
+            do {
+                if let mayMakeChanges {
+                    _ = try await ToolCallContext.$mayMakeChanges.withValue(mayMakeChanges) {
+                        try await tool.callAsFunction(["file": "/etc/hosts"])
+                    }
+                } else {
+                    _ = try await tool.callAsFunction(["file": "/etc/hosts"])
+                }
+                XCTFail("A caller that may only read must be refused.")
+            } catch is ToolNotAllowedError {}
+        }
+        func change() async throws -> Value {
+            try await ToolCallContext.$mayMakeChanges.withValue(true) {
+                try await tool.callAsFunction(["file": "/etc/hosts"])
+            }
+        }
+        // A caller that may change things needs the setting, and then the approval.
         do {
-            _ = try await tool.callAsFunction(["file": "/etc/hosts"])
+            _ = try await change()
             XCTFail("A read outside the shared folders needs the setting.")
         } catch is WritesDisabledError {}
         ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
-        // A caller that may only read never gets as far as the approval.
-        do {
-            _ = try await ToolCallContext.$mayMakeChanges.withValue(false) {
-                try await tool.callAsFunction(["file": "/etc/hosts"])
-            }
-            XCTFail("A token that only reads must be refused.")
-        } catch is ToolNotAllowedError {}
         XCTAssertTrue(confirmer.requests.isEmpty)
         do {
-            _ = try await tool.callAsFunction(["file": "/etc/hosts"])
+            _ = try await change()
             XCTFail("A declined run must fail.")
         } catch is OutboundConfirmationError {}
         XCTAssertEqual(confirmer.requests.count, 1)
@@ -419,9 +432,22 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(service.tools.map(\.name), ["terminal_discover", "terminal_add_tool"])
     }
 
+    func testOnlyTheCatalogsCurrentCommandsAreReadOnly() throws {
+        // A tool written by hand, or saved with a command that the catalog no longer runs without asking,
+        // is a tool that changes things, however it is marked.
+        for command in ["cat {file}", "git -C {repo} status --short", "/usr/bin/mdfind -onlyin {folder} {query}"] {
+            let saved = TerminalToolDefinition(name: "saved", summary: "Saved.", command: command, isReadOnly: true)
+            let (service, _, _, _) = try makeService([saved])
+            let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_saved" })
+            XCTAssertTrue(tool.isWrite, command)
+        }
+        XCTAssertTrue(reader.isEffectivelyReadOnly(try TerminalCommand(reader.command)))
+    }
+
     func testReadOnlyFormsOfAnAnyArgumentsToolRunWithoutAsking() async throws {
-        var git = TerminalToolDefinition(name: "git", summary: "Runs git.", command: "git {args...}")
-        git.readOnlyCommands = ["git -C {repo} status --short", "git -C {repo} log --oneline [-n {count:integer}]"]
+        var git = TerminalService.definition(forProgramAt: "/usr/bin/git")
+        // Commands saved with the tool, by hand or from an earlier catalog, don't run without asking.
+        git.readOnlyCommands = ["git -C {repo} status --short"]
         let (folder, path) = try makeFolder()
         let repo = path + "/r"
         try FileManager.default.createDirectory(atPath: repo + "/.git/objects", withIntermediateDirectories: true)
@@ -433,21 +459,23 @@ final class TerminalServiceTests: XCTestCase {
         let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
         XCTAssertTrue(tool.isWrite)
         XCTAssertFalse(ToolPermissions.readOnly.allows(tool))
-        XCTAssertTrue(tool.description.contains("-C {repo} status --short"))
+        XCTAssertFalse(tool.description.contains("-C {repo} status --short"))
 
-        _ = try await tool.callAsFunction(["args": ["-C", .string(repo), "status", "--short"]])
-        _ = try await tool.callAsFunction(["args": ["-C", .string(repo), "log", "--oneline", "-n", "5"]])
+        func history(_ repo: String) throws -> [Value] {
+            try TerminalCommand(TerminalCatalog.gitLog).arguments(for: ["repo": .string(repo), "count": 5], home: "/h")
+                .map { .string($0) }
+        }
+        _ = try await tool.callAsFunction(["args": .array(try history(repo))])
         XCTAssertTrue(confirmer.requests.isEmpty)
         let quiet = await helper.runs
-        XCTAssertEqual(quiet.count, 2)
+        XCTAssertEqual(quiet.count, 1)
         XCTAssertEqual(quiet.first?.environment, TerminalCatalog.gitEnvironment)
 
-        // Anything but a read-only command asks: another command, one with something added,
-        // a value that would be an option, and a repository outside the shared folders.
-        for args: [Value] in [
-            ["push"], ["-C", .string(repo), "status", "--short", "--porcelain"], ["-C", "-x", "status", "--short"],
-            ["-C", "/tmp", "status", "--short"],
-        ] {
+        // Anything but a current read-only command asks: another command, the saved command,
+        // a read-only command with something added, and a repository outside the shared folders.
+        let added = try history(repo) + ["-p"]
+        let outside = try history("/tmp")
+        for args: [Value] in [["push"], ["-C", .string(repo), "status", "--short"], added, outside] {
             do {
                 _ = try await tool.callAsFunction(["args": .array(args)])
                 XCTFail("\(args) must ask.")
@@ -455,7 +483,17 @@ final class TerminalServiceTests: XCTestCase {
         }
         XCTAssertEqual(confirmer.requests.count, 4)
         let after = await helper.runs
-        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(after.count, 1)
+    }
+
+    func testReadOnlyRunsSeeNoSharedFoldersWhileFilesIsOff() throws {
+        let (folder, _) = try makeFolder()
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalFiles.\(UUID().uuidString)"))
+        let roots = TerminalFilesRoots(folders: Folders(roots: [folder]), defaults: defaults)
+        XCTAssertEqual(try roots.withAccess { $0.roots }, [])
+        XCTAssertTrue(roots.statuses().isEmpty)
+        defaults.set(true, forKey: TerminalFilesRoots.filesEnabledKey)
+        XCTAssertEqual(try roots.withAccess { $0.roots }, [folder])
     }
 
     func testAToolWithoutReadOnlyCommandsIsNotOfferedWhileChangesAreOff() throws {
@@ -679,13 +717,43 @@ final class TerminalCatalogTests: XCTestCase {
         XCTAssertEqual(try forms("brew"), ["brew list [--versions] [--cask]"])
         XCTAssertEqual(try forms("pandoc"), ["pandoc --sandbox --to plain {input}"])
         XCTAssertTrue(try forms("ffprobe").allSatisfy { $0.contains("-protocol_whitelist file") })
-        // Spotlight reads without asking only within a folder.
-        XCTAssertTrue(try forms("/usr/bin/mdfind").allSatisfy { $0.contains("-onlyin {folder}") })
+        // Spotlight can't be kept out of credential folders below the one it searches.
+        XCTAssertEqual(try forms("/usr/bin/mdfind"), [])
         // A jq filter can import JSON files, so one that does asks.
         XCTAssertFalse(
             TerminalCatalog.readOnlyRunAllows(program: "jq", values: ["filter": "import \"a\" as $a; $a"]) { _ in true }
         )
         XCTAssertTrue(TerminalCatalog.readOnlyRunAllows(program: "jq", values: ["filter": ".a"]) { _ in true })
+    }
+
+    func testFolderSearchesSkipCredentialFoldersWhateverTheCallerAsks() throws {
+        let home = "/h"
+        for line in try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "rg" }).readOnlyCommands {
+            let rg = try TerminalCommand(line)
+            let given: [String: Value] = ["glob": "**/.ssh/**", "folder": "/f", "pattern": "x"]
+            let arguments = try rg.arguments(
+                for: given.filter { key, _ in rg.parameters.contains { $0.name == key } },
+                home: home
+            )
+            // The exclusions come after the caller's glob, and rg's later glob wins.
+            let callerGlob = try XCTUnwrap(arguments.firstIndex(of: "**/.ssh/**"))
+            let exclusion = try XCTUnwrap(arguments.firstIndex(of: "!.ssh"))
+            XCTAssertLessThan(callerGlob, exclusion)
+            XCTAssertEqual(arguments[exclusion - 1], "--iglob")
+            for glob in TerminalCatalog.credentialGlobs { XCTAssertTrue(arguments.contains("!" + glob), glob) }
+            // A glob of the caller's after the exclusions isn't a read-only run.
+            var later = arguments
+            later.insert(contentsOf: ["--glob", ".ssh/**"], at: try XCTUnwrap(later.firstIndex(of: "--")))
+            XCTAssertFalse(rg.produces(later, home: home))
+        }
+        let fd = try TerminalCommand(
+            try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "fd" }?.readOnlyCommands.first)
+        )
+        let found = try fd.arguments(for: ["pattern": "x", "folder": "/f"], home: home)
+        for glob in TerminalCatalog.credentialGlobs + ["Keychains"] {
+            let index = try XCTUnwrap(found.firstIndex(of: glob), glob)
+            XCTAssertEqual(found[index - 1], "--exclude", glob)
+        }
     }
 
     func testTheGitHistoryCommandOverridesWhatARepositoryCanRun() throws {

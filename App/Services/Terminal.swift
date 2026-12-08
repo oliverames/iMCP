@@ -42,10 +42,11 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
         return String(String(mapped).prefix(nameLimit))
     }
 
-    /// Whether clients are told that the tool only reads,
-    /// which a tool that lets them pass their own options can't be.
+    /// Whether clients are told that the tool only reads: it is marked so, takes no options of the client's,
+    /// and its command is one of the catalog's current read-only commands. A command written by hand,
+    /// or saved from an earlier catalog, never counts, since nothing has checked what it can reach.
     func isEffectivelyReadOnly(_ command: TerminalCommand) -> Bool {
-        isReadOnly && !command.acceptsOptions
+        isReadOnly && !command.acceptsOptions && TerminalCatalog.isReadOnlyForm(command)
     }
 
     /// The parsed command, after checking everything that a tool needs. Throws what to fix.
@@ -96,18 +97,14 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// The commands that run without asking when their paths are inside the folders shared in Files:
-    /// the saved ones and the catalog's read-only commands for the same program.
-    /// Saved copies of commands that the catalog no longer runs without asking don't count.
+    /// the catalog's current read-only commands for the same program. Saved `readOnlyCommands`,
+    /// whether written by hand or copied from an earlier catalog, don't count.
     /// Only for a tool that takes any arguments.
     func allReadOnlyCommands(for command: TerminalCommand) -> [String] {
         guard command.acceptsOptions else { return [] }
         let program = (command.program as NSString).lastPathComponent
-        let catalog =
-            TerminalCatalog.entries.first { ($0.program as NSString).lastPathComponent == program }?
+        return TerminalCatalog.entries.first { ($0.program as NSString).lastPathComponent == program }?
             .readOnlyCommands ?? []
-        let saved = readOnlyCommands.filter { !TerminalCatalog.retiredReadOnlyCommands.contains($0) }
-        var seen = Set<String>()
-        return (saved + catalog).filter { seen.insert($0).inserted }
     }
 
     /// The read-only commands that could have made exactly these arguments, each with the values it binds.
@@ -311,7 +308,7 @@ final class TerminalService: Service {
         transport: @escaping Transport,
         confirmer: any OutboundConfirming,
         home: String,
-        roots: any FilesRootProviding = FilesRootStore.shared
+        roots: any FilesRootProviding = TerminalFilesRoots(folders: FilesRootStore.shared, defaults: .standard)
     ) {
         self.store = store
         self.transport = transport
@@ -558,9 +555,11 @@ final class TerminalService: Service {
             workingDirectory: workingDirectory.isEmpty ? home : workingDirectory
         )
         if !reads {
-            // A caller that may only read never gets to the approval: a tool offered to it as a reader
-            // runs only what reads inside the shared folders.
-            guard ToolCallContext.mayMakeChanges else { throw ToolNotAllowedError(tool: definition.toolName) }
+            // A tool offered as a reader runs anything else only for a caller that may make changes
+            // through it, which `ToolCallApproval` alone says. Nobody else gets to the approval.
+            if readOnly, !ToolCallContext.mayMakeChanges {
+                throw ToolNotAllowedError(tool: definition.toolName)
+            }
             // Checked again here: the tool may have been listed while the setting was on.
             guard areWritesEnabled(defaults: store.defaults) else {
                 throw WritesDisabledError(tool: definition.toolName)
@@ -795,5 +794,23 @@ enum TerminalPathScope {
             }
         }
         return false
+    }
+}
+
+/// The folders shared in Files, as Terminal's read-only runs see them: none while the Files service is off.
+struct TerminalFilesRoots: FilesRootProviding, @unchecked Sendable {
+    /// The `UserDefaults` key of the Files service's switch.
+    static let filesEnabledKey = "filesEnabled"
+
+    let folders: any FilesRootProviding
+    let defaults: UserDefaults
+
+    private var isFilesOn: Bool { defaults.bool(forKey: Self.filesEnabledKey) }
+
+    func statuses() -> [FilesRootStatus] { isFilesOn ? folders.statuses() : [] }
+
+    func withAccess<T>(_ body: (FilesAccess) throws -> T) throws -> T {
+        guard isFilesOn else { return try body(FilesAccess(roots: [])) }
+        return try folders.withAccess(body)
     }
 }

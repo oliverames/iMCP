@@ -103,19 +103,33 @@ enum TerminalCatalog {
     /// What git's read-only runs get in their environment: no system-wide config, and no prompts.
     static let gitEnvironment = ["GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"]
 
-    /// Commands that earlier versions ran without asking and this one doesn't.
-    /// Tools saved then carry copies of them, which no longer count.
-    static let retiredReadOnlyCommands: Set<String> = {
-        let earlier: Set<String> = [
-            "git --no-pager -C {repo} log --oneline [-n {count:integer}] [-- {paths...}]",
-            "ffprobe -hide_banner -v error -show_format -show_streams -of json {input}",
-            "/usr/bin/mdfind [-onlyin {folder}] {query}",
-            "/usr/bin/mdfind [-onlyin {folder}] -name {name}",
-            "pandoc --to plain {input}",
-        ]
-        let asking = entries.flatMap(\.templates).filter { !$0.isReadOnly }.map(\.command)
-        return earlier.union(asking)
-    }()
+    /// Folders and files that hold credentials, as globs that a folder search skips at any depth.
+    static let credentialGlobs = [
+        ".ssh", ".aws", ".gnupg", "keychains", ".netrc", ".git-credentials", "**/.config/gh",
+        "**/Library/Application Support/imcp-server",
+    ]
+
+    /// rg's exclusions of `credentialGlobs`, case-insensitive. They come after the caller's own `--glob`,
+    /// and the later glob wins in rg, so a caller's glob can't bring the folders back.
+    static let rgExclusions = credentialGlobs.map { "--iglob " + TerminalCommand.quoted("!" + $0) }
+        .joined(separator: " ")
+
+    /// fd's exclusions of `credentialGlobs`, which override every other ignore rule.
+    static let fdExclusions = (credentialGlobs + ["Keychains"]).map { "--exclude " + TerminalCommand.quoted($0) }
+        .joined(separator: " ")
+
+    /// Whether `command` is one of the catalog's current read-only commands for its program,
+    /// whatever program path it names. Only these run without asking.
+    static func isReadOnlyForm(_ command: TerminalCommand) -> Bool {
+        let program = (command.program as NSString).lastPathComponent
+        return entries.contains { entry in
+            (entry.program as NSString).lastPathComponent == program
+                && entry.readOnlyCommands.contains { line in
+                    guard let form = try? TerminalCommand(line) else { return false }
+                    return form.parts == command.parts && form.parameters == command.parameters
+                }
+        }
+    }
 
     /// Whether a read-only run of `program` with these values stays within what its paths allow.
     /// `isInside` checks one more path that the program opens on its own.
@@ -290,7 +304,8 @@ enum TerminalCatalog {
                     title: "Search file contents",
                     summary: "Finds lines that match a pattern in the files of a folder, skipping ignored files.",
                     command:
-                        "rg [--ignore-case] [--fixed-strings] [--hidden] [--glob {glob:text}] [--max-count {limit:integer}] -- {pattern:text} {folder}",
+                        "rg [--ignore-case] [--fixed-strings] [--hidden] [--glob {glob:text}] [--max-count {limit:integer}] "
+                        + TerminalCatalog.rgExclusions + " -- {pattern:text} {folder}",
                     parameterDescriptions: [
                         "pattern": "What to find, as a regular expression.",
                         "folder": "The folder to search.",
@@ -303,7 +318,8 @@ enum TerminalCatalog {
                     name: "rg_list_files",
                     title: "List files",
                     summary: "Lists the files of a folder, skipping ignored files.",
-                    command: "rg --files [--hidden] [--glob {glob:text}] -- {folder}",
+                    command: "rg --files [--hidden] [--glob {glob:text}] " + TerminalCatalog.rgExclusions
+                        + " -- {folder}",
                     parameterDescriptions: [
                         "folder": "The folder to list.",
                         "glob": "Only files that match, such as *.md.",
@@ -323,7 +339,9 @@ enum TerminalCatalog {
                     title: "Find files by name",
                     summary: "Finds files and folders whose names match a pattern.",
                     command:
-                        "fd [--hidden] [--extension {extension:text}] [--type {type:text}] -- {pattern:text} {folder}",
+                        "fd [--hidden] [--extension {extension:text}] [--type {type:text}] "
+                        + TerminalCatalog.fdExclusions
+                        + " -- {pattern:text} {folder}",
                     parameterDescriptions: [
                         "pattern": "Part of the name, as a regular expression.",
                         "folder": "The folder to search.",
@@ -595,27 +613,27 @@ enum TerminalCatalog {
             summary: "Searches with Spotlight. Part of macOS.",
             versionArguments: [],
             templates: [
+                // Spotlight returns whatever it indexed below the folder, including credential folders,
+                // and can't be told to skip them, so a search asks first.
                 .init(
                     name: "spotlight_search",
                     title: "Search with Spotlight",
                     summary: "Finds files that match a Spotlight query, such as words in their content or name.",
-                    command: "/usr/bin/mdfind -onlyin {folder} {query:text}",
+                    command: "/usr/bin/mdfind [-onlyin {folder}] {query}",
                     parameterDescriptions: [
                         "query": "Words to find, or a query such as kMDItemKind == \"PDF Document\".",
-                        "folder": "The folder to look in.",
-                    ],
-                    isReadOnly: true
+                        "folder": "Only look in this folder.",
+                    ]
                 ),
                 .init(
                     name: "spotlight_find_by_name",
                     title: "Find by file name",
                     summary: "Finds files whose names contain some text, using Spotlight.",
-                    command: "/usr/bin/mdfind -onlyin {folder} -name {name:text}",
+                    command: "/usr/bin/mdfind [-onlyin {folder}] -name {name}",
                     parameterDescriptions: [
                         "name": "Part of the file name.",
-                        "folder": "The folder to look in.",
-                    ],
-                    isReadOnly: true
+                        "folder": "Only look in this folder.",
+                    ]
                 ),
             ]
         ),
