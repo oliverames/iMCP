@@ -790,6 +790,14 @@ final class HubController: ObservableObject {
                     try? HubKeyStore.save(key)
                 }
             }
+            // The bootstrap is the only source of the hub key, so a build that carries a different key replaces
+            // the stored one. That is how the key is rotated: update the bootstrap and install the build.
+            if DevBootstrap.isConfigured, let secret = DevBootstrap.failoverSecretBase64,
+                let key = HubKeyStore.key(fromBase64: secret), let stored = HubKeyStore.load(), stored != key
+            {
+                try? HubKeyStore.save(key)
+                log.notice("Took a new hub key from the bootstrap")
+            }
         }
         let storedKey = defaults === UserDefaults.standard ? HubKeyStore.load() : nil
         // Tests run with their own defaults and a key that lives only as long as the controller.
