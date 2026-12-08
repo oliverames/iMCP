@@ -51,7 +51,7 @@ struct ClientsSettingsView: View {
                         }
                     } content: {
                         Text(
-                            "Copy this address. In your AI app, add a custom connector and paste it. The first time the app connects, iMCP asks once to allow it."
+                            "Copy this address. In your AI app, add a custom connector and paste it. The first time the app connects, MCP Pro asks once to allow it."
                         )
                         .font(.callout)
                         .padding(.vertical, 4)
@@ -253,7 +253,7 @@ struct ConnectedOAuthAppsSection: View {
                 do {
                     try model.revoke(grant.id)
                 } catch {
-                    revokeError = "\(error.localizedDescription) The app can't connect until iMCP saves the change."
+                    revokeError = "\(error.localizedDescription) The app can't connect until MCP Pro saves the change."
                 }
             }
             Button("Cancel", role: .cancel) {}

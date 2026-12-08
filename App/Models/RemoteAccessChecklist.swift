@@ -204,7 +204,7 @@ enum CloudflareChecklist {
 
     static let requiredPermissions: [Permission] = [
         Permission(scope: "Zone", name: "Zone", access: "Read", reason: "Find your domains"),
-        Permission(scope: "Zone", name: "DNS", access: "Edit", reason: "Create the one address for iMCP"),
+        Permission(scope: "Zone", name: "DNS", access: "Edit", reason: "Create the one address for MCP Pro"),
         Permission(scope: "Account", name: "Account Settings", access: "Read", reason: "Find your account"),
         Permission(scope: "Account", name: "Cloudflare Tunnel", access: "Edit", reason: "Create and run the tunnel"),
     ]
@@ -257,7 +257,7 @@ enum CloudflareChecklist {
                 .init(
                     kind: .signIn,
                     status: .needsAction(link: nil),
-                    detail: "The Cloudflare helper is missing from this copy of iMCP."
+                    detail: "The Cloudflare helper is missing from this copy of MCP Pro."
                 )
             )
         } else {
@@ -265,7 +265,7 @@ enum CloudflareChecklist {
                 .init(
                     kind: .signIn,
                     status: .needsAction(link: nil),
-                    detail: "Sign in with your browser. iMCP does not see your password."
+                    detail: "Sign in with your browser. MCP Pro does not see your password."
                 )
             )
         }
@@ -296,7 +296,7 @@ enum CloudflareChecklist {
                 kind: .willCreate,
                 status: .done,
                 detail:
-                    "iMCP creates one tunnel and one proxied address. Nothing else. Turning it off later deletes both."
+                    "MCP Pro creates one tunnel and one proxied address. Nothing else. Turning it off later deletes both."
             )
         )
         return items

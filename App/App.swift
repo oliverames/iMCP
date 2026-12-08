@@ -185,7 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     )
                 } catch {
                     let alert = NSAlert()
-                    alert.messageText = "iMCP couldn't open the paragraph"
+                    alert.messageText = "MCP Pro couldn't open the paragraph"
                     alert.informativeText = error.localizedDescription
                     NSApp.activate(ignoringOtherApps: true)
                     alert.runModal()

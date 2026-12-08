@@ -56,7 +56,7 @@ struct RemoteAccessSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your devices can't connect until iMCP logs in again.")
+            Text("Your devices can't connect until MCP Pro logs in again.")
         }
         .alert("Log out of Cloudflare?", isPresented: $isConfirmingCloudflareLogOut) {
             Button("Log Out", role: .destructive) {
@@ -174,7 +174,7 @@ struct RemoteAccessSettingsView: View {
             Text("Cloudflare Tunnel")
         } footer: {
             Text(
-                "iMCP creates one tunnel and one address on your domain, and nothing else. Turning it off deletes both."
+                "MCP Pro creates one tunnel and one address on your domain, and nothing else. Turning it off deletes both."
             )
         }
     }

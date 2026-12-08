@@ -42,7 +42,7 @@ import SwiftUI
     }
 }
 
-#Preview("Set Up iMCP") {
+#Preview("Set Up MCP Pro") {
     let controller = ServerController()
     OnboardingView(
         model: OnboardingModel(mode: .firstRun, serverController: controller, isEnabled: .constant(false))

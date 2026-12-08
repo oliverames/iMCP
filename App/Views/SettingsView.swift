@@ -176,7 +176,7 @@ struct GeneralSettingsView: View {
                         title: "Show cards only for changes",
                         subtitle: cardsForChangesOnly
                             ? "Edits and sent messages get a card. Lookups come back as text."
-                            : "Every result iMCP can draw gets a card."
+                            : "Every result MCP Pro can draw gets a card."
                     ) {
                         SettingsIcon(symbol: "rectangle.on.rectangle", color: .teal)
                     }

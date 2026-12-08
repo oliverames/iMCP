@@ -53,11 +53,11 @@ enum HelperStatus: Equatable {
     /// The short line under the helper's name.
     var detail: String {
         switch self {
-        case .notBundled: "Not included in this build of iMCP"
+        case .notBundled: "Not included in this build of MCP Pro"
         case .notRegistered: "The tools that need it can't run"
-        case .needsApproval: "Allow iMCP in Login Items"
-        case .registered, .checking, .running: "macOS starts it when iMCP needs it"
-        case .notAnswering: "Restart it, or reinstall iMCP if this keeps happening"
+        case .needsApproval: "Allow MCP Pro in Login Items"
+        case .registered, .checking, .running: "macOS starts it when MCP Pro needs it"
+        case .notAnswering: "Restart it, or reinstall MCP Pro if this keeps happening"
         }
     }
 
@@ -119,11 +119,11 @@ enum HelperOverview {
     /// The line in a service's pane, about the tools the pane lists.
     static func serviceLine(toolCount: Int, of total: Int) -> String {
         switch toolCount {
-        case 0: "iMCP Helper hasn't listed these tools yet."
-        case total where total == 1: "This tool runs in iMCP Helper."
-        case total: "All of these tools run in iMCP Helper."
-        case 1: "1 of these \(total) tools runs in iMCP Helper."
-        default: "\(toolCount) of these \(total) tools run in iMCP Helper."
+        case 0: "MCP Pro Helper hasn't listed these tools yet."
+        case total where total == 1: "This tool runs in MCP Pro Helper."
+        case total: "All of these tools run in MCP Pro Helper."
+        case 1: "1 of these \(total) tools runs in MCP Pro Helper."
+        default: "\(toolCount) of these \(total) tools run in MCP Pro Helper."
         }
     }
 
@@ -135,13 +135,13 @@ enum HelperOverview {
         rows: [HelperAccessModel.Row]
     ) -> String? {
         switch helperState {
-        case .notBundled: return "This build of iMCP doesn't include iMCP Helper."
-        case .notRegistered: return "iMCP Helper is off, so these tools can't run."
-        case .needsApproval: return "iMCP Helper is waiting for your approval in Login Items."
+        case .notBundled: return "This build of MCP Pro doesn't include MCP Pro Helper."
+        case .notRegistered: return "MCP Pro Helper is off, so these tools can't run."
+        case .needsApproval: return "MCP Pro Helper is waiting for your approval in Login Items."
         case .registered, nil: break
         }
         let missing = rows.filter { $0.state == .denied || $0.state == .notDetermined }.map(\.permission.name)
         guard !missing.isEmpty else { return nil }
-        return "iMCP Helper needs \(ListFormatter.localizedString(byJoining: missing)) for these tools."
+        return "MCP Pro Helper needs \(ListFormatter.localizedString(byJoining: missing)) for these tools."
     }
 }

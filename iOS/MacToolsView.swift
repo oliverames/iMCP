@@ -194,7 +194,7 @@ struct MacServicesView: View {
                 }
             } footer: {
                 Text(
-                    "Each service works while it's on in iMCP on your Mac. Siri asks before it changes anything."
+                    "Each service works while it's on in MCP Pro on your Mac. Siri asks before it changes anything."
                 )
             }
         }
@@ -204,7 +204,7 @@ struct MacServicesView: View {
 
     private func subtitle(for service: MacService) -> String {
         switch service.actions.count {
-        case 0: return "Ask Siri in iMCP"
+        case 0: return "Ask Siri in MCP Pro"
         case 1: return service.actions[0]
         default: return "\(service.actions.count) Siri actions"
         }
@@ -225,7 +225,7 @@ struct MacServiceView: View {
                     summary: service.summary
                 )
             } footer: {
-                Text("Turn \(service.name) on or off in iMCP on your Mac.")
+                Text("Turn \(service.name) on or off in MCP Pro on your Mac.")
             }
 
             Section {
@@ -238,8 +238,8 @@ struct MacServiceView: View {
             } footer: {
                 Text(
                     service.actions.isEmpty
-                        ? "Ask Siri to use \(service.name) in iMCP, or use Run Mac Tool in Shortcuts. It can call any tool the Mac offers."
-                        : "Ask Siri in iMCP, or find these actions in Shortcuts. Run Mac Tool calls any other tool the Mac offers."
+                        ? "Ask Siri to use \(service.name) in MCP Pro, or use Run Mac Tool in Shortcuts. It can call any tool the Mac offers."
+                        : "Ask Siri in MCP Pro, or find these actions in Shortcuts. Run Mac Tool calls any other tool the Mac offers."
                 )
             }
 

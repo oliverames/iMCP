@@ -87,7 +87,7 @@ struct HomeAccessRow: View {
 
     private var restartButton: some View {
         Button("Restart") { run { await model.restart() } }
-            .accessibilityLabel("Restart iMCP Helper")
+            .accessibilityLabel("Restart MCP Pro Helper")
             .disabled(model.isWorking)
     }
 

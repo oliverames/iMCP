@@ -80,8 +80,8 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
     private func notify(_ request: RemoteApprovalRequest) {
         let content = UNMutableNotificationContent()
         // The lock screen shows no recipients or message text. Details appear only in the unlocked app.
-        content.title = "iMCP needs your approval"
-        content.body = "Open iMCP to review the request."
+        content.title = "MCP Pro needs your approval"
+        content.body = "Open MCP Pro to review the request."
         content.categoryIdentifier = Self.category
         content.userInfo = ["id": request.id]
         content.sound = .default

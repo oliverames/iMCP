@@ -48,7 +48,7 @@ enum SettingsPane: Hashable, RawRepresentable, Sendable {
         case .general: "General"
         case .clients: "AI Apps"
         case .mobile: "iPhone & iPad"
-        case .helper: "iMCP Helper"
+        case .helper: "MCP Pro Helper"
         case .remoteAccess: "Remote Access"
         case .advanced: "Advanced"
         case .service(let id): id
@@ -141,7 +141,7 @@ struct KnownClient: Identifiable, Equatable, Sendable {
         kind: .onThisMac,
         logoAsset: "ConnectorClaude",
         symbol: "bubble.left.fill",
-        steps: "Press Set Up. iMCP adds itself to Claude Desktop.",
+        steps: "Press Set Up. MCP Pro adds itself to Claude Desktop.",
         aliases: ["claude desktop"]
     )
     static let claudeCode = KnownClient(
@@ -150,7 +150,7 @@ struct KnownClient: Identifiable, Equatable, Sendable {
         kind: .onThisMac,
         logoAsset: "ConnectorClaudeCode",
         symbol: "terminal",
-        steps: "Press Set Up. iMCP adds itself to Claude Code.",
+        steps: "Press Set Up. MCP Pro adds itself to Claude Code.",
         aliases: ["claude code", "claude-code"]
     )
     static let claudeAI = KnownClient(
@@ -169,7 +169,7 @@ struct KnownClient: Identifiable, Equatable, Sendable {
         kind: .cloud,
         logoAsset: "ConnectorClaudeDuet",
         symbol: "bubble.left.and.bubble.right.fill",
-        steps: "Add a custom connector in Claude Duet and paste the address. Approve once in iMCP.",
+        steps: "Add a custom connector in Claude Duet and paste the address. Approve once in MCP Pro.",
         aliases: ["duet"]
     )
     static let muse = KnownClient(
@@ -187,7 +187,7 @@ struct KnownClient: Identifiable, Equatable, Sendable {
         kind: .cloud,
         logoAsset: "ConnectorGemini",
         symbol: "sparkle",
-        steps: "Add a custom connector in Gemini and paste the address. Approve once in iMCP.",
+        steps: "Add a custom connector in Gemini and paste the address. Approve once in MCP Pro.",
         aliases: ["gemini"]
     )
 
