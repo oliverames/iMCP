@@ -415,7 +415,9 @@ final class ResultCardsTests: XCTestCase {
         // A tool that doesn't say it only reads counts as a change.
         XCTAssertTrue(try hasWidget(tool("unmarked", readOnly: nil, meta: AppWidget.view.toolMeta(kind: "note"))))
         // A change that the card could only list as fields comes back as text.
-        XCTAssertFalse(try hasWidget(tool("files_write", readOnly: false)))
+        XCTAssertFalse(try hasWidget(tool("example_change", readOnly: false)))
+        // A change named in kind(forTool:) gets a card that says what it did.
+        XCTAssertTrue(try hasWidget(tool("files_write", readOnly: false)))
         XCTAssertFalse(try hasWidget(tool("unmarked", readOnly: nil)))
     }
 
@@ -438,7 +440,7 @@ final class ResultCardsTests: XCTestCase {
 
     func testAResultWithoutACardTellsTheViewToDrawNothing() throws {
         defaults.set(true, forKey: AppWidget.changesOnlyKey)
-        let meta = AppWidget.resultMeta(for: tool("files_write", readOnly: false), defaults: defaults)
+        let meta = AppWidget.resultMeta(for: tool("example_change", readOnly: false), defaults: defaults)
         XCTAssertEqual(meta?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
         let shown = AppWidget.resultMeta(for: tool("notes_create", readOnly: false), defaults: defaults)
         XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))

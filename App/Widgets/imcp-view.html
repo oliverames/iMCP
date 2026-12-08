@@ -264,6 +264,14 @@ body {
 .mailstats .mnum { font-size: 22px; font-weight: 600; }
 .mailstats .mlab { font-size: 12px; color: var(--text2); }
 .reminders .rnote { padding: 6px 16px 12px; font-size: 12px; color: var(--text2); }
+.term { background: light-dark(#1e1e1e, #111); color: #e6e6e6; }
+.term .head .htitle { color: #fff; } .term .head .hsub { color: #9a9a9a; }
+.term pre { margin: 0; padding: 4px 16px 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto; }
+.term .tlabel { padding: 6px 16px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .02em; color: #9a9a9a; }
+.term pre.err { color: #ffb4a8; }
+.tapbacks .temoji { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 16px 12px; }
+.tapbacks .tchip { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text2); }
+.tapbacks .tchip b { font-size: 20px; font-weight: 400; }
 .reminders .rcount { margin-left: auto; font-size: 14px; color: var(--text2); align-self: center; }
 .ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
 .bad { background: #ff3b30; }
@@ -2080,6 +2088,112 @@ body {
     return card;
   }
 
+
+  /* ════════ Mail mailboxes, shared folders, Messages tapbacks, Terminal output ════════ */
+  function renderMailboxes(data) {
+    const inner = data && data.result && typeof data.result === "object" ? data.result : data;
+    const boxes = (inner && Array.isArray(inner.mailboxes) ? inner.mailboxes : itemsOf(inner)).filter((b) => b && typeof b === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Mailboxes", count(boxes.length, "mailbox", "mailboxes")));
+    if (!boxes.length) { card.append(el("div", "empty", "No mailboxes")); return card; }
+    const groups = new Map();
+    for (const b of boxes) {
+      const acct = b.account && typeof b.account === "object" ? b.account : { id: b.account };
+      const key = String(acct["@id"] || acct.id || "");
+      if (!groups.has(key)) groups.set(key, { label: str(acct.email || acct.name, 120), items: [] });
+      const g = groups.get(key); if (!g.label && (acct.email || acct.name)) g.label = str(acct.email || acct.name, 120);
+      g.items.push(b);
+    }
+    const ROLE_ORDER = [/^inbox$/i, /^drafts$/i, /^sent/i, /^junk$|^spam$/i, /^trash$|^deleted/i, /^archive$|^all mail$/i];
+    const rank = (n) => { const i = ROLE_ORDER.findIndex((r) => r.test(n)); return i < 0 ? 99 : i; };
+    let other = 0;
+    for (const g of groups.values()) {
+      const gmail = g.items.some((b) => /%5BGmail%5D|\[Gmail\]/.test(String(b.url || b.path || "")));
+      if (groups.size > 1) card.append(el("div", "grouplabel", g.label || (gmail ? "Gmail" : "Account " + (++other))));
+      const rows = el("div", "rrows"), nodes = [];
+      const path = (b) => { if (typeof b.path === "string") return b.path; try { return decodeURIComponent(new URL(String(b.url)).pathname).replace(/^\//, ""); } catch (_) { return str(b.name, 120); } };
+      g.items.sort((a, b) => {
+        const pa = path(a), pb = path(b), ra = pa.includes("/") ? 99 : rank(String(a.role || a.name)), rb = pb.includes("/") ? 99 : rank(String(b.role || b.name));
+        return ra - rb || pa.localeCompare(pb, locale);
+      });
+      for (const b of g.items) {
+        const p = path(b), depth = Math.max(0, p.split("/").length - 1 - (/^\[[^\]]+\]\//.test(p) ? 1 : 0));
+        const name = /^inbox$/i.test(String(b.name)) ? "Inbox" : str(b.name, 120) || "Mailbox";
+        const unread = b.counts && Number(b.counts.unread) > 0 ? Number(b.counts.unread) : 0;
+        const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", name)), unread ? el("div", "rcount", unread.toLocaleString(locale)) : null);
+        if (depth) row.style.paddingLeft = (16 + 18 * Math.min(depth, 6)) + "px";
+        nodes.push(row); rows.append(row);
+      }
+      card.append(rows);
+      limitRows(card, nodes, 25);
+    }
+    return card;
+  }
+  function renderFileRoots(data) {
+    const folders = (data && Array.isArray(data.folders) ? data.folders : itemsOf(data)).filter((f) => f && typeof f === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Shared Folders", count(folders.length, "folder", "folders")));
+    if (!folders.length) { card.append(el("div", "empty", "No folders are shared with iMCP")); return card; }
+    const rows = el("div", "rrows");
+    for (const f of folders) {
+      const ok = !f.status || f.status === "available";
+      rows.append(el("div", "rrow lead", el("div", "rfile", "📁"), el("div", "rmain", el("div", "rtitle", str(f.name, 120) || "Folder"),
+        el("div", "rmeta", ok ? null : el("span", "missed", humanize(String(f.status))), ok ? str(f.path, 300).replace(/^\/Users\/[^/]+/, "~") : null))));
+    }
+    card.append(rows);
+    if (data && typeof data.changesAllowed === "boolean")
+      card.append(el("div", "rnote", data.changesAllowed ? "iMCP can change files in these folders." : "iMCP can read these folders but not change them."));
+    return card;
+  }
+  const TAPBACK_EMOJI = { love: "❤️", like: "👍", dislike: "👎", laugh: "😂", emphasize: "‼️", question: "❓", emoji: "😀", sticker: "🏷️" };
+  function renderTapbacks(data) {
+    const services = graph(data).filter((x) => x && x.service);
+    const card = el("article", "card mac reminders tapbacks");
+    card.append(header("Tapbacks", count(services.length, "service", "services")));
+    for (const sv of services) {
+      card.append(el("div", "grouplabel", str(sv.service, 40)));
+      const seen = sv.observed && typeof sv.observed === "object" ? sv.observed : {};
+      const kinds = Object.keys(TAPBACK_EMOJI).filter((k) => seen[k] != null);
+      const row = el("div", "temoji");
+      for (const k of kinds) row.append(el("div", "tchip", el("b", null, TAPBACK_EMOJI[k]), Number(seen[k]).toLocaleString(locale)));
+      if (!kinds.length) row.append(el("div", "tchip", "None received"));
+      card.append(row);
+    }
+    const sending = data && data.sending;
+    if (sending && Array.isArray(sending.canSend)) {
+      const cannot = Array.isArray(sending.cannotSend) ? sending.cannotSend.slice(0, 4).join(", ") : "";
+      card.append(el("div", "rnote", "iMCP can send " + sending.canSend.join(" and ") + (cannot ? ", not " + cannot + "." : ".")));
+    }
+    return card;
+  }
+  function renderTerminal(data) {
+    if (!data || typeof data !== "object" || typeof data.output !== "string") return renderAuto(data);
+    const card = el("article", "card mac term");
+    const out = data.output.replace(/\s+$/, ""), err = typeof data.errorOutput === "string" ? data.errorOutput.replace(/\s+$/, "") : "";
+    const lines = out ? out.split("\n").length : 0;
+    card.append(header("Output", data.truncated ? "Cut at iMCP's limit" : count(lines, "line", "lines")));
+    card.append(el("pre", null, out || "(No output)"));
+    if (err) { card.append(el("div", "tlabel", "Messages")); card.append(el("pre", "err", err.length > 4000 ? err.slice(-4000) : err)); }
+    return card;
+  }
+
+
+  /* ════════ Changes that say what they did ════════ */
+  // The kind is "done:<Title>": AppWidgets names the change, which the result itself often doesn't.
+  function renderDone(title, raw) {
+    const data = unwrap(raw);
+    if (data && (data.__error || data.success === false || data.ok === false)) return renderAuto(raw);
+    const card = el("article", "card mac auto");
+    const obj = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    const subject = scalarText(obj.shortcut || obj.name || obj.title || obj.path || obj.url || obj.destination || "");
+    const sub = subject || (typeof obj.description === "string" && !/^Opened the compose URL/.test(obj.description) ? oneLine(obj.description, 200) : "");
+    card.append(el("div", "ahead", el("div", "ok", okIcon()), el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
+    if (typeof obj.output === "string" && obj.output.trim()) card.append(el("div", "output", obj.output.replace(/\s+$/, "")));
+    const skip = ["success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus"];
+    if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip.concat(subject ? ["path", "url", "destination"] : []));
+    return card;
+  }
+
   const RENDERERS = {
     note: renderNote,
     events: renderEvents,
@@ -2125,6 +2239,10 @@ body {
     "health-samples": renderHealthSamples,
     "safari-folders": renderSafariFolders,
     "mail-stats": renderMailStats,
+    "mail-mailboxes": renderMailboxes,
+    "files-roots": renderFileRoots,
+    "messages-tapbacks": renderTapbacks,
+    terminal: renderTerminal,
     auto: renderAuto
   };
 
@@ -2141,7 +2259,8 @@ body {
     if (kind === "none") { document.documentElement.dataset.hidden = ""; return; }
     delete document.documentElement.dataset.hidden;
     let node = null;
-    try { node = data != null ? (RENDERERS[kind] || renderAuto)(data) : null; } catch (_) { node = null; }
+    const done = /^done:/.test(kind) ? kind.slice(5) : null;
+    try { node = data != null ? (done ? renderDone(done, data) : (RENDERERS[kind] || renderAuto)(data)) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
     if (node && node.afterMount) node.afterMount();
