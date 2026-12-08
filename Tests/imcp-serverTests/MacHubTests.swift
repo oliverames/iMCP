@@ -590,6 +590,32 @@ final class ServerIdentityTests: XCTestCase {
 // MARK: - Hub
 
 final class SyncedSettingsTests: XCTestCase {
+    func testArrangementOrdersNamesAndPauses() throws {
+        let macs = HubMacs(
+            order: ["home-server", "gone"],
+            paused: ["home-server"],
+            nicknames: ["home-server": "Basement"]
+        )
+        XCTAssertEqual(macs.arranged(["macbook-pro", "home-server"]), ["home-server", "macbook-pro"])
+        XCTAssertEqual(macs.name(for: "home-server"), "Basement")
+        XCTAssertEqual(macs.name(for: "macbook-pro"), "macbook-pro")
+        XCTAssertTrue(macs.isPaused("home-server"))
+        XCTAssertEqual(HubMacs.cleanNickname("  Office\u{7} Mac\n"), "Office Mac")
+        XCTAssertEqual(HubMacs.cleanNickname(String(repeating: "x", count: 80)).count, 60)
+
+        // The hub's answer decodes with and without an arrangement.
+        let json =
+            #"{"now":1,"settings":{},"peers":[],"serving":"home-server","order":["home-server"],"#
+            + #""macs":{"order":["home-server"],"paused":[],"nicknames":{"home-server":"Basement"}}}"#
+        let response = try JSONDecoder().decode(HubSyncResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.macs?.name(for: "home-server"), "Basement")
+        let old = try JSONDecoder().decode(
+            HubSyncResponse.self,
+            from: Data(#"{"now":1,"settings":{},"peers":[]}"#.utf8)
+        )
+        XCTAssertNil(old.macs)
+    }
+
     func testSharedAndPerMacKeys() {
         for key in [
             "calendarEnabled", "disabledTools", "writesEnabled.NotesService", "unattendedAutoApprove",

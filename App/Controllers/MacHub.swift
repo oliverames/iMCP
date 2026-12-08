@@ -358,6 +358,40 @@ struct HubSyncResponse: Decodable, Sendable {
     var peers: [HubPeer]
     /// The Mac that the hub sends requests to now.
     var serving: String?
+    /// The Macs the hub tries for a request, best first.
+    var order: [String]?
+    /// The Macs' arrangement from Settings.
+    var macs: HubMacs?
+}
+
+/// How the Macs are arranged in Settings, kept by the hub and shared by every Mac: the order they serve in,
+/// the ones paused (in the hub for settings, sent no requests), and their nicknames.
+struct HubMacs: Codable, Equatable, Sendable {
+    var order: [String] = []
+    var paused: [String] = []
+    var nicknames: [String: String] = [:]
+
+    static let maximumNicknameLength = 60
+
+    /// The name to show for `node`: its nickname, or the node name.
+    func name(for node: String) -> String {
+        nicknames[node].flatMap { $0.isEmpty ? nil : $0 } ?? node
+    }
+
+    func isPaused(_ node: String) -> Bool { paused.contains(node) }
+
+    /// `nodes` in the order set here, the ones it doesn't name after them in the order given.
+    func arranged(_ nodes: [String]) -> [String] {
+        let known = order.filter(nodes.contains)
+        return known + nodes.filter { !known.contains($0) }
+    }
+
+    /// A nickname as the hub keeps it: one line, without control characters, at most 60 characters.
+    static func cleanNickname(_ text: String) -> String {
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+        return String(String(kept).trimmingCharacters(in: .whitespaces).prefix(maximumNicknameLength))
+    }
 }
 
 struct HubClient: Sendable {
@@ -403,7 +437,22 @@ struct HubClient: Sendable {
     }
 
     func sync(_ body: HubSyncRequest) async throws -> HubSyncResponse {
-        guard let url = URL(string: "https://\(host)\(Self.path)") else { throw URLError(.badURL) }
+        try JSONDecoder().decode(HubSyncResponse.self, from: try await post(Self.path, body))
+    }
+
+    /// Replaces the Macs' arrangement. Returns it as the hub stored it.
+    func setMacs(_ macs: HubMacs) async throws -> HubMacs {
+        struct Reply: Decodable { var macs: HubMacs }
+        return try JSONDecoder().decode(Reply.self, from: try await post("/.well-known/imcp-hub/macs", macs)).macs
+    }
+
+    /// Drops a Mac from the hub: its heartbeat, grants and place in the arrangement.
+    func forget(_ node: String) async throws {
+        _ = try await post("/.well-known/imcp-hub/forget", ["node": node])
+    }
+
+    private func post(_ path: String, _ body: some Encodable) async throws -> Data {
+        guard let url = URL(string: "https://\(host)\(path)") else { throw URLError(.badURL) }
         var request = URLRequest(url: url, timeoutInterval: Self.timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -412,7 +461,7 @@ struct HubClient: Sendable {
         let (data, response) = try await transport(request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else { throw HubError.badStatus(http.statusCode) }
-        return try JSONDecoder().decode(HubSyncResponse.self, from: data)
+        return data
     }
 }
 
@@ -435,6 +484,8 @@ final class HubController: ObservableObject {
     @Published private(set) var serving: String?
     @Published private(set) var peers: [PeerStatus] = []
     @Published private(set) var lastError: String?
+    /// The Macs' arrangement as the hub last gave it.
+    @Published private(set) var macs = HubMacs()
 
     /// Called with the keys of shared settings that were written here, so that the server picks them up.
     var onSettingsApplied: ((Set<String>) -> Void)?
@@ -507,6 +558,72 @@ final class HubController: ObservableObject {
         loop = nil
     }
 
+    // MARK: Arranging the Macs
+
+    /// Every Mac in the hub, this one included, in the order they serve.
+    var arrangedNodes: [String] {
+        macs.arranged(([identity?.node].compactMap { $0 } + peers.map(\.node)).sorted())
+    }
+
+    func rename(_ node: String, to nickname: String) async {
+        var next = macs
+        let clean = HubMacs.cleanNickname(nickname)
+        next.nicknames[node] = clean.isEmpty || clean == node ? nil : clean
+        await save(next)
+    }
+
+    func setPaused(_ node: String, _ paused: Bool) async {
+        var next = macs
+        next.paused.removeAll { $0 == node }
+        if paused { next.paused.append(node) }
+        await save(next)
+    }
+
+    /// Moves `node` up (negative) or down (positive) the serving order.
+    func move(_ node: String, by offset: Int) async {
+        var order = arrangedNodes
+        guard let from = order.firstIndex(of: node) else { return }
+        let to = min(max(from + offset, 0), order.count - 1)
+        guard to != from else { return }
+        order.remove(at: from)
+        order.insert(node, at: to)
+        var next = macs
+        next.order = order
+        await save(next)
+    }
+
+    /// Drops another Mac from the hub. It joins again at its next sync if it is still running.
+    func forget(_ node: String) async {
+        guard node != identity?.node, let client else { return }
+        do {
+            try await client.forget(node)
+            peers.removeAll { $0.node == node }
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
+        await syncNow()
+    }
+
+    private var client: HubClient? {
+        guard let identity, let key else { return nil }
+        return HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
+    }
+
+    private func save(_ next: HubMacs) async {
+        guard let client else { return }
+        let before = macs
+        macs = next
+        do {
+            macs = try await client.setMacs(next)
+            lastError = nil
+        } catch {
+            macs = before
+            lastError = error.localizedDescription
+        }
+        await syncNow()
+    }
+
     /// One sync with the hub.
     func syncNow() async {
         guard !isSyncing, let identity, let key else {
@@ -545,6 +662,7 @@ final class HubController: ObservableObject {
         lastError = nil
         lastSync = Date()
         serving = response.serving
+        if let macs = response.macs { self.macs = macs }
         state.markSent(changes.map(\.key))
         if sendsGrants { lastUploadedGrantsHash = snapshot?.hash }
 

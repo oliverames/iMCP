@@ -228,11 +228,16 @@ private struct FunnelACLGuidanceView: View {
     }
 }
 
-/// The hub at the shared address: where connectors and the iPhone connect, which Mac serves them now,
-/// and when each Mac last checked in. Nothing to set: every row only reports.
+/// The hub at the shared address: where connectors and the iPhone connect, which Mac serves them now, and each Mac
+/// in the order they serve, with its nickname. Each Mac's menu renames it, pauses it, moves it, or forgets it.
+/// The arrangement is kept by the hub, so every Mac shows the same.
 private struct HubSettingsSection: View {
     @ObservedObject var hub: HubController
     @ObservedObject var cloudflare: CloudflareTunnelController
+
+    @State private var renaming: String?
+    @State private var nickname = ""
+    @State private var forgetting: String?
 
     var body: some View {
         Section {
@@ -248,14 +253,6 @@ private struct HubSettingsSection: View {
                 RowLabel(title: "Serving now", subtitle: servingText(identity)) {
                     SettingsIcon(symbol: "arrow.triangle.branch", color: .blue)
                 }
-                RowLabel(title: "This Mac", subtitle: thisMacText(identity)) {
-                    SettingsIcon(symbol: "laptopcomputer", color: thisMacHealthy ? .green : .orange)
-                }
-                ForEach(hub.peers) { peer in
-                    RowLabel(title: peer.node, subtitle: seenText(peer.lastSeen)) {
-                        SettingsIcon(symbol: "desktopcomputer", color: isRecent(peer.lastSeen) ? .green : .gray)
-                    }
-                }
             }
             if let error = hub.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -269,15 +266,115 @@ private struct HubSettingsSection: View {
                     + "and the Macs share settings and app approvals."
             )
         }
+        if let identity = hub.identity {
+            let nodes = hub.arrangedNodes
+            Section {
+                ForEach(Array(nodes.enumerated()), id: \.element) { index, node in
+                    macRow(node, identity: identity, index: index, count: nodes.count)
+                }
+            } header: {
+                Text("Macs")
+            } footer: {
+                Text(
+                    "The first Mac that answers serves AI apps, in this order. A paused Mac keeps sharing settings "
+                        + "but serves nothing while another Mac can. Names show on every Mac."
+                )
+            }
+            .alert("Rename Mac", isPresented: isRenaming) {
+                TextField("Name", text: $nickname)
+                Button("Rename") {
+                    if let node = renaming { Task { await hub.rename(node, to: nickname) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Leave it empty to use \(renaming ?? "its") name.")
+            }
+            .alert(
+                "Forget \(forgetting.map(hub.macs.name(for:)) ?? "this Mac")?",
+                isPresented: isForgetting
+            ) {
+                Button("Forget", role: .destructive) {
+                    if let node = forgetting { Task { await hub.forget(node) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    "The hub stops sending it requests and drops its approvals. If it is still running, it joins again."
+                )
+            }
+        }
     }
 
-    private var thisMacHealthy: Bool {
-        hub.lastError == nil && cloudflare.state.activeURL != nil
+    @ViewBuilder
+    private func macRow(_ node: String, identity: HubIdentity, index: Int, count: Int) -> some View {
+        let isThisMac = node == identity.node
+        let paused = hub.macs.isPaused(node)
+        LabeledContent {
+            Menu {
+                Button("Rename…") {
+                    nickname = hub.macs.nicknames[node] ?? ""
+                    renaming = node
+                }
+                Button(paused ? "Resume Serving" : "Pause Serving") {
+                    Task { await hub.setPaused(node, !paused) }
+                }
+                Divider()
+                Button("Move Up") { Task { await hub.move(node, by: -1) } }
+                    .disabled(index == 0)
+                Button("Move Down") { Task { await hub.move(node, by: 1) } }
+                    .disabled(index == count - 1)
+                if !isThisMac {
+                    Divider()
+                    Button("Forget…", role: .destructive) { forgetting = node }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Actions for \(hub.macs.name(for: node))")
+        } label: {
+            RowLabel(title: hub.macs.name(for: node), subtitle: macSubtitle(node, identity: identity, paused: paused)) {
+                SettingsIcon(
+                    symbol: isThisMac ? "laptopcomputer" : "desktopcomputer",
+                    color: paused ? .gray : (macHealthy(node, identity: identity) ? .green : .orange)
+                )
+            }
+        }
+    }
+
+    private var isRenaming: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    }
+
+    private var isForgetting: Binding<Bool> {
+        Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } })
+    }
+
+    private func macHealthy(_ node: String, identity: HubIdentity) -> Bool {
+        if node == identity.node { return hub.lastError == nil && cloudflare.state.activeURL != nil }
+        return isRecent(hub.peers.first { $0.node == node }?.lastSeen)
+    }
+
+    /// The Mac's node name when a nickname hides it, then this Mac's tunnel and sync, or when another Mac was seen.
+    private func macSubtitle(_ node: String, identity: HubIdentity, paused: Bool) -> String {
+        var parts: [String] = []
+        if hub.macs.name(for: node) != node { parts.append(node) }
+        if node == identity.node {
+            parts.append("This Mac")
+            parts.append(thisMacText(identity))
+        } else {
+            parts.append(seenText(hub.peers.first { $0.node == node }?.lastSeen))
+        }
+        if paused { parts.append("paused") }
+        return parts.joined(separator: ", ")
     }
 
     private func servingText(_ identity: HubIdentity) -> String {
         guard let serving = hub.serving else { return "Not known yet" }
-        return serving == identity.node ? "This Mac (\(serving))" : serving
+        let name = hub.macs.name(for: serving)
+        return serving == identity.node ? "This Mac (\(name))" : name
     }
 
     private func thisMacText(_ identity: HubIdentity) -> String {
