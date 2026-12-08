@@ -1,7 +1,7 @@
 # Standing rules for this fork
 
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
-`origin` is `oliverames/iMCP`; `upstream` is `mattt/iMCP`.
+`origin` is `oliverames/mcp-pro` (formerly `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
 
 ## Where things live
 
