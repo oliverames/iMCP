@@ -1,3 +1,8 @@
+## 2026-12-07 - Notes card: Apply button and dark frame
+
+- Engines `ffa2b21`: Apply (and any result action) is a Notes-yellow button on the right of the folder row, with its pending, done and failed states. The widget page declares light and dark: left on light inside a dark host, the browser painted an opaque white backdrop behind the frame.
+- **Verified**: engines tests 101/101; a dark and light host harness showed the white frame with the installed widget and none with the new one; signed Release on both Macs (backups `iMCP-before-apply-button-2026-12-07.app`); a live preview card drawn in this session; imcp.dev `/` 200, `/mcp` 401.
+
 ## 2026-12-07 - Preview cards show the edit (imcp-engines#7)
 
 - Engines `2fa00ba`: a reviewed preview's note card marks each edit where it lands, removed text struck through and new text highlighted. An edit the card can't place exactly (a non-text selector, text found more than once without an occurrence, a blocks replacement) is listed under the note instead of guessed. A body selector skips the title line.
