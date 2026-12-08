@@ -472,7 +472,9 @@ static NSArray *tableRows(id attachment) {
         for (NSUInteger c = 0; c < cols; c++) {
             id s = ((id (*)(id, SEL, NSUInteger, NSUInteger))objc_msgSend)(table, SEL_(stringForColumnIndex:rowIndex:), c, r);
             NSString *t = [s isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)s string] : ([s isKindOfClass:[NSString class]] ? s : @"");
-            [row addObject:t];
+            // A copy: a cell's string can be a live view of its mergeable text, which a later edit changes in place,
+            // and the rows read before an edit must keep the text they had.
+            [row addObject:[NSString stringWithString:t]];
         }
         [out addObject:row];
     }

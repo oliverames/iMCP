@@ -830,6 +830,18 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "get"]))
     }
 
+    func testTableEditsTakeTheNumbersAnMCPCallSends() throws {
+        let call: [String: Value] = [
+            "action": .string("insert_rows"), "id": .string(id), "rows": .array([.array([.string("x")])]),
+            "at": .int(1), "table": .int(0), "expectedContentHash": .string("h"),
+        ]
+        let insert = try request("notes_table", try NotesPrivateArguments.plain(call))
+        XCTAssertEqual(
+            try NotesEdit.parse(insert.args).objectEdit,
+            .insertRows(table: .index(0), rows: [["x"]], at: 1)
+        )
+    }
+
     func testTableEditsAreRefusedBeforeTheBridge() {
         XCTAssertEqual(
             failure("notes_table", ["action": "append_rows", "id": id, "rows": [["a"]]])?.code,
