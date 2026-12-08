@@ -1355,11 +1355,15 @@ final class ServerController: ObservableObject {
     private func applySyncedSettings(_ keys: Set<String>) {
         objectWillChange.send()
         let servicesChanged = !keys.isDisjoint(with: SyncedSettings.serviceKeys)
+        // The iPhone's activity history is part of its configuration, as when the toggle changes here.
+        let activityChanged = keys.contains(MobileService.activityHistoryKey)
+        if activityChanged { refreshRemoteMobileConfiguration() }
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration
         let tools = disabledTools
         Task {
             if servicesChanged { await MobileService.shared.servicesChanged() }
+            if activityChanged { await MobileService.shared.applyTransportSettings() }
             await networkManager.updateDisabledTools(tools, generation: generation)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             self.refreshEngineTools()

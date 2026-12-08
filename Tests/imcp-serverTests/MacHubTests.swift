@@ -594,7 +594,8 @@ final class SyncedSettingsTests: XCTestCase {
         for key in [
             "calendarEnabled", "disabledTools", "writesEnabled.NotesService", "unattendedAutoApprove",
             "resultCardsChangesOnly", "connectionNotificationMode", "mutedConnectionNotificationApps",
-            "calendarSelection", "reminderListSelection",
+            "calendarSelection", "reminderListSelection", "approveOnIPhone", "iPhoneApprovalsGrantFullAccess",
+            "mobileActivityHistoryEnabled",
         ] {
             XCTAssertTrue(SyncedSettings.isSynced(key), key)
         }

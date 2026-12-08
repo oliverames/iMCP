@@ -118,7 +118,8 @@ enum HubKeyStore {
 /// The settings that every Mac shares through the hub.
 ///
 /// In: services on or off, tool switches, each service's "Allow tools that make changes", Approve automatically,
-/// Show cards only for changes, connection notifications and muted apps, and the calendar and reminder list choices.
+/// Show cards only for changes, connection notifications and muted apps, Approve on iPhone and its full-access choice,
+/// the iPhone's activity history, and the calendar and reminder list choices.
 /// Out (per Mac): the hub identity, the tunnel, shared Files folders, and Terminal.
 enum SyncedSettings {
     static let serviceKeys: [String] = [
@@ -140,6 +141,9 @@ enum SyncedSettings {
         AppWidget.changesOnlyKey,
         ConnectionNotificationMode.defaultsKey,
         MutedConnectionApps.defaultsKey,
+        RemoteApprovals.defaultsKey,
+        RemoteApprovals.fullAccessDefaultsKey,
+        MobileService.activityHistoryKey,
     ]).union(calendarKeys)
 
     static let prefixes = [ServiceWrites.settingKey(forService: "")]
