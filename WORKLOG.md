@@ -1,3 +1,11 @@
+## 2026-12-08 - iMCP+ 2.0.0 Beta 1
+
+- bc2a14d: every name a person reads says iMCP+; identifiers and Keychain service names stay iMCP; Siri also answers to "iMCP" and "iMCP Plus". a672dde: version 2.0.0-beta.1, build 37. 88f0b85: iOS targets get the numeric version (App Store Connect rejects `2.0.0-beta.1`), and `Scripts/release.sh` now does that on each bump.
+- Released [2.0.0-beta.1](https://github.com/oliverames/imcp_plus/releases/tag/2.0.0-beta.1): notarized, marked latest so the Sparkle feed resolves; no imcp.dev or amesvt strings in the app. New "iMCP Plus Developer ID" and "iMCP Plus Helper Developer ID" profiles (WeatherKit). The GitHub Release workflow is disabled; releases run from `Scripts/release.sh`.
+- Installed build 37 on both Macs after `verify-install.sh`; backups are `iMCP-before-2.0.0-beta.1-2026-12-08.app`. iOS build 37 is in TestFlight's internal group.
+- **Verified**: the 23 imcp-serverTests classes the sweep touched (387 tests, then the 7 that had failures: 195/195); Notes and Reminders answer through the connector.
+- **Open**: the public build has no iMCP+ Helper (#54); upstream 1.9.1 and the new cards from mattt/iMCP#419 aren't in fork main (#53).
+
 ## 2026-12-08 - Security review fixes
 
 - **Hub**: each Mac signs its grant snapshot and setting changes with its own Keychain key; a Mac takes them only from a Mac whose key it pinned (once, automatically, for the two bootstrap Macs; otherwise Trust in Settings, Remote Access, which shows each fingerprint). Snapshots carry a signed stamp against replay. The hub key was rotated; a build whose bootstrap has a new key replaces the stored one.
@@ -27,7 +35,7 @@ Open work is in GitHub issues: `oliverames/iMCP` for the app, `oliverames/imcp-e
 
 ## Open
 
-- A public download with free remote access and guided setup (#51).
+- A public download with free remote access and guided setup (#51); the Helper in public builds (#54); upstream 1.9.1 and the new cards (#53).
 - Remote Access: join codes and other server addresses, with accounts and passkeys (#47, #43).
 - Tool calls can raise a modal alert that blocks a headless Mac (#44).
 - Merge upstream #414 (Mail account selection) (#38).
