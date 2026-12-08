@@ -413,10 +413,10 @@ final class OAuthEndpoints: @unchecked Sendable {
 
     private func waitingPage(_ request: OAuthApprovalRequest) -> ServedResponse {
         let body = """
-            <p><strong>\(Self.escape(request.clientName))</strong> wants to use iMCP Pro on your Mac.</p>
+            <p><strong>\(Self.escape(request.clientName))</strong> wants to use iMCP+ on your Mac.</p>
             <p>Confirmation code:</p>
             <p style="font-size:2.2rem;letter-spacing:.2em;font-family:ui-monospace,monospace"><strong>\(Self.escape(ConfirmationCode.grouped(request.verificationCode)))</strong></p>
-            <p>To approve, type this code in the iMCP Pro window on your Mac, or in iMCP Pro on your iPhone.</p>
+            <p>To approve, type this code in the iMCP+ window on your Mac, or in iMCP+ on your iPhone.</p>
             <p>This page continues by itself.</p>
             <p class="note">After approval, you return to \(Self.escape(request.redirectHost)).</p>
             """

@@ -787,7 +787,7 @@ struct HealthAccessView: View {
                 }
             } footer: {
                 Text(
-                    "iOS doesn't tell apps which types you deny, so iMCP Pro can't show what's off. To change access later, open Settings > Health > Data Access & Devices > iMCP Pro."
+                    "iOS doesn't tell apps which types you deny, so iMCP+ can't show what's off. To change access later, open Settings > Health > Data Access & Devices > iMCP+."
                 )
             }
             if let error {

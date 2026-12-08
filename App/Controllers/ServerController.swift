@@ -950,7 +950,7 @@ final class ServerController: ObservableObject {
         offerOnPhone(
             key: key,
             kind: .oauth,
-            title: "Allow “\(request.clientName)” to use iMCP Pro over the internet?",
+            title: "Allow “\(request.clientName)” to use iMCP+ over the internet?",
             details: details,
             expiresAt: deadline,
             offersFullAccess: offersFull,
@@ -991,7 +991,7 @@ final class ServerController: ObservableObject {
                     request: request,
                     authority: authority,
                     expiresAt: expiresAt,
-                    note: "Update iMCP Pro on this iPhone to approve sign-ins here, or approve on the Mac."
+                    note: "Update iMCP+ on this iPhone to approve sign-ins here, or approve on the Mac."
                 )
                 return
             }

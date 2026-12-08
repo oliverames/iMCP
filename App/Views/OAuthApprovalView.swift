@@ -50,7 +50,7 @@ struct OAuthApprovalView: View {
             icon
 
             VStack(spacing: 6) {
-                Text("Allow “\(request.clientName)” to use iMCP Pro?")
+                Text("Allow “\(request.clientName)” to use iMCP+?")
                     .font(.headline)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -63,7 +63,7 @@ struct OAuthApprovalView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
 
-                Text("It will use iMCP Pro over the internet. Access lasts until you revoke it in Settings.")
+                Text("It will use iMCP+ over the internet. Access lasts until you revoke it in Settings.")
                     .font(.callout)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -117,7 +117,7 @@ struct OAuthApprovalView: View {
                     LabeledContent("Returns to", value: request.redirectURI)
                     LabeledContent("Client ID", value: request.clientID)
                     if request.usesMetadataDocument {
-                        Text("This app identifies itself with a web address, which iMCP Pro didn’t register.")
+                        Text("This app identifies itself with a web address, which iMCP+ didn’t register.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -220,7 +220,7 @@ struct OAuthApprovalView: View {
 
     private var servicesSummary: String {
         switch enabledServiceNames.count {
-        case 0: "No services are turned on in iMCP Pro, so it can’t use any tools yet."
+        case 0: "No services are turned on in iMCP+, so it can’t use any tools yet."
         case 1: "It can use 1 service:"
         default: "It can use \(enabledServiceNames.count) services:"
         }

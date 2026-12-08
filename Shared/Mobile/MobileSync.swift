@@ -514,7 +514,7 @@ struct MobilePairingReview: Equatable, Sendable {
     var macName: String { Self.displayName(ofService: code.service) }
 
     static func displayName(ofService service: String) -> String {
-        for prefix in ["iMCP on ", "iMCP Pro on "] where service.hasPrefix(prefix) {
+        for prefix in ["iMCP on ", "iMCP+ on "] where service.hasPrefix(prefix) {
             let name = String(service.dropFirst(prefix.count))
             if !name.isEmpty { return name }
         }
@@ -537,11 +537,11 @@ struct MobilePairingReview: Equatable, Sendable {
     var confirmTitle: String { replacesPairing ? "Replace" : "Pair" }
 
     var message: String {
-        let warning = "Only continue if you opened this from iMCP Pro on your own Mac."
+        let warning = "Only continue if you opened this from iMCP+ on your own Mac."
         let summary: String
         if let currentMac {
             summary =
-                "This device is paired with iMCP Pro on \(currentMac). Pairing with \(macName) replaces it: health data, alarms and approval requests go to the new Mac instead."
+                "This device is paired with iMCP+ on \(currentMac). Pairing with \(macName) replaces it: health data, alarms and approval requests go to the new Mac instead."
         } else {
             summary = "This device will send its health data, alarms and approval requests to \(macName)."
         }

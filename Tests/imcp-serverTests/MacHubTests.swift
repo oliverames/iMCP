@@ -540,7 +540,7 @@ final class ServerIdentityTests: XCTestCase {
         )
         let info = try serverInfo(ServerIdentity.decorate(result, origin: "https://mac-a.imcp.dev"))
         XCTAssertEqual(info["name"] as? String, "iMCP")
-        XCTAssertEqual(info["title"] as? String, "iMCP Pro")
+        XCTAssertEqual(info["title"] as? String, "iMCP+")
         XCTAssertEqual(info["websiteUrl"] as? String, "https://mac-a.imcp.dev")
         let icons = try XCTUnwrap(info["icons"] as? [[String: Any]])
         XCTAssertEqual(
@@ -554,7 +554,7 @@ final class ServerIdentityTests: XCTestCase {
     func testWithoutAHostOnlyTheTitleIsAdded() throws {
         let result = Data(#"{"id":1,"result":{"serverInfo":{"name":"iMCP","version":"1"}}}"#.utf8)
         let info = try serverInfo(ServerIdentity.decorate(result, origin: nil))
-        XCTAssertEqual(info["title"] as? String, "iMCP Pro")
+        XCTAssertEqual(info["title"] as? String, "iMCP+")
         XCTAssertNil(info["icons"])
         XCTAssertNil(info["websiteUrl"])
     }
@@ -577,7 +577,7 @@ final class ServerIdentityTests: XCTestCase {
         let client = MCP.Client(name: "test", version: "1")
         let result = try await client.connect(transport: clientTransport)
 
-        XCTAssertEqual(result.serverInfo.title, "iMCP Pro")
+        XCTAssertEqual(result.serverInfo.title, "iMCP+")
         XCTAssertEqual(result.serverInfo.websiteUrl, "https://imcp.dev")
         XCTAssertEqual(result.serverInfo.icons?.first?.src, "https://imcp.dev/icon-512.png")
         XCTAssertEqual(result.serverInfo.icons?.first?.mimeType, "image/png")

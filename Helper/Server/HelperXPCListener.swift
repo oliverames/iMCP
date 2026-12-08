@@ -158,7 +158,7 @@ final class HelperBundleIntegrity: @unchecked Sendable {
             log.error("iMCP Helper's signature doesn't validate, so it won't run engines: \(reason, privacy: .public)")
             return .failure(
                 EngineError(
-                    "iMCP Helper's signature doesn't validate (\(reason)), so it won't run engines. Reinstall iMCP Pro."
+                    "iMCP Helper's signature doesn't validate (\(reason)), so it won't run engines. Reinstall iMCP+."
                 )
             )
         }

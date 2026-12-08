@@ -66,13 +66,13 @@ enum PublicSite {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>iMCP Pro</title>
+        <title>iMCP+</title>
         <link rel="icon" href="/favicon.ico" sizes="any">
         <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
         <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png">
         </head>
-        <body><p>iMCP Pro</p></body>
+        <body><p>iMCP+</p></body>
         </html>
         """
 }
@@ -85,7 +85,7 @@ enum PublicSite {
 /// The icon URLs name the public host that the client reached,
 /// so that they resolve for whoever fetches them.
 enum ServerIdentity {
-    static let title = "iMCP Pro"
+    static let title = "iMCP+"
 
     /// The icons that the public site serves, largest first.
     static let iconPaths: [(path: String, size: Int)] = [("/icon-512.png", 512), ("/icon-192.png", 192)]

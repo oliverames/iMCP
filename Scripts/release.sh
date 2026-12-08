@@ -26,11 +26,11 @@ SPARKLE_BIN="${SPARKLE_BIN:-}"
 SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_PRIVATE_KEY_FILE:-}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-umlRf4J6cuPFofoJw3+v4hORbEAxJ63KO2FYeevnCf0=}"
 APPCAST_DIR="${APPCAST_DIR:-${DIST_DIR}/appcast}"
-APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/imcp-pro}"
-RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/imcp-pro/releases/download}"
+APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/imcp_plus}"
+RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/imcp_plus/releases/download}"
 DRY_RUN="${DRY_RUN:-}"
-# iMCP Pro (fork): gh would otherwise pick the upstream remote in this checkout.
-export GH_REPO="${GH_REPO:-oliverames/imcp-pro}"
+# iMCP+ (fork): gh would otherwise pick the upstream remote in this checkout.
+export GH_REPO="${GH_REPO:-oliverames/imcp_plus}"
 BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
 BOOTSTRAP_VALUES_FILE=""
 BOOTSTRAP_BACKUP_DIR=""
@@ -48,7 +48,7 @@ Usage: Scripts/release.sh [command]
 
 Commands:
   all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default); the Release workflow publishes
-  local       iMCP Pro: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
+  local       iMCP+: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
   check       Quick release build check
   verify-public Refuse an exported app that carries the dev bootstrap or the engines
   bump        Bump version/build numbers
@@ -368,7 +368,7 @@ archive_signing_args() {
   fi
 }
 
-# iMCP Pro (fork): every archive is a public build, without the dev bootstrap or the engines,
+# iMCP+ (fork): every archive is a public build, without the dev bootstrap or the engines,
 # here and in the Release workflow.
 archive_app() {
   ensure_dist_dir
@@ -766,7 +766,7 @@ appcast() {
   build_appcast
 }
 
-# iMCP Pro (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
+# iMCP+ (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
 # The developer's own secrets file is moved aside to a private folder for the build and put back afterwards,
 # by restore_dev_bootstrap or, if the build fails or is interrupted, by the EXIT trap.
 use_public_bootstrap() {
@@ -895,7 +895,7 @@ use_sparkle_key_from_1password() {
   fi
   SPARKLE_KEY_TEMP="$(mktemp)"
   chmod 600 "${SPARKLE_KEY_TEMP}"
-  op read "op://Development/iMCP Pro Sparkle EdDSA/credential" > "${SPARKLE_KEY_TEMP}"
+  op read "op://Development/imcp_plus Sparkle EdDSA/credential" > "${SPARKLE_KEY_TEMP}"
   SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_KEY_TEMP}"
 }
 

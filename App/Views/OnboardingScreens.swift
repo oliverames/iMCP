@@ -17,12 +17,12 @@ enum OnboardingCopy {
     }
 
     static let welcomeTitle = "Let your AI apps use your Mac"
-    static let welcomeLine = "iMCP Pro gives Claude and other AI apps access to the parts of your Mac that you choose."
+    static let welcomeLine = "iMCP+ gives Claude and other AI apps access to the parts of your Mac that you choose."
     static let welcomeBenefits = [
         Benefit(
             symbol: "lock.shield",
             title: "Your data stays on this Mac",
-            detail: "iMCP Pro runs here and shares only what an app you approve asks for."
+            detail: "iMCP+ runs here and shares only what an app you approve asks for."
         ),
         Benefit(
             symbol: "switch.2",
@@ -93,7 +93,7 @@ struct WelcomeScreen: View {
                 Button {
                     model.continueTapped()
                 } label: {
-                    Text("Set Up iMCP Pro")
+                    Text("Set Up iMCP+")
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
@@ -217,7 +217,7 @@ struct ConnectAppsScreen: View {
         ),
         (
             "claudeDuet", "Claude Duet", "ConnectorClaudeDuet",
-            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP Pro." }
+            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP+." }
         ),
         (
             "muse", "Muse", "ConnectorMuse",
@@ -225,7 +225,7 @@ struct ConnectAppsScreen: View {
         ),
         (
             "gemini", "Gemini", "ConnectorGemini",
-            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP Pro." }
+            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP+." }
         ),
     ]
 
@@ -238,7 +238,7 @@ struct ConnectAppsScreen: View {
             ScreenTitle(
                 title: "Connect your AI agent",
                 subtitle:
-                    "Add iMCP Pro to Claude on this Mac, or copy your connector URL for Claude Web, Claude Duet, Muse and Gemini."
+                    "Add iMCP+ to Claude on this Mac, or copy your connector URL for Claude Web, Claude Duet, Muse and Gemini."
             )
 
             VStack(spacing: 0) {
@@ -278,7 +278,7 @@ struct ConnectAppsScreen: View {
             }
             .frame(maxWidth: OnboardingSpacing.column)
 
-            Caption("The first time an app connects, iMCP Pro asks. Select “Always allow” so that it doesn’t ask again.")
+            Caption("The first time an app connects, iMCP+ asks. Select “Always allow” so that it doesn’t ask again.")
         }
     }
 
@@ -401,13 +401,13 @@ struct RemoteAccessScreen: View {
             case .tailscale:
                 ScreenTitle(
                     title: "Sign in to Tailscale",
-                    subtitle: "iMCP Pro joins your Tailscale network and checks what it needs."
+                    subtitle: "iMCP+ joins your Tailscale network and checks what it needs."
                 )
                 tailscaleChecklist
             case .funnel:
                 ScreenTitle(
                     title: "Turn on your public address",
-                    subtitle: "iMCP Pro checks what Tailscale needs. You approve once on Tailscale's page if it asks."
+                    subtitle: "iMCP+ checks what Tailscale needs. You approve once on Tailscale's page if it asks."
                 )
                 tailscaleChecklist
                 tailscaleAutoEnable
@@ -493,7 +493,7 @@ struct IPhoneScreen: View {
             ScreenTitle(
                 title: "Pair your iPhone or iPad",
                 subtitle:
-                    "The iMCP Pro app shares Health and Alarms, shows every tool call, and lets you approve requests from your phone."
+                    "The iMCP+ app shares Health and Alarms, shows every tool call, and lets you approve requests from your phone."
             )
 
             VStack(spacing: OnboardingSpacing.medium) {
@@ -507,7 +507,7 @@ struct IPhoneScreen: View {
                             .accessibilityLabel("Pairing code")
                     }
                     Text(
-                        "Scan this in the iMCP Pro app. It expires at \(expires.formatted(date: .omitted, time: .shortened))."
+                        "Scan this in the iMCP+ app. It expires at \(expires.formatted(date: .omitted, time: .shortened))."
                     )
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -563,8 +563,8 @@ struct DoneScreen: View {
         VStack(spacing: OnboardingSpacing.large) {
             DrawnStatusMark(kind: .success)
             ScreenTitle(
-                title: "iMCP Pro is ready",
-                subtitle: "Your AI apps can use what you turned on. iMCP Pro lives in the menu bar.",
+                title: "iMCP+ is ready",
+                subtitle: "Your AI apps can use what you turned on. iMCP+ lives in the menu bar.",
                 large: true
             )
 
@@ -590,7 +590,7 @@ struct DoneScreen: View {
             .frame(maxWidth: OnboardingSpacing.column, alignment: .leading)
 
             Caption(
-                "Approve automatically, in Settings, skips iMCP Pro's confirmation windows. It is \(Unattended.isEnabled() ? "on, so nothing waits for a click." : "off, so confirmations open a window.")"
+                "Approve automatically, in Settings, skips iMCP+'s confirmation windows. It is \(Unattended.isEnabled() ? "on, so nothing waits for a click." : "off, so confirmations open a window.")"
             )
 
             Button("Go Through Setup Again") { model.reset(mode: .firstRun) }

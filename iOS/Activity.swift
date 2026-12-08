@@ -208,7 +208,7 @@ struct ActivityView: View {
                     ContentUnavailableView(
                         "No Activity",
                         systemImage: "clock.arrow.circlepath",
-                        description: Text("Tool calls that AI apps make through iMCP Pro on your Mac appear here.")
+                        description: Text("Tool calls that AI apps make through iMCP+ on your Mac appear here.")
                     )
                 } else if !searchText.isEmpty {
                     ContentUnavailableView.search(text: searchText)

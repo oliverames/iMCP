@@ -249,9 +249,9 @@ enum ChecklistTitles {
         case .publicAddress: "Public address is on"
         case .cloudflareAccount: "A Cloudflare account"
         case .domain: "A domain managed by Cloudflare"
-        case .signIn: "iMCP Pro can use your account"
-        case .hostname: "A name for iMCP Pro on that domain"
-        case .willCreate: "What iMCP Pro creates"
+        case .signIn: "iMCP+ can use your account"
+        case .hostname: "A name for iMCP+ on that domain"
+        case .willCreate: "What iMCP+ creates"
         }
     }
 }
@@ -324,7 +324,7 @@ extension ChecklistTitles {
         case .domain: "Add a domain to Cloudflare"
         case .signIn: "Sign in to Cloudflare"
         case .hostname: "Choose an address"
-        case .willCreate: "What iMCP Pro creates"
+        case .willCreate: "What iMCP+ creates"
         }
     }
 

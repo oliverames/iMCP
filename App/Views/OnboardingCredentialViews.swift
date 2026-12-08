@@ -115,7 +115,7 @@ struct TailscaleAutoEnable: View {
     var body: some View {
         VStack(alignment: .leading, spacing: OnboardingSpacing.small) {
             if target != nil {
-                Button(isOpen ? "Hide" : "Let iMCP Pro turn this on for me") { isOpen.toggle() }
+                Button(isOpen ? "Hide" : "Let iMCP+ turn this on for me") { isOpen.toggle() }
                     .buttonStyle(.link)
                     .font(.caption)
                     .accessibilityIdentifier("onboarding.tailscale.autoEnable")
@@ -194,7 +194,7 @@ struct TailscaleAutoEnable: View {
         VStack(alignment: .leading, spacing: OnboardingSpacing.small) {
             Label(plan.summary, systemImage: "plus.circle")
                 .font(.subheadline)
-            Text("Nothing else in your policy changes. If someone edits it first, iMCP Pro saves nothing.")
+            Text("Nothing else in your policy changes. If someone edits it first, iMCP+ saves nothing.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             ExpandableRow(isExpanded: $showsExactChange) {
