@@ -66,6 +66,7 @@ struct OnboardingView: View {
                 }
             }
         }
+        .pairingConfirmation(connection)
         .sheet(isPresented: $showingPairing) {
             PairingView(connection: connection) { showingPairing = false }
         }

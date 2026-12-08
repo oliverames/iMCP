@@ -246,7 +246,6 @@ struct PairingView: View {
     let done: () -> Void
     @State private var link = ""
     @State private var error: String?
-    @State private var pairing = false
 
     var body: some View {
         NavigationStack {
@@ -257,7 +256,7 @@ struct PairingView: View {
                             .aspectRatio(1, contentMode: .fit)
                             .listRowInsets(EdgeInsets())
                             .overlay {
-                                if pairing {
+                                if connection.isPairing {
                                     ProgressView("Pairing…")
                                         .padding()
                                         .glassEffect(in: .rect(cornerRadius: 16))
@@ -277,7 +276,7 @@ struct PairingView: View {
                         .submitLabel(.go)
                         .onSubmit { submit(link) }
                     Button("Pair") { submit(link) }
-                        .disabled(link.isEmpty || pairing)
+                        .disabled(link.isEmpty || connection.isPairing)
                 } header: {
                     Text("Or Paste the Pairing Link")
                 } footer: {
@@ -292,25 +291,70 @@ struct PairingView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel, action: done) }
             }
         }
+        .pairingConfirmation(connection, onPaired: done)
     }
 
+    /// A scanned code can come from anyone's screen or poster, so it asks first, like a link.
     private func submit(_ text: String) {
-        guard !pairing else { return }
+        guard !connection.isPairing, connection.pendingPairing == nil else { return }
         guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
             let code = MobilePairingCode(url: url)
         else {
             error = "That isn't an MCP Pro pairing code."
             return
         }
-        pairing = true
-        Task {
-            do {
-                try await connection.pair(code)
-                done()
-            } catch {
-                self.error = error.localizedDescription
+        error = nil
+        connection.requestPairing(code)
+    }
+}
+
+/// Asks before pairing with the Mac that a link or QR code names, then pairs and reports a failure.
+///
+/// Applied to each screen that can be on top when a pairing is requested (the tabs, the setup
+/// guide and the pairing screen), because an alert shows only from the topmost one.
+private struct PairingConfirmation: ViewModifier {
+    @ObservedObject var connection: PhoneConnection
+    let onPaired: () -> Void
+    @State private var failure: String?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                connection.pendingPairing?.title ?? "",
+                // Only the buttons answer, so a screen underneath that can't show the alert
+                // never cancels the request.
+                isPresented: Binding(get: { connection.pendingPairing != nil }, set: { _ in }),
+                presenting: connection.pendingPairing
+            ) { review in
+                Button("Cancel", role: .cancel) { connection.cancelPairing() }
+                    .keyboardShortcut(.defaultAction)
+                Button(review.confirmTitle, role: review.replacesPairing ? .destructive : nil) {
+                    guard let pairing = connection.confirmPairing() else { return }
+                    Task {
+                        do {
+                            try await pairing.value
+                            onPaired()
+                        } catch {
+                            failure = error.localizedDescription
+                        }
+                    }
+                }
+            } message: { review in
+                Text(review.message)
             }
-            pairing = false
-        }
+            .alert(
+                "Couldn't Pair",
+                isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
+    }
+}
+
+extension View {
+    func pairingConfirmation(_ connection: PhoneConnection, onPaired: @escaping () -> Void = {}) -> some View {
+        modifier(PairingConfirmation(connection: connection, onPaired: onPaired))
     }
 }

@@ -44,6 +44,7 @@ actor MobileOutbox {
             );
             """
         )
+        // Not complete protection: HealthKit background delivery queues and sends batches while the phone is locked.
         try? (url as NSURL).setResourceValue(
             URLFileProtection.completeUntilFirstUserAuthentication,
             forKey: .fileProtectionKey

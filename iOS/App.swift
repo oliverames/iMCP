@@ -15,14 +15,16 @@ struct MobileApp: App {
         WindowGroup {
             RootView(connection: connection, approvals: approvals, activity: activity)
                 .onOpenURL { url in
-                    // A pairing link opened from the Mac, for example through AirDrop.
+                    // A pairing link opened from the Mac, for example through AirDrop. Any app or page
+                    // can open one, so it only asks; nothing is dialled until the person confirms.
                     guard let code = MobilePairingCode(url: url) else { return }
-                    Task { try? await connection.pair(code) }
+                    connection.requestPairing(code)
                 }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                activity.loadIfNeeded()
                 connection.start()
                 Task { await PhoneBackend.shared.syncAll() }
                 // Keep Siri's copy of the Mac's notes and contacts current.

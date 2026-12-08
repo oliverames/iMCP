@@ -22,6 +22,9 @@ final class PhoneActivityStore: ObservableObject {
     private let maxEvents: Int
     private var highestAckedSequence: Int64 = 0
     private var clearedThroughSequence: Int64 = 0
+    /// Whether the saved history has been read. A launch while the phone is locked can't read it,
+    /// and saving before it has been read would replace the history with what arrived since.
+    private var loaded = false
 
     init(
         url: URL? = try? MobileAppGroup.supportDirectory().appendingPathComponent("activity.json"),
@@ -75,25 +78,58 @@ final class PhoneActivityStore: ObservableObject {
         }
     }
 
+    /// The history is shown only in the app, but the Mac can send activity while the phone is locked,
+    /// in the grace period after the app leaves the screen. A file that is protected unless open can be
+    /// written then, and can't be read until the next unlock.
+    private static let protection = FileProtectionType.completeUnlessOpen
+
     private func load() {
-        guard let url, FileManager.default.fileExists(atPath: url.path),
-            let data = try? Data(contentsOf: url),
-            let snapshot = try? MobileCoding.decoder.decode(Snapshot.self, from: data)
-        else { return }
-        events = Array(snapshot.events.prefix(maxEvents))
-        highestAckedSequence = snapshot.highestAckedSequence
-        clearedThroughSequence = snapshot.clearedThroughSequence
+        guard let url else {
+            loaded = true
+            return
+        }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            loaded = true
+            return
+        }
+        // Unreadable while locked: try again at the next save.
+        guard let data = try? Data(contentsOf: url) else { return }
+        loaded = true
+        // Files from earlier builds had the default protection.
+        try? FileManager.default.setAttributes([.protectionKey: Self.protection], ofItemAtPath: url.path)
+        guard let snapshot = try? MobileCoding.decoder.decode(Snapshot.self, from: data) else { return }
+        // Events that arrived before the history could be read come first, then the saved ones.
+        highestAckedSequence = max(highestAckedSequence, snapshot.highestAckedSequence)
+        clearedThroughSequence = max(clearedThroughSequence, snapshot.clearedThroughSequence)
+        let saved = snapshot.events.filter { $0.sequence > clearedThroughSequence }
+        let byID = Dictionary((events + saved).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        events = Array(
+            byID.values.sorted {
+                if $0.sequence != $1.sequence { return $0.sequence > $1.sequence }
+                return $0.timestamp > $1.timestamp
+            }
+            .prefix(maxEvents)
+        )
+    }
+
+    /// Reads the saved history if a launch while the phone was locked couldn't.
+    func loadIfNeeded() {
+        if !loaded { load() }
     }
 
     private func save() {
         guard let url else { return }
+        if !loaded {
+            load()
+            guard loaded else { return }
+        }
         let snapshot = Snapshot(
             events: events,
             highestAckedSequence: highestAckedSequence,
             clearedThroughSequence: clearedThroughSequence
         )
         guard let data = try? MobileCoding.encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
     }
 }
 

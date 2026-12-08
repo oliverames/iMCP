@@ -53,6 +53,7 @@ struct RootView: View {
             // A new request brings the Mac tab forward, where it waits at the top.
             if new > old { tab = .mac }
         }
+        .pairingConfirmation(connection)
         .sheet(isPresented: $showingOnboarding, onDismiss: { OnboardingGate.hasSeen = true }) {
             OnboardingView(connection: connection, approvals: approvals) { showingOnboarding = false }
         }

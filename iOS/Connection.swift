@@ -468,21 +468,63 @@ final class PhoneConnection: ObservableObject {
 
     // MARK: - Pairing
 
+    /// A pairing link or code waiting for the person to confirm it. Nothing is dialled until then.
+    @Published private(set) var pendingPairing: MobilePairingReview?
+    @Published private(set) var isPairing = false
+
+    /// Asks before pairing with the Mac that `code` names: a link can name any server,
+    /// and pairing replaces the Mac this device works for.
+    func requestPairing(_ code: MobilePairingCode) {
+        guard !isPairing else { return }
+        pendingPairing = MobilePairingReview(code: code, currentMac: credentials?.macName)
+    }
+
+    func cancelPairing() {
+        pendingPairing = nil
+    }
+
+    /// Starts pairing with the Mac the person just confirmed. The request clears at once, so the
+    /// question doesn't come back; the task finishes when pairing does.
+    func confirmPairing() -> Task<Void, Error>? {
+        guard let review = pendingPairing, !isPairing else { return nil }
+        pendingPairing = nil
+        isPairing = true
+        return Task {
+            defer { self.isPairing = false }
+            try await self.pair(review.code)
+        }
+    }
+
     /// Pairs with the Mac that shows `code`, then keeps serving on that connection.
-    func pair(_ code: MobilePairingCode) async throws {
+    /// Only `confirmPairing()` calls this. The saved pairing changes only after the new one
+    /// succeeds; a failure reconnects to the Mac this device was already paired with.
+    private func pair(_ code: MobilePairingCode) async throws {
+        let previous = credentials
+        // The Mac treats two connections from one device as a conflict, so the current one
+        // closes while the new pairing is tried.
         stop()
+        func restorePrevious() {
+            if previous != nil { start() }
+        }
         let device = credentials?.device ?? UUID().uuidString
         let candidates = transportMode.candidates(for: code)
-        let result = try await dial(
-            candidates,
-            mode: transportMode,
-            pairing: code,
-            device: device,
-            key: nil
-        )
+        let result: DialResult
+        do {
+            result = try await dial(
+                candidates,
+                mode: transportMode,
+                pairing: code,
+                device: device,
+                key: nil
+            )
+        } catch {
+            restorePrevious()
+            throw error
+        }
         let channel = result.channel
         guard let key = result.deviceKey else {
             await channel.disconnect()
+            restorePrevious()
             throw MobileError("Pairing didn't produce a device key. Show a new code and try again.")
         }
         let credentials = PhoneCredentials(
@@ -495,7 +537,13 @@ final class PhoneConnection: ObservableObject {
             cloudflareURL: code.cloudflareURL,
             configuration: nil
         ).updating(from: result.welcome)
-        try credentials.save()
+        do {
+            try credentials.save()
+        } catch {
+            await channel.disconnect()
+            restorePrevious()
+            throw error
+        }
         MobileAppGroup.defaults.removeObject(forKey: DevBootstrap.iosUnpairedDefaultsKey)
         // A new Mac has a new cache, which resets the outbox on its first pull.
         self.credentials = credentials
