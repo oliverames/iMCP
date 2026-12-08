@@ -797,19 +797,38 @@ require_no_bootstrap_in_app() {
   echo "No dev bootstrap values in ${APP_BUNDLE}"
 }
 
-# The Notes and Mail engines aren't public, so a public build's helper carries Home only.
-use_no_engines() {
+# The Notes and Mail engines aren't published by their author, so a public build carries only the Reminders engine,
+# which comes from the public RemCTL, and the Python runtime it runs on.
+PUBLIC_ENGINES="reminders"
+ENGINES_SOURCE="${ENGINES_SOURCE:-../engines/dist}"
+
+use_public_engines() {
+  if [[ -x "$(dirname "${ENGINES_SOURCE}")/check.sh" ]]; then
+    "$(dirname "${ENGINES_SOURCE}")/check.sh" "${ENGINES_SOURCE}"
+  fi
   EMPTY_ENGINES_DIR="$(mktemp -d)"
+  local name
+  if [[ -d "${ENGINES_SOURCE}/python" ]]; then
+    ditto "${ENGINES_SOURCE}/python" "${EMPTY_ENGINES_DIR}/python"
+    for name in ${PUBLIC_ENGINES}; do
+      [[ -d "${ENGINES_SOURCE}/${name}" ]] && ditto "${ENGINES_SOURCE}/${name}" "${EMPTY_ENGINES_DIR}/${name}"
+    done
+  fi
   export IMCP_ENGINES_DIR="${EMPTY_ENGINES_DIR}"
+  echo "Building with engines: $(cd "${EMPTY_ENGINES_DIR}" && ls -d */ 2>/dev/null | tr -d / | tr '\n' ' ')"
 }
 
-require_no_engines_in_app() {
+require_only_public_engines() {
   require_app_bundle
-  if [[ -n "$(find "${APP_BUNDLE}" -name engine.json -print -quit)" ]]; then
-    echo "The exported app contains engines. Not releasing it." >&2
-    exit 1
-  fi
-  echo "No engines in ${APP_BUNDLE}"
+  local description engine
+  while IFS= read -r description; do
+    engine="$(basename "$(dirname "${description}")")"
+    if [[ " ${PUBLIC_ENGINES} " != *" ${engine} "* ]]; then
+      echo "The exported app contains the ${engine} engine, which isn't public. Not releasing it." >&2
+      exit 1
+    fi
+  done < <(find "${APP_BUNDLE}" -name engine.json)
+  echo "Only public engines in ${APP_BUNDLE}"
 }
 
 # Notarize with the keychain profile when it answers, or else with the App Store Connect key in 1Password.
@@ -849,12 +868,12 @@ local_release() {
   require_clean_tree
   bump_version
   use_public_bootstrap
-  use_no_engines
+  use_public_engines
   archive_app
   restore_dev_bootstrap
   export_app
   require_no_bootstrap_in_app
-  require_no_engines_in_app
+  require_only_public_engines
   notarize
   staple
   package_release

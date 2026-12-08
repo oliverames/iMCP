@@ -26,11 +26,12 @@ struct App: SwiftUI.App {
     // and installs never learn about newer releases,
     // no matter how long they run.
     // Fork only: MCP Pro follows its own feed on GitHub Releases (oliverames/mcp-pro), signed with its own key.
-    // Debug builds don't check, so a development build is never replaced by a release.
+    // Debug builds don't check, so a development build is never replaced by a release. Neither do builds that carry
+    // the dev bootstrap: they hold engines that the public release leaves out.
     #if DEBUG
         private static let checksForUpdates = false
     #else
-        private static let checksForUpdates = true
+        private static let checksForUpdates = !DevBootstrapSecrets.isConfigured
     #endif
     private let updaterController = SPUStandardUpdaterController(
         startingUpdater: App.checksForUpdates,
