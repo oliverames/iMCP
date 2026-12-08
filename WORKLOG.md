@@ -1,3 +1,9 @@
+## 2026-12-08 - More result cards
+
+- Engines 4e05dd2 (imcp-engines#8): Notes tools that showed only Completed now draw cards: folders as a sidebar tree with counts, tags, attachments by kind and size, links, accounts, features and setup as checklists (only what iMCP uses), batch trash and move with a row per note, open and reveal confirmations, and the note card for a new note with an attachment. The change view has titles for moved, completed, partial, skipped and scheduled, and per-tool words (a folder created no longer reads Note created). The notes list no longer claims attachment, tag and folder rows.
+- 245140b (#48): Reminders, reminder lists and calendars get their own cards; the generic list no longer shows a reminder as "Yes · No" (all-day and completed flags), and skips booleans in any subtitle.
+- **Verified**: engines tests, ResultCardsTests; each card rendered with live payloads in the widget; signed Release installed on both Macs; tools answer after the restart.
+
 ## 2026-12-08 - notes_table row edits, table cards, trash cards, hub arrangement
 
 - #46 (closed): `notes_table` `append_rows`, `insert_rows` (`at`) and `set_cell` on an existing table, run as `notes_edit` object edits (new op `insert_rows`: CRTable `insertRowAtIndex:` on a copy of the table document opened for iMCP's replica, merged as set_cell merges). They need `expectedContentHash`, back up the cells and read every cell back. Fixed on the way: `notes_table` had no attachment guard; cell text read from the table was a live mergeable string, so an edit's `before` and in-memory check changed under it (446f32b).
