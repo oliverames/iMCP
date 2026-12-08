@@ -55,3 +55,6 @@ tr.rw-row-done .rw-title { text-decoration: none; color: var(--text2); }
 .rw-body .rw-badge { margin-right: 6px; }
 
 :root[data-hidden], :root[data-hidden] body { display: none; height: 0; }
+
+/* Card outlines in the same light grey as iMCP's own view; the host's border color is darker. */
+:root { --line: light-dark(rgba(60,60,67,.18), rgba(84,84,88,.6)); }
