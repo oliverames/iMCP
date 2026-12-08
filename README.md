@@ -1,8 +1,8 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="Assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="Assets/hero-light.svg">
-  <img src="Assets/hero-light.svg" alt="iMCP">
-</picture>
+<p align="center">
+  <img src="Assets/mcp-pro-icon.png" width="160" height="160" alt="MCP Pro icon">
+</p>
+
+<h1 align="center">MCP Pro</h1>
 
 MCP Pro is a macOS app for connecting your digital life with AI.
 It started as a fork of [iMCP](https://github.com/mattt/iMCP) by Mattt, and it still follows iMCP closely.
@@ -12,21 +12,25 @@ local models served by [llama.cpp][llama-cpp],
 and a [growing list of clients][mcp-clients] that support the
 [Model Context Protocol (MCP)][mcp].
 
-## What's different in MCP Pro
+## MCP Pro and iMCP
 
-MCP Pro tracks iMCP and adds features iMCP doesn't carry, mostly because they use private Apple frameworks, a helper that runs outside the sandbox, or services beyond your Mac. If you want only what Mattt ships and supports, use [iMCP](https://github.com/mattt/iMCP).
+MCP Pro keeps everything iMCP does and adds what iMCP doesn't carry, mostly because it uses private Apple frameworks, a helper that runs outside the sandbox, or services beyond your Mac. If you want only what Mattt ships and supports, use [iMCP](https://github.com/mattt/iMCP).
 
-- **Notes:** edit, move, delete and export notes, and work with tags, checklists, tables, pins and links through Apple's private NotesShared framework.
-- **Reminders:** tags, sections, subtasks, smart lists, list groups and icons through the private ReminderKit framework, with tools ported from [RemCTL](https://github.com/viticci/remctl).
-- **Mail:** organize messages and save drafts, alongside iMCP's search and reading.
-- **Safari:** tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List.
-- **Music:** create playlists and add or remove their tracks.
-- **Terminal:** offer your own command-line tools to AI apps, each with typed arguments and no shell.
-- **MCP Pro Helper:** one helper outside the sandbox that keeps HomeKit working and runs the Notes, Reminders and Mail engines.
-- **iPhone and iPad:** an app that shares Health and Alarms, shows every tool call, and answers approvals from your phone.
-- **Approvals:** single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use.
-- **Result cards:** in clients that support MCP Apps, results look like the Apple apps they came from.
-- **Remote access:** cloud apps like claude.ai reach your Macs from anywhere. Today that runs through my own hub, and a free setup for everyone is planned in [#51](https://github.com/oliverames/iMCP/issues/51).
+| | iMCP | MCP Pro |
+| --- | --- | --- |
+| **Calendar, Contacts, Location, Maps, Messages, Phone, Photos, Shortcuts, Weather, Files** | Yes | Yes, following iMCP |
+| **Notes** | Read, search and create notes | Also edit, move, delete and export notes, and work with tags, checklists, tables, pins and links through Apple's private NotesShared framework |
+| **Reminders** | Lists and reminders through EventKit | Also tags, sections, subtasks, smart lists, list groups and icons through the private ReminderKit framework, with tools ported from [RemCTL](https://github.com/viticci/remctl) |
+| **Mail** | Search and read messages, and open a new message in your email app | Also organize messages and save drafts |
+| **Safari** | Not yet | Tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List |
+| **Music** | Playback, the catalog and your playlists | Also create playlists and add or remove their tracks |
+| **Terminal** | No | Offer your own command-line tools to AI apps, each with typed arguments and no shell |
+| **Helper** | A Home helper | One helper outside the sandbox that keeps HomeKit working and runs the Reminders engine |
+| **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
+| **iPhone and iPad** | In progress | An app that shares Health and Alarms, shows every tool call, and answers approvals from your phone |
+| **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
+| **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Results drawn like the Apple apps they came from, in clients that support MCP Apps |
+| **Updates** | From imcp.app | From this repository's GitHub Releases |
 
 ## Capabilities
 
