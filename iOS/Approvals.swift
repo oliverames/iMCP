@@ -15,7 +15,8 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
 
     static let category = "co.dododo.iMCP.approval"
     // The notification hides the request's details, so it offers only Deny.
-    // Approving happens in the app, where the details and any verification code are shown.
+    // Approving happens in the app, where the details are shown and, for a sign-in, the person types the code
+    // from their browser; a notification button can't take that code, so it can never approve.
     private static let denyAction = "deny"
 
     @Published private(set) var requests: [RemoteApprovalRequest] = []
@@ -62,9 +63,9 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
         return RemoteApprovalSyncResponse(answers: result.answers)
     }
 
-    /// Records the person's answer from the app.
-    func answer(_ id: String, _ decision: RemoteApprovalDecision) {
-        inbox.answer(id, decision)
+    /// Records the person's answer from the app, with the code typed for a sign-in.
+    func answer(_ id: String, _ decision: RemoteApprovalDecision, code: String? = nil) {
+        inbox.answer(id, decision, code: code)
         refresh()
         let ids = [Self.notificationID(id)]
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
@@ -171,7 +172,7 @@ struct ApprovalsSection: View {
                 Text("The first answer from here or the Mac counts. A request nobody answers is denied.")
             }
             .sheet(item: $confirming) { request in
-                ApprovalConfirmation(request: request) { approvals.answer(request.id, $0) }
+                ApprovalConfirmation(request: request) { approvals.answer(request.id, $0, code: $1) }
             }
         }
     }
@@ -245,46 +246,72 @@ private struct ApprovalDetails: View {
 }
 
 /// Approving asks once more, showing the whole request, one request at a time.
+/// A sign-in (an OAuth request) also needs the six-digit code from the browser that started it: the Mac checks
+/// it, and the phone never receives it, so a sign-in someone else started can't be approved from here.
 private struct ApprovalConfirmation: View {
     let request: RemoteApprovalRequest
-    let onApprove: (RemoteApprovalDecision) -> Void
+    /// The decision, and the typed code for a sign-in.
+    let onApprove: (RemoteApprovalDecision, String?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var canApprove = false
+    @State private var code = ""
+
+    private var needsCode: Bool { request.kind == .oauth }
+    private var codeIsComplete: Bool { code.count == 6 }
+    private var approveEnabled: Bool { canApprove && (!needsCode || codeIsComplete) }
+    private var typedCode: String? { needsCode ? code : nil }
 
     var body: some View {
         NavigationStack {
-            List { ApprovalDetails(request: request).padding(.vertical, 4) }
-                .navigationTitle("Review Request")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        if request.offersFullAccess == true {
-                            // The request lets the person choose how much to allow.
-                            Menu("Approve") {
-                                Button("Allow Reading Only") {
-                                    onApprove(.approve)
-                                    dismiss()
-                                }
-                                Button("Allow Full Access") {
-                                    onApprove(.approveFull)
-                                    dismiss()
-                                }
+            List {
+                ApprovalDetails(request: request).padding(.vertical, 4)
+                if needsCode {
+                    Section {
+                        TextField("Six-digit code", text: $code)
+                            .keyboardType(.numberPad)
+                            .font(.title2.monospacedDigit())
+                            .onChange(of: code) { _, newValue in
+                                let digits = String(newValue.filter(\.isASCII).filter(\.isNumber).prefix(6))
+                                if digits != newValue { code = digits }
                             }
-                            .disabled(!canApprove)
-                        } else {
-                            Button("Approve") {
-                                onApprove(.approve)
-                                dismiss()
-                            }
-                            .disabled(!canApprove)
-                        }
+                    } header: {
+                        Text("Code From Your Browser")
+                    } footer: {
+                        Text("Type the code that your browser shows. If no browser of yours is showing one, deny.")
                     }
                 }
-                .task {
-                    guard (try? await Task.sleep(for: approveDelay)) != nil else { return }
-                    canApprove = true
+            }
+            .navigationTitle("Review Request")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if request.offersFullAccess == true {
+                        // The request lets the person choose how much to allow.
+                        Menu("Approve") {
+                            Button("Allow Reading Only") {
+                                onApprove(.approve, typedCode)
+                                dismiss()
+                            }
+                            Button("Allow Full Access") {
+                                onApprove(.approveFull, typedCode)
+                                dismiss()
+                            }
+                        }
+                        .disabled(!approveEnabled)
+                    } else {
+                        Button("Approve") {
+                            onApprove(.approve, typedCode)
+                            dismiss()
+                        }
+                        .disabled(!approveEnabled)
+                    }
                 }
+            }
+            .task {
+                guard (try? await Task.sleep(for: approveDelay)) != nil else { return }
+                canApprove = true
+            }
         }
         .interactiveDismissDisabled(false)
     }

@@ -46,9 +46,17 @@ final class RemoteApprovals {
         _ request: RemoteApprovalRequest,
         onResolved: @escaping @MainActor (RemoteApprovalOutcome) -> Void
     ) {
+        offer(request) { outcome, _ in onResolved(outcome) }
+    }
+
+    /// Like ``offer(_:onResolved:)``, but also passes on the code that the phone sent with an approval.
+    func offer(
+        _ request: RemoteApprovalRequest,
+        onAnswer: @escaping @MainActor (RemoteApprovalOutcome, String?) -> Void
+    ) {
         guard Self.isEnabled, MobileService.shared.hasPairedDevice else { return }
-        broker.open(request) { outcome in
-            Task { @MainActor in onResolved(outcome) }
+        broker.open(request) { outcome, code in
+            Task { @MainActor in onAnswer(outcome, code) }
         }
         startLoop()
     }
@@ -128,14 +136,16 @@ struct PhoneApprovalBindings {
 }
 
 extension OAuthApprovalRequest {
-    /// What the owner decides when the iPhone answers.
+    /// What the owner decides when the iPhone answers, with the code typed there.
     /// An approval grants full access only when the Mac's setting allows it, the phone chose it,
-    /// and the app didn't ask for read-only.
-    func phoneDecision(for outcome: RemoteApprovalOutcome, allowsFullAccess: Bool) -> OAuthDecision {
+    /// and the app didn't ask for read-only. An approval without a code is a denial; the authority checks
+    /// the code itself (see ``OAuthAuthority/setDecision(_:for:)``).
+    func phoneDecision(for outcome: RemoteApprovalOutcome, code: String?, allowsFullAccess: Bool) -> OAuthDecision {
+        guard let code, !code.isEmpty else { return .denied }
         switch outcome {
-        case .approved: .approved(readOnly: true)
-        case .approvedFullAccess: .approved(readOnly: !(allowsFullAccess && canGrantFullAccess))
-        case .denied, .expired: .denied
+        case .approved: return .approved(readOnly: true, code: code)
+        case .approvedFullAccess: return .approved(readOnly: !(allowsFullAccess && canGrantFullAccess), code: code)
+        case .denied, .expired: return .denied
         }
     }
 

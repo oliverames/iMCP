@@ -4,7 +4,7 @@ import Security
 
 /// An app that the owner approved to use iMCP through public access, such as a cloud agent.
 ///
-/// A grant lives until the owner revokes it.
+/// A grant lives until the owner revokes it, or until its refresh token goes unused for 90 days.
 /// iMCP keeps only hashes of the refresh tokens, like it does for access tokens.
 struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     let id: UUID
@@ -35,6 +35,10 @@ struct OAuthGrant: Codable, Identifiable, Hashable, Sendable {
     /// When the owner last changed the grant's access in Settings, or `nil` if it is as approved.
     /// The newer change wins when two Macs share grants.
     var accessChangedAt: Date? = nil
+    /// When the grant's refresh token was last issued or used. A refresh token unused for
+    /// ``OAuthAuthority/refreshIdleLifetime`` stops working. `nil` for a grant saved before idle expiry existed,
+    /// which iMCP treats as used when it loads the grant, so an update never ends a grant at once.
+    var refreshUsedAt: Date? = nil
 
     var isReadOnly: Bool { permissions == .readOnly }
 }

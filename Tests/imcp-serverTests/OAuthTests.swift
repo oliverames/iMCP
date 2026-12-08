@@ -23,7 +23,8 @@ final class OAuthTests: XCTestCase {
         clock: Clock = Clock(),
         fetch: @escaping OAuthAuthority.MetadataFetch = { _ in throw URLError(.cannotFindHost) }
     ) -> OAuthAuthority {
-        OAuthAuthority(storage: storage, fetchMetadata: fetch, now: { clock.now })
+        // Flood limits are off here; the tests that look at them build their own authority.
+        OAuthAuthority(storage: storage, fetchMetadata: fetch, now: { clock.now }, floodLimits: .none)
     }
 
     /// Runs the authorization steps that the owner's approval completes, and returns a code.
@@ -46,7 +47,7 @@ final class OAuthTests: XCTestCase {
         )
         let secret = authority.takePollSecret(forPending: request.id)
         XCTAssertEqual(authority.outcome(ofPending: request.id, pollSecret: secret), .waiting)
-        authority.setDecision(.approved(readOnly: readOnly), for: request.id)
+        authority.setDecision(.approved(readOnly: readOnly, code: request.verificationCode), for: request.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
             throw XCTSkip("Not approved")
         }
@@ -144,7 +145,7 @@ final class OAuthTests: XCTestCase {
         XCTAssertFalse(request.redirectsToThisMac)
 
         let secret = authority.takePollSecret(forPending: request.id)
-        authority.setDecision(.approved(readOnly: true), for: request.id)
+        authority.setDecision(.approved(readOnly: true, code: request.verificationCode), for: request.id)
         guard
             case .approved(let target, let state, let code) = authority.outcome(
                 ofPending: request.id,
@@ -188,7 +189,7 @@ final class OAuthTests: XCTestCase {
         XCTAssertTrue(first.isNewSelfRegisteredApp)
         // Once the owner has approved a grant for the app, later requests carry no warning.
         let secret = authority.takePollSecret(forPending: first.id)
-        authority.setDecision(.approved(readOnly: true), for: first.id)
+        authority.setDecision(.approved(readOnly: true, code: first.verificationCode), for: first.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: first.id, pollSecret: secret) else {
             return XCTFail("Not approved")
         }
@@ -235,9 +236,10 @@ final class OAuthTests: XCTestCase {
                 isNewSelfRegisteredApp: selfRegistered
             )
         }
+        // A claude.ai redirect proves nothing (anyone can register one), so it keeps the warning and the full URI.
         let claude = request("https://claude.ai/api/mcp/auth_callback", host: "claude.ai")
-        XCTAssertEqual(claude.warnings, [])
-        XCTAssertEqual(claude.displayedRedirect, "claude.ai")
+        XCTAssertEqual(claude.warnings, [OAuthApprovalRequest.newSelfRegisteredAppWarning])
+        XCTAssertEqual(claude.displayedRedirect, "https://claude.ai/api/mcp/auth_callback")
         let unknown = request("https://tool.example/cb", host: "tool.example")
         XCTAssertEqual(unknown.warnings, [OAuthApprovalRequest.newSelfRegisteredAppWarning])
         XCTAssertEqual(unknown.displayedRedirect, "https://tool.example/cb")
@@ -298,7 +300,7 @@ final class OAuthTests: XCTestCase {
             )
         )
         let secret = authority.takePollSecret(forPending: pending.id)
-        authority.setDecision(.approved(readOnly: true), for: pending.id)
+        authority.setDecision(.approved(readOnly: true, code: pending.verificationCode), for: pending.id)
         guard case .approved(let uri, _, let code) = authority.outcome(ofPending: pending.id, pollSecret: secret) else {
             return XCTFail("Not approved")
         }
@@ -616,7 +618,7 @@ final class OAuthTests: XCTestCase {
         let asked = LockedBox<OAuthApprovalRequest?>(nil)
         endpoints.setApprovalHandler { request in
             asked.value = request
-            return .approved(readOnly: false)
+            return .approved(readOnly: false, code: request.verificationCode)
         }
 
         let registration = await endpoints.handle(
@@ -649,11 +651,13 @@ final class OAuthTests: XCTestCase {
             XCTAssertTrue(cookie.contains(attribute), cookie)
         }
         let cookieHeader = String(try XCTUnwrap(cookie.split(separator: ";").first))
-        // The page and the owner's request show one code, with the full client ID and redirect URI.
+        // Only the page shows the code. The owner's prompt asks for it and never contains it.
         let code6 = try XCTUnwrap(asked.value?.verificationCode)
         XCTAssertTrue(ConfirmationCode.isWellFormed(code6))
         XCTAssertTrue(page.contains(ConfirmationCode.grouped(code6)))
-        XCTAssertTrue(try XCTUnwrap(asked.value?.confirmationPrompt).contains(ConfirmationCode.grouped(code6)))
+        let prompt = try XCTUnwrap(asked.value?.confirmationPrompt)
+        XCTAssertFalse(prompt.contains(code6))
+        XCTAssertFalse(prompt.contains(ConfirmationCode.grouped(code6)))
         XCTAssertEqual(asked.value?.redirectURI, redirect)
         XCTAssertEqual(asked.value?.clientID, clientID)
         // A poll without the cookie, or with another secret, gets nothing.
@@ -1519,7 +1523,12 @@ final class OAuthTests: XCTestCase {
         XCTAssertNil(limited.authenticate(accessToken: tokens.accessToken, resource: resource))
 
         // With no lifetime, an unused grant never expires.
-        let unlimited = makeAuthority(clock: clock)
+        let unlimited = OAuthAuthority(
+            storage: InMemoryOAuthGrantStorage(),
+            fetchMetadata: { _ in throw URLError(.cannotFindHost) },
+            now: { clock.now },
+            refreshLifetime: nil
+        )
         let other = try register(unlimited)
         let kept = try exchange(unlimited, code: try issueCode(unlimited, client: other), client: other)
         clock.advance(400 * 24 * 3600)
@@ -1946,5 +1955,191 @@ private final class LockedBox<Value>: @unchecked Sendable {
     var value: Value {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+
+// MARK: Typed codes, honest prompts, flooding and idle expiry (audit H3)
+
+extension OAuthTests {
+    private func standardAuthority(
+        storage: InMemoryOAuthGrantStorage = InMemoryOAuthGrantStorage(),
+        clock: Clock
+    ) -> OAuthAuthority {
+        OAuthAuthority(storage: storage, fetchMetadata: { _ in throw URLError(.cannotFindHost) }, now: { clock.now })
+    }
+
+    /// Starts a request and returns it with its poll secret.
+    private func waitingRequest(_ authority: OAuthAuthority, client: OAuthClient) throws -> (
+        OAuthApprovalRequest, String?
+    ) {
+        let request = try XCTUnwrap(
+            authority.beginPending(
+                client: client,
+                redirectURI: client.redirectURIs[0],
+                state: "s",
+                challenge: challenge,
+                resource: resource
+            )
+        )
+        return (request, authority.takePollSecret(forPending: request.id))
+    }
+
+    private func wrongCode(for request: OAuthApprovalRequest) -> String {
+        request.verificationCode == "000000" ? "111111" : "000000"
+    }
+
+    func testAnApprovalWithAWrongOrMissingCodeIsADenial() throws {
+        let authority = makeAuthority()
+        for code in ["", "12345", "abcdef"] {
+            let (request, secret) = try waitingRequest(authority, client: try register(authority))
+            authority.setDecision(.approved(readOnly: false, code: code), for: request.id)
+            guard case .denied = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+                return XCTFail("A code of \"\(code)\" approved")
+            }
+        }
+        let (request, secret) = try waitingRequest(authority, client: try register(authority))
+        authority.setDecision(.approved(readOnly: false, code: wrongCode(for: request)), for: request.id)
+        guard case .denied = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+            return XCTFail("A wrong code approved")
+        }
+    }
+
+    func testTheRightCodeApprovesAndSpacesDoNotMatter() throws {
+        let authority = makeAuthority()
+        let client = try register(authority)
+        let (request, secret) = try waitingRequest(authority, client: client)
+        let grouped = ConfirmationCode.grouped(request.verificationCode)
+        XCTAssertEqual(authority.checkVerificationCode(grouped, forPending: request.id), .accepted)
+        authority.setDecision(.approved(readOnly: false, code: grouped), for: request.id)
+        guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+            return XCTFail("The right code didn't approve")
+        }
+        XCTAssertNoThrow(try exchange(authority, code: code, client: client))
+    }
+
+    func testWrongCodesAreLimitedAndTheLastOneDenies() throws {
+        let authority = makeAuthority()
+        let (request, secret) = try waitingRequest(authority, client: try register(authority))
+        let wrong = wrongCode(for: request)
+        for left in stride(from: OAuthAuthority.maximumCodeAttempts - 1, through: 1, by: -1) {
+            XCTAssertEqual(
+                authority.checkVerificationCode(wrong, forPending: request.id),
+                .rejected(attemptsLeft: left)
+            )
+        }
+        XCTAssertEqual(authority.checkVerificationCode(wrong, forPending: request.id), .exhausted)
+        // The request is over: even the right code can't bring it back.
+        XCTAssertEqual(authority.checkVerificationCode(request.verificationCode, forPending: request.id), .exhausted)
+        authority.setDecision(.approved(readOnly: true, code: request.verificationCode), for: request.id)
+        guard case .denied = authority.outcome(ofPending: request.id, pollSecret: secret) else {
+            return XCTFail("A request that ran out of tries was approved")
+        }
+    }
+
+    func testAClaudeRedirectNeitherRenamesTheAppNorHidesTheWarning() throws {
+        let authority = makeAuthority()
+        // Anyone can register a client that names claude.ai as its redirect.
+        let client = try authority.register(name: "Totally Claude", redirectURIs: [redirect])
+        let (request, _) = try waitingRequest(authority, client: client)
+        XCTAssertEqual(request.clientName, "Totally Claude")
+        XCTAssertTrue(request.isNewSelfRegisteredApp)
+        XCTAssertTrue(request.warnings.contains(OAuthApprovalRequest.newSelfRegisteredAppWarning))
+        XCTAssertEqual(request.displayedRedirect, redirect)
+        XCTAssertFalse(request.confirmationPrompt.contains(request.verificationCode))
+    }
+
+    func testRequestsWithoutASenderShareASmallBudgetThatKnownSendersDoNotUse() throws {
+        let clock = Clock()
+        let authority = standardAuthority(clock: clock)
+        let limits = OAuthFloodLimits.standard
+        var started: [OAuthApprovalRequest] = []
+        for _ in 0 ..< limits.anonymousPending + 3 {
+            if case .started(let request, _) = pendingRequest(authority, try register(authority)) {
+                started.append(request)
+            }
+        }
+        XCTAssertEqual(started.count, limits.anonymousPending)
+        // A known sender still gets a prompt.
+        guard case .started = pendingRequest(authority, try register(authority), remote: "v4:owner") else {
+            return XCTFail("A known sender should still be asked")
+        }
+        // Answering frees the waiting slots, but the per-minute budget still holds anonymous prompts back.
+        for request in started { authority.setDecision(.denied, for: request.id) }
+        var more = 0
+        for _ in 0 ..< limits.anonymousPromptsPerMinute {
+            if case .started = pendingRequest(authority, try register(authority)) { more += 1 }
+        }
+        XCTAssertEqual(more, limits.anonymousPromptsPerMinute - limits.anonymousPending)
+        clock.advance(61)
+        guard case .started = pendingRequest(authority, try register(authority)) else {
+            return XCTFail("A new minute should allow another prompt")
+        }
+    }
+
+    func testRegistrationNeverEvictsAnAppThatIsWaitingOrJustRegistered() async throws {
+        let clock = Clock()
+        let authority = standardAuthority(clock: clock)
+        let waiting = try register(authority)
+        guard case .started = pendingRequest(authority, waiting, remote: "v4:owner") else {
+            return XCTFail("Expected a started request")
+        }
+        clock.advance(OAuthFloodLimits.standard.registrationProtection + 1)
+        for _ in 1 ..< OAuthAuthority.maximumRegisteredClients { _ = try register(authority) }
+        // Every other client registered moments ago, so there is nothing to evict.
+        XCTAssertThrowsError(try register(authority)) { XCTAssertEqual(($0 as? OAuthError)?.status, 503) }
+        let resolved = await authority.resolveClient(id: waiting.id)
+        XCTAssertEqual(resolved?.id, waiting.id)
+        // Later, an old unused registration makes room, and the app, asking again, still stays.
+        guard case .started = pendingRequest(authority, waiting, remote: "v4:owner") else {
+            return XCTFail("Expected a started request")
+        }
+        clock.advance(OAuthFloodLimits.standard.registrationProtection + 1)
+        XCTAssertNoThrow(try register(authority))
+        let stillThere = await authority.resolveClient(id: waiting.id)
+        XCTAssertEqual(stillThere?.id, waiting.id)
+    }
+
+    func testRefreshTokensStopWorkingAfterNinetyIdleDays() throws {
+        let clock = Clock()
+        let authority = standardAuthority(clock: clock)
+        let client = try register(authority)
+        var tokens = try exchange(authority, code: try issueCode(authority, client: client), client: client)
+        // Each refresh starts the idle time again.
+        clock.advance(OAuthAuthority.refreshIdleLifetime - 60)
+        tokens = try refreshRequest(authority, tokens.refreshToken, client: client)
+        clock.advance(OAuthAuthority.refreshIdleLifetime - 60)
+        tokens = try refreshRequest(authority, tokens.refreshToken, client: client)
+        clock.advance(OAuthAuthority.refreshIdleLifetime + 1)
+        XCTAssertThrowsError(try refreshRequest(authority, tokens.refreshToken, client: client)) {
+            XCTAssertEqual(($0 as? OAuthError)?.code, "invalid_grant")
+        }
+        XCTAssertTrue(authority.allGrants.isEmpty)
+    }
+
+    func testAGrantSavedBeforeIdleExpiryCountsAsUsedWhenItLoads() throws {
+        let clock = Clock()
+        let storage = InMemoryOAuthGrantStorage()
+        let client = OAuthClient(
+            id: OAuthAuthority.makeSecret(prefix: OAuthAuthority.clientPrefix),
+            name: "Old",
+            redirectURIs: [redirect]
+        )
+        let token = OAuthAuthority.makeSecret(prefix: OAuthAuthority.refreshPrefix)
+        let longAgo = clock.now.addingTimeInterval(-2 * OAuthAuthority.refreshIdleLifetime)
+        storage.grants = [
+            OAuthGrant(
+                id: UUID(),
+                clientID: client.id,
+                clientName: client.name,
+                redirectHost: "claude.ai",
+                resource: resource,
+                permissions: .readOnly,
+                createdAt: longAgo,
+                refreshHash: OAuthAuthority.hash(token),
+                rotatedAt: longAgo
+            )
+        ]
+        let authority = standardAuthority(storage: storage, clock: clock)
+        XCTAssertNoThrow(try refreshRequest(authority, token, client: client))
     }
 }
