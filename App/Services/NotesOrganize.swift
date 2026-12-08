@@ -388,7 +388,12 @@ enum NotesOrganizeScripts {
         		-- A smart folder is never a note's container: one whose first note lives elsewhere is skipped.
         		if (count of folderPath) is 0 and (count of noteIDs) > 0 then
         			try
-        				tell application "Notes" to set homeID to id of container of note 1 of scope
+        				-- Notes can't read "id of container of note 1 of scope" in one step; it can in two.
+        				tell application "Notes"
+        					set firstNote to note 1 of scope
+        					set home to container of firstNote
+        					set homeID to id of home
+        				end tell
         				if homeID is not folderID then set noteIDs to {}
         			end try
         		end if
