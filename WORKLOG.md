@@ -1,3 +1,9 @@
+## 2026-12-08 - Cards for Home, Health, Mail, Terminal; changes say what they did
+
+- 0bb6218, 49ce9d0 (#48): cards for zones, automations (trigger in words: "At sunset, 30 min before", "When everyone leaves"), Health statistics (bars per day with the average), workouts, Health samples (or why none came back), Safari bookmark folders, Mail stats and mailboxes, shared Files folders, Messages tapbacks, and Terminal output. Changes that drew a bare "Completed" now get a titled card through a `done:<Title>` kind: event deleted, file saved, moved, copied, trashed, playlist changes, Safari open and close, shortcut ran (with its output), and others.
+- **Verified**: each card rendered with live payloads; ResultCardsTests 8/8 (two tests moved off `files_write`, which now has a card); signed Release installed on both Macs; tools answer.
+- **Open**: Messages export and attachments, phone_call, voice memo and voicemail transcripts, and Notes scripting reads still use the generic view (#48).
+
 ## 2026-12-08 - Lighter card outlines; notes listed once, for real
 
 - engines 0d44937, 0ff6f71: Notes and Reminders cards draw their outline in iMCP's light grey instead of the host's darker border color.
