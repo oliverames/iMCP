@@ -1,3 +1,14 @@
+## 2026-12-08 - Security review fixes
+
+- **Hub**: each Mac signs its grant snapshot and setting changes with its own Keychain key; a Mac takes them only from a Mac whose key it pinned (once, automatically, for the two bootstrap Macs; otherwise Trust in Settings, Remote Access, which shows each fingerprint). Snapshots carry a signed stamp against replay. The hub key was rotated; a build whose bootstrap has a new key replaces the stored one.
+- **OAuth approval**: the owner types the browser's six-digit code on the Mac or iPhone (five tries); no seal or renaming for a known redirect host; read-only by default; anonymous prompt and registration budgets; refresh tokens end after 90 idle days.
+- **Tools**: capture tools, `shortcuts_run`, Home writes and `notes_show*` are changes, and the first three ask each time. A Terminal run is read-only only as a current catalog form whose paths are inside Files' shared folders and outside credential folders; network forms, `git status`/`diff`, `xcodebuild -list`, `brew` and `gh` ask. Tools that take any arguments need Terminal's "Allow tools that make changes".
+- **Build**: Release has no `get-task-allow` and engines get the hardened runtime; `Scripts/verify-install.sh` checks an app before install; iMCP Helper checks its own seal before running engines; every release step checks for a public app; the bootstrap no longer turns on Approve automatically; only the bundled cloudflared runs.
+- **iPhone**: a pairing link or code asks first and a failed attempt keeps the current Mac; file protection for the activity history and call log; http endpoints only on local addresses.
+- **Verified**: imcp-serverTests 1823 of 1830 (five expect "iMCP Helper" where main now says "iMCP Pro Helper", two NotesWrite timing tests ran over under load); hub tests 21/21; hub deployed; signed Release installed on both Macs after `verify-install.sh`; each Mac pinned the other's key and took the new hub key; Home, Notes, Reminders and Mail tools answer; imcp.dev `/` 200, `/mcp` 401.
+- **Not verified**: the code field and Trust rows on screen; the capture, Shortcuts and Home confirmation windows in a live client; the iPhone pairing alert on a device.
+- **Open**: `/macs` order and pause are unsigned at the hub; the bundled cloudflared is unpinned; engine config outside the bundle isn't sealed. Details are in the private audit issue.
+
 ## 2026-12-08 - Notes action cards; cards say MCP Pro
 
 - 506eeac (#48): a file sent alone shows its name in the sent bubble; Notes folder create, rename and delete, show, export and save-attachment get titled cards.
