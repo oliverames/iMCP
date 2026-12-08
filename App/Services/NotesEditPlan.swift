@@ -169,7 +169,9 @@ enum NotesEdit {
     static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits", "linkify"]
     static let formatOps: Set<String> = ["set_style", "format_text"]
     /// The edits to tables and attachments. Each goes alone in its call and is made by the bridge's `edit_object`.
-    static let objectOps: Set<String> = ["set_cell", "delete_attachment", "move_attachment", "insert_attachment"]
+    static let objectOps: Set<String> = [
+        "set_cell", "insert_rows", "delete_attachment", "move_attachment", "insert_attachment",
+    ]
 
     /// The properties that each `op` takes, besides `op`.
     static let opProperties: [String: Set<String>] = [
@@ -184,6 +186,7 @@ enum NotesEdit {
         "set_style": ["paragraph", "style", "clear_bold"],
         "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link"],
         "set_cell": ["table", "attachment", "row", "column", "text"],
+        "insert_rows": ["table", "attachment", "rows", "at"],
         "delete_attachment": ["attachment"],
         "move_attachment": ["attachment", "paragraph", "place"],
         "insert_attachment": ["path", "base64", "filename", "paragraph", "place"],
@@ -215,7 +218,7 @@ enum NotesEdit {
                     guard raw.count == 1 else {
                         throw fail(
                             "invalid_edits",
-                            "set_cell, delete_attachment, move_attachment and insert_attachment go alone, one edit per call."
+                            "set_cell, insert_rows, delete_attachment, move_attachment and insert_attachment go alone, one edit per call."
                         )
                     }
                     parsed.objectEdit = try objectEdit(object, op: op, budget: &budget)
@@ -1362,6 +1365,8 @@ extension NotesEdit {
     /// An edit to a table's cell or to an attachment, made through Notes' own code by the bridge's `edit_object`.
     enum ObjectEdit: Equatable {
         case setCell(table: TableReference, row: Int, column: Int, text: String)
+        /// New rows before row `at`, or after the last row when `at` is nil.
+        case insertRows(table: TableReference, rows: [[String]], at: Int?)
         case deleteAttachment(String)
         case moveAttachment(String, to: NoteEdit.ParagraphAnchor, after: Bool)
         case insertAttachment(AttachmentSource, to: NoteEdit.ParagraphAnchor?, after: Bool)
@@ -1369,6 +1374,7 @@ extension NotesEdit {
         var op: String {
             switch self {
             case .setCell: return "set_cell"
+            case .insertRows: return "insert_rows"
             case .deleteAttachment: return "delete_attachment"
             case .moveAttachment: return "move_attachment"
             case .insertAttachment: return "insert_attachment"
@@ -1417,22 +1423,30 @@ extension NotesEdit {
         return value == "after"
     }
 
+    /// The table an edit names: `table` (its number, from 0) or `attachment` (its id), not both.
+    private static func tableReference(_ object: [String: Any], op: String) throws -> TableReference {
+        switch (object["table"], object["attachment"]) {
+        case (.some, nil): return .index(try integer(object, "table", minimum: 0))
+        case (nil, .some): return .attachment(try attachmentID(object))
+        default:
+            throw fail(
+                "invalid_table",
+                "\(op) takes table (its number, from 0) or attachment (its id), not both."
+            )
+        }
+    }
+
     private static func objectEdit(_ object: [String: Any], op: String, budget: inout Budget) throws -> ObjectEdit {
         try NotesPrivate.reject(object, allowed: (opProperties[op] ?? []).union(["op"]))
         switch op {
+        case "insert_rows":
+            let rows = try NotesPrivate.tableRows(object)
+            for cell in rows.joined() { try budget.spend(cell) }
+            let at = object["at"] == nil ? nil : try integer(object, "at", minimum: 0)
+            return .insertRows(table: try tableReference(object, op: op), rows: rows, at: at)
         case "set_cell":
-            let table: TableReference
-            switch (object["table"], object["attachment"]) {
-            case (.some, nil): table = .index(try integer(object, "table", minimum: 0))
-            case (nil, .some): table = .attachment(try attachmentID(object))
-            default:
-                throw fail(
-                    "invalid_table",
-                    "set_cell takes table (its number, from 0) or attachment (its id), not both."
-                )
-            }
             return .setCell(
-                table: table,
+                table: try tableReference(object, op: op),
                 row: try integer(object, "row", minimum: 0),
                 column: try integer(object, "column", minimum: 0),
                 text: try text(object, "text", &budget, empty: true, limit: maxCellLength)
@@ -1565,6 +1579,13 @@ extension NotesEdit {
             args["row"] = row
             args["column"] = column
             args["text"] = text
+        case .insertRows(let table, let rows, let at):
+            switch table {
+            case .index(let index): args["table"] = index
+            case .attachment(let id): args["attachment"] = id
+            }
+            args["rows"] = rows
+            if let at { args["at"] = at }
         case .deleteAttachment(let id):
             args["attachment"] = id
         case .moveAttachment(let id, let to, let after):

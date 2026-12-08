@@ -2153,6 +2153,34 @@ final class NotesEditObjectTests: XCTestCase {
         XCTAssertEqual((saved as? [String: Any])?["rows"] as? [[String]], [["a", "b"], ["c", "d"]])
     }
 
+    func testInsertRowsParsesAndBacksUpTheTable() async throws {
+        XCTAssertEqual(
+            try parse([["op": "insert_rows", "table": 0, "rows": [["a", "b"]]]]).objectEdit,
+            .insertRows(table: .index(0), rows: [["a", "b"]], at: nil)
+        )
+        XCTAssertEqual(
+            try parse([["op": "insert_rows", "attachment": attachment, "rows": [["x"]], "at": 2]]).objectEdit,
+            .insertRows(table: .attachment(attachment), rows: [["x"]], at: 2)
+        )
+        XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a\tb"]]]]), "invalid_rows")
+        XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a"], ["b", "c"]]]]), "invalid_rows")
+        XCTAssertEqual(code([["op": "insert_rows", "rows": [["a"]]]]), "invalid_table")
+        XCTAssertEqual(code([["op": "insert_rows", "table": 0, "rows": [["a"]], "at": -1]]), "invalid_at")
+
+        let ran = await run(
+            ["op": "insert_rows", "table": 0, "rows": [["e", "f"]], "at": 1],
+            states: [rows(row("T1")), rows(row("T1"))],
+            plan: ["op": "insert_rows", "attachment": ["identifier": "T1"], "tableBefore": [["a", "b"], ["c", "d"]]]
+        )
+        XCTAssertNil(ran.error)
+        let write = try XCTUnwrap(ran.calls.requests.last { $0.action == "edit_object" })
+        XCTAssertEqual(write.args["rows"] as? [[String]], [["e", "f"]])
+        XCTAssertEqual(write.args["at"] as? Int, 1)
+        let file = try XCTUnwrap(ran.result?["tableBackup"] as? String)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: file)))
+        XCTAssertEqual((saved as? [String: Any])?["rows"] as? [[String]], [["a", "b"], ["c", "d"]])
+    }
+
     func testAnInsertStagesBase64AndRemovesItAfterwards() async throws {
         let ran = await run(
             ["op": "insert_attachment", "base64": Data("hello".utf8).base64EncodedString(), "filename": "hi.txt"],

@@ -2832,6 +2832,93 @@ static NSDictionary *editTableCell(id note, NSManagedObjectContext *m, NSDiction
     return writeResult(out, ok, @"The table did not read back with the new cell and every other cell, and the note's text, unchanged.");
 }
 
+/// insert_rows: new rows in a table, before row `at` (or after the last row when `at` is missing), with every other
+/// cell, and the note's text, as they were. Rows go in with -[CRTable insertRowAtIndex:] and their cells with
+/// -[ICTable setAttributedString:columnIndex:rowIndex:], on a copy of the table's document opened for iMCP's replica,
+/// merged into the attachment as set_cell merges a cell.
+static NSDictionary *insertTableRows(id note, NSManagedObjectContext *m, NSDictionary *args, BOOL dry) {
+    id att = [args[@"attachment"] isKindOfClass:[NSString class]] ? noteAttachment(note, args[@"attachment"], m) : noteTableAt(note, m, [args[@"table"] unsignedIntegerValue]);
+    if (![strVal(att, @"typeUTI") isEqualToString:kTableUTI]) fail(@"not_a_table", @"That attachment is not a table.");
+    NSArray *rows = tableRows(att);
+    if (!rows) fail(@"notes_private_changed", @"The table could not be read.");
+    NSUInteger columns = rows.count ? [rows[0] count] : 0;
+    NSArray *adding = [args[@"rows"] isKindOfClass:[NSArray class]] ? args[@"rows"] : nil;
+    if (adding.count == 0) fail(@"invalid_rows", @"insert_rows needs rows.");
+    for (id r in adding) {
+        if (![r isKindOfClass:[NSArray class]] || [r count] != columns) fail(@"invalid_rows", [NSString stringWithFormat:@"Every new row needs %lu cells, one for each of the table's columns.", (unsigned long)columns]);
+        for (id cell in r) if (![cell isKindOfClass:[NSString class]]) fail(@"invalid_rows", @"Every cell must be a string.");
+    }
+    if (rows.count + adding.count > 1000) fail(@"invalid_rows", @"A table can have at most 1000 rows.");
+    NSUInteger at = [args[@"at"] isKindOfClass:[NSNumber class]] ? [args[@"at"] unsignedIntegerValue] : rows.count;
+    if (at > rows.count) fail(@"row_not_found", [NSString stringWithFormat:@"The table has %lu rows, counted from 0; at can be 0 to %lu.", (unsigned long)rows.count, (unsigned long)rows.count]);
+    NSMutableArray *expected = [rows mutableCopy];
+    [expected insertObjects:adding atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, adding.count)]];
+    NSString *s = bodyOf(note).string;
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"insert_rows", @"attachment" : describeAttachment(att, s, attachmentRangeIn(bodyOf(note), strVal(att, @"identifier") ?: @"")),
+        @"at" : @(at), @"rowsAdded" : @(adding.count), @"rowCountBefore" : @(rows.count), @"columnCount" : @(columns), @"tableBefore" : rows,
+    } mutableCopy];
+    if (dry) {
+        out[@"tableAfter"] = expected;
+        return out;
+    }
+
+    NSString *replicaText = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
+    NSUUID *replica = replicaText ? [[NSUUID alloc] initWithUUIDString:replicaText] : nil;
+    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+    if ([att respondsToSelector:SEL_(setCurrentReplicaID:)]) sendV1(att, SEL_(setCurrentReplicaID:), replica);
+    id model = [att respondsToSelector:SEL_(tableModel)] ? send0(att, SEL_(tableModel)) : nil;
+    need(model, SEL_(updateAttachmentByMergingWithTableData:));
+    id data = send0(att, SEL_(mergeableData));
+    if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
+    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
+    need(doc, SEL_(initWithData:replicaID:));
+    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id table = doc ? send0(doc, SEL_(table)) : nil;
+    if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
+    if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
+    need(table, SEL_(insertRowAtIndex:));
+    need(table, SEL_(setAttributedString:columnIndex:rowIndex:));
+    NSUInteger linksAdded = 0;
+    for (NSUInteger i = 0; i < adding.count; i++) {
+        NSUInteger row = at + i;
+        id rowID = ((id (*)(id, SEL, NSUInteger))objc_msgSend)(table, SEL_(insertRowAtIndex:), row);
+        if (!rowID || ((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count + i + 1) fail(@"notes_private_changed", @"Notes did not add the row.");
+        NSArray *cells = adding[i];
+        for (NSUInteger c = 0; c < columns; c++) {
+            NSString *text = cells[c];
+            if (text.length == 0) continue;
+            NSUInteger added = 0;
+            NSAttributedString *cell = linkedFor(args, [[NSAttributedString alloc] initWithString:text], &added);
+            linksAdded += added;
+            ((void (*)(id, SEL, id, NSUInteger, NSUInteger))objc_msgSend)(table, SEL_(setAttributedString:columnIndex:rowIndex:), cell, c, row);
+        }
+    }
+    id archived = send0(send0(table, SEL_(document)), SEL_(archivedData));
+    if (![archived isKindOfClass:[NSData class]]) fail(@"notes_private_changed", @"Notes gave no data for the edited table.");
+    sendV1(model, SEL_(updateAttachmentByMergingWithTableData:), archived);
+    if ([model respondsToSelector:SEL_(regenerateTextContentInNote)]) sendV0(model, SEL_(regenerateTextContentInNote));
+    if ([att respondsToSelector:SEL_(isInNoteTitleOrSnippet)] && sendB0(att, SEL_(isInNoteTitleOrSnippet)) && [note respondsToSelector:SEL_(regenerateTitle:snippet:)]) {
+        ((BOOL (*)(id, SEL, BOOL, BOOL))objc_msgSend)(note, SEL_(regenerateTitle:snippet:), YES, YES);
+    }
+    if ([note respondsToSelector:SEL_(markShareDirtyIfNeededWithReason:)]) ((V1)objc_msgSend)(note, SEL_(markShareDirtyIfNeededWithReason:), @"Edited table");
+    markChanged(note, @"Edited table");
+    if (!isEqualRows(tableRows(att), expected)) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The table, as the edit left it in memory, did not have the new rows with every other cell unchanged, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = isEqualRows(saved[@"rows"], expected) && ![saved[@"marked"] boolValue] && savedTextIs(saved, s);
+    [out removeObjectForKey:@"tableBefore"];
+    out[@"changed"] = @YES;
+    out[@"rowCount"] = @(expected.count);
+    out[@"linksAdded"] = @(linksAdded);
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The table did not read back with the new rows and every other cell, and the note's text, unchanged.");
+}
+
 /// delete_attachment: the attachment leaves the text and is deleted as Notes deletes one that is no longer in use.
 static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
     id att = noteAttachment(note, args[@"attachment"], m);
@@ -3006,6 +3093,7 @@ static NSDictionary *actionEditObject(NSDictionary *args) {
         NSString *op = [args[@"op"] isKindOfClass:[NSString class]] ? args[@"op"] : @"";
         BOOL dry = [args[@"dryRun"] boolValue];
         if ([op isEqualToString:@"set_cell"]) return editTableCell(note, m, args, dry);
+        if ([op isEqualToString:@"insert_rows"]) return insertTableRows(note, m, args, dry);
         if ([op isEqualToString:@"delete_attachment"]) return deleteNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"move_attachment"]) return moveNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"insert_attachment"]) return insertNoteAttachment(note, m, args, before, dry);

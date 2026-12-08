@@ -452,7 +452,37 @@ enum NotesPrivate {
         }
     }
 
+    /// The notes_table actions that change an existing table. They run as notes_edit's object edits.
+    static let tableEditActions = ["append_rows", "insert_rows", "set_cell"]
+
+    /// For an action that changes an existing table, the notes_edit call that makes the change; nil for get and create.
+    static func tableEdit(_ args: [String: Any]) throws -> [String: Any]? {
+        let action = try oneOf(args, "action", ["get", "create"] + tableEditActions)
+        guard tableEditActions.contains(action) else { return nil }
+        let common = ["action", "id", "table", "attachment", "expectedContentHash", "linkify", "dryRun"]
+        let own: [String: [String]] = [
+            "append_rows": ["rows"], "insert_rows": ["rows", "at"], "set_cell": ["row", "column", "text"],
+        ]
+        try reject(args, allowed: Set(common + (own[action] ?? [])))
+        if action == "insert_rows", args["at"] == nil {
+            throw fail("missing_at", "insert_rows needs at: the row the new rows go before, from 0.")
+        }
+        var edit: [String: Any] = ["op": action == "set_cell" ? "set_cell" : "insert_rows"]
+        for key in ["table", "attachment", "rows", "at", "row", "column", "text"] where args[key] != nil {
+            edit[key] = args[key]
+        }
+        if edit["table"] == nil, edit["attachment"] == nil { edit["table"] = 0 }
+        var out: [String: Any] = ["id": try noteID(args), "edits": [edit]]
+        for key in ["expectedContentHash", "linkify", "dryRun"] where args[key] != nil { out[key] = args[key] }
+        return out
+    }
+
     private static func table(_ args: [String: Any]) throws -> Request {
+        if let edit = try tableEdit(args) {
+            // Checked here as notes_edit checks it; run() hands it to notes_edit.
+            _ = try NotesEdit.parse(edit)
+            return Request(action: "table.edit", args: edit)
+        }
         try reject(args, allowed: ["action", "id", "rows", "expectedContentHash", "linkify"])
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
@@ -633,7 +663,12 @@ enum NotesPrivate {
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
         if tool == "notes_structure" { return false }
         // A dry run of notes_edit plans and previews the edit and writes nothing.
-        if tool == NotesEdit.toolName {
+        if tool == NotesEdit.toolName
+            || (tool == "notes_table"
+                && tableEditActions.contains(
+                    (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                ))
+        {
             guard let flag = args["dryRun"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
             return !flag.boolValue
         }
@@ -727,6 +762,16 @@ enum NotesPrivate {
             )
         }
         var request = try request(tool: tool, arguments: arguments)
+        if request.action == "table.edit" {
+            return try await NotesEdit.run(
+                arguments: request.args,
+                defaults: defaults,
+                bridge: bridge,
+                runner: runner,
+                editor: editor,
+                attachmentGuard: attachmentGuard
+            )
+        }
         let write = isWrite(tool: tool, arguments: arguments)
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)

@@ -792,6 +792,72 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(failure("notes_table", ["action": "get", "id": id, "rows": [["a"]]])?.code, "invalid_arguments")
     }
 
+    func testTableEditsBecomeNotesEditObjectEdits() throws {
+        let append = try request(
+            "notes_table",
+            ["action": "append_rows", "id": id, "rows": [["a", "b"]], "expectedContentHash": "h"]
+        )
+        XCTAssertEqual(append.action, "table.edit")
+        XCTAssertEqual(append.args["expectedContentHash"] as? String, "h")
+        let edit = try XCTUnwrap((append.args["edits"] as? [[String: Any]])?.first)
+        XCTAssertEqual(edit["op"] as? String, "insert_rows")
+        XCTAssertEqual(edit["table"] as? Int, 0)
+        XCTAssertNil(edit["at"])
+        XCTAssertEqual(
+            try NotesEdit.parse(append.args).objectEdit,
+            .insertRows(table: .index(0), rows: [["a", "b"]], at: nil)
+        )
+
+        let insert = try request(
+            "notes_table",
+            ["action": "insert_rows", "id": id, "table": 1, "rows": [["x"]], "at": 0, "expectedContentHash": "h"]
+        )
+        XCTAssertEqual(
+            try NotesEdit.parse(insert.args).objectEdit,
+            .insertRows(table: .index(1), rows: [["x"]], at: 0)
+        )
+        let cell = try request(
+            "notes_table",
+            ["action": "set_cell", "id": id, "row": 2, "column": 1, "text": "done", "expectedContentHash": "h"]
+        )
+        XCTAssertEqual(
+            try NotesEdit.parse(cell.args).objectEdit,
+            .setCell(table: .index(0), row: 2, column: 1, text: "done")
+        )
+
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "append_rows"]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "append_rows", "dryRun": true]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "get"]))
+    }
+
+    func testTableEditsAreRefusedBeforeTheBridge() {
+        XCTAssertEqual(
+            failure("notes_table", ["action": "append_rows", "id": id, "rows": [["a"]]])?.code,
+            "missing_expectedContentHash"
+        )
+        XCTAssertEqual(
+            failure("notes_table", ["action": "insert_rows", "id": id, "rows": [["a"]], "expectedContentHash": "h"])?
+                .code,
+            "missing_at"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_table",
+                ["action": "append_rows", "id": id, "rows": [["a\nb"]], "expectedContentHash": "h"]
+            )?
+            .code,
+            "invalid_rows"
+        )
+        XCTAssertEqual(
+            failure("notes_table", ["action": "set_cell", "id": id, "rows": [["a"]], "expectedContentHash": "h"])?.code,
+            "unknown_property"
+        )
+        XCTAssertEqual(
+            failure("notes_table", ["action": "create", "id": id, "rows": [["a"]], "at": 0])?.code,
+            "unknown_property"
+        )
+    }
+
     // MARK: Links
 
     func testLinkRequests() throws {
