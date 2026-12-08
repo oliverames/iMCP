@@ -1,4 +1,5 @@
 import AppKit
+import MCP
 import SwiftUI
 
 /// The window that asks the person to approve an outbound action, such as sending a message.
@@ -206,6 +207,60 @@ struct MacOutboundConfirmer: OutboundConfirming {
                 closeWindow()
             }
         }
+    }
+}
+
+/// What the camera, microphone and screen tools ask before they capture, and how they are marked.
+///
+/// Each capture reaches past the conversation into the room or the screen, so it is a change
+/// that needs Capture's "Allow tools that make changes" and the person's approval each time,
+/// and a token that only reads never gets it.
+enum CaptureConfirmation {
+    static let toolNames: Set<String> = ["capture_take_picture", "capture_record_audio", "capture_take_screenshot"]
+
+    static func annotations(title: String) -> MCP.Tool.Annotations {
+        .init(title: title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false)
+    }
+
+    static func picture(camera: String, delaySeconds: Double, clientName: String?) -> OutboundConfirmationRequest {
+        OutboundConfirmationRequest(
+            action: "Take Picture",
+            clientName: clientName,
+            details: [
+                .init(label: "Uses", value: "The camera"),
+                .init(label: "Camera", value: camera),
+                .init(label: "Delay", value: seconds(delaySeconds)),
+            ]
+        )
+    }
+
+    static func audio(durationSeconds: Double, clientName: String?) -> OutboundConfirmationRequest {
+        OutboundConfirmationRequest(
+            action: "Record Audio",
+            clientName: clientName,
+            details: [
+                .init(label: "Uses", value: "The microphone"),
+                .init(label: "Length", value: seconds(durationSeconds)),
+            ]
+        )
+    }
+
+    static func screenshot(target: String, clientName: String?) -> OutboundConfirmationRequest {
+        OutboundConfirmationRequest(
+            action: "Take Screenshot",
+            clientName: clientName,
+            details: [
+                .init(label: "Uses", value: "The screen"),
+                .init(label: "Captures", value: target),
+            ]
+        )
+    }
+
+    private static func seconds(_ value: Double) -> String {
+        guard value.isFinite, abs(value) < 1_000_000 else { return "\(value) seconds" }
+        let rounded = (value * 10).rounded() / 10
+        let text = rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)
+        return rounded == 1 ? "1 second" : "\(text) seconds"
     }
 }
 

@@ -17,7 +17,8 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
     /// What each placeholder and switch means, for clients.
     var parameterDescriptions: [String: String] = [:]
     /// For a tool that takes any arguments: command lines of the same program that only read.
-    /// A run whose arguments one of them could have made runs without asking.
+    /// A run whose arguments one of them could have made, with every path inside a folder shared in Files,
+    /// runs without asking.
     var readOnlyCommands: [String] = []
     var isReadOnly = false
     /// Whether the program gets iMCP's macOS permissions, such as Full Disk Access.
@@ -94,8 +95,9 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    /// The commands that run while "Allow tools that make changes" is off, without asking:
+    /// The commands that run without asking when their paths are inside the folders shared in Files:
     /// the saved ones and the catalog's read-only commands for the same program.
+    /// Saved copies of commands that the catalog no longer runs without asking don't count.
     /// Only for a tool that takes any arguments.
     func allReadOnlyCommands(for command: TerminalCommand) -> [String] {
         guard command.acceptsOptions else { return [] }
@@ -103,16 +105,23 @@ struct TerminalToolDefinition: Codable, Equatable, Identifiable, Sendable {
         let catalog =
             TerminalCatalog.entries.first { ($0.program as NSString).lastPathComponent == program }?
             .readOnlyCommands ?? []
+        let saved = readOnlyCommands.filter { !TerminalCatalog.retiredReadOnlyCommands.contains($0) }
         var seen = Set<String>()
-        return (readOnlyCommands + catalog).filter { seen.insert($0).inserted }
+        return (saved + catalog).filter { seen.insert($0).inserted }
     }
 
-    /// Whether a run with these arguments only reads: a read-only command could have made exactly these arguments.
-    func isReadOnlyRun(_ arguments: [String], command: TerminalCommand, home: String) -> Bool {
+    /// The read-only commands that could have made exactly these arguments, each with the values it binds.
+    func readOnlyMatches(
+        _ arguments: [String],
+        command: TerminalCommand,
+        home: String
+    ) -> [(form: TerminalCommand, values: [String: Value])] {
         var all = self
         all.readOnlyCommands = allReadOnlyCommands(for: command)
-        guard let forms = try? all.readOnlyForms(for: command) else { return false }
-        return forms.contains { $0.produces(arguments, home: home) }
+        guard let forms = try? all.readOnlyForms(for: command) else { return [] }
+        return forms.compactMap { form in
+            form.values(producing: arguments, home: home).map { (form: form, values: $0) }
+        }
     }
 }
 
@@ -272,9 +281,11 @@ final class TerminalToolStore: @unchecked Sendable {
 /// The person's own command-line tools, offered to clients as MCP tools.
 ///
 /// The programs run in iMCP Helper, since the sandboxed app can't run them.
-/// Each tool follows Terminal's "Allow tools that make changes" and the per-tool switches like any other tool:
-/// its read-only commands always run, without asking. Anything else needs that setting,
-/// and the person approves each run (or Approve automatically does, if it is on).
+/// Each tool follows Terminal's "Allow tools that make changes" and the per-tool switches like any other tool.
+/// A tool that takes any arguments changes things, so it needs that setting. Its read-only commands run
+/// without asking when every path they name is inside a folder shared in Files and outside credential folders.
+/// Anything else, and a read-only command with a path outside those folders,
+/// needs the person's approval for each run (or Approve automatically's, if it is on).
 final class TerminalService: Service {
     typealias Transport = @Sendable (TerminalRequest) async throws -> TerminalResponse
 
@@ -290,6 +301,8 @@ final class TerminalService: Service {
     let discoveryCache: TerminalDiscoveryCache
     private let confirmer: any OutboundConfirming
     private let home: String
+    /// The folders shared in Files, which a run that doesn't ask must stay inside.
+    private let roots: any FilesRootProviding
     /// Called after a tool was added by a client, so that Settings and clients list the tools again.
     nonisolated(unsafe) var onToolsChanged: (@Sendable () -> Void)?
 
@@ -297,13 +310,15 @@ final class TerminalService: Service {
         store: TerminalToolStore,
         transport: @escaping Transport,
         confirmer: any OutboundConfirming,
-        home: String
+        home: String,
+        roots: any FilesRootProviding = FilesRootStore.shared
     ) {
         self.store = store
         self.transport = transport
         discoveryCache = TerminalDiscoveryCache(defaults: store.defaults)
         self.confirmer = confirmer
         self.home = home
+        self.roots = roots
         store.consolidateOnce()
     }
 
@@ -316,11 +331,10 @@ final class TerminalService: Service {
 
     var tools: [Tool] {
         // An explicit return keeps the protocol's result builder off this getter.
-        let writes = areWritesEnabled(defaults: store.defaults)
         let saved: [Tool] = store.definitions.compactMap { definition in
             // A saved tool that no longer parses stays in Settings to be fixed, and isn't offered.
             guard let command = try? TerminalCommand(definition.command) else { return nil }
-            return tool(for: definition, command: command, writesEnabled: writes)
+            return tool(for: definition, command: command)
         }
         return [discoverTool, addTool] + saved
     }
@@ -331,7 +345,7 @@ final class TerminalService: Service {
         Tool(
             name: "terminal_discover",
             description:
-                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Each program becomes one tool that takes any arguments: its read-only commands always run, and anything else needs Terminal's \"Allow tools that make changes\" and the user's approval. Shows what is already added. Set refresh to scan again instead of using the last scan.",
+                "Finds command-line tools on this Mac. found lists common ones, such as ffmpeg and rg, with their common uses; other_tools lists the rest from Homebrew, /usr/local/bin and ~/.local/bin. Each program becomes one tool that takes any arguments, which needs Terminal's \"Allow tools that make changes\": its read-only commands run without asking when their paths are in a folder shared in Files, and anything else needs the user's approval. Shows what is already added. Set refresh to scan again instead of using the last scan.",
             inputSchema: .object(
                 properties: [
                     "refresh": .boolean(description: "Scan the Mac again. Off by default, which uses the last scan.")
@@ -453,12 +467,14 @@ final class TerminalService: Service {
             .init(
                 label: "Runs",
                 value: definition.isEffectivelyReadOnly(command)
-                    ? "Without asking, because it only reads"
+                    ? "Without asking when its paths are in folders shared in Files, because it only reads"
                     : "Any arguments, when \"Allow tools that make changes\" is on and you approve each run"
             ),
         ]
         if !forms.isEmpty {
-            details.append(.init(label: "Always runs", value: forms.joined(separator: "\n"), isIdentifier: true))
+            details.append(
+                .init(label: "Runs without asking", value: forms.joined(separator: "\n"), isIdentifier: true)
+            )
         }
         if definition.inheritsPermissions {
             details.append(.init(label: "Access", value: "iMCP's permissions, including Full Disk Access"))
@@ -483,30 +499,29 @@ final class TerminalService: Service {
         return path
     }
 
-    /// A tool that takes any arguments is offered while "Allow tools that make changes" is off
-    /// only for its read-only commands, and then it counts as a tool that only reads.
-    private func tool(
-        for definition: TerminalToolDefinition,
-        command: TerminalCommand,
-        writesEnabled: Bool
-    ) -> Tool {
+    /// A tool that takes any arguments can run anything, so it never counts as a tool that only reads,
+    /// and isn't offered while "Allow tools that make changes" is off.
+    private func tool(for definition: TerminalToolDefinition, command: TerminalCommand) -> Tool {
         let schema = command.inputSchema(descriptions: definition.parameterDescriptions)
         let readOnly = definition.isEffectivelyReadOnly(command)
         let forms = definition.allReadOnlyCommands(for: command)
-        let readsOnly = !readOnly && !writesEnabled && !forms.isEmpty
         var description = definition.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         description +=
             "\n\nRuns \(command.program) on the user's Mac. No shell reads the arguments, so wildcards, pipes, and ~ in them aren't expanded."
-        if !readOnly {
+        let approval =
+            "the user's approval on the Mac, within \(OutboundConfirmation.timeout.components.seconds) seconds"
+        if readOnly {
+            if command.parameters.contains(where: \.isPath) {
+                description +=
+                    " It runs without asking when its paths are inside a folder shared in Files; otherwise it needs \(approval)."
+            }
+        } else {
             if !forms.isEmpty {
                 description +=
-                    " These commands only read and always run: "
+                    " These commands only read, and run without asking when their paths are inside a folder shared in Files: "
                     + forms.map { TerminalCatalogEntry.usage(of: $0) }.joined(separator: "; ") + "."
             }
-            description +=
-                writesEnabled
-                ? " Any other arguments need the user's approval on the Mac, within \(OutboundConfirmation.timeout.components.seconds) seconds."
-                : " \"Allow tools that make changes\" is off in Terminal's settings, so only those commands run now."
+            description += " Any other arguments need \(approval)."
         }
         return Tool(
             name: definition.toolName,
@@ -515,9 +530,9 @@ final class TerminalService: Service {
             rawInputSchema: schema,
             annotations: .init(
                 title: definition.name,
-                readOnlyHint: readOnly || readsOnly,
-                destructiveHint: !(readOnly || readsOnly),
-                idempotentHint: readOnly || readsOnly,
+                readOnlyHint: readOnly,
+                destructiveHint: !readOnly,
+                idempotentHint: readOnly,
                 openWorldHint: true
             )
         ) { [self] values in
@@ -532,21 +547,37 @@ final class TerminalService: Service {
         readOnly: Bool
     ) async throws -> Value {
         let arguments = try command.arguments(for: values, home: home)
-        let reads = readOnly || definition.isReadOnlyRun(arguments, command: command, home: home)
-        // Checked again here: the tool may have been listed while the setting was on.
-        if !reads, !areWritesEnabled(defaults: store.defaults) {
-            throw WritesDisabledError(tool: definition.toolName)
-        }
         let folder = definition.workingDirectory
+        let workingDirectory = folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder
+        let reads = isReadOnlyRun(
+            definition,
+            command: command,
+            values: values,
+            arguments: arguments,
+            readOnly: readOnly,
+            workingDirectory: workingDirectory.isEmpty ? home : workingDirectory
+        )
+        if !reads {
+            // A caller that may only read never gets to the approval: a tool offered to it as a reader
+            // runs only what reads inside the shared folders.
+            guard ToolCallContext.mayMakeChanges else { throw ToolNotAllowedError(tool: definition.toolName) }
+            // Checked again here: the tool may have been listed while the setting was on.
+            guard areWritesEnabled(defaults: store.defaults) else {
+                throw WritesDisabledError(tool: definition.toolName)
+            }
+        }
         var request = TerminalRequest(
             operation: .run,
             program: try await resolve(definition.programPath.isEmpty ? command.program : definition.programPath),
             arguments: arguments,
-            workingDirectory: folder == "~" || folder.hasPrefix("~/") ? home + folder.dropFirst() : folder,
+            workingDirectory: workingDirectory,
             timeoutSeconds: definition.timeoutSeconds,
             inheritsPermissions: definition.inheritsPermissions
         )
         if request.workingDirectory?.isEmpty == true { request.workingDirectory = nil }
+        if reads, (request.program as NSString).lastPathComponent == "git" {
+            request.environment = TerminalCatalog.gitEnvironment
+        }
 
         let send = { [transport, request] in try await transport(request) }
         let response: TerminalResponse
@@ -561,6 +592,41 @@ final class TerminalService: Service {
         if let message = response.error { throw TerminalError(message) }
         guard let result = response.result else { throw TerminalError("iMCP Helper returned no result.") }
         return try Self.value(from: result, timeoutSeconds: request.timeoutSeconds)
+    }
+
+    /// Whether a run only reads inside the folders shared in Files: a read-only tool, or a read-only command
+    /// that could have made these arguments, whose every path resolves, links and all, inside a shared folder
+    /// and outside the folders that hold credentials. With no folder shared, nothing with a path counts.
+    func isReadOnlyRun(
+        _ definition: TerminalToolDefinition,
+        command: TerminalCommand,
+        values: [String: Value],
+        arguments: [String],
+        readOnly: Bool,
+        workingDirectory: String
+    ) -> Bool {
+        let home = self.home
+        let matches: [(form: TerminalCommand, values: [String: Value])] =
+            readOnly
+            ? [(form: command, values: values)]
+            : definition.readOnlyMatches(arguments, command: command, home: home)
+        guard !matches.isEmpty else { return false }
+        let program = definition.programPath.isEmpty ? command.program : definition.programPath
+        return
+            (try? roots.withAccess { access in
+                matches.contains { match in
+                    let isInside = { (path: String) in
+                        TerminalPathScope.allows(
+                            path,
+                            workingDirectory: workingDirectory,
+                            roots: access.roots,
+                            home: home
+                        )
+                    }
+                    return match.form.pathValues(in: match.values).allSatisfy(isInside)
+                        && TerminalCatalog.readOnlyRunAllows(program: program, values: match.values, isInside: isInside)
+                }
+            }) ?? false
     }
 
     // MARK: - Approval
@@ -676,5 +742,58 @@ struct TerminalAddRequest: Equatable, Sendable {
         guard let value = values[key], !value.isNull else { return nil }
         guard let text = value.stringValue else { throw TerminalError("\(key) must be text.") }
         return text
+    }
+}
+
+/// Where a Terminal run that doesn't ask may read: inside a folder shared in Files,
+/// and nowhere near the folders that hold credentials.
+enum TerminalPathScope {
+    /// Folders that hold keys and tokens, as paths below the home folder.
+    static let credentialFolders: [[String]] = [
+        [".ssh"], [".aws"], [".gnupg"], [".config", "gh"], [".netrc"], [".git-credentials"],
+        ["Library", "Keychains"], ["Library", "Application Support", "imcp-server"],
+    ]
+    /// Names that hold credentials wherever they are.
+    static let credentialNames: Set<String> = [".ssh", ".aws", ".gnupg", "keychains"]
+
+    /// Whether `path`, as the program sees it from `workingDirectory`, resolves inside one of `roots`.
+    ///
+    /// The path must exist: it resolves with every symbolic link followed, and is compared
+    /// component by component. A URL, or a value with a scheme such as `concat:`, is never a local path.
+    /// A path that is in, or holds, a credential folder doesn't count, even inside a shared folder.
+    static func allows(_ path: String, workingDirectory: String, roots: [FilesRoot], home: String) -> Bool {
+        guard !path.isEmpty, !path.contains("\0"), !isURL(path), !roots.isEmpty else { return false }
+        let absolute = path.hasPrefix("/") ? path : (workingDirectory as NSString).appendingPathComponent(path)
+        guard let real = FilesAccess.realPath(absolute) else { return false }
+        let url = URL(fileURLWithPath: real)
+        guard !FilesAccess.isInsidePhotosLibrary(url) else { return false }
+        let components = url.pathComponents
+        guard roots.contains(where: { components.starts(with: $0.url.pathComponents) }) else { return false }
+        let literal = URL(fileURLWithPath: absolute).standardized.pathComponents
+        return !touchesCredentials(components, home: home) && !touchesCredentials(literal, home: home)
+    }
+
+    /// Whether a value names something other than a local file: it has `://`, or a scheme before its first `/`.
+    static func isURL(_ value: String) -> Bool {
+        if value.contains("://") { return true }
+        let first = value.split(separator: "/", omittingEmptySubsequences: false).first ?? ""
+        return first.contains(":") || URL(string: value)?.scheme != nil
+    }
+
+    /// Whether a path is in a credential folder, or holds one, so that a search below it would reach it.
+    static func touchesCredentials(_ components: [String], home: String) -> Bool {
+        let lowered = components.map { $0.lowercased() }
+        if lowered.contains(where: credentialNames.contains) { return true }
+        if zip(lowered, lowered.dropFirst()).contains(where: { $0 == ".config" && $1 == "gh" }) { return true }
+        let homes = Set([home, FilesAccess.realPath(home) ?? home]).map {
+            URL(fileURLWithPath: $0).pathComponents.map { $0.lowercased() }
+        }
+        for base in homes {
+            for folder in credentialFolders {
+                let credential = base + folder.map { $0.lowercased() }
+                if lowered.starts(with: credential) || credential.starts(with: lowered) { return true }
+            }
+        }
+        return false
     }
 }

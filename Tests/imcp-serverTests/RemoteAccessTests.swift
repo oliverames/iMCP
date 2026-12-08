@@ -142,6 +142,46 @@ final class AccessTokenTests: XCTestCase {
         }
     }
 
+    func testCaptureAndShortcutRunsAreChangesThatAReadOnlyTokenCannotMake() async throws {
+        for name in CaptureConfirmation.toolNames.sorted() {
+            let capture = Tool(
+                name: name,
+                description: "",
+                inputSchema: .object(properties: [:]),
+                annotations: CaptureConfirmation.annotations(title: name)
+            ) { _ in "" }
+            XCTAssertTrue(capture.isWrite, name)
+            XCTAssertFalse(ToolPermissions.readOnly.allows(capture), name)
+            XCTAssertFalse(SiriToolPolicy.allows(capture, writes: true), name)
+        }
+        let audio = CaptureConfirmation.audio(durationSeconds: 300, clientName: "Claude")
+        XCTAssertTrue(audio.details.contains { $0.label == "Length" && $0.value == "300 seconds" })
+
+        let run = try XCTUnwrap(ShortcutsService.shared.tools.first { $0.name == "shortcuts_run" })
+        XCTAssertTrue(run.isWrite)
+        XCTAssertFalse(ToolPermissions.readOnly.allows(run))
+        let request = ShortcutsService.runConfirmation(
+            name: "Unlock Door",
+            input: String(repeating: "x", count: 1000),
+            clientName: "Claude"
+        )
+        XCTAssertEqual(request.action, "Run Shortcut")
+        XCTAssertTrue(request.details.contains { $0.label == "Shortcut" && $0.value == "Unlock Door" })
+        XCTAssertEqual(request.details.first { $0.label == "Input" }?.value.count, 300)
+
+        // Declined, the shortcut never runs.
+        let declined = ShortcutsService(confirmer: Declining())
+        let tool = try XCTUnwrap(declined.tools.first { $0.name == "shortcuts_run" })
+        do {
+            _ = try await tool.callAsFunction(["name": "iMCP test shortcut that does not exist"])
+            XCTFail("A declined run must fail.")
+        } catch is OutboundConfirmationError {}
+    }
+
+    private struct Declining: OutboundConfirming {
+        func confirm(_ request: OutboundConfirmationRequest) async -> OutboundConfirmationAnswer { .declined }
+    }
+
     func testPermissions() {
         let read = tool("read", readOnly: true)
         let write = tool("write", readOnly: false)

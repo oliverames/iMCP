@@ -234,8 +234,17 @@ final class TerminalServiceTests: XCTestCase {
         }
     }
 
+    private struct Folders: FilesRootProviding {
+        var roots: [FilesRoot]
+        func statuses() -> [FilesRootStatus] {
+            roots.map { FilesRootStatus(name: $0.name, path: $0.url.path, state: .available) }
+        }
+        func withAccess<T>(_ body: (FilesAccess) throws -> T) throws -> T { try body(FilesAccess(roots: roots)) }
+    }
+
     private func makeService(
-        _ definitions: [TerminalToolDefinition]
+        _ definitions: [TerminalToolDefinition],
+        roots: [FilesRoot] = []
     ) throws -> (TerminalService, Helper, Confirmer, UserDefaults) {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalTests.\(UUID().uuidString)"))
         let store = TerminalToolStore(defaults: defaults)
@@ -246,9 +255,20 @@ final class TerminalServiceTests: XCTestCase {
             store: store,
             transport: { await helper.answer($0) },
             confirmer: confirmer,
-            home: "/Users/someone"
+            home: "/Users/someone",
+            roots: Folders(roots: roots)
         )
         return (service, helper, confirmer, defaults)
+    }
+
+    /// A shared folder on disk, removed after the test, and its canonical path.
+    private func makeFolder() throws -> (root: FilesRoot, path: String) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TerminalShared-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let path = try XCTUnwrap(FilesAccess.realPath(url.path))
+        return (FilesRoot(name: "Shared", url: URL(fileURLWithPath: path)), path)
     }
 
     private let reader = TerminalToolDefinition(
@@ -306,16 +326,84 @@ final class TerminalServiceTests: XCTestCase {
     func testTheSavedPathIsTheOneThatRuns() async throws {
         var pinned = reader
         pinned.programPath = "/bin/cat"
-        let (service, helper, _, _) = try makeService([pinned])
-        _ = try await XCTUnwrap(service.tools.first { $0.name == "terminal_read" }).callAsFunction(["file": "x"])
+        let (folder, path) = try makeFolder()
+        FileManager.default.createFile(atPath: path + "/x", contents: Data())
+        let (service, helper, _, _) = try makeService([pinned], roots: [folder])
+        _ = try await XCTUnwrap(service.tools.first { $0.name == "terminal_read" })
+            .callAsFunction(["file": .string(path + "/x")])
         let run = await helper.runs.first
         XCTAssertEqual(run?.program, "/bin/cat")
     }
 
-    func testReadOnlyToolsDoNotAsk() async throws {
-        let (service, helper, confirmer, _) = try makeService([reader])
-        _ = try await XCTUnwrap(service.tools.first { $0.name == "terminal_read" }).callAsFunction(["file": "x"])
+    func testReadOnlyToolsDoNotAskOnlyInsideTheSharedFolders() async throws {
+        let (folder, path) = try makeFolder()
+        FileManager.default.createFile(atPath: path + "/x", contents: Data())
+        let (service, helper, confirmer, defaults) = try makeService([reader], roots: [folder])
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_read" })
+        XCTAssertFalse(tool.isWrite)
+        _ = try await tool.callAsFunction(["file": .string(path + "/x")])
         XCTAssertTrue(confirmer.requests.isEmpty)
+        let runs = await helper.runs
+        XCTAssertEqual(runs.count, 1)
+
+        // Outside the shared folders it is a change: refused while changes are off, and asked about when on.
+        do {
+            _ = try await tool.callAsFunction(["file": "/etc/hosts"])
+            XCTFail("A read outside the shared folders needs the setting.")
+        } catch is WritesDisabledError {}
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        // A caller that may only read never gets as far as the approval.
+        do {
+            _ = try await ToolCallContext.$mayMakeChanges.withValue(false) {
+                try await tool.callAsFunction(["file": "/etc/hosts"])
+            }
+            XCTFail("A token that only reads must be refused.")
+        } catch is ToolNotAllowedError {}
+        XCTAssertTrue(confirmer.requests.isEmpty)
+        do {
+            _ = try await tool.callAsFunction(["file": "/etc/hosts"])
+            XCTFail("A declined run must fail.")
+        } catch is OutboundConfirmationError {}
+        XCTAssertEqual(confirmer.requests.count, 1)
+        let after = await helper.runs
+        XCTAssertEqual(after.count, 1)
+    }
+
+    func testReadOnlyCommandsStayInsideTheSharedFolders() async throws {
+        let (folder, path) = try makeFolder()
+        let outside = try makeFolder().path
+        try FileManager.default.createDirectory(atPath: path + "/.ssh", withIntermediateDirectories: true)
+        for file in [path + "/doc.md", path + "/.ssh/id_ed25519", outside + "/doc.md"] {
+            FileManager.default.createFile(atPath: file, contents: Data("# x".utf8))
+        }
+        let pandoc = TerminalService.definition(forProgramAt: "/opt/homebrew/bin/pandoc")
+        let (service, helper, confirmer, defaults) = try makeService([pandoc], roots: [folder])
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_pandoc" })
+        func read(_ input: String) async throws -> Value {
+            try await tool.callAsFunction(["args": ["--sandbox", "--to", "plain", .string(input)]])
+        }
+
+        _ = try await read(path + "/doc.md")
+        XCTAssertTrue(confirmer.requests.isEmpty, "A document in a shared folder is read without asking.")
+        // Outside the folders, in a credential folder inside one, or on the network, the run asks.
+        for input in [outside + "/doc.md", path + "/.ssh/id_ed25519", "https://example.com/doc.md", path + "/none.md"] {
+            do {
+                _ = try await read(input)
+                XCTFail("\(input) must ask.")
+            } catch is OutboundConfirmationError {}
+        }
+        XCTAssertEqual(confirmer.requests.count, 4)
+
+        // With no folder shared, nothing reads without asking.
+        let (unshared, _, unsharedConfirmer, unsharedDefaults) = try makeService([pandoc])
+        ServiceWrites.setEnabled(true, serviceID: unshared.serviceID, defaults: unsharedDefaults)
+        do {
+            _ = try await XCTUnwrap(unshared.tools.first { $0.name == "terminal_pandoc" })
+                .callAsFunction(["args": ["--sandbox", "--to", "plain", .string(path + "/doc.md")]])
+            XCTFail("Without shared folders the run must ask.")
+        } catch is OutboundConfirmationError {}
+        XCTAssertEqual(unsharedConfirmer.requests.count, 1)
         let runs = await helper.runs
         XCTAssertEqual(runs.count, 1)
     }
@@ -334,41 +422,40 @@ final class TerminalServiceTests: XCTestCase {
     func testReadOnlyFormsOfAnAnyArgumentsToolRunWithoutAsking() async throws {
         var git = TerminalToolDefinition(name: "git", summary: "Runs git.", command: "git {args...}")
         git.readOnlyCommands = ["git -C {repo} status --short", "git -C {repo} log --oneline [-n {count:integer}]"]
-        let (service, helper, confirmer, defaults) = try makeService([git])
-        // With "Allow tools that make changes" off, the tool is offered for its read-only commands only.
-        let reading = try XCTUnwrap(service.listedTools(defaults: defaults).first { $0.name == "terminal_git" })
-        XCTAssertFalse(reading.isWrite)
-        XCTAssertTrue(reading.description.contains("-C {repo} status --short"))
-        XCTAssertTrue(reading.description.contains("only those commands run now"))
-
-        _ = try await reading.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
-        _ = try await reading.callAsFunction(["args": ["-C", "/r", "log", "--oneline", "-n", "5"]])
-        do {
-            _ = try await reading.callAsFunction(["args": ["push"]])
-            XCTFail("A change needs the setting.")
-        } catch is WritesDisabledError {}
-        XCTAssertTrue(confirmer.requests.isEmpty)
-        let quiet = await helper.runs
-        XCTAssertEqual(quiet.count, 2)
-
-        // With it on, the tool changes things, and anything but a read-only command asks,
-        // including a read-only command with something added.
+        let (folder, path) = try makeFolder()
+        let repo = path + "/r"
+        try FileManager.default.createDirectory(atPath: repo + "/.git/objects", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: repo + "/.git/HEAD", contents: Data())
+        let (service, helper, confirmer, defaults) = try makeService([git], roots: [folder])
+        // It can run anything, so it is never a reader, and isn't offered while changes are off.
+        XCTAssertFalse(service.listedTools(defaults: defaults).contains { $0.name == "terminal_git" })
         ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
         let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
         XCTAssertTrue(tool.isWrite)
-        _ = try await tool.callAsFunction(["args": ["-C", "/r", "status", "--short"]])
+        XCTAssertFalse(ToolPermissions.readOnly.allows(tool))
+        XCTAssertTrue(tool.description.contains("-C {repo} status --short"))
+
+        _ = try await tool.callAsFunction(["args": ["-C", .string(repo), "status", "--short"]])
+        _ = try await tool.callAsFunction(["args": ["-C", .string(repo), "log", "--oneline", "-n", "5"]])
         XCTAssertTrue(confirmer.requests.isEmpty)
+        let quiet = await helper.runs
+        XCTAssertEqual(quiet.count, 2)
+        XCTAssertEqual(quiet.first?.environment, TerminalCatalog.gitEnvironment)
+
+        // Anything but a read-only command asks: another command, one with something added,
+        // a value that would be an option, and a repository outside the shared folders.
         for args: [Value] in [
-            ["push"], ["-C", "/r", "status", "--short", "--porcelain"], ["-C", "-x", "status", "--short"],
+            ["push"], ["-C", .string(repo), "status", "--short", "--porcelain"], ["-C", "-x", "status", "--short"],
+            ["-C", "/tmp", "status", "--short"],
         ] {
             do {
                 _ = try await tool.callAsFunction(["args": .array(args)])
                 XCTFail("\(args) must ask.")
             } catch is OutboundConfirmationError {}
         }
-        XCTAssertEqual(confirmer.requests.count, 3)
+        XCTAssertEqual(confirmer.requests.count, 4)
         let after = await helper.runs
-        XCTAssertEqual(after.count, 3)
+        XCTAssertEqual(after.count, 2)
     }
 
     func testAToolWithoutReadOnlyCommandsIsNotOfferedWhileChangesAreOff() throws {
@@ -501,12 +588,10 @@ final class TerminalCatalogTests: XCTestCase {
         let entry = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "claude" })
         let definition = entry.definition(programPath: "/Users/someone/.local/bin/claude")
         XCTAssertEqual(definition.toolName, "terminal_claude")
-        XCTAssertEqual(
-            Set(definition.readOnlyCommands),
-            ["claude --version", "claude mcp list", "claude plugin list"]
-        )
-        // A prompt can change files, so it needs Allow tools that make changes and approval.
+        XCTAssertEqual(Set(definition.readOnlyCommands), ["claude --version", "claude plugin list"])
+        // A prompt can change files, and listing MCP servers starts each one, so both ask.
         XCTAssertFalse(definition.readOnlyCommands.contains { $0.contains("-p") })
+        XCTAssertFalse(definition.readOnlyCommands.contains("claude mcp list"))
     }
 
     func testTheOtherToolsFilterMatchesNameAndFolderWords() {
@@ -581,6 +666,65 @@ final class TerminalCatalogTests: XCTestCase {
         // After --, paths are only paths, whatever they start with.
         XCTAssertTrue(log.produces(["-C", "/r", "log", "--oneline", "--", "a", "-p"], home: home))
         XCTAssertFalse(log.produces(["-C", "/r", "log", "--oneline", "-p"], home: home))
+    }
+
+    func testCommandsThatReachTheNetworkOrRunAProjectsCodeAsk() throws {
+        func forms(_ program: String) throws -> [String] {
+            try XCTUnwrap(TerminalCatalog.entries.first { $0.program == program }).readOnlyCommands
+        }
+        // Network: GitHub, video pages, Homebrew's index. Project code: Swift packages and MCP servers.
+        XCTAssertEqual(try forms("gh"), [])
+        XCTAssertEqual(try forms("yt-dlp"), [])
+        XCTAssertEqual(try forms("/usr/bin/xcodebuild"), [])
+        XCTAssertEqual(try forms("brew"), ["brew list [--versions] [--cask]"])
+        XCTAssertEqual(try forms("pandoc"), ["pandoc --sandbox --to plain {input}"])
+        XCTAssertTrue(try forms("ffprobe").allSatisfy { $0.contains("-protocol_whitelist file") })
+        // Spotlight reads without asking only within a folder.
+        XCTAssertTrue(try forms("/usr/bin/mdfind").allSatisfy { $0.contains("-onlyin {folder}") })
+        // A jq filter can import JSON files, so one that does asks.
+        XCTAssertFalse(
+            TerminalCatalog.readOnlyRunAllows(program: "jq", values: ["filter": "import \"a\" as $a; $a"]) { _ in true }
+        )
+        XCTAssertTrue(TerminalCatalog.readOnlyRunAllows(program: "jq", values: ["filter": ".a"]) { _ in true })
+    }
+
+    func testTheGitHistoryCommandOverridesWhatARepositoryCanRun() throws {
+        let git = try XCTUnwrap(TerminalCatalog.entries.first { $0.program == "git" })
+        // Status and diff read the working tree, where a repository's filters run, so they ask.
+        XCTAssertEqual(git.readOnlyCommands, [TerminalCatalog.gitLog])
+        let log = try TerminalCommand(TerminalCatalog.gitLog)
+        let arguments = try log.arguments(for: ["repo": "/r", "count": 3, "paths": ["a"]], home: "/h")
+        let subcommand = try XCTUnwrap(arguments.firstIndex(of: "log"))
+        let global = Array(arguments[..<subcommand])
+        for setting in [
+            "core.fsmonitor=false", "core.hooksPath=/dev/null", "core.pager=cat", "core.sshCommand=false",
+            "protocol.allow=never", "log.showSignature=false", "gpg.program=false", "gpg.ssh.program=false",
+            "gpg.x509.program=false",
+        ] {
+            let index = try XCTUnwrap(global.firstIndex(of: setting), setting)
+            XCTAssertEqual(global[index - 1], "-c", setting)
+        }
+        for option in [
+            "--no-pager", "--no-lazy-fetch", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "--git-dir=.git", "--work-tree=.",
+        ] {
+            XCTAssertTrue(global.contains(option), option)
+        }
+        XCTAssertEqual(Array(global.suffix(4)), ["-C", "/r", "--git-dir=.git", "--work-tree=."])
+        XCTAssertEqual(
+            Array(arguments[subcommand...]),
+            ["log", "--oneline", "--no-show-signature", "--no-ext-diff", "--no-textconv", "-n", "3", "--", "a"]
+        )
+        XCTAssertEqual(TerminalCatalog.gitEnvironment["GIT_CONFIG_NOSYSTEM"], "1")
+        XCTAssertEqual(TerminalCatalog.gitEnvironment["GIT_TERMINAL_PROMPT"], "0")
+
+        // Copies saved by an earlier version, which had none of this, no longer run without asking.
+        var saved = git.definition(programPath: "/usr/bin/git")
+        saved.readOnlyCommands = [
+            "git --no-optional-locks -C {repo} status --short --branch",
+            "git --no-pager -C {repo} log --oneline [-n {count:integer}] [-- {paths...}]",
+        ]
+        XCTAssertEqual(saved.allReadOnlyCommands(for: try TerminalCommand(saved.command)), [TerminalCatalog.gitLog])
     }
 
     func testXcodebuildUsesOnlyApplesCopyAndFfmpegUsesVideoToolbox() throws {
@@ -857,7 +1001,7 @@ final class TerminalDiscoverToolTests: XCTestCase {
         let shown = try XCTUnwrap(confirmer.requests.last)
         XCTAssertEqual(shown.action, "Add Terminal Tool")
         XCTAssertTrue(shown.details.contains { $0.label == "Program" && $0.value == "/opt/homebrew/bin/rg" })
-        XCTAssertTrue(shown.details.contains { $0.label == "Always runs" })
+        XCTAssertTrue(shown.details.contains { $0.label == "Runs without asking" })
 
         // The same program is refused before anyone is asked, by either name.
         let asked = confirmer.requests.count
@@ -1076,5 +1220,48 @@ final class TerminalDiscoverToolTests: XCTestCase {
         XCTAssertEqual(sips["path"], "/usr/bin/sips")
         XCTAssertEqual(sips["tool_name"], "terminal_sips")
         XCTAssertEqual(sips["common_uses"]?.arrayValue?.count, 3)
+    }
+}
+
+final class TerminalPathScopeTests: XCTestCase {
+    func testOnlyPathsThatResolveInsideASharedFolderCount() throws {
+        let manager = FileManager.default
+        let base = manager.temporaryDirectory.appendingPathComponent("TerminalScope-\(UUID().uuidString)")
+        try manager.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? manager.removeItem(at: base) }
+        let top = try XCTUnwrap(FilesAccess.realPath(base.path))
+        let shared = top + "/shared"
+        for folder in [shared + "/sub", shared + "/.ssh", top + "/shared2", top + "/outside"] {
+            try manager.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        for file in [
+            shared + "/a.txt", shared + "/.ssh/id", shared + "/concat:a.txt", top + "/shared2/b", top + "/outside/b",
+        ] {
+            manager.createFile(atPath: file, contents: Data())
+        }
+        try manager.createSymbolicLink(atPath: shared + "/link", withDestinationPath: top + "/outside/b")
+        let roots = [FilesRoot(name: "Shared", url: URL(fileURLWithPath: shared))]
+        func allows(_ path: String, from folder: String = "/", home: String = "/Users/someone") -> Bool {
+            TerminalPathScope.allows(path, workingDirectory: folder, roots: roots, home: home)
+        }
+
+        XCTAssertTrue(allows(shared + "/a.txt"))
+        XCTAssertTrue(allows("a.txt", from: shared), "A relative path starts in the working folder.")
+        XCTAssertTrue(allows(shared + "/sub"))
+        XCTAssertFalse(allows(top + "/outside/b"))
+        XCTAssertFalse(allows(shared + "/link"), "A link is followed to where it points.")
+        XCTAssertFalse(allows(shared + "/../outside/b"))
+        XCTAssertFalse(allows(top + "/shared2/b"), "A folder whose name starts the same isn't inside.")
+        XCTAssertFalse(allows(shared + "/missing"))
+        XCTAssertFalse(allows("a.txt", from: top))
+        XCTAssertFalse(allows(shared + "/.ssh/id"), "Credentials stay out, even in a shared folder.")
+        XCTAssertFalse(allows(shared, home: shared), "A folder that holds the home folder's .ssh stays out.")
+        XCTAssertTrue(allows(shared + "/sub", home: shared))
+        XCTAssertTrue(allows(shared + "/concat:a.txt"))
+        XCTAssertFalse(allows("concat:a.txt", from: shared), "A value with a scheme isn't a local path.")
+        for url in ["https://example.com/a", "file:///etc/hosts", "concat:a.txt|b"] {
+            XCTAssertFalse(allows(url, from: shared), url)
+        }
+        XCTAssertFalse(TerminalPathScope.allows(shared + "/a.txt", workingDirectory: "/", roots: [], home: "/h"))
     }
 }

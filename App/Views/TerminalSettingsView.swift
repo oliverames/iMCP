@@ -3,8 +3,9 @@ import SwiftUI
 
 /// The person's own command-line tools, in the Terminal service's pane.
 ///
-/// Each tool is one program that takes any arguments. Its read-only commands always run;
-/// anything else follows Terminal's "Allow tools that make changes", and the person approves each run.
+/// Each tool is one program that takes any arguments, which follows Terminal's "Allow tools that make changes".
+/// Its read-only commands run without asking when their paths are in folders shared in Files;
+/// the person approves every other run.
 struct TerminalToolsSection: View {
     @ObservedObject var serverController: ServerController
     let isOn: Bool
@@ -113,7 +114,7 @@ struct TerminalToolsSection: View {
         } footer: {
             Text(
                 isHelperBundled
-                    ? "Each tool runs one program with the arguments the AI app gives, without a shell, in MCP Pro Helper. Read-only commands, such as xcodebuild -list or git status, always run. Anything else needs \(Self.writesTitle), and you approve each run unless Approve automatically is on in General."
+                    ? "Each tool runs one program with the arguments the AI app gives, without a shell, in MCP Pro Helper. Each tool needs \(Self.writesTitle). Read-only commands, such as git log or rg, run without asking when every path they name is in a folder shared in Files. You approve every other run unless Approve automatically is on in General."
                     : "This build of MCP Pro doesn't include MCP Pro Helper, which runs Terminal tools."
             )
         }
@@ -266,7 +267,7 @@ struct TerminalToolsSection: View {
             } else {
                 let count = definition.allReadOnlyCommands(for: command).count
                 if count > 0 { notes.append(count == 1 ? "1 read-only command" : "\(count) read-only commands") }
-                if !areWritesEnabled { notes.append("Other commands off") }
+                if !areWritesEnabled { notes.append("Off") }
             }
         } else {
             notes.append("Needs fixing")

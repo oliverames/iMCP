@@ -10,6 +10,9 @@ import MCP
 ///
 /// - `{name}` is text that the client must give. `{name:integer}` and `{name:number}` are numbers.
 /// - `{name...}` is a list, where each item is one argument.
+/// - In a command that runs without asking, `{name}`, `{name:path}`, `{name...}` and `{name:path...}`
+///   are paths, which must be inside a folder shared with Files. `{name:text}` and `{name:text...}`
+///   are text that the program doesn't open as a file.
 /// - `[ ... ]` is optional. A group without a placeholder is a switch, named after its first word.
 /// - Quotes keep spaces in one argument. Nothing inside single quotes is read as a placeholder.
 ///
@@ -28,6 +31,8 @@ struct TerminalCommand: Equatable, Sendable {
         let name: String
         let kind: Kind
         let isRequired: Bool
+        /// Whether the value is a path, which a read-only run must keep inside the shared folders.
+        let isPath: Bool
     }
 
     enum Segment: Equatable, Sendable {
@@ -82,14 +87,14 @@ struct TerminalCommand: Equatable, Sendable {
                     segments.append(segment)
                     continue
                 }
-                let (name, kind) = try Self.parse(declaration: declaration)
+                let (name, kind, isPath) = try Self.parse(declaration: declaration)
                 if kind == .list {
                     guard word.segments.count == 1 else {
                         throw TerminalError("{\(declaration)} must be a word of its own.")
                     }
                     if !optionsEnded { acceptsOptions = true }
                 }
-                try add(Parameter(name: name, kind: kind, isRequired: isRequired))
+                try add(Parameter(name: name, kind: kind, isRequired: isRequired, isPath: isPath))
                 segments.append(.placeholder(name))
             }
             return Word(segments: segments)
@@ -117,7 +122,7 @@ struct TerminalCommand: Equatable, Sendable {
                     parts.append(.optional(declared, flag: nil))
                 } else {
                     let name = try Self.flagName(for: group)
-                    try add(Parameter(name: name, kind: .flag, isRequired: false))
+                    try add(Parameter(name: name, kind: .flag, isRequired: false, isPath: false))
                     parts.append(.optional(group, flag: name))
                 }
             }
@@ -219,19 +224,26 @@ struct TerminalCommand: Equatable, Sendable {
     /// Whether the text between braces declares a placeholder.
     /// Other braces, such as `{}` or a JSON filter, are ordinary characters.
     private static func isPlaceholder(_ text: String) -> Bool {
-        text.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]{0,63}(\.\.\.|:[a-z]+)?/) != nil
+        text.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]{0,63}(:[a-z]+)?(\.\.\.)?/) != nil
     }
 
-    private static func parse(declaration: String) throws -> (String, Parameter.Kind) {
-        if declaration.hasSuffix("...") { return (String(declaration.dropLast(3)), .list) }
-        let pieces = declaration.split(separator: ":", maxSplits: 1).map(String.init)
-        guard pieces.count == 2 else { return (declaration, .text) }
-        switch pieces[1] {
-        case "text", "string": return (pieces[0], .text)
-        case "integer": return (pieces[0], .integer)
-        case "number": return (pieces[0], .number)
+    /// A placeholder's name, kind, and whether it is a path. Without a type, a value is a path,
+    /// so that a read-only command checks it unless its author said that it is only text.
+    private static func parse(declaration: String) throws -> (String, Parameter.Kind, Bool) {
+        let isList = declaration.hasSuffix("...")
+        let typed = isList ? String(declaration.dropLast(3)) : declaration
+        let pieces = typed.split(separator: ":", maxSplits: 1).map(String.init)
+        let textKind: Parameter.Kind = isList ? .list : .text
+        guard pieces.count == 2 else { return (typed, textKind, true) }
+        switch (pieces[1], isList) {
+        case ("path", _): return (pieces[0], textKind, true)
+        case ("text", _), ("string", _): return (pieces[0], textKind, false)
+        case ("integer", false): return (pieces[0], .integer, false)
+        case ("number", false): return (pieces[0], .number, false)
+        case (_, true):
+            throw TerminalError("{\(declaration)} is a list, whose items are text or paths.")
         default:
-            throw TerminalError("{\(declaration)} has an unknown type. Use text, integer, or number.")
+            throw TerminalError("{\(declaration)} has an unknown type. Use text, path, integer, or number.")
         }
     }
 
@@ -337,13 +349,18 @@ struct TerminalCommand: Equatable, Sendable {
     // MARK: - Recognizing a filled-in line
 
     /// Whether a client could have made exactly these arguments with this command.
+    func produces(_ arguments: [String], home: String) -> Bool {
+        values(producing: arguments, home: home) != nil
+    }
+
+    /// Values with which a client could have made exactly these arguments with this command, or nil.
     ///
     /// It looks for values that fit and then fills the line in with them, so a match passes
     /// every check that `arguments(for:home:)` makes. A word that mixes text and a placeholder never matches.
-    func produces(_ arguments: [String], home: String) -> Bool {
-        guard arguments.count <= 256 else { return false }
+    func values(producing arguments: [String], home: String) -> [String: Value]? {
+        guard arguments.count <= 256 else { return nil }
         let kinds = Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.kind) })
-        var found = false
+        var found: [String: Value]?
 
         func expected(_ word: Word) -> String? {
             var text = ""
@@ -393,9 +410,11 @@ struct TerminalCommand: Equatable, Sendable {
         }
 
         func visit(_ index: Int, _ position: Int, _ values: [String: Value]) {
-            guard !found else { return }
+            guard found == nil else { return }
             guard index < parts.count else {
-                found = position == arguments.count && (try? self.arguments(for: values, home: home)) == arguments
+                if position == arguments.count, (try? self.arguments(for: values, home: home)) == arguments {
+                    found = values
+                }
                 return
             }
             switch parts[index] {
@@ -411,6 +430,17 @@ struct TerminalCommand: Equatable, Sendable {
         }
         visit(0, 0, [:])
         return found
+    }
+
+    /// The values of the path placeholders, each item of a list on its own.
+    func pathValues(in values: [String: Value]) -> [String] {
+        parameters.filter(\.isPath).flatMap { parameter -> [String] in
+            switch values[parameter.name] {
+            case .string(let text)?: [text]
+            case .array(let items)?: items.compactMap(\.stringValue)
+            default: []
+            }
+        }
     }
 
     private static func text(_ value: Value?, kind: Parameter.Kind, name: String) throws -> String {
