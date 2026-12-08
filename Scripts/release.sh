@@ -24,11 +24,19 @@ NOTARY_ISSUER_ID="${NOTARY_ISSUER_ID:-}"
 NOTARY_KEY_FILE="${NOTARY_KEY_FILE:-}"
 SPARKLE_BIN="${SPARKLE_BIN:-}"
 SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_PRIVATE_KEY_FILE:-}"
-SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}"
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-umlRf4J6cuPFofoJw3+v4hORbEAxJ63KO2FYeevnCf0=}"
 APPCAST_DIR="${APPCAST_DIR:-${DIST_DIR}/appcast}"
-APPCAST_LINK="${APPCAST_LINK:-https://imcp.app}"
-RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/mattt/iMCP/releases/download}"
+APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/mcp-pro}"
+RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/mcp-pro/releases/download}"
 DRY_RUN="${DRY_RUN:-}"
+# MCP Pro (fork): gh would otherwise pick the upstream remote in this checkout.
+export GH_REPO="${GH_REPO:-oliverames/mcp-pro}"
+BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
+BOOTSTRAP_VALUES_FILE=""
+SPARKLE_KEY_TEMP=""
+PUBLIC_BOOTSTRAP_ACTIVE=""
+NOTARY_KEY_TEMP=""
+EMPTY_ENGINES_DIR=""
 
 # Derived artifact names for notarization/release steps.
 NOTARY_ZIP="${DIST_DIR}/${APP_NAME}-notarize.zip"
@@ -39,6 +47,7 @@ Usage: Scripts/release.sh [command]
 
 Commands:
   all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default); the Release workflow publishes
+  local       MCP Pro: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
   check       Quick release build check
   bump        Bump version/build numbers
   archive     Create an Xcode archive for direct distribution
@@ -258,6 +267,13 @@ release_zip() {
 
 cleanup() {
   rm -f "${NOTARY_ZIP}"
+  [[ -n "${BOOTSTRAP_VALUES_FILE}" ]] && rm -f "${BOOTSTRAP_VALUES_FILE}"
+  [[ -n "${SPARKLE_KEY_TEMP}" ]] && rm -f "${SPARKLE_KEY_TEMP}"
+  [[ -n "${NOTARY_KEY_TEMP}" ]] && rm -f "${NOTARY_KEY_TEMP}"
+  [[ -n "${EMPTY_ENGINES_DIR}" ]] && rm -rf "${EMPTY_ENGINES_DIR}"
+  # A failed public build must not leave this checkout without its dev bootstrap.
+  [[ -n "${PUBLIC_BOOTSTRAP_ACTIVE}" ]] && restore_dev_bootstrap
+  return 0
 }
 
 trap cleanup EXIT
@@ -738,6 +754,122 @@ appcast() {
   build_appcast
 }
 
+# MCP Pro (fork): a public build must not carry the dev bootstrap, which holds the hub key and device secrets.
+# Remember the real values so the exported app can be searched for them, then generate the empty file.
+use_public_bootstrap() {
+  BOOTSTRAP_VALUES_FILE="$(mktemp)"
+  chmod 600 "${BOOTSTRAP_VALUES_FILE}"
+  if [[ -f "${BOOTSTRAP_FILE}" ]]; then
+    # String literals of 8 or more characters are the values worth searching for.
+    # A value that also appears in tracked source isn't a secret, so leave it out of the search.
+    local value
+    while IFS= read -r value; do
+      git grep -qF -- "${value}" -- ':!'"${BOOTSTRAP_FILE}" 2>/dev/null || printf '%s\n' "${value}" >> "${BOOTSTRAP_VALUES_FILE}"
+    done < <(grep -oE '"[^"]{8,}"' "${BOOTSTRAP_FILE}" | sed 's/^"//; s/"$//' || true)
+  fi
+  PUBLIC_BOOTSTRAP_ACTIVE=1
+  IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh >/dev/null
+  if ! grep -q 'isConfigured: Bool = false' "${BOOTSTRAP_FILE}"; then
+    echo "The public bootstrap file still says it's configured." >&2
+    exit 1
+  fi
+  echo "Building without dev bootstrap secrets"
+}
+
+restore_dev_bootstrap() {
+  PUBLIC_BOOTSTRAP_ACTIVE=""
+  Scripts/generate-bootstrap-secrets.sh >/dev/null || echo "Run Scripts/generate-bootstrap-secrets.sh to restore the dev bootstrap." >&2
+}
+
+require_no_bootstrap_in_app() {
+  require_app_bundle
+  local value found=0
+  while IFS= read -r value; do
+    [[ -z "${value}" ]] && continue
+    if grep -rqF -- "${value}" "${APP_BUNDLE}"; then
+      found=1
+    fi
+  done < "${BOOTSTRAP_VALUES_FILE}"
+  if [[ "${found}" -ne 0 ]]; then
+    echo "The exported app contains a dev bootstrap value. Not releasing it." >&2
+    exit 1
+  fi
+  echo "No dev bootstrap values in ${APP_BUNDLE}"
+}
+
+# The Notes and Mail engines aren't public, so a public build's helper carries Home only.
+use_no_engines() {
+  EMPTY_ENGINES_DIR="$(mktemp -d)"
+  export IMCP_ENGINES_DIR="${EMPTY_ENGINES_DIR}"
+}
+
+require_no_engines_in_app() {
+  require_app_bundle
+  if [[ -n "$(find "${APP_BUNDLE}" -name engine.json -print -quit)" ]]; then
+    echo "The exported app contains engines. Not releasing it." >&2
+    exit 1
+  fi
+  echo "No engines in ${APP_BUNDLE}"
+}
+
+# Notarize with the keychain profile when it answers, or else with the App Store Connect key in 1Password.
+use_notary_credentials() {
+  if [[ -n "${NOTARY_KEY_ID}" ]]; then
+    return 0
+  fi
+  KEYCHAIN_PROFILE="${KEYCHAIN_PROFILE:-notarytool-profile}"
+  if xcrun notarytool history --keychain-profile "${KEYCHAIN_PROFILE}" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "Keychain profile ${KEYCHAIN_PROFILE} isn't available; using the App Store Connect key in 1Password"
+  KEYCHAIN_PROFILE=""
+  NOTARY_KEY_TEMP="$(mktemp)"
+  chmod 600 "${NOTARY_KEY_TEMP}"
+  op document get "Ames Consulting App Store Connect AuthKey" --vault Development --out-file "${NOTARY_KEY_TEMP}" --force >/dev/null
+  NOTARY_KEY_FILE="${NOTARY_KEY_TEMP}"
+  NOTARY_KEY_ID="$(op item get "Ames Consulting App Store Connect API Key" --vault Development --fields credential --reveal)"
+  NOTARY_ISSUER_ID="$(op item get "Ames Consulting App Store Connect Issuer ID" --vault Development --fields credential --reveal)"
+}
+
+# The Sparkle key lives in 1Password, never in the repository.
+use_sparkle_key_from_1password() {
+  if [[ -n "${SPARKLE_PRIVATE_KEY_FILE}" ]]; then
+    return 0
+  fi
+  SPARKLE_KEY_TEMP="$(mktemp)"
+  chmod 600 "${SPARKLE_KEY_TEMP}"
+  op read "op://Development/MCP Pro Sparkle EdDSA/credential" > "${SPARKLE_KEY_TEMP}"
+  SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_KEY_TEMP}"
+}
+
+local_release() {
+  require_version
+  use_notary_credentials
+  build_check
+  require_clean_tree
+  bump_version
+  use_public_bootstrap
+  use_no_engines
+  archive_app
+  restore_dev_bootstrap
+  export_app
+  require_no_bootstrap_in_app
+  require_no_engines_in_app
+  notarize
+  staple
+  package_release
+  commit_and_tag
+  echo "Pushing the release commit to main and tag ${VERSION} to origin"
+  git push origin "HEAD:main"
+  git push origin "refs/tags/${VERSION}"
+  use_sparkle_key_from_1password
+  build_appcast
+  create_release
+  upload_asset
+  upload_appcast
+  echo "Draft release ${VERSION} is ready on ${GH_REPO}. Check it, then run: VERSION=${VERSION} Scripts/release.sh publish"
+}
+
 release() {
   create_release
 }
@@ -750,6 +882,9 @@ COMMAND="${1:-all}"
 case "${COMMAND}" in
   all)
     all
+    ;;
+  local)
+    local_release
     ;;
   check)
     build_check

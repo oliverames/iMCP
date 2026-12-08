@@ -207,6 +207,12 @@ way in, Settings → Remote Access hides the Tailscale, Funnel and custom Cloudf
   -derivedDataPath <scratch> build`, then `codesign --verify --deep --strict` on the app. Copy it only after both pass.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
+- MCP Pro releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
+  bootstrap or the engines and refuses an app that carries either. It notarizes (keychain profile, or the Ames Consulting
+  App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "MCP Pro Sparkle EdDSA"
+  from 1Password, and leaves a draft release on `oliverames/mcp-pro`. Publish it with `VERSION=<x.y.z>
+  Scripts/release.sh publish` only after Oliver says so. Apps check
+  `https://github.com/oliverames/mcp-pro/releases/latest/download/appcast.xml`; Debug builds never check.
 - An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
   Before pushing, this prints nothing:
   `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|MCP Pro|Assets/m\.svg|blueprint-grid'`

@@ -25,9 +25,15 @@ struct App: SwiftUI.App {
     // the SUFeedURL / SUPublicEDKey keys in Info.plist are inert
     // and installs never learn about newer releases,
     // no matter how long they run.
-    // Fork only: updates are off because this identity must not follow the upstream feed.
+    // Fork only: MCP Pro follows its own feed on GitHub Releases (oliverames/mcp-pro), signed with its own key.
+    // Debug builds don't check, so a development build is never replaced by a release.
+    #if DEBUG
+        private static let checksForUpdates = false
+    #else
+        private static let checksForUpdates = true
+    #endif
     private let updaterController = SPUStandardUpdaterController(
-        startingUpdater: false,
+        startingUpdater: App.checksForUpdates,
         updaterDelegate: nil,
         userDriverDelegate: nil
     )
