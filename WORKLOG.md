@@ -1,3 +1,9 @@
+## 2026-12-08 - Notes action cards; cards say MCP Pro
+
+- 506eeac (#48): a file sent alone shows its name in the sent bubble; Notes folder create, rename and delete, show, export and save-attachment get titled cards.
+- 94de7da: card notes and two Reminders engine messages say MCP Pro instead of iMCP (identifiers unchanged).
+- **Verified**: ResultCardsTests 8/8; Release built from a clean copy of d361b95 (the checkout had an uncommitted icon edit) and installed on both Macs.
+
 ## 2026-12-08 - Cards for transcripts, Messages attachments and Notes overviews
 
 - 0b7293e (closes #50): Reminders batch cards read Completed, Deleted, Moved, and "Marked as not completed".
