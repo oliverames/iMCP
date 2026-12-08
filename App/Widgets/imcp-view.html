@@ -272,6 +272,7 @@ body {
 .tapbacks .temoji { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 16px 12px; }
 .tapbacks .tchip { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--text2); }
 .tapbacks .tchip b { font-size: 20px; font-weight: 400; }
+.transcript .ttext { padding: 2px 16px 14px; font-size: 14.5px; line-height: 1.5; white-space: pre-wrap; max-height: 360px; overflow: auto; }
 .reminders .rcount { margin-left: auto; font-size: 14px; color: var(--text2); align-self: center; }
 .ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
 .bad { background: #ff3b30; }
@@ -1652,7 +1653,8 @@ body {
       const name = notesDateGroup(d);
       if (name !== group) { group = name; card.append(el("div", "grouplabel", name)); rows = el("div", "rrows"); card.append(rows); }
       const when = isNaN(d) ? "" : (notesDateGroup(d) === "Today" ? timeText(d) : d.toLocaleDateString(locale, { month: "numeric", day: "numeric", year: "2-digit" }));
-      const meta = [when, str(n.folder, 80)].filter(Boolean).join(" · ");
+      const folder = str(n.folder || (n.isPartOf && typeof n.isPartOf === "object" ? n.isPartOf.name : ""), 80);
+      const meta = [when, str(n.abstract, 140) || folder].filter(Boolean).join("  ");
       const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", str(n.name || n.title, 200) || "New Note"), meta ? el("div", "rmeta", meta) : null));
       nodes.push(row); rows.append(row);
     }
@@ -2187,12 +2189,160 @@ body {
     if (data && (data.__error || data.success === false || data.ok === false)) return renderAuto(raw);
     const card = el("article", "card mac auto");
     const obj = data && typeof data === "object" && !Array.isArray(data) ? data : {};
-    const subject = scalarText(obj.shortcut || obj.name || obj.title || obj.path || obj.url || obj.destination || "");
+    const recipient = obj.recipient && typeof obj.recipient === "object" ? obj.recipient : null;
+    const subject = scalarText(obj.shortcut || obj.name || obj.title || obj.path || obj.url || obj.destination || (recipient && (recipient.name || phoneText(recipient.telephone))) || "");
     const sub = subject || (typeof obj.description === "string" && !/^Opened the compose URL/.test(obj.description) ? oneLine(obj.description, 200) : "");
     card.append(el("div", "ahead", el("div", "ok", okIcon()), el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
     if (typeof obj.output === "string" && obj.output.trim()) card.append(el("div", "output", obj.output.replace(/\s+$/, "")));
-    const skip = ["success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus"];
+    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus"];
     if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip.concat(subject ? ["path", "url", "destination"] : []));
+    return card;
+  }
+
+
+  /* ════════ Transcripts, Messages attachments, Notes overview ════════ */
+  function renderTranscript(data) {
+    const text = data && typeof data.text === "string" ? data.text.trim() : (typeof data === "string" ? data.trim() : "");
+    if (!text) return renderAuto(data);
+    const words = text.split(/\s+/).filter(Boolean).length;
+    const card = el("article", "card mac reminders transcript");
+    const conf = data && typeof data.confidence === "number" ? Math.round(data.confidence * 100) + "% confident" : "";
+    card.append(header("Transcript", [count(words, "word", "words"), conf].filter(Boolean).join(" · ")));
+    card.append(el("div", "ttext", text));
+    return card;
+  }
+  const ATTACHMENT_GLYPH = { image: "🖼️", video: "🎬", audio: "🎵", sticker: "🏷️", file: "📄" };
+  function renderMessageAttachments(data) {
+    const items = graph(data).filter((a) => a && typeof a === "object" && (a.name || a.kind));
+    const card = el("article", "card mac reminders");
+    card.append(header("Attachments", count(items.length, "attachment", "attachments")));
+    if (!items.length) { card.append(el("div", "empty", "No attachments")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const a of items) {
+      const m = a.message && typeof a.message === "object" ? a.message : {};
+      const sender = m.sender && typeof m.sender === "object" ? str(m.sender.name || m.sender["@id"], 80) : "";
+      const when = m.createdAt || a.uploadDate;
+      const meta = [sender, when ? shortDate(when) : "", fileSize(a.contentSize)].filter(Boolean).join(" · ");
+      const row = el("div", "rrow lead", el("div", "rfile", ATTACHMENT_GLYPH[a.kind] || "📎"),
+        el("div", "rmain", el("div", "rtitle", str(a.name, 200) || humanize(a.kind || "Attachment")), meta ? el("div", "rmeta", meta) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 12);
+    return card;
+  }
+  function renderNotesStats(data) {
+    if (!data || typeof data.numberOfItems !== "number") return renderAuto(data);
+    const card = el("article", "card mac reminders mailstats");
+    card.append(header("Notes", count(data.numberOfItems, "note", "notes")));
+    const stat = (n, label) => el("div", null, el("div", "mnum", Number(n || 0).toLocaleString(locale)), el("div", "mlab", label));
+    card.append(el("div", "mgrid", stat(data.numberOfItems, "Notes"), stat(data.numberOfPinnedItems, "Pinned"), stat(data.numberOfLockedItems, "Locked")));
+    const by = data.numberOfItemsByAccount && typeof data.numberOfItemsByAccount === "object" ? Object.entries(data.numberOfItemsByAccount) : [];
+    const rows = el("div", "rrows");
+    for (const [name, n] of by) rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(name, 80))), el("div", "rcount", Number(n).toLocaleString(locale))));
+    if (typeof data.numberOfRecentlyDeletedItems === "number")
+      rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", "Recently Deleted")), el("div", "rcount", data.numberOfRecentlyDeletedItems.toLocaleString(locale))));
+    if (rows.childNodes.length) card.append(rows);
+    const span = [data.oldestDateModified, data.newestDateModified].map((d) => d ? new Date(d) : null);
+    if (span[0] && span[1] && !isNaN(span[0]) && !isNaN(span[1])) {
+      const f = (d) => d.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" });
+      card.append(el("div", "rnote", "Edited between " + f(span[0]) + " and " + f(span[1])));
+    }
+    return card;
+  }
+  function renderNotesAccounts(data) {
+    const items = itemsOf(data).filter((a) => a && typeof a === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Accounts", count(items.length, "account", "accounts")));
+    const rows = el("div", "rrows");
+    for (const a of items) {
+      const meta = [typeof a.numberOfFolders === "number" ? count(a.numberOfFolders, "folder", "folders") : "",
+        typeof a.numberOfItems === "number" ? count(a.numberOfItems, "note", "notes") : "",
+        a.numberOfRecentlyDeletedItems ? a.numberOfRecentlyDeletedItems + " recently deleted" : ""].filter(Boolean).join(" · ");
+      rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", str(a.name, 80) || "Account"), meta ? el("div", "rmeta", meta) : null)));
+    }
+    card.append(rows);
+    return card;
+  }
+  function smartRuleText(rule) {
+    if (!rule || typeof rule !== "object") return "";
+    if (Array.isArray(rule.and)) return rule.and.map(smartRuleText).filter(Boolean).join(", ");
+    if (Array.isArray(rule.or)) return rule.or.map(smartRuleText).filter(Boolean).join(" or ");
+    if (rule.systemPaper === false) return "not Quick Notes";
+    if (rule.systemPaper === true) return "Quick Notes";
+    if (rule.folder) return rule.folder === "DefaultFolder-CloudKit" ? "in Notes" : "in a chosen folder";
+    if (rule.creationDateRelativeRange) return "created recently";
+    if (rule.modificationDateRelativeRange) return "edited recently";
+    if (rule.tag || rule.tags) return "tagged";
+    if (rule.pinned === true) return "pinned";
+    if (rule.locked === true) return "locked";
+    if (rule.hasChecklist === true) return "with a checklist";
+    if (rule.hasAttachment === true) return "with attachments";
+    return "";
+  }
+  function renderSmartFolders(data) {
+    const items = itemsOf(data).filter((f) => f && typeof f === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Smart Folders", count(items.length, "smart folder", "smart folders")));
+    if (!items.length) { card.append(el("div", "empty", "No smart folders")); return card; }
+    const rows = el("div", "rrows");
+    for (const f of items) {
+      const rule = smartRuleText(f.rules);
+      rows.append(el("div", "rrow lead", el("div", "rfile", "⚙️"), el("div", "rmain", el("div", "rtitle", str(f.name, 120) || "Smart Folder"),
+        el("div", "rmeta", [rule ? rule.replace(/^./, (c) => c.toUpperCase()) : "Custom rules", str(f.account, 60)].filter(Boolean).join(" · ")))));
+    }
+    card.append(rows);
+    return card;
+  }
+  function renderNotesTree(data) {
+    const flat = [];
+    const walk = (list, depth) => { for (const f of list || []) { if (!f || typeof f !== "object") continue; flat.push([f, depth]); walk(f.folders, depth + 1); } };
+    walk(itemsOf(data), 0);
+    const card = el("article", "card mac reminders");
+    card.append(header("Folders", count(flat.length, "folder", "folders")));
+    if (!flat.length) { card.append(el("div", "empty", "No folders")); return card; }
+    // Notes lists the account's Notes folder first and Recently Deleted last.
+    const top = flat.filter(([, d]) => d === 0), rank = (f) => f.identifier === "DefaultFolder-CloudKit" || /^DefaultFolder/.test(String(f.identifier)) ? 0 : /^TrashFolder/.test(String(f.identifier)) ? 2 : 1;
+    const ordered = [];
+    for (const [f] of top.sort((a, b) => rank(a[0]) - rank(b[0]))) { const i = flat.findIndex(([x]) => x === f); ordered.push(flat[i]);
+      for (let j = i + 1; j < flat.length && flat[j][1] > 0; j++) ordered.push(flat[j]); }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const [f, depth] of ordered) {
+      const n = typeof f.noteCount === "number" ? f.noteCount : null;
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(f.name, 120) || "Folder")), n == null ? null : el("div", "rcount", String(n)));
+      if (depth) row.style.paddingLeft = (16 + 18 * Math.min(depth, 6)) + "px";
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 40);
+    return card;
+  }
+  function renderNotesDefault(data) {
+    const account = data && data.account && str(data.account.name, 80), folder = data && data.folder && str(data.folder.name, 120);
+    if (!account && !folder) return renderAuto(data);
+    const card = el("article", "card mac auto");
+    card.append(el("div", "ahead", el("div", "glyph", "📒"), el("div", null, el("div", "atitle", "New notes go to " + (folder || "Notes")), account ? el("div", "asub", account) : null)));
+    return card;
+  }
+
+
+  const NOTE_ATTACHMENT_GLYPH = { table: "▦", image: "🖼️", drawing: "✏️", scan: "📄", pdf: "📕", audio: "🎵", video: "🎬", link: "🔗", file: "📎", gallery: "🗂️" };
+  function renderNoteAttachments(data) {
+    const items = itemsOf(data).filter((a) => a && typeof a === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Attachments", count(items.length, "attachment", "attachments")));
+    if (!items.length) { card.append(el("div", "empty", "No attachments")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const a of items) {
+      const kind = String(a.kind || "file");
+      const recognized = str(a.recognizedText || a.handwritingText, 120);
+      const meta = [a.name || a.title ? humanize(kind) : "", fileSize(a.contentSize || a.size), recognized ? "“" + recognized + "”" : ""].filter(Boolean).join(" · ");
+      const row = el("div", "rrow lead", el("div", "rfile", NOTE_ATTACHMENT_GLYPH[kind] || "📎"),
+        el("div", "rmain", el("div", "rtitle", str(a.name || a.title, 200) || humanize(kind)), meta ? el("div", "rmeta", meta) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
     return card;
   }
 
@@ -2245,6 +2395,14 @@ body {
     "files-roots": renderFileRoots,
     "messages-tapbacks": renderTapbacks,
     terminal: renderTerminal,
+    transcript: renderTranscript,
+    "messages-attachments": renderMessageAttachments,
+    "notes-stats": renderNotesStats,
+    "notes-accounts": renderNotesAccounts,
+    "notes-smart-folders": renderSmartFolders,
+    "notes-tree": renderNotesTree,
+    "notes-default": renderNotesDefault,
+    "notes-attachments": renderNoteAttachments,
     auto: renderAuto
   };
 
