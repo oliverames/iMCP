@@ -53,3 +53,5 @@ tr.rw-row-done .rw-title { text-decoration: none; color: var(--text2); }
 /* Lists, like the Reminders sidebar. */
 .rw-table .rw-color { width: 26px; height: 26px; border-radius: 50%; display: inline-block; margin-right: 10px; vertical-align: middle; flex: none; }
 .rw-body .rw-badge { margin-right: 6px; }
+
+:root[data-hidden], :root[data-hidden] body { display: none; height: 0; }

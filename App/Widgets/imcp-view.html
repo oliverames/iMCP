@@ -217,9 +217,9 @@ body {
 
 /* Everything else: inset grouped list and info panel */
 .auto { background: var(--grouped); }
-.auto .ahead { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
-.auto .atitle { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
-.auto .asub { font-size: 12px; color: var(--text2); }
+.auto .ahead, .reminders .ahead { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
+.auto .atitle, .reminders .atitle { font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.auto .asub, .reminders .asub { font-size: 12px; color: var(--text2); }
 .auto .group { margin: 0 12px 12px; border-radius: 10px; border: .5px solid var(--sep); }
 .auto .kv { display: flex; gap: 12px; padding: 7px 12px; align-items: baseline; }
 .auto .kv + .kv { border-top: .5px solid var(--sep); }
@@ -234,7 +234,8 @@ body {
 .reminders .rrows { padding: 2px 0 8px; }
 .reminders .grouplabel { padding: 10px 16px 2px; font-size: 12px; font-weight: 600; color: var(--text2); }
 .reminders .rrow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 16px; position: relative; }
-.reminders .rrow + .rrow::before { content: ""; position: absolute; top: 0; left: 46px; right: 0; border-top: 0.5px solid var(--line); }
+.reminders .rrow + .rrow::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; border-top: 0.5px solid var(--line); }
+.reminders .rrow.lead + .rrow.lead::before { left: 46px; }
 .reminders .rcircle { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--text2); display: flex; align-items: center; justify-content: center; }
 .reminders .rcircle.done { background: #ff9500; border-color: #ff9500; }
 .reminders .rcircle.done svg { width: 11px; height: 11px; }
@@ -247,6 +248,8 @@ body {
 .reminders .rmeta { font-size: 12.5px; color: var(--text2); margin-top: 1px; }
 .reminders .rlistdot { flex: none; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 14px; color: #fff; }
 .reminders .rcaldot { flex: none; width: 12px; height: 12px; margin: 4px 8px 0; border-radius: 50%; }
+.reminders .rtitle.strong { font-weight: 600; }
+.reminders .rfile { flex: none; width: 22px; font-size: 16px; line-height: 1.2; }
 .reminders .rcount { margin-left: auto; font-size: 14px; color: var(--text2); align-self: center; }
 .ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
 .bad { background: #ff3b30; }
@@ -1538,7 +1541,7 @@ body {
     if (r.list) meta.push(el("span", null, str(r.list, 80)));
     const metaLine = meta.length ? el("div", "rmeta") : null;
     meta.forEach((m, i) => { if (i) metaLine.append(" · "); metaLine.append(m); });
-    return el("div", "rrow", circle, el("div", "rmain", title, notes ? el("div", "rnotes", notes) : null, metaLine));
+    return el("div", "rrow lead", circle, el("div", "rmain", title, notes ? el("div", "rnotes", notes) : null, metaLine));
   }
   function renderReminders(data) {
     const card = el("article", "card mac reminders");
@@ -1573,7 +1576,7 @@ body {
       dot.style.background = colorOf(l);
       const sub = [l.sharing && l.sharing.isShared ? str(l.sharing.statusText, 80) || "Shared" : "", l.isGroceries ? "Groceries" : "", str(l.source, 60)].filter(Boolean).join(" · ");
       const total = l.counts && typeof l.counts.active === "number" ? String(l.counts.active) : "";
-      rows.append(el("div", "rrow", dot, el("div", "rmain", el("div", "rtitle", str(l.title, 200) || "List"), sub ? el("div", "rmeta", sub) : null),
+      rows.append(el("div", "rrow lead", dot, el("div", "rmain", el("div", "rtitle", str(l.title, 200) || "List"), sub ? el("div", "rmeta", sub) : null),
         total ? el("div", "rcount", total) : null));
     }
     card.append(rows);
@@ -1596,10 +1599,142 @@ body {
         const dot = el("div", "rcaldot");
         dot.style.background = colorOf(c);
         const sub = [c.isSubscribed ? "Subscribed" : "", c.isEditable === false ? "Read only" : ""].filter(Boolean).join(" · ");
-        rows.append(el("div", "rrow", dot, el("div", "rmain", el("div", "rtitle", str(c.title, 200) || "Calendar"), sub ? el("div", "rmeta", sub) : null)));
+        rows.append(el("div", "rrow lead", dot, el("div", "rmain", el("div", "rtitle", str(c.title, 200) || "Calendar"), sub ? el("div", "rmeta", sub) : null)));
       }
       card.append(rows);
     }
+    return card;
+  }
+
+  /* ════════ Notes lists, folders, files, Home accessories ════════ */
+  function notesDateGroup(d) {
+    if (isNaN(d)) return "Notes";
+    const start = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const now = new Date(), days = Math.round((start(now) - start(d)) / 864e5);
+    if (days <= 0) return "Today";
+    if (days === 1) return "Yesterday";
+    if (days < 7) return "Previous 7 Days";
+    if (days < 30) return "Previous 30 Days";
+    return d.getFullYear() === now.getFullYear() ? d.toLocaleDateString(locale, { month: "long" }) : String(d.getFullYear());
+  }
+  function renderNotesList(data) {
+    const notes = itemsOf(data).filter((n) => n && typeof n === "object");
+    const card = el("article", "card mac reminders");
+    if (!notes.length) { card.append(el("div", "empty", "No notes")); return card; }
+    card.append(header(str(data && data.name, 80) || "Notes", count(notes.length, "note", "notes")));
+    let group = null, rows = null; const nodes = [];
+    for (const n of notes.slice(0, 200)) {
+      const d = new Date(n.dateModified || n.modified || n.dateCreated || "");
+      const name = notesDateGroup(d);
+      if (name !== group) { group = name; card.append(el("div", "grouplabel", name)); rows = el("div", "rrows"); card.append(rows); }
+      const when = isNaN(d) ? "" : (notesDateGroup(d) === "Today" ? timeText(d) : d.toLocaleDateString(locale, { month: "numeric", day: "numeric", year: "2-digit" }));
+      const meta = [when, str(n.folder, 80)].filter(Boolean).join(" · ");
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle strong", str(n.name || n.title, 200) || "New Note"), meta ? el("div", "rmeta", meta) : null));
+      nodes.push(row); rows.append(row);
+    }
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderNotesFolders(data) {
+    const folders = itemsOf(data).filter((f) => f && typeof f === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Folders", count(folders.length, "folder", "folders")));
+    const byAccount = new Map();
+    for (const f of folders) {
+      const account = str(f.account, 80) || "Notes";
+      if (!byAccount.has(account)) byAccount.set(account, []);
+      byAccount.get(account).push(f);
+    }
+    for (const [account, items] of byAccount) {
+      card.append(el("div", "grouplabel", account));
+      const rows = el("div", "rrows");
+      // The account's Notes folder first and Recently Deleted last, as Notes lists them; parents before children.
+      const isDefault = (f) => f.path === "Notes" || /^DefaultFolder/.test(String(f.identifier || ""));
+      items.sort((a, b) => isDefault(b) - isDefault(a) || (a.isRecentlyDeleted === true) - (b.isRecentlyDeleted === true) ||
+        String(a.path || a.name).localeCompare(String(b.path || b.name), locale));
+      for (const f of items.slice(0, 300)) {
+        const depth = Math.max(0, String(f.path || "").split("/").length - 1);
+        const n = typeof f.numberOfItems === "number" ? f.numberOfItems : (typeof f.noteCount === "number" ? f.noteCount : null);
+        const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(f.name, 120) || "Folder")), n == null ? null : el("div", "rcount", String(n)));
+        if (depth) row.style.paddingLeft = (16 + 18 * Math.min(depth, 6)) + "px";
+        rows.append(row);
+      }
+      card.append(rows);
+    }
+    return card;
+  }
+  function fileSize(n) {
+    const v = Number(n);
+    if (!isFinite(v) || v < 0) return "";
+    const units = ["bytes", "KB", "MB", "GB", "TB"]; let i = 0, x = v;
+    while (x >= 1000 && i < units.length - 1) { x /= 1000; i++; }
+    return (i ? x.toFixed(x < 10 ? 1 : 0) : String(x)) + " " + units[i];
+  }
+  function renderFiles(data) {
+    const entries = (data && Array.isArray(data.entries) ? data.entries : itemsOf(data)).filter((e) => e && typeof e === "object");
+    const card = el("article", "card mac reminders");
+    const total = data && typeof data.total === "number" ? data.total : entries.length;
+    card.append(header(str(data && data.path, 200).split("/").pop() || "Files",
+      total > entries.length ? "First " + entries.length + " of " + total : count(entries.length, "item", "items")));
+    if (!entries.length) { card.append(el("div", "empty", "No files")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const e of entries.slice(0, 300)) {
+      const dir = e.type === "directory" || e.isDirectory === true;
+      const d = new Date(e.modified || "");
+      const meta = [isNaN(d) ? "" : d.toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" }), dir ? "" : fileSize(e.size)].filter(Boolean).join(" · ");
+      const row = el("div", "rrow lead", el("div", "rfile", dir ? "📁" : "📄"),
+        el("div", "rmain", el("div", "rtitle", str(e.name, 200) || str(e.path, 200)), meta ? el("div", "rmeta", meta) : null));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+  function renderAccessories(data) {
+    const items = itemsOf(data).filter((a) => a && typeof a === "object");
+    const card = el("article", "card mac reminders");
+    card.append(header("Accessories", count(items.length, "accessory", "accessories")));
+    if (!items.length) { card.append(el("div", "empty", "No accessories")); return card; }
+    const rows = el("div", "rrows"), nodes = [];
+    for (const a of items.slice(0, 300)) {
+      // The service that isn't the information service says what it is: Lightbulb, Outlet, Thermostat.
+      const service = (Array.isArray(a.services) ? a.services : []).map((s) => s && s.description)
+        .find((d) => typeof d === "string" && !/information/i.test(d));
+      const meta = [str(service, 60) || (a.categoryDescription !== "Other" ? str(a.categoryDescription, 60) : ""), str(a.roomName || "", 60),
+        [str(a.manufacturer, 60), str(a.model, 40)].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+      const off = a.isReachable === false;
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(a.name, 120) || "Accessory"),
+        el("div", "rmeta", off ? el("span", "missed", "Not responding") : null, off && meta ? " · " : null, meta)));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 15);
+    return card;
+  }
+
+  /* ════════ Mail changes ════════ */
+  const MAIL_VERBS = { archive: "Archived", move: "Moved", flag: "Flagged", unflag: "Unflagged", "mark-read": "Marked as read",
+    "mark-unread": "Marked as unread", read: "Marked as read", unread: "Marked as unread", delete: "Deleted", trash: "Moved to Trash", junk: "Moved to Junk" };
+  function renderMailChange(data) {
+    const card = el("article", "card mac reminders");
+    const results = data && Array.isArray(data.results) ? data.results.filter((r) => r && typeof r === "object") : null;
+    if (!results) return renderAuto(data);
+    const verb = MAIL_VERBS[String(data.verb || "").toLowerCase()] || humanize(String(data.verb || "Changed"));
+    const changed = results.filter((r) => r.changed === true).length;
+    const notChanged = results.length - changed;
+    card.append(el("div", "ahead", changed ? el("div", "ok", okIcon()) : el("div", "ok bad", "!"),
+      el("div", null, el("div", "atitle", verb + " " + count(changed, "message", "messages")),
+        notChanged ? el("div", "asub missed", count(notChanged, "message", "messages") + " not changed") : null)));
+    const rows = el("div", "rrows"), nodes = [];
+    for (const r of results.slice(0, 100)) {
+      const outcome = r.changed === true ? (r.destination ? "In " + str(r.destination, 80) : verb)
+        : r.changed === false ? (str(r.message, 160) || "Not changed") : "Not confirmed";
+      const meta = el("div", "rmeta", el("span", r.changed === true ? null : "missed", outcome), r.account ? " · " + str(r.account, 80) : null);
+      const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", str(r.subject, 200) || "(No subject)"), meta));
+      nodes.push(row); rows.append(row);
+    }
+    card.append(rows);
+    limitRows(card, nodes, 10);
     return card;
   }
 
@@ -1630,6 +1765,11 @@ body {
     reminders: renderReminders,
     "reminder-lists": renderReminderLists,
     calendars: renderCalendars,
+    "notes-list": renderNotesList,
+    "notes-folders": renderNotesFolders,
+    files: renderFiles,
+    "home-accessories": renderAccessories,
+    "mail-change": renderMailChange,
     auto: renderAuto
   };
 

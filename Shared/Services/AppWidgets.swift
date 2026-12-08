@@ -87,6 +87,14 @@ enum AppWidget: String, CaseIterable, Sendable {
             return "reminders"
         case "reminders_lists", "reminders_lists_get": return "reminder-lists"
         case "calendars_list": return "calendars"
+        case "contacts_list", "contacts_create", "contacts_update": return "contacts"
+        case "events_create", "events_update": return "events"
+        case "location_reverse-geocode": return "maps-places"
+        case "notes_list_recent", "notes_selected": return "notes-list"
+        case "notes_folders": return "notes-folders"
+        case "files_list", "files_search": return "files"
+        case "accessories_list": return "home-accessories"
+        case "mail_archive", "mail_move", "mail_flag", "mail_mark_read": return "mail-change"
         default: return "auto"
         }
     }

@@ -15,6 +15,8 @@ import sys
 # Each phrase must appear at least once; every occurrence is replaced.
 PHRASES = {
     "remctl_mcp.py": (
+        # Its cards draw their own rounded edge, so the host's border would only add a second frame.
+        ('    "prefersBorder": True,\n', '    "prefersBorder": False,\n'),
         ('SERVER_TITLE = "RemCTL Reminders"', 'SERVER_TITLE = "Reminders"'),
         ('"RemCTL exposes the user\'s Apple Reminders', '"These tools expose the user\'s Apple Reminders'),
         ('"Numeric reminder id from RemCTL results."', '"Numeric reminder id from earlier Reminders results."'),
@@ -46,6 +48,8 @@ PHRASES = {
     ),
     "remctl_mcp_widget.html": (
         ("<title>RemCTL Reminders</title>", "<title>Reminders</title>"),
+        # A result iMCP marks as getting no card draws nothing.
+        ('function renderResult() {\n  const result = state.result || {};\n', 'function renderResult() {\n  const result = state.result || {};\n  // iMCP marks a result that gets no card (cards only for changes, or a read action of a tool that changes things)\n  // for a client whose tool list predates the setting. Draw nothing and take no height.\n  if (isPlainObject(result._meta) && result._meta["imcp/view"] === "none") {\n    document.documentElement.dataset.hidden = "";\n    notify("ui/notifications/size-changed", { width: Math.ceil(window.innerWidth) || 1, height: 0 });\n    return;\n  }\n  delete document.documentElement.dataset.hidden;\n'),
         ("Waiting for RemCTL…", "Waiting for Reminders…"),
         ('name: "RemCTL Reminders"', 'name: "Reminders"'),
         ('meta.toolTitle : "RemCTL",', 'meta.toolTitle : "Reminders",'),

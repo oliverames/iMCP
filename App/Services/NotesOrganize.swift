@@ -384,6 +384,14 @@ enum NotesOrganizeScripts {
         				set noteDates to modification date of every note of scope
         			end tell
         		end try
+        		-- Across the account, a smart folder lists notes that live in other folders, so each would come twice.
+        		-- A smart folder is never a note's container: one whose first note lives elsewhere is skipped.
+        		if (count of folderPath) is 0 and (count of noteIDs) > 0 then
+        			try
+        				tell application "Notes" to set homeID to id of container of note 1 of scope
+        				if homeID is not folderID then set noteIDs to {}
+        			end try
+        		end if
         		repeat with position from 1 to (count of noteIDs)
         			set end of results to item position of noteIDs
         			set end of results to item position of noteNames
