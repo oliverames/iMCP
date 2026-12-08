@@ -34,6 +34,11 @@ import SwiftUI
         .frame(width: 500, height: 560)
 }
 
+#Preview("Remote Access") {
+    RemoteAccessSettingsView(serverController: ServerController())
+        .frame(width: 500, height: 560)
+}
+
 #Preview("Service") {
     let controller = ServerController()
     if let config = controller.computedServiceConfigs.first {

@@ -12,6 +12,7 @@ struct RemoteAccessSettingsView: View {
     @State private var isConfirmingTailscaleLogOut = false
     @State private var isConfirmingCloudflareLogOut = false
     @State private var isChangingCloudflareAddress = false
+    @State private var isShowingTailscaleSignIn = false
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -30,10 +31,21 @@ struct RemoteAccessSettingsView: View {
 
     var body: some View {
         Form {
-            // The hub is how AI apps and the iPhone reach iMCP: it is always on and needs no choices.
-            // Tailscale, Funnel and a custom Cloudflare address are set aside for now (Oliver, 2026-12-07);
-            // their sections are commented out below, and their settings stay as they were.
-            HubSettingsSection(hub: serverController.hub, cloudflare: cloudflare)
+            // A Mac that joined a hub (Oliver's own Macs, through the dev bootstrap) is reached through it.
+            // Everyone else starts with Tailscale, and can use their own Cloudflare domain instead.
+            if serverController.hub.identity != nil {
+                HubSettingsSection(hub: serverController.hub, cloudflare: cloudflare)
+            } else if remote.remoteSelection == .cloudflare {
+                cloudflareSection
+                Section {
+                    Button("Use Tailscale Instead") { remote.choose(.funnel) }
+                }
+                publicAddressSection
+            } else {
+                tailscaleSection
+                publicAddressSection
+                advancedSection
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Remote Access")
@@ -50,6 +62,11 @@ struct RemoteAccessSettingsView: View {
             cloudflare.refreshEnvironment()
         }
         .onDisappear { remote.windowWillClose() }
+        .sheet(isPresented: $isShowingTailscaleSignIn) {
+            TailscaleSignInSheet(remote: remote, serverController: serverController) {
+                isShowingTailscaleSignIn = false
+            }
+        }
         .alert("Log out of Tailscale?", isPresented: $isConfirmingTailscaleLogOut) {
             Button("Log Out", role: .destructive) {
                 serverController.logOutOfRemoteAccess()
@@ -68,42 +85,100 @@ struct RemoteAccessSettingsView: View {
         }
     }
 
-    /* Set aside while the hub is the only way in (2026-12-07).
     // MARK: Tailscale
 
-    private func tailscaleSection(_ choice: RemoteChoice) -> some View {
+    /// Tailscale is the default way in: MCP Pro joins the person's tailnet as its own device, and Funnel gives it a
+    /// public https address that cloud apps can reach. Tailscale's free Personal plan covers it.
+    private var tailscaleSection: some View {
         Section {
-            TailscaleChecklistView(
-                inputs: remote.tailscaleInputs,
-                openTailscalePage: remote.openTailscalePage,
-                getSignInLink: { serverController.restartRemoteAccessNode() },
-                compact: true
-            )
-
-            if case .running(let endpoint) = serverController.remoteAccessState {
-                if choice == .funnel, endpoint.funnelCapabilityGranted == false {
+            switch serverController.remoteAccessState {
+            case .running(let endpoint):
+                RowLabel(title: "Tailscale is on", subtitle: "MCP Pro is a device on your tailnet") {
+                    SettingsIcon(symbol: "lock.shield", color: .indigo)
+                }
+                if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted == false {
                     FunnelACLGuidanceView(ipv4Address: endpoint.ipv4Address)
                 }
-                Button {
-                    isConfirmingTailscaleLogOut = true
-                } label: {
-                    RowLabel(title: "Log out of Tailscale…") {
-                        SettingsIcon(symbol: "rectangle.portrait.and.arrow.right", color: .red)
+                Toggle(
+                    isOn: Binding(
+                        get: { remote.remoteSelection == .funnel },
+                        set: { remote.choose($0 ? .funnel : .tailscale) }
+                    )
+                ) {
+                    RowLabel(
+                        title: "Public address with Funnel",
+                        subtitle: "Lets cloud apps like Claude on the web reach this Mac"
+                    ) {
+                        SettingsIcon(symbol: "globe", color: .blue)
                     }
                 }
-                .buttonStyle(.plain)
-            } else if case .needsApproval = serverController.remoteAccessState {
-                Button {
-                    isConfirmingTailscaleLogOut = true
+                logOutOfTailscaleButton
+            case .needsApproval:
+                RowLabel(title: "Waiting for approval", subtitle: "An admin of your tailnet needs to approve MCP Pro") {
+                    SettingsIcon(symbol: "hourglass", color: .orange)
+                }
+                logOutOfTailscaleButton
+            default:
+                LabeledContent {
+                    Button("Sign In…") { isShowingTailscaleSignIn = true }
+                        .buttonStyle(.borderedProminent)
                 } label: {
-                    RowLabel(title: "Log out of Tailscale…") {
-                        SettingsIcon(symbol: "rectangle.portrait.and.arrow.right", color: .red)
+                    RowLabel(
+                        title: "Sign in with Tailscale",
+                        subtitle: "Reach this Mac from your other devices and from cloud apps"
+                    ) {
+                        SettingsIcon(symbol: "person.badge.key.fill", color: .indigo)
                     }
                 }
-                .buttonStyle(.plain)
             }
         } header: {
-            Text(choice.summaryName)
+            Text("Tailscale")
+        } footer: {
+            Text("MCP Pro joins your tailnet as its own device. Tailscale's free Personal plan covers it.")
+        }
+    }
+
+    private var logOutOfTailscaleButton: some View {
+        Button {
+            isConfirmingTailscaleLogOut = true
+        } label: {
+            RowLabel(title: "Log out of Tailscale…") {
+                SettingsIcon(symbol: "rectangle.portrait.and.arrow.right", color: .red)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var publicAddressSection: some View {
+        if let url = serverController.activePublicURLs.first?.url {
+            Section {
+                LabeledContent {
+                    Button("Copy") { copyToSettingsPasteboard(url) }
+                } label: {
+                    RowLabel(title: "Connector address", subtitle: url) {
+                        SettingsIcon(symbol: "link", color: .teal)
+                    }
+                }
+            } header: {
+                Text("Public address")
+            }
+        }
+    }
+
+    private var advancedSection: some View {
+        Section {
+            DisclosureGroup("Advanced") {
+                LabeledContent {
+                    Button("Set Up…") { remote.choose(.cloudflare) }
+                } label: {
+                    RowLabel(
+                        title: "Use your own Cloudflare domain",
+                        subtitle: "A public address on a domain in your Cloudflare account, through a Cloudflare Tunnel"
+                    ) {
+                        SettingsIcon(symbol: "cloud.fill", color: .orange)
+                    }
+                }
+            }
         }
     }
 
@@ -188,9 +263,6 @@ struct RemoteAccessSettingsView: View {
         else { return false }
         return resolved != cloudflare.configuredHostname
     }
-}
-
-    */
 }
 
 extension RemoteAccessServer.State {
@@ -453,5 +525,44 @@ private struct HubSettingsSection: View {
     private func seenText(_ date: Date?) -> String {
         guard let date else { return "Not seen" }
         return isRecent(date) ? "Up" : "Last seen \(date.formatted(.relative(presentation: .named)))"
+    }
+}
+
+/// The sheet that signs MCP Pro in to Tailscale and turns on Funnel, step by step.
+private struct TailscaleSignInSheet: View {
+    @ObservedObject var remote: OnboardingModel
+    @ObservedObject var serverController: ServerController
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                SettingsIcon(symbol: "person.badge.key.fill", color: .indigo)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sign In with Tailscale").font(.title3.bold())
+                    Text("MCP Pro joins your tailnet as its own device, and Funnel gives it a public address.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            TailscaleChecklistView(
+                inputs: remote.tailscaleInputs,
+                openTailscalePage: remote.openTailscalePage,
+                getSignInLink: { serverController.restartRemoteAccessNode() }
+            )
+            Text("No Tailscale account? Signing in creates one on the free Personal plan.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Done", action: done)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear {
+            // Signing in starts with Tailscale and Funnel on; the checklist follows what's left to do.
+            if remote.remoteSelection != .funnel { remote.choose(.funnel) }
+        }
     }
 }

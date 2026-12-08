@@ -194,9 +194,9 @@ address routes each request to whichever Mac answers, and the Macs share heartbe
 through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
 configuration: they live in `../imcp-hub` (a local git repository, never pushed to this public fork), and
 the hub's domain and key reach a Mac only through the dev bootstrap. The hub is always on, with no setup
-in Settings; an account flow for other people may come later (oliverames/iMCP#43). While it is the only
-way in, Settings → Remote Access hides the Tailscale, Funnel and custom Cloudflare address sections
-(commented out, not deleted).
+in Settings; an account flow for other people may come later (oliverames/iMCP#43). Settings → Remote Access shows the hub
+on a Mac that joined one. Everywhere else (Oliver, 2026-12-08) Tailscale is the default: a sign-in sheet turns on
+Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 
 ## Build, install, and upstream pull requests
 
