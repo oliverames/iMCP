@@ -202,6 +202,9 @@
 		D1E000000000000000000021 /* ../../App/Services/NotesQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E000000000000000000011 /* ../../App/Services/NotesQuery.swift */; };
 		D1E000000000000000000030 /* TopoText in Frameworks */ = {isa = PBXBuildFile; productRef = D1E000000000000000000040 /* TopoText */; };
 		D2E000000000000000000021 /* ../../App/Services/NotesInline.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */; };
+		E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */; };
+		E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */; };
+		E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91000000000000000000005 /* NotesWorkspaceTests.swift */; };
 		D2E000000000000000000030 /* TopoText in Frameworks */ = {isa = PBXBuildFile; productRef = D2E000000000000000000040 /* TopoText */; };
 		D2E1A00000000000000000A2 /* RemindersQueryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000A1 /* RemindersQueryTests.swift */; };
 		D2E1A00000000000000000A4 /* ../../Shared/Services/RemindersQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000A3 /* ../../Shared/Services/RemindersQuery.swift */; };
@@ -518,6 +521,9 @@
 		D1E000000000000000000010 /* NotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTests.swift; sourceTree = "<group>"; };
 		D1E000000000000000000011 /* ../../App/Services/NotesQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesQuery.swift; sourceTree = "<group>"; };
 		D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesInline.swift; sourceTree = "<group>"; };
+		E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspace.swift; sourceTree = "<group>"; };
+		E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceMutate.swift; sourceTree = "<group>"; };
+		E91000000000000000000005 /* NotesWorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesWorkspaceTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000A1 /* RemindersQueryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersQueryTests.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000A3 /* ../../Shared/Services/RemindersQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersQuery.swift; sourceTree = "<group>"; };
 		D2E1A00000000000000000B1 /* RemindersPrivateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersPrivateTests.swift; sourceTree = "<group>"; };
@@ -1021,6 +1027,9 @@
 				A50000000000000000000010 /* MailTests.swift */,
 				A50000000000000000000011 /* ../../App/Services/Mail.swift */,
 				D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */,
+				E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */,
+				E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */,
+				E91000000000000000000005 /* NotesWorkspaceTests.swift */,
 				D1E000000000000000000010 /* NotesTests.swift */,
 				B13B00000000000000000010 /* NotesInlineTests.swift */,
 				D1E000000000000000000011 /* ../../App/Services/NotesQuery.swift */,
@@ -1691,6 +1700,9 @@
 				B13B00000000000000000020 /* NotesInlineTests.swift in Sources */,
 				D1E000000000000000000021 /* ../../App/Services/NotesQuery.swift in Sources */,
 				D2E000000000000000000021 /* ../../App/Services/NotesInline.swift in Sources */,
+				E91000000000000000000002 /* ../../App/Services/NotesWorkspace.swift in Sources */,
+				E91000000000000000000004 /* ../../App/Services/NotesWorkspaceMutate.swift in Sources */,
+				E91000000000000000000006 /* NotesWorkspaceTests.swift in Sources */,
 				A50000000000000000000022 /* ../../Shared/Services/FoundationExtensions.swift in Sources */,
 				4D5347000000000000000020 /* MessagesTests.swift in Sources */,
 				4D5347000000000000000021 /* ../../App/Services/Messages.swift in Sources */,
