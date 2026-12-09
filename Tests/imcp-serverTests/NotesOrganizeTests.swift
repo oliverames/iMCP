@@ -485,6 +485,160 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(store.items(), [])
     }
 
+    func testTemplateValidationNormalizesOverridesAndRefusesBadOnes() throws {
+        let standard = try NotesTemplates.validated(NotesTemplates.standardTemplate())
+        let rules = standard["rules"] as? [String: Any] ?? [:]
+        XCTAssertEqual(rules.count, NotesTemplates.ruleIDs.count)
+        XCTAssertEqual((standard["assets"] as? [String: Any])?["directory"] as? String, "{{exportStem}}.assets")
+        XCTAssertEqual((standard["inlineOrder"] as? [Any])?.count, NotesTemplates.inlineOrderValues.count)
+
+        // An override keeps every other standard rule.
+        let override: [String: Any] = [
+            "schemaVersion": 1,
+            "rules": ["block.body": ["mode": "wrap", "before": "**", "after": "**"] as [String: Any]],
+        ]
+        let normalized = try NotesTemplates.validated(override)
+        let normalizedRules = normalized["rules"] as? [String: Any] ?? [:]
+        XCTAssertEqual((normalizedRules["block.body"] as? [String: Any])?["before"] as? String, "**")
+        XCTAssertEqual((normalizedRules["block.title"] as? [String: Any])?["before"] as? String, "# ")
+
+        for (template, message) in [
+            (["schemaVersion": 2] as [String: Any], "must equal 1"),
+            (["schemaVersion": 1, "bogus": true] as [String: Any], "is not allowed"),
+            (
+                ["schemaVersion": 1, "rules": ["block.nope": ["mode": "plain"] as [String: Any]]] as [String: Any],
+                "unknown rule id"
+            ),
+            (
+                ["schemaVersion": 1, "rules": ["block.body": ["mode": "shout"] as [String: Any]]] as [String: Any],
+                "$.rules.block.body.mode"
+            ),
+            (
+                [
+                    "schemaVersion": 1,
+                    "rules": ["block.body": ["mode": "pattern", "value": "{{nope}}"] as [String: Any]],
+                ] as [String: Any],
+                "unknown placeholder"
+            ),
+            (
+                [
+                    "schemaVersion": 1,
+                    "rules": ["block.body": ["mode": "pattern", "value": "{{content"] as [String: Any]],
+                ] as [String: Any],
+                "unmatched or malformed"
+            ),
+            (
+                [
+                    "schemaVersion": 1,
+                    "assets": ["mode": "copy", "pathStyle": "relative", "directory": "../outside"] as [String: Any],
+                ] as [String: Any],
+                "must stay within the Markdown output directory"
+            ),
+            (
+                ["schemaVersion": 1, "inlineOrder": ["bold"]] as [String: Any],
+                "must contain every inline formatter exactly once"
+            ),
+            (
+                ["schemaVersion": 1, "rules": ["inline.bold": ["mode": "plain", "format": "svg"] as [String: Any]]]
+                    as [String: Any],
+                "is only allowed for drawing attachment rules"
+            ),
+        ] {
+            XCTAssertThrowsError(try NotesTemplates.validated(template)) { error in
+                XCTAssertTrue(
+                    (error as? NotesWriteError)?.description.contains(message) == true,
+                    "\(message) in \(error)"
+                )
+            }
+        }
+        XCTAssertThrowsError(try NotesTemplates.validated("text")) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("must be a JSON object") == true)
+        }
+    }
+
+    func testTemplateStoreSavesListsShowsAndDeletes() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-templates-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = NotesTemplateStore(directory: directory)
+        XCTAssertEqual(store.list(), [])
+
+        let editorial: [String: Any] = [
+            "schemaVersion": 1,
+            "description": "Editorial export",
+            "rules": ["block.title": ["mode": "wrap", "before": "# ", "after": ""] as [String: Any]],
+        ]
+        let receipt = try store.save(name: "editorial", template: editorial)
+        XCTAssertEqual(receipt["status"] as? String, "created")
+        XCTAssertEqual(receipt["name"] as? String, "editorial")
+
+        // The file is 0600 in a 0700 folder, and a fresh store reads it back as stored.
+        let file = directory.appendingPathComponent("editorial.json")
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int,
+            0o600
+        )
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int,
+            0o700
+        )
+        let loaded = try store.load("editorial")
+        XCTAssertEqual(loaded["description"] as? String, "Editorial export")
+        XCTAssertNil((loaded["rules"] as? [String: Any])?["block.body"])
+
+        XCTAssertEqual(store.list().map(\.name), ["editorial"])
+        XCTAssertEqual(store.list().first?.description, "Editorial export")
+
+        // Replacing needs force; the built-in cannot be saved over or deleted.
+        XCTAssertThrowsError(try store.save(name: "editorial", template: editorial)) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("already exists") == true, "\(error)")
+        }
+        XCTAssertEqual(
+            try store.save(name: "editorial", template: editorial, force: true)["status"] as? String,
+            "updated"
+        )
+        XCTAssertThrowsError(try store.save(name: "standard-markdown", template: editorial, force: true)) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("built in") == true, "\(error)")
+        }
+        XCTAssertThrowsError(try store.delete("standard-markdown"))
+        XCTAssertThrowsError(try store.save(name: "Not A Slug", template: editorial)) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("must match") == true, "\(error)")
+        }
+
+        // The built-in shows fully expanded; a corrupt saved file is skipped in lists.
+        let standard = try store.load("standard-markdown")
+        XCTAssertEqual((standard["rules"] as? [String: Any])?.count, NotesTemplates.ruleIDs.count)
+        try Data("not json".utf8).write(to: directory.appendingPathComponent("broken.json"))
+        XCTAssertEqual(store.list().map(\.name), ["editorial"])
+
+        XCTAssertEqual(try store.delete("editorial")["status"] as? String, "deleted")
+        XCTAssertEqual(store.list(), [])
+        XCTAssertThrowsError(try store.load("editorial")) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("not found") == true, "\(error)")
+        }
+    }
+
+    func testTemplateValueConversionRoundTrips() {
+        let given = Value.object([
+            "schemaVersion": .int(1),
+            "rich": .bool(true),
+            "rules": .object(["block.body": .object(["mode": .string("plain")])]),
+            "order": .array([.string("bold"), .int(2)]),
+        ])
+        let plain = NotesOrganizeTools.templatePlain(given) as? [String: Any] ?? [:]
+        XCTAssertEqual(plain["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(NotesTemplates.isBoolean(plain["rich"] ?? false), true)
+        XCTAssertEqual(
+            ((plain["rules"] as? [String: Any])?["block.body"] as? [String: Any])?["mode"] as? String,
+            "plain"
+        )
+
+        let back = NotesOrganizeTools.templateValue(plain)
+        XCTAssertEqual(back.objectValue?["schemaVersion"]?.intValue, 1)
+        XCTAssertEqual(back.objectValue?["rich"]?.boolValue, true)
+        XCTAssertEqual(back.objectValue?["order"]?.arrayValue?.count, 2)
+    }
+
     // MARK: - Tools
 
     private final class FakeRunner: NotesScriptRunning {

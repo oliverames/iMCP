@@ -1931,6 +1931,51 @@ func noteImageByteLimit(original: Bool, requested: Int?) -> Int {
     return requested ?? 25 * 1024 * 1024
 }
 
+/// The byte limit `notes_attachment_bytes` applies when the caller asks for none:
+/// the Notes engine's `fetch-attachment` default.
+let noteAttachmentBytesDefaultLimit = 8 * 1024 * 1024
+
+/// The most bytes `notes_attachment_bytes` will read, as the engine's
+/// `fetch-attachment --max-bytes` allows at most.
+let noteAttachmentBytesMaximumLimit = 25 * 1024 * 1024
+
+/// Whether a file TopoText found for an attachment is a fallback preview
+/// (a drawing's fallback image or a scan's fallback PDF) rather than the
+/// attachment's original file under `Media/`. The engine's `fetch-attachment`
+/// never substitutes a preview for the original.
+func isNoteAttachmentFallback(_ url: URL) -> Bool {
+    url.pathComponents.contains { $0 == "FallbackImages" || $0 == "FallbackPDFs" }
+}
+
+/// The `notes_attachment_bytes` result: one attachment's original bytes as
+/// base64 with its size and SHA-256, in the shape the Notes engine's
+/// `fetch-attachment` answers.
+func noteAttachmentBytesValue(
+    noteIdentifier: String,
+    attachmentIdentifier: String,
+    kind: String,
+    uti: String?,
+    filename: String,
+    data: Data
+) -> Value {
+    var object: [String: Value] = [
+        "status": .string("ok"),
+        "noteIdentifier": .string(noteIdentifier),
+        "attachmentIdentifier": .string(attachmentIdentifier),
+        "kind": .string(kind),
+        "filename": .string(filename),
+        "bytes": .int(data.count),
+        "sha256": .string(sha256Hex(data)),
+        "encoding": .string("base64"),
+        "data": .string(data.base64EncodedString()),
+        "original": .bool(true),
+    ]
+    if let uti, !uti.isEmpty {
+        object["uti"] = .string(uti)
+    }
+    return .object(object)
+}
+
 /// The MIME type an image's opening bytes name, as the engine's fetch sniffs it, or `nil`.
 func sniffImageMimeType(_ data: Data) -> String? {
     func hasPrefix(_ bytes: [UInt8], at offset: Int = 0) -> Bool {

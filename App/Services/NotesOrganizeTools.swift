@@ -26,13 +26,14 @@ enum NotesOrganizeTools {
         "notes_update", "notes_append", "notes_delete", "notes_move", "notes_rename_folder",
         "notes_delete_folder", "notes_batch_delete", "notes_batch_move", "notes_add_attachment",
         "notes_save_attachment", "notes_export_to_downloads", "notes_save_saved_search",
-        "notes_delete_saved_search",
+        "notes_delete_saved_search", "notes_save_template", "notes_delete_template",
     ]
 
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
         "notes_list_attachments", "notes_markdown", "notes_export", "notes_list_saved_searches",
+        "notes_list_templates", "notes_template", "notes_validate_template",
     ]
 
     /// The tools that bring Notes to the front with something open. They change nothing in Notes,
@@ -63,6 +64,7 @@ enum NotesOrganizeTools {
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL = NotesSavedSearchStore.defaultFile,
+        templateDirectory: URL = NotesTemplateStore.defaultDirectory,
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
@@ -73,7 +75,14 @@ enum NotesOrganizeTools {
         folderTree: any NotesFolderTreeReading = NoNotesFolderTree()
     ) -> [Tool] {
         let savedSearches = NotesSavedSearchStore(file: savedSearchFile)
-        return readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup, savedSearches: savedSearches)
+        let templates = NotesTemplateStore(directory: templateDirectory)
+        return readTools(
+            runner: runner,
+            mapper: mapper,
+            linkCardLookup: linkCardLookup,
+            savedSearches: savedSearches,
+            templates: templates
+        )
             + writeTools(
                 isEnabled: isEnabled,
                 runner: runner,
@@ -81,6 +90,7 @@ enum NotesOrganizeTools {
                 downloadsGrant: downloadsGrant,
                 attachmentLocator: attachmentLocator,
                 savedSearches: savedSearches,
+                templates: templates,
                 mapper: mapper,
                 traitLookup: traitLookup,
                 attachmentGuard: attachmentGuard,
@@ -97,7 +107,8 @@ enum NotesOrganizeTools {
         runner: any NotesScriptRunning,
         mapper: any NotesIDMapping,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
-        savedSearches: NotesSavedSearchStore = NotesSavedSearchStore()
+        savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
+        templates: NotesTemplateStore = NotesTemplateStore()
     ) -> [Tool] {
         [
             Tool(
@@ -497,6 +508,82 @@ enum NotesOrganizeTools {
             ) { _ in
                 savedSearchesValue(savedSearches.items())
             },
+
+            Tool(
+                name: "notes_list_templates",
+                description:
+                    "List the saved Markdown export templates: named validated templates kept by iMCP+, in its Application Support folder. The built-in standard-markdown template is always available and is not listed. Read one with notes_template and save one with notes_save_template.",
+                inputSchema: .object(properties: [:], additionalProperties: false),
+                annotations: .init(title: "List Templates", readOnlyHint: true, openWorldHint: false)
+            ) { _ in
+                templatesValue(templates)
+            },
+
+            Tool(
+                name: "notes_template",
+                description:
+                    "Read one Markdown export template as JSON: a saved template as stored, or the built-in standard-markdown fully expanded. Validates it on the way, so a stored template that no longer validates is refused rather than returned.",
+                inputSchema: .object(
+                    properties: [
+                        "name": .string(
+                            description: "The saved template's name, or standard-markdown for the built-in",
+                            minLength: 1,
+                            maxLength: 64
+                        )
+                    ],
+                    required: ["name"],
+                    additionalProperties: false
+                ),
+                annotations: .init(title: "Get Template", readOnlyHint: true, openWorldHint: false)
+            ) { arguments in
+                templateValue(try templates.load(try requiredString("name", in: arguments)))
+            },
+
+            Tool(
+                name: "notes_validate_template",
+                description:
+                    "Validate a Markdown export template without saving it: pass either a saved template's name (or standard-markdown) or the template itself as an object. The result carries the normalized template — the standard template with the overrides filled in — and its schema version. A template is data only: rules name the Markdown each block becomes, with {{placeholder}} tokens from a fixed set, and an unknown placeholder, rule, or mode is refused with the paths that failed.",
+                inputSchema: .object(
+                    properties: [
+                        "name": .string(
+                            description:
+                                "A saved template's name, or standard-markdown; give this or template, not both",
+                            minLength: 1,
+                            maxLength: 64
+                        ),
+                        "template": .object(
+                            description:
+                                "The template to validate, as an object (schemaVersion 1, optional rule overrides extending standard-markdown), instead of a saved name",
+                            properties: [:],
+                            additionalProperties: true
+                        ),
+                    ],
+                    additionalProperties: false
+                ),
+                annotations: .init(title: "Validate Template", readOnlyHint: true, openWorldHint: false)
+            ) { arguments in
+                let name = try string("name", in: arguments)
+                let given = arguments["template"]
+                guard (name == nil) != (given == nil) else {
+                    throw NotesWriteError.invalid("pass a saved template name or a template object, not both")
+                }
+                let raw: Any
+                if let name {
+                    raw = try templates.load(name)
+                } else if let given {
+                    raw = templatePlain(given)
+                } else {
+                    raw = NSNull()
+                }
+                let normalized = try NotesTemplates.validated(raw)
+                return Value.object([
+                    "status": .string("ok"),
+                    "valid": .bool(true),
+                    "schemaVersion": .int(NotesTemplates.schemaVersion),
+                    "warnings": .array([]),
+                    "template": templateValue(normalized),
+                ])
+            },
         ]
     }
 
@@ -566,6 +653,75 @@ enum NotesOrganizeTools {
         return (items, baseTitle)
     }
 
+    /// The saved templates as the result the template list tool answers with.
+    private static func templatesValue(_ templates: NotesTemplateStore) -> Value {
+        func value(_ summary: NotesTemplateSummary) -> Value {
+            var object: [String: Value] = [
+                "name": .string(summary.name),
+                "description": .string(summary.description),
+                "modified": .string(summary.modified),
+            ]
+            if let version = summary.schemaVersion {
+                object["schemaVersion"] = .int(version)
+            }
+            return .object(object)
+        }
+        return .object(["templates": .array(templates.list().map(value))])
+    }
+
+    /// A validated template (plain JSON values) as an MCP value.
+    static func templateValue(_ raw: Any) -> Value {
+        if let dict = raw as? [String: Any] {
+            return .object(dict.mapValues(templateValue))
+        }
+        if let list = raw as? [Any] {
+            return .array(list.map(templateValue))
+        }
+        if let text = raw as? String {
+            return .string(text)
+        }
+        if NotesTemplates.isBoolean(raw), let number = raw as? NSNumber {
+            return .bool(number.boolValue)
+        }
+        if let number = raw as? NSNumber {
+            let type = String(cString: number.objCType)
+            if type == "d" || type == "f" {
+                let double = number.doubleValue
+                if double.rounded() == double, double >= Double(Int.min), double <= Double(Int.max) {
+                    return .int(number.intValue)
+                }
+                return .double(double)
+            }
+            return .int(number.intValue)
+        }
+        if let flag = raw as? Bool {
+            return .bool(flag)
+        }
+        if let int = raw as? Int {
+            return .int(int)
+        }
+        if let double = raw as? Double {
+            return .double(double)
+        }
+        return .null
+    }
+
+    /// An MCP value as plain JSON values for template validation and storage.
+    /// Binary content is not JSON and becomes null, which validation refuses
+    /// wherever a template needs a real value.
+    static func templatePlain(_ value: Value) -> Any {
+        switch value {
+        case .string(let text): return text
+        case .bool(let flag): return flag
+        case .int(let int): return int
+        case .double(let double): return double
+        case .array(let list): return list.map(templatePlain)
+        case .object(let object): return object.mapValues(templatePlain)
+        case .null: return NSNull()
+        default: return NSNull()
+        }
+    }
+
     /// The saved searches as the result the saved-search tools answer with.
     private static func savedSearchesValue(_ searches: [NotesSavedSearch]) -> Value {
         .object([
@@ -586,6 +742,7 @@ enum NotesOrganizeTools {
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
+        templates: NotesTemplateStore = NotesTemplateStore(),
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
@@ -1779,6 +1936,79 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 return savedSearchesValue(try savedSearches.delete(id: try requiredString("id", in: arguments)))
+            },
+
+            Tool(
+                name: "notes_save_template",
+                description:
+                    "Validate and save a Markdown export template under a lowercase slug name (a letter or digit, then letters, digits, - or _, at most 64 characters), as the object given — overrides extending standard-markdown are kept as given. Replacing a saved template needs force: true. The built-in standard-markdown cannot be saved over. At most 256 KiB, schema version 1. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "name": .string(
+                            description: "The template's slug name; standard-markdown is reserved for the built-in",
+                            minLength: 1,
+                            maxLength: 64
+                        ),
+                        "template": .object(
+                            description:
+                                "The template to save, as an object (schemaVersion 1, optional rule overrides extending standard-markdown)",
+                            properties: [:],
+                            additionalProperties: true
+                        ),
+                        "force": .boolean(
+                            description: "Replace the saved template of this name instead of refusing",
+                            default: false
+                        ),
+                    ],
+                    required: ["name", "template"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Save Template",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try NotesWriteTools.requireEnabled(isEnabled())
+                guard let given = arguments["template"], given.objectValue != nil else {
+                    throw NotesWriteError.invalid("template must be an object")
+                }
+                guard let dict = templatePlain(given) as? [String: Any] else {
+                    throw NotesWriteError.invalid("template must be an object")
+                }
+                let receipt = try templates.save(
+                    name: try requiredString("name", in: arguments),
+                    template: dict,
+                    force: try bool("force", in: arguments) ?? false
+                )
+                return templateValue(receipt)
+            },
+
+            Tool(
+                name: "notes_delete_template",
+                description:
+                    "Delete one saved Markdown export template, by its slug name. The built-in standard-markdown cannot be deleted. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "name": .string(
+                            description: "The saved template to delete",
+                            minLength: 1,
+                            maxLength: 64
+                        )
+                    ],
+                    required: ["name"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Delete Template",
+                    readOnlyHint: false,
+                    destructiveHint: true,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try NotesWriteTools.requireEnabled(isEnabled())
+                return templateValue(try templates.delete(try requiredString("name", in: arguments)))
             },
         ]
     }

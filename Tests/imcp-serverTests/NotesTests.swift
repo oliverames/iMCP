@@ -1109,6 +1109,46 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(noteImageByteLimit(original: false, requested: 1024), 1024)
     }
 
+    func testAttachmentBytesValueAndFallbackPaths() {
+        // The engine's fetch-attachment limits and shape.
+        XCTAssertEqual(noteAttachmentBytesDefaultLimit, 8 * 1024 * 1024)
+        XCTAssertEqual(noteAttachmentBytesMaximumLimit, 25 * 1024 * 1024)
+        let value = noteAttachmentBytesValue(
+            noteIdentifier: "N1",
+            attachmentIdentifier: "A1",
+            kind: "audio",
+            uti: "public.mp3",
+            filename: "memo.m4a",
+            data: Data("abc".utf8)
+        )
+        let object = value.objectValue ?? [:]
+        XCTAssertEqual(object["status"]?.stringValue, "ok")
+        XCTAssertEqual(object["noteIdentifier"]?.stringValue, "N1")
+        XCTAssertEqual(object["attachmentIdentifier"]?.stringValue, "A1")
+        XCTAssertEqual(object["kind"]?.stringValue, "audio")
+        XCTAssertEqual(object["uti"]?.stringValue, "public.mp3")
+        XCTAssertEqual(object["filename"]?.stringValue, "memo.m4a")
+        XCTAssertEqual(object["bytes"]?.intValue, 3)
+        XCTAssertEqual(
+            object["sha256"]?.stringValue,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        XCTAssertEqual(object["encoding"]?.stringValue, "base64")
+        XCTAssertEqual(object["data"]?.stringValue, "YWJj")
+        XCTAssertEqual(object["original"]?.boolValue, true)
+
+        // A preview fallback is never the original; a Media file is.
+        XCTAssertTrue(
+            isNoteAttachmentFallback(URL(fileURLWithPath: "/store/Accounts/A/FallbackImages/X/1/FallbackImage.png"))
+        )
+        XCTAssertTrue(
+            isNoteAttachmentFallback(URL(fileURLWithPath: "/store/Accounts/A/FallbackPDFs/X.pdf"))
+        )
+        XCTAssertFalse(
+            isNoteAttachmentFallback(URL(fileURLWithPath: "/store/Accounts/A/Media/M1/1/song.m4a"))
+        )
+    }
+
     func testMoveRevisionTokenRoundTripsAndRefusesForeignTokens() throws {
         let revision = MoveRevision(
             note: "x-coredata://X/ICNote/p1",

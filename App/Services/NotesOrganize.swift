@@ -419,6 +419,643 @@ final class NotesSavedSearchStore: @unchecked Sendable {
     }
 }
 
+/// One saved Markdown export template's listing row, as the Notes engine's
+/// `template list` reports it.
+struct NotesTemplateSummary: Equatable, Sendable {
+    let name: String
+    let description: String
+    let schemaVersion: Int?
+    /// When the saved file was last modified, as UTC ISO 8601 text.
+    let modified: String
+}
+
+/// What validation of a Markdown export template decided, ported from the Notes
+/// engine's `template_schema.py` (schema version 1): the normalized template,
+/// every rule filled in from the built-in standard template. Throws
+/// `NotesWriteError.invalid` with the engine's `path: message` errors.
+enum NotesTemplates {
+    static let schemaVersion = 1
+    static let standardName = "standard-markdown"
+    static let maximumBytes = 256 * 1024
+    static let maximumDepth = 64
+
+    static let ruleIDs = [
+        "document.header", "document.footer", "document.separator",
+        "block.title", "block.heading", "block.subheading", "block.body",
+        "block.bulleted", "block.dashed", "block.numbered",
+        "block.checklist.checked", "block.checklist.unchecked", "block.code",
+        "paragraph.quote",
+        "inline.bold", "inline.italic", "inline.underline", "inline.strikethrough",
+        "inline.link", "inline.superscript", "inline.subscript",
+        "inline.highlight.purple", "inline.highlight.pink", "inline.highlight.orange",
+        "inline.highlight.mint", "inline.highlight.blue", "inline.color",
+        "attachment.image", "attachment.drawing.classic", "attachment.drawing.paper",
+        "attachment.table", "attachment.audio", "attachment.video", "attachment.pdf",
+        "attachment.scan", "attachment.map", "attachment.url.image", "attachment.url",
+        "attachment.other",
+    ]
+    static let ruleModes: Set<String> = ["wrap", "linePrefix", "pattern", "plain", "omit"]
+    static let ruleJoins: Set<String> = ["line", "paragraph"]
+    static let assetModes: Set<String> = ["copy", "reference", "omit"]
+    static let pathStyles: Set<String> = ["relative", "absolute"]
+    static let inlineOrderValues = [
+        "superscript", "subscript", "highlight", "strikethrough", "underline", "italic", "bold",
+        "color", "link",
+    ]
+    static let placeholders: Set<String> = [
+        "content", "title", "id", "uuid", "folder", "account", "created", "modified", "tags",
+        "index", "checked", "url", "path", "alt", "caption", "filename", "kind", "uti", "color",
+        "highlight", "exportStem",
+    ]
+    static let drawingRuleIDs: Set<String> = ["attachment.drawing.classic", "attachment.drawing.paper"]
+
+    private static let topLevelKeys: Set<String> = [
+        "schemaVersion", "name", "description", "extends", "assets", "inlineOrder", "rules",
+        "options",
+    ]
+    private static let ruleKeys: Set<String> = ["mode", "before", "after", "value", "join", "format"]
+    private static let assetKeys: Set<String> = ["mode", "pathStyle", "directory"]
+    private static let optionKeys: Set<String> = ["titleFallback", "richLinkImages", "richLinkImageCaption"]
+    private static let richLinkImageCaptions: Set<String> = ["none", "followingItalicParagraph"]
+    private static let tokenPattern = try! NSRegularExpression(pattern: "\\{\\{\\s*([^{}]+?)\\s*\\}\\}")
+
+    /// The built-in standard Markdown template, fully expanded, as the engine's
+    /// `standard_template()` builds it.
+    static func standardTemplate() -> [String: Any] {
+        func wrap(_ before: String, _ after: String = "", join: String? = nil) -> [String: Any] {
+            var rule: [String: Any] = ["mode": "wrap", "before": before, "after": after]
+            if let join { rule["join"] = join }
+            return rule
+        }
+        func pattern(_ value: String, join: String? = nil, format: String? = nil) -> [String: Any] {
+            var rule: [String: Any] = ["mode": "pattern", "value": value]
+            if let join { rule["join"] = join }
+            if let format { rule["format"] = format }
+            return rule
+        }
+        let rules: [String: Any] = [
+            "document.header": pattern(""),
+            "document.footer": pattern(""),
+            "document.separator": pattern("\n\n---\n\n"),
+            "block.title": wrap("# ", join: "paragraph"),
+            "block.heading": wrap("## ", join: "paragraph"),
+            "block.subheading": wrap("### ", join: "paragraph"),
+            "block.body": ["mode": "plain", "join": "paragraph"],
+            "block.bulleted": wrap("- ", join: "line"),
+            "block.dashed": wrap("- ", join: "line"),
+            "block.numbered": pattern("{{index}}. {{content}}", join: "line"),
+            "block.checklist.checked": wrap("- [x] ", join: "line"),
+            "block.checklist.unchecked": wrap("- [ ] ", join: "line"),
+            "block.code": wrap("```\n", "\n```", join: "paragraph"),
+            "paragraph.quote": ["mode": "linePrefix", "value": "> ", "join": "paragraph"],
+            "inline.bold": wrap("**", "**"),
+            "inline.italic": wrap("*", "*"),
+            "inline.underline": wrap("<u>", "</u>"),
+            "inline.strikethrough": wrap("~~", "~~"),
+            "inline.link": pattern("[{{content}}]({{url}})"),
+            "inline.superscript": wrap("<sup>", "</sup>"),
+            "inline.subscript": wrap("<sub>", "</sub>"),
+            "inline.highlight.purple": wrap("==", "=="),
+            "inline.highlight.pink": wrap("==", "=="),
+            "inline.highlight.orange": wrap("==", "=="),
+            "inline.highlight.mint": wrap("==", "=="),
+            "inline.highlight.blue": wrap("==", "=="),
+            "inline.color": ["mode": "plain"],
+            "attachment.image": pattern("![{{alt}}]({{path}})"),
+            "attachment.drawing.classic": pattern("![{{alt}}]({{path}})", format: "svg"),
+            "attachment.drawing.paper": pattern("![{{alt}}]({{path}})", format: "svg"),
+            "attachment.table": ["mode": "plain", "join": "paragraph"],
+            "attachment.audio": pattern("[{{alt}}]({{path}})"),
+            "attachment.video": pattern("[{{alt}}]({{path}})"),
+            "attachment.pdf": pattern("[{{alt}}]({{path}})"),
+            "attachment.scan": pattern("![{{alt}}]({{path}})"),
+            "attachment.map": pattern("[{{alt}}]({{url}})"),
+            "attachment.url.image": pattern("![{{alt}}]({{url}})"),
+            "attachment.url": pattern("[{{alt}}]({{url}})"),
+            "attachment.other": pattern("[{{alt}}]({{path}})"),
+        ]
+        return [
+            "schemaVersion": schemaVersion,
+            "name": standardName,
+            "description": "NotesCTL standard Markdown export",
+            "extends": standardName,
+            "assets": [
+                "mode": "copy",
+                "pathStyle": "relative",
+                "directory": "{{exportStem}}.assets",
+            ] as [String: Any],
+            "inlineOrder": inlineOrderValues,
+            "rules": rules,
+            "options": [
+                "titleFallback": true,
+                "richLinkImages": false,
+                "richLinkImageCaption": "none",
+            ] as [String: Any],
+        ]
+    }
+
+    /// Whether a value is a JSON boolean, not the number 0 or 1.
+    static func isBoolean(_ value: Any) -> Bool {
+        if let number = value as? NSNumber {
+            return CFGetTypeID(number) == CFBooleanGetTypeID()
+        }
+        return value is Bool
+    }
+
+    /// The errors of a template, and the normalized template when there are none:
+    /// `extends: standard-markdown` templates may carry only overrides, and the
+    /// result always holds every rule the renderer needs.
+    static func validated(_ raw: Any) throws -> [String: Any] {
+        var errors: [(path: String, message: String)] = []
+        func fail(_ path: String, _ message: String) {
+            errors.append((path, message))
+        }
+        if exceedsDepth(raw) {
+            throw NotesWriteError.invalid(
+                "invalid template: $: must not exceed \(maximumDepth) levels of JSON nesting"
+            )
+        }
+        guard let template = raw as? [String: Any] else {
+            throw NotesWriteError.invalid("invalid template: $: must be a JSON object")
+        }
+        for key in Set(template.keys).subtracting(topLevelKeys).sorted() {
+            fail("$.\(key)", "is not allowed")
+        }
+        let version = template["schemaVersion"]
+        let versionOK =
+            version != nil && !isBoolean(version!) && (version as? NSNumber)?.doubleValue == Double(schemaVersion)
+        if !versionOK {
+            fail("$.schemaVersion", "must equal \(schemaVersion)")
+        }
+        let extends = template["extends"] as? String ?? standardName
+        if extends != standardName {
+            fail("$.extends", "must equal \(standardName)")
+        }
+        for key in ["name", "description"] {
+            if let value = template[key], !(value is String) {
+                fail("$.\(key)", "must be a string")
+            } else if let text = template[key] as? String, text.count > 512 {
+                fail("$.\(key)", "must be at most 512 characters")
+            }
+        }
+
+        var normalized = standardTemplate()
+        normalized["extends"] = standardName
+        for key in ["name", "description"] {
+            if let value = template[key] {
+                normalized[key] = value
+            }
+        }
+
+        if let assets = template["assets"] {
+            if let overrides = assets as? [String: Any] {
+                var merged = normalized["assets"] as? [String: Any] ?? [:]
+                merged.merge(overrides) { _, new in new }
+                if let checked = validateAssets(merged, fail: fail) {
+                    normalized["assets"] = checked
+                }
+            } else {
+                fail("$.assets", "must be an object")
+            }
+        }
+
+        if let order = template["inlineOrder"] {
+            if let list = order as? [Any] {
+                var seen = Set<String>()
+                for (index, item) in list.enumerated() {
+                    let path = "$.inlineOrder[\(index)]"
+                    guard let name = item as? String, inlineOrderValues.contains(name) else {
+                        fail(path, "must be one of \(inlineOrderValues.joined(separator: ", "))")
+                        continue
+                    }
+                    if seen.contains(name) {
+                        fail(path, "must be unique")
+                    }
+                    seen.insert(name)
+                }
+                if list.count != inlineOrderValues.count || seen.count != inlineOrderValues.count {
+                    fail("$.inlineOrder", "must contain every inline formatter exactly once")
+                } else {
+                    normalized["inlineOrder"] = list
+                }
+            } else {
+                fail("$.inlineOrder", "must be an array")
+            }
+        }
+
+        if let options = template["options"] {
+            if let options = options as? [String: Any] {
+                var merged = normalized["options"] as? [String: Any] ?? [:]
+                for key in Set(options.keys).subtracting(optionKeys).sorted() {
+                    fail("$.options.\(key)", "is not allowed")
+                }
+                for key in ["titleFallback", "richLinkImages"] {
+                    if let value = options[key] {
+                        guard isBoolean(value) else {
+                            fail("$.options.\(key)", "must be a boolean")
+                            continue
+                        }
+                        merged[key] = value
+                    }
+                }
+                if let caption = options["richLinkImageCaption"] {
+                    if let text = caption as? String, richLinkImageCaptions.contains(text) {
+                        merged["richLinkImageCaption"] = text
+                    } else {
+                        fail("$.options.richLinkImageCaption", "must be 'none' or 'followingItalicParagraph'")
+                    }
+                }
+                normalized["options"] = merged
+            } else {
+                fail("$.options", "must be an object")
+            }
+        }
+
+        let rules = template["rules"] ?? [:]
+        if let rules = rules as? [String: Any] {
+            for ruleID in Set(rules.keys).subtracting(ruleIDs).sorted() {
+                fail("$.rules.\(ruleID)", "unknown rule id")
+            }
+            var mergedRules = normalized["rules"] as? [String: Any] ?? [:]
+            for ruleID in ruleIDs {
+                guard let rule = rules[ruleID] else { continue }
+                if let checked = validateRule(ruleID, rule, fail: fail) {
+                    mergedRules[ruleID] = checked
+                }
+            }
+            normalized["rules"] = mergedRules
+        } else {
+            fail("$.rules", "must be an object")
+        }
+
+        guard errors.isEmpty else {
+            let detail = errors.map { "\($0.path): \($0.message)" }.joined(separator: "; ")
+            throw NotesWriteError.invalid("invalid template: \(detail)")
+        }
+        return normalized
+    }
+
+    private static func validateAssets(
+        _ value: [String: Any],
+        fail: (String, String) -> Void
+    ) -> [String: Any]? {
+        for key in Set(value.keys).subtracting(assetKeys).sorted() {
+            fail("$.assets.\(key)", "is not allowed")
+        }
+        guard let mode = value["mode"] as? String, assetModes.contains(mode) else {
+            fail("$.assets.mode", "must be copy, reference, or omit")
+            return nil
+        }
+        guard let style = value["pathStyle"] as? String, pathStyles.contains(style) else {
+            fail("$.assets.pathStyle", "must be relative or absolute")
+            return nil
+        }
+        guard let directory = value["directory"] as? String else {
+            fail("$.assets.directory", "must be a string")
+            return nil
+        }
+        validateTokens(directory, path: "$.assets.directory", fail: fail)
+        let probe = tokenPattern.stringByReplacingMatches(
+            in: directory,
+            range: NSRange(directory.startIndex ..< directory.endIndex, in: directory),
+            withTemplate: "segment"
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = (probe as NSString).expandingTildeInPath
+        if probe.isEmpty {
+            fail("$.assets.directory", "must not be empty")
+        } else if expanded.hasPrefix("/") || probe.split(separator: "/").contains("..") {
+            fail("$.assets.directory", "must stay within the Markdown output directory")
+        }
+        return value
+    }
+
+    private static func validateRule(
+        _ ruleID: String,
+        _ raw: Any,
+        fail: (String, String) -> Void
+    ) -> [String: Any]? {
+        let path = "$.rules.\(ruleID)"
+        guard let rule = raw as? [String: Any] else {
+            fail(path, "must be an object")
+            return nil
+        }
+        for key in Set(rule.keys).subtracting(ruleKeys).sorted() {
+            fail("\(path).\(key)", "is not allowed")
+        }
+        guard let mode = rule["mode"] as? String, ruleModes.contains(mode) else {
+            fail("\(path).mode", "must be one of \(ruleModes.sorted().joined(separator: ", "))")
+            return nil
+        }
+        let allowedForMode: Set<String> =
+            [
+                "wrap": ["mode", "before", "after", "join", "format"],
+                "linePrefix": ["mode", "value", "join", "format"],
+                "pattern": ["mode", "value", "join", "format"],
+                "plain": ["mode", "join", "format"],
+                "omit": ["mode", "join", "format"],
+            ][mode] ?? []
+        for key in Set(rule.keys).subtracting(allowedForMode).sorted() {
+            fail("\(path).\(key)", "is not valid for mode \(mode)")
+        }
+        if mode == "wrap" {
+            for key in ["before", "after"] {
+                guard let text = rule[key] as? String else {
+                    fail("\(path).\(key)", "must be a string")
+                    continue
+                }
+                validateTokens(text, path: "\(path).\(key)", fail: fail)
+            }
+        } else if mode == "linePrefix" || mode == "pattern" {
+            guard let text = rule["value"] as? String else {
+                fail("\(path).value", "must be a string")
+                return rule
+            }
+            validateTokens(text, path: "\(path).value", fail: fail)
+        }
+        if let join = rule["join"] {
+            guard let text = join as? String, ruleJoins.contains(text) else {
+                fail("\(path).join", "must be 'line' or 'paragraph'")
+                return rule
+            }
+        }
+        if let format = rule["format"] {
+            if !drawingRuleIDs.contains(ruleID) {
+                fail("\(path).format", "is only allowed for drawing attachment rules")
+            } else if (format as? String) != "svg" {
+                fail("\(path).format", "must be 'svg'")
+            }
+        }
+        return rule
+    }
+
+    private static func validateTokens(
+        _ value: String,
+        path: String,
+        fail: (String, String) -> Void
+    ) {
+        let range = NSRange(value.startIndex ..< value.endIndex, in: value)
+        for match in tokenPattern.matches(in: value, range: range) {
+            guard let nameRange = Range(match.range(at: 1), in: value) else { continue }
+            let name = String(value[nameRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !placeholders.contains(name) {
+                fail(path, "unknown placeholder '{{\(name)}}}'")
+            }
+        }
+        let stripped = tokenPattern.stringByReplacingMatches(in: value, range: range, withTemplate: "")
+        if stripped.contains("{{") || stripped.contains("}}") {
+            fail(path, "contains an unmatched or malformed placeholder")
+        }
+    }
+
+    /// Whether a value nests containers past the engine's 64-level limit,
+    /// counted iteratively as its `validate_json_nesting` counts.
+    private static func exceedsDepth(_ value: Any) -> Bool {
+        var stack: [(Any, Int)] = [(value, 1)]
+        while let (item, depth) = stack.popLast() {
+            let children: [Any]
+            if let dict = item as? [String: Any] {
+                children = Array(dict.values)
+            } else if let list = item as? [Any] {
+                children = list
+            } else {
+                continue
+            }
+            if depth > maximumDepth { return true }
+            for child in children {
+                stack.append((child, depth + 1))
+            }
+        }
+        return false
+    }
+
+    /// The slug a saved template name must match, or nil.
+    static func validName(_ name: String) -> String? {
+        let pattern = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,63}$")
+        let range = NSRange(name.startIndex ..< name.endIndex, in: name)
+        guard let match = pattern.firstMatch(in: name, range: range) else { return nil }
+        return match.range.location == 0 && match.range.length == range.length ? name : nil
+    }
+}
+
+/// The saved Markdown export templates, one validated JSON file per template in
+/// iMCP's Application Support folder (a 0700 folder of 0600 files), mirroring
+/// the Notes engine's template store and `NotesSavedSearchStore` here. The
+/// template is stored as given, overrides and all; validation fills the
+/// standard template in only for the returned normalized form.
+final class NotesTemplateStore: @unchecked Sendable {
+    static var defaultDirectory: URL {
+        let support =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("iMCP/NotesTemplates")
+    }
+
+    let directory: URL
+    private let lock = NSLock()
+
+    init(directory: URL = NotesTemplateStore.defaultDirectory) {
+        self.directory = directory
+    }
+
+    /// The saved templates, by name. A missing folder is no templates, and a
+    /// corrupt or unsafe entry is skipped, never trusted.
+    func list() -> [NotesTemplateSummary] {
+        lock.lock()
+        defer { lock.unlock() }
+        let fm = FileManager.default
+        guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+            return []
+        }
+        secureDirectory()
+        let names = ((try? fm.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasSuffix(".json") }
+            .sorted()
+        return names.compactMap { filename -> NotesTemplateSummary? in
+            let name = String(filename.dropLast(".json".count))
+            guard NotesTemplates.validName(name) != nil, name != NotesTemplates.standardName,
+                let template = try? loadLocked(name),
+                let url = try? fileURL(name),
+                let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate
+            else { return nil }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            return NotesTemplateSummary(
+                name: name,
+                description: template["description"] as? String ?? "",
+                schemaVersion: (template["schemaVersion"] as? NSNumber)?.intValue,
+                modified: formatter.string(from: modified)
+            )
+        }
+    }
+
+    /// One saved template as stored, or the built-in standard template.
+    func load(_ name: String) throws -> [String: Any] {
+        if name == NotesTemplates.standardName {
+            return NotesTemplates.standardTemplate()
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return try loadLocked(name)
+    }
+
+    /// Validates and saves a template, refusing to replace one without force,
+    /// and returns the engine's receipt fields.
+    func save(name: String, template: [String: Any], force: Bool = false) throws -> [String: Any] {
+        try mutableName(name)
+        _ = try NotesTemplates.validated(template)
+        let data: Data
+        do {
+            data = try JSONSerialization.data(
+                withJSONObject: template,
+                options: [.sortedKeys, .prettyPrinted]
+            )
+        } catch {
+            throw NotesWriteError.invalid("template cannot be serialized: \(error.localizedDescription)")
+        }
+        guard data.count <= NotesTemplates.maximumBytes else {
+            throw NotesWriteError.invalid(
+                "template exceeds the \(NotesTemplates.maximumBytes)-byte limit"
+            )
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        secureDirectory()
+        let destination = try fileURL(name)
+        let fm = FileManager.default
+        let existed = fileExists(destination)
+        if existed {
+            guard isRegularFile(destination) else {
+                throw NotesWriteError.invalid("template is not a regular file: \(destination.lastPathComponent)")
+            }
+            guard force else {
+                throw NotesWriteError.invalid(
+                    "template already exists: \(name); pass force to replace it"
+                )
+            }
+        }
+        let temporary = directory.appendingPathComponent(".\(name).\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: temporary)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            if force {
+                if existed {
+                    try fm.removeItem(at: destination)
+                }
+                try fm.moveItem(at: temporary, to: destination)
+            } else {
+                try fm.linkItem(at: temporary, to: destination)
+                try? fm.removeItem(at: temporary)
+            }
+        } catch {
+            try? fm.removeItem(at: temporary)
+            if !force, existed == false, fm.fileExists(atPath: destination.path) {
+                throw NotesWriteError.invalid(
+                    "template already exists: \(name); pass force to replace it"
+                )
+            }
+            throw NotesWriteError.invalid("cannot save template \(name): \(error.localizedDescription)")
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+        return [
+            "status": existed ? "updated" : "created",
+            "name": name,
+            "path": destination.path,
+            "schemaVersion": template["schemaVersion"] as? NSNumber ?? NSNumber(value: NotesTemplates.schemaVersion),
+        ]
+    }
+
+    /// Deletes one saved template.
+    func delete(_ name: String) throws -> [String: Any] {
+        try mutableName(name)
+        lock.lock()
+        defer { lock.unlock() }
+        let destination = try fileURL(name)
+        guard isRegularFile(destination) else {
+            throw NotesWriteError.invalid("template not found: \(name)")
+        }
+        do {
+            try FileManager.default.removeItem(at: destination)
+        } catch {
+            throw NotesWriteError.invalid("cannot delete template \(name): \(error.localizedDescription)")
+        }
+        return ["status": "deleted", "name": name, "path": destination.path]
+    }
+
+    private func mutableName(_ name: String) throws {
+        guard NotesTemplates.validName(name) != nil else {
+            throw NotesWriteError.invalid("template name must match [a-z0-9][a-z0-9_-]{0,63}")
+        }
+        guard name != NotesTemplates.standardName else {
+            throw NotesWriteError.invalid("\(name) is built in and cannot be saved or deleted")
+        }
+    }
+
+    private func loadLocked(_ name: String) throws -> [String: Any] {
+        guard NotesTemplates.validName(name) != nil else {
+            throw NotesWriteError.invalid("template name must match [a-z0-9][a-z0-9_-]{0,63}")
+        }
+        let url = try fileURL(name)
+        guard isRegularFile(url) else {
+            throw NotesWriteError.invalid("template not found: \(name)")
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= NotesTemplates.maximumBytes else {
+            throw NotesWriteError.invalid(
+                "template \(name) exceeds the \(NotesTemplates.maximumBytes)-byte limit"
+            )
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            throw NotesWriteError.invalid("cannot read template \(name): \(error.localizedDescription)")
+        }
+        let parsed: Any
+        do {
+            parsed = try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw NotesWriteError.invalid("template \(name) is not valid JSON: \(error.localizedDescription)")
+        }
+        _ = try NotesTemplates.validated(parsed)
+        guard let dict = parsed as? [String: Any] else {
+            throw NotesWriteError.invalid("template \(name) is not valid JSON")
+        }
+        return dict
+    }
+
+    private func fileURL(_ name: String) throws -> URL {
+        guard NotesTemplates.validName(name) != nil else {
+            throw NotesWriteError.invalid("template name must match [a-z0-9][a-z0-9_-]{0,63}")
+        }
+        return directory.appendingPathComponent("\(name).json")
+    }
+
+    private func fileExists(_ url: URL) -> Bool {
+        if FileManager.default.fileExists(atPath: url.path) { return true }
+        return (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
+    private func isRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else {
+            return false
+        }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+
+    private func secureDirectory() {
+        let fm = FileManager.default
+        if ((try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory) != true {
+            try? fm.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    }
+}
+
 /// The fixed script of the tools that organize and edit notes, and the calls that run its handlers.
 ///
 /// As in `NotesScripts`, every value is a handler argument, never part of the script's text.

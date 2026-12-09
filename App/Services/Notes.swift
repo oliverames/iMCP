@@ -101,7 +101,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -550,6 +550,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
         fetchImageTool
 
+        attachmentBytesTool
+
         Tool(
             name: "notes_recent_changes",
             description:
@@ -793,6 +795,57 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.fetchAttachmentImageResult(arguments)
+        }
+    }
+
+    /// The `notes_attachment_bytes` tool, kept out of the `readTools` builder above.
+    private var attachmentBytesTool: Tool {
+        Tool(
+            name: "notes_attachment_bytes",
+            description:
+                "Return one attachment's original bytes as base64 with its size and SHA-256, without writing any file. Get the attachment identifier from notes_attachments. Any kind of attachment can be read this way — an image, a PDF, an audio or video file, or another file — as long as its original file is downloaded to this Mac; a preview fallback is never returned in place of the original, and a locked note is refused. maxBytes caps the size (8 MiB by default, at most 25 MiB); a larger attachment is refused before it is read, and can be saved to a file with notes_save_attachment instead. This is iMCP+'s own answer to the Notes engine's fetch-attachment command, which notes_read_command exposed.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_uuid": .string(
+                        description:
+                            "The note's UUID, under the spelling the Notes engine's fetch-attachment took; the same value id takes"
+                    ),
+                    "attachmentId": .string(
+                        description:
+                            "The attachment's @id from notes_attachments, or its x-coredata:// id from notes_list_attachments"
+                    ),
+                    "attachmentIdentifier": .string(
+                        description:
+                            "The attachment's identifier, under the spelling the Notes engine's fetch-attachment took"
+                    ),
+                    "attachment_identifier": .string(
+                        description:
+                            "The attachment's identifier, under the spelling the Notes engine's fetch-attachment took."
+                    ),
+                    "maxBytes": .integer(
+                        description:
+                            "Refuse an attachment larger than this, before reading it. At most 25 MiB; the default is 8 MiB",
+                        default: .int(noteAttachmentBytesDefaultLimit),
+                        minimum: 1,
+                        maximum: noteAttachmentBytesMaximumLimit
+                    ),
+                    "max_bytes": .integer(
+                        description: "The same limit as maxBytes, under the spelling the Notes engine took."
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Fetch Note Attachment Bytes",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.fetchAttachmentBytesResult(arguments)
         }
     }
 
@@ -1440,6 +1493,130 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             ToolReply(content: [block], structuredContent: structuredValue, meta: nil, isError: false)
         )
         return structuredValue
+    }
+
+    /// The `notes_attachment_bytes` result: one attachment's original bytes, capped before
+    /// reading, as the engine's `fetch-attachment` answers. A fallback preview (the file
+    /// TopoText finds first for a drawing or a scan) is refused rather than returned as
+    /// the original, and a file that changes size while it is read is refused.
+    private func fetchAttachmentBytesResult(_ arguments: [String: Value]) async throws -> Value {
+        let attachmentArgument = try self.argument("attachmentId", in: arguments, as: \.stringValue)
+        let attachmentIdentifierArgument = try self.argument(
+            "attachmentIdentifier",
+            in: arguments,
+            as: \.stringValue
+        )
+        let attachmentEngineArgument = try self.argument(
+            "attachment_identifier",
+            in: arguments,
+            as: \.stringValue
+        )
+        guard
+            let attachmentText =
+                (attachmentArgument ?? attachmentIdentifierArgument ?? attachmentEngineArgument)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !attachmentText.isEmpty
+        else {
+            throw ArgumentError.invalid("attachmentId is required")
+        }
+        let maxBytesArgument = try self.argument("maxBytes", in: arguments, as: \.intValue)
+        let maxBytesEngineArgument = try self.argument("max_bytes", in: arguments, as: \.intValue)
+        let limit = maxBytesArgument ?? maxBytesEngineArgument ?? noteAttachmentBytesDefaultLimit
+        guard (1 ... noteAttachmentBytesMaximumLimit).contains(limit) else {
+            throw ArgumentError.invalid(
+                "maxBytes must be between 1 and \(noteAttachmentBytesMaximumLimit)"
+            )
+        }
+        let id = try await self.noteID(from: arguments)
+        let wanted: String
+        if let parsed = NotesScriptID(attachmentText), parsed.kind == .attachment,
+            let uuid = try await idMapper.uuids(forScriptIDs: [attachmentText])[attachmentText]
+        {
+            wanted = uuid
+        } else {
+            wanted = attachmentText
+        }
+        try self.checkDatabaseAccess()
+        let (kind, uti, filename, url) = try await self.withStore { store in
+            try await store.withSnapshot {
+                snapshot
+                    -> (String, String?, String, URL) in
+                let content = try snapshot.content(for: id)
+                var found: TopoText.Note.Attachment?
+                var seen: Set<TopoText.Note.Attachment.ID> = []
+                for paragraph in content.paragraphs {
+                    for run in paragraph.runs {
+                        guard let attachment = run.attachment, seen.insert(attachment.id).inserted else {
+                            continue
+                        }
+                        if attachment.id.description.caseInsensitiveCompare(wanted) == .orderedSame {
+                            found = attachment
+                        }
+                    }
+                }
+                guard let attachment = found else {
+                    throw ArgumentError.invalid(
+                        "no attachment has the id \(attachmentText); use notes_attachments to list them"
+                    )
+                }
+                guard !attachment.kind.isInline else {
+                    throw ArgumentError.invalid("that attachment is text within the note, not a file")
+                }
+                guard let url = try snapshot.fileURL(for: attachment.id) else {
+                    throw ArgumentError.invalid(
+                        "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
+                    )
+                }
+                let name = attachment.fileName ?? url.lastPathComponent
+                return (attachment.kind.label, attachment.typeIdentifier, name, url)
+            }
+        }
+        guard !isNoteAttachmentFallback(url) else {
+            throw ArgumentError.invalid(
+                "only a preview of that attachment is downloaded to this Mac, not its original file; "
+                    + "save it with notes_save_attachment"
+            )
+        }
+        let sizeBefore = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+        if let sizeBefore, sizeBefore > limit {
+            throw ArgumentError.invalid(
+                "that attachment is \(sizeBefore) bytes, over the \(limit)-byte limit; "
+                    + "save it to a file with notes_save_attachment"
+            )
+        }
+        let data: Data
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var read = Data()
+            while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+                read.append(chunk)
+                if read.count > limit {
+                    throw ArgumentError.invalid(
+                        "that attachment grew past the \(limit)-byte limit while it was read; fetch it again"
+                    )
+                }
+            }
+            data = read
+        } catch let error as ArgumentError {
+            throw error
+        } catch {
+            throw ArgumentError.invalid(
+                "could not read that attachment: \(error.localizedDescription)"
+            )
+        }
+        if let sizeBefore,
+            ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int) != sizeBefore
+        {
+            throw ArgumentError.invalid("that attachment changed while it was read; fetch it again")
+        }
+        return noteAttachmentBytesValue(
+            noteIdentifier: id.description,
+            attachmentIdentifier: wanted,
+            kind: kind,
+            uti: uti,
+            filename: filename,
+            data: data
+        )
     }
 
     /// What a result says about attachments it left out because Notes marked them for deletion.
