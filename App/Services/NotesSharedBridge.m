@@ -1762,6 +1762,7 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         NSArray *rows = args[@"rows"];
         NSMutableArray *lines = [NSMutableArray array];
         for (NSArray *r in rows) [lines addObject:[r componentsJoinedByString:@"\t"]];
@@ -1802,6 +1803,7 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         id target = findNote(args[@"target"]);
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
         if ([note objectID] == [target objectID] || [noteURI(note) isEqualToString:noteURI(target)]) fail(@"invalid_target", @"A note cannot link to itself.");
         Class ia = cls(@"ICInlineAttachment");
@@ -1857,6 +1859,7 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         NSURL *url = [args[@"url"] isKindOfClass:[NSString class]] ? [NSURL URLWithString:args[@"url"]] : nil;
         NSString *scheme = url.scheme.lowercaseString;
         if (!url || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) fail(@"invalid_url", @"A link needs an http or https address.");
@@ -2170,6 +2173,7 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         NSManagedObjectID *oid = [note objectID];
         NSManagedObjectContext *f = freshContext();
         return onContext(f, ^id {
@@ -2274,6 +2278,11 @@ static NSString *strikeKey(void) {
     dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameStrikethrough", @"TTStrikethrough"); });
     return k;
 }
+static NSString *emphasisKey(void) {
+    static NSString *k; static dispatch_once_t once;
+    dispatch_once(&once, ^{ k = attributeKeyNamed("ICTTAttributeNameEmphasis", @"TTEmphasis"); });
+    return k;
+}
 
 /// The font hints of an attribute set's font (1 bold, 2 italic), or 0 when it has none.
 static unsigned hintsOf(NSDictionary *attrs) {
@@ -2352,6 +2361,8 @@ static NSDictionary *formattedAttributes(NSDictionary *attrs, NSDictionary *f, i
     if (want != hints) out[fontKey()] = fontWithHints(attrs[fontKey()], want);
     if (f[@"underline"]) { if ([f[@"underline"] boolValue]) out[underlineKey()] = @1; else [out removeObjectForKey:underlineKey()]; }
     if (f[@"strikethrough"]) { if ([f[@"strikethrough"] boolValue]) out[strikeKey()] = @1; else [out removeObjectForKey:strikeKey()]; }
+    if ([f[@"highlight"] isKindOfClass:[NSNumber class]]) out[emphasisKey()] = f[@"highlight"];
+    else if ([f[@"highlight"] isKindOfClass:[NSNull class]]) [out removeObjectForKey:emphasisKey()];
     return out;
 }
 
@@ -2402,7 +2413,7 @@ static void applyFormat(id note, NSMutableAttributedString *source, NSDictionary
         style = restyledStyle(old, want, f[@"checked"]);
     }
     NSRange inside = NSMakeRange(para.location, 0), linkInside = NSMakeRange(para.location, 0);
-    BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"];
+    BOOL runChange = [f[@"clearBold"] boolValue] || f[@"bold"] || f[@"italic"] || f[@"underline"] || f[@"strikethrough"] || f[@"highlight"] != nil;
     BOOL linkChange = formatLink(f) != nil;
     if ((runChange || linkChange) && !emptyParagraph) {
         NSRange asked = NSMakeRange(para.location + [f[@"start"] unsignedIntegerValue], [f[@"length"] unsignedIntegerValue]);
@@ -2478,6 +2489,8 @@ static NSString *formatProblem(NSAttributedString *now, NSArray *got, NSDictiona
         else if (f[@"italic"] && ([f[@"italic"] boolValue] != ((hints & 2) != 0))) problem = @"The text's italic did not read back as asked.";
         else if (f[@"underline"] && ([f[@"underline"] boolValue] != (attrs[underlineKey()] != nil))) problem = @"The text's underline did not read back as asked.";
         else if (f[@"strikethrough"] && ([f[@"strikethrough"] boolValue] != (attrs[strikeKey()] != nil))) problem = @"The text's strikethrough did not read back as asked.";
+        else if ([f[@"highlight"] isKindOfClass:[NSNumber class]] && ![[attrs[emphasisKey()] description] isEqualToString:[f[@"highlight"] description]]) problem = @"The text's highlight did not read back as asked.";
+        else if ([f[@"highlight"] isKindOfClass:[NSNull class]] && attrs[emphasisKey()] != nil) problem = @"The text still has a highlight.";
         if (problem) *stop = YES;
     }];
     return problem;
@@ -2526,6 +2539,7 @@ static NSDictionary *actionEditApply(NSDictionary *args) {
         if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         useEditReplica(note, args);
         // The edit was planned against these bytes. The note must still hold them.
         NSData *saved = savedNoteData(note);
@@ -3063,6 +3077,94 @@ static NSDictionary *insertTableRows(id note, NSManagedObjectContext *m, NSDicti
     return writeResult(out, ok, @"The table did not read back with the new rows and every other cell, and the note's text, unchanged.");
 }
 
+/// delete_row: one row out of a table, every other cell and the note's text as they were. The row goes out with
+/// -[CRTable removeRowAtIndex:], on a copy of the table's document opened for iMCP's replica, merged into the
+/// attachment as set_cell and insert_rows merge theirs. By key and value (the Notes engine's delete-table-row
+/// form) it additionally needs a two-column table that is the note's only attachment, and exactly one row with
+/// those two cells.
+static NSDictionary *deleteTableRow(id note, NSManagedObjectContext *m, NSDictionary *args, BOOL dry) {
+    id att = [args[@"attachment"] isKindOfClass:[NSString class]] ? noteAttachment(note, args[@"attachment"], m) : noteTableAt(note, m, [args[@"table"] unsignedIntegerValue]);
+    if (![strVal(att, @"typeUTI") isEqualToString:kTableUTI]) fail(@"not_a_table", @"That attachment is not a table.");
+    NSArray *rows = tableRows(att);
+    if (!rows) fail(@"notes_private_changed", @"The table could not be read.");
+    NSUInteger columns = rows.count ? [rows[0] count] : 0;
+    NSString *s = bodyOf(note).string;
+    NSUInteger row = 0;
+    BOOL byKey = NO;
+    if ([args[@"row"] isKindOfClass:[NSNumber class]]) {
+        row = [args[@"row"] unsignedIntegerValue];
+        if (row >= rows.count) fail(@"row_not_found", [NSString stringWithFormat:@"The table has %lu rows, counted from 0.", (unsigned long)rows.count]);
+    } else {
+        byKey = YES;
+        NSString *key = [args[@"key"] isKindOfClass:[NSString class]] ? args[@"key"] : nil;
+        NSString *value = [args[@"value"] isKindOfClass:[NSString class]] ? args[@"value"] : @"";
+        if (!key.length) fail(@"invalid_request", @"delete_row by key needs the row's key text.");
+        if (columns != 2) fail(@"selector_conflict", @"Deleting a row by key and value works only on a two-column table.");
+        NSString *ident = strVal(att, @"identifier") ?: @"";
+        NSArray *ids = attachmentIdentifiers(bodyOf(note));
+        if (ids.count != 1 || ![ids[0] isEqualToString:ident]) fail(@"selector_conflict", @"Deleting a row by key and value works only when the table is the note's only attachment.");
+        NSMutableArray *hits = [NSMutableArray array];
+        for (NSUInteger i = 0; i < rows.count; i++) {
+            if ([rows[i][0] isEqualToString:key] && [rows[i][1] isEqualToString:value]) [hits addObject:@(i)];
+        }
+        if (hits.count == 0) fail(@"row_not_found", @"No row has that key and value.");
+        if (hits.count > 1) fail(@"ambiguous_row", @"More than one row has that key and value. Use row.");
+        row = [hits[0] unsignedIntegerValue];
+    }
+    if (rows.count < 2) fail(@"invalid_rows", @"A table keeps at least one row, so its only row cannot be deleted.");
+    NSMutableArray *expected = [rows mutableCopy];
+    [expected removeObjectAtIndex:row];
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"delete_row", @"attachment" : describeAttachment(att, s, attachmentRangeIn(bodyOf(note), strVal(att, @"identifier") ?: @"")),
+        @"row" : @(row), @"rowCountBefore" : @(rows.count), @"columnCount" : @(columns), @"tableBefore" : rows,
+    } mutableCopy];
+    if (byKey) { out[@"key"] = args[@"key"] ?: @""; out[@"value"] = args[@"value"] ?: @""; }
+    if (dry) {
+        out[@"tableAfter"] = expected;
+        return out;
+    }
+
+    NSString *replicaText = [args[@"replicaID"] isKindOfClass:[NSString class]] ? args[@"replicaID"] : nil;
+    NSUUID *replica = replicaText ? [[NSUUID alloc] initWithUUIDString:replicaText] : nil;
+    if (!replica) fail(@"invalid_request", @"An edit needs the replica identity to attribute it to.");
+    if ([att respondsToSelector:SEL_(setCurrentReplicaID:)]) sendV1(att, SEL_(setCurrentReplicaID:), replica);
+    id model = [att respondsToSelector:SEL_(tableModel)] ? send0(att, SEL_(tableModel)) : nil;
+    need(model, SEL_(updateAttachmentByMergingWithTableData:));
+    id data = send0(att, SEL_(mergeableData));
+    if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
+    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
+    need(doc, SEL_(initWithData:replicaID:));
+    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id table = doc ? send0(doc, SEL_(table)) : nil;
+    if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
+    if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
+    need(table, SEL_(removeRowAtIndex:));
+    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(table, SEL_(removeRowAtIndex:), row);
+    if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count - 1) fail(@"notes_private_changed", @"Notes did not remove the row.");
+    id archived = send0(send0(table, SEL_(document)), SEL_(archivedData));
+    if (![archived isKindOfClass:[NSData class]]) fail(@"notes_private_changed", @"Notes gave no data for the edited table.");
+    sendV1(model, SEL_(updateAttachmentByMergingWithTableData:), archived);
+    if ([model respondsToSelector:SEL_(regenerateTextContentInNote)]) sendV0(model, SEL_(regenerateTextContentInNote));
+    if ([att respondsToSelector:SEL_(isInNoteTitleOrSnippet)] && sendB0(att, SEL_(isInNoteTitleOrSnippet)) && [note respondsToSelector:SEL_(regenerateTitle:snippet:)]) {
+        ((BOOL (*)(id, SEL, BOOL, BOOL))objc_msgSend)(note, SEL_(regenerateTitle:snippet:), YES, YES);
+    }
+    if ([note respondsToSelector:SEL_(markShareDirtyIfNeededWithReason:)]) ((V1)objc_msgSend)(note, SEL_(markShareDirtyIfNeededWithReason:), @"Deleted table row");
+    markChanged(note, @"Deleted table row");
+    if (!isEqualRows(tableRows(att), expected)) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The table, as the edit left it in memory, did not have the row removed with every other cell unchanged, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = isEqualRows(saved[@"rows"], expected) && ![saved[@"marked"] boolValue] && savedTextIs(saved, s);
+    [out removeObjectForKey:@"tableBefore"];
+    out[@"changed"] = @YES;
+    out[@"rowCount"] = @(expected.count);
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The table did not read back with the row deleted and every other cell, and the note's text, unchanged.");
+}
+
 /// delete_attachment: the attachment leaves the text and is deleted as Notes deletes one that is no longer in use.
 static NSDictionary *deleteNoteAttachment(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
     id att = noteAttachment(note, args[@"attachment"], m);
@@ -3232,12 +3334,14 @@ static NSDictionary *actionEditObject(NSDictionary *args) {
         if (![args[@"expectedRevisions"] isKindOfClass:[NSDictionary class]]) fail(@"invalid_request", @"An edit needs the revision that it was planned against.");
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         NSAttributedString *before = bodyOf(note);
         if (![sha256OfText(before.string) isEqualToString:args[@"beforeTextSHA256"] ?: @""]) fail(@"stale", kStaleMessage);
         NSString *op = [args[@"op"] isKindOfClass:[NSString class]] ? args[@"op"] : @"";
         BOOL dry = [args[@"dryRun"] boolValue];
         if ([op isEqualToString:@"set_cell"]) return editTableCell(note, m, args, dry);
         if ([op isEqualToString:@"insert_rows"]) return insertTableRows(note, m, args, dry);
+        if ([op isEqualToString:@"delete_row"]) return deleteTableRow(note, m, args, dry);
         if ([op isEqualToString:@"delete_attachment"]) return deleteNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"move_attachment"]) return moveNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"insert_attachment"]) return insertNoteAttachment(note, m, args, before, dry);

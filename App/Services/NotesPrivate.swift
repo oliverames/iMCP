@@ -159,7 +159,7 @@ enum NotesPrivate {
 
     // MARK: - Checklists and tables
 
-    static let maxChecklistItems = 20
+    static let maxChecklistItems = 128
     static let maxChecklistItemLength = 1000
 
     static func checklistItems(_ args: [String: Any]) throws -> [String] {
@@ -550,28 +550,44 @@ enum NotesPrivate {
             _ = try NotesEdit.parse(edit)
             return Request(action: "table.edit", args: edit)
         }
-        try reject(args, allowed: ["action", "id", "rows", "expectedContentHash", "linkify"])
+        try reject(
+            args,
+            allowed: [
+                "action", "id", "rows", "expectedContentHash", "linkify", "folderIdentifier", "folder_identifier",
+            ]
+        )
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
+        let folderGuardValue = try folderGuard(args)
         if action == "get" {
-            if args["rows"] != nil || args["expectedContentHash"] != nil || args["linkify"] != nil {
+            if args["rows"] != nil || args["expectedContentHash"] != nil || args["linkify"] != nil
+                || folderGuardValue != nil
+            {
                 throw fail("invalid_arguments", "get takes only id.")
             }
             return Request(action: "table.get", args: ["id": id])
         }
         var out: [String: Any] = ["id": id, "rows": try tableRows(args)]
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+        if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
         return Request(action: "table.create", args: out, expectedHashes: try expectedHash(args, for: id))
     }
 
     private static func link(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "target", "label", "expectedContentHash", "url", "card"])
+        try reject(
+            args,
+            allowed: [
+                "action", "id", "target", "label", "expectedContentHash", "url", "card", "folderIdentifier",
+                "folder_identifier",
+            ]
+        )
         let action = try oneOf(args, "action", ["get", "list", "insert", "insert_url"])
         let id = try noteID(args)
+        let folderGuardValue = try folderGuard(args)
         switch action {
         case "get", "list":
             if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil
-                || args["url"] != nil || args["card"] != nil
+                || args["url"] != nil || args["card"] != nil || folderGuardValue != nil
             {
                 throw fail("invalid_arguments", "\(action) takes only id.")
             }
@@ -593,6 +609,7 @@ enum NotesPrivate {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
             }
+            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
             return Request(action: "link.url", args: out, expectedHashes: try expectedHash(args, for: id))
         default:
             if args["url"] != nil || args["card"] != nil {
@@ -603,6 +620,7 @@ enum NotesPrivate {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
             }
+            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
             return Request(action: "link.insert", args: out, expectedHashes: try expectedHash(args, for: id))
         }
     }
@@ -774,7 +792,9 @@ enum NotesPrivate {
                     (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 ))
         {
-            guard let flag = args["dryRun"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
+            // notes_edit also takes the engine's dry_run spelling; the table edits take only dryRun.
+            let raw = args["dryRun"] ?? (tool == NotesEdit.toolName ? args["dry_run"] : nil)
+            guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
             return !flag.boolValue
         }
         // The action as validation reads it, so this check and the bridge act on the same value.

@@ -199,9 +199,239 @@ final class NotesEditTests: XCTestCase {
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_edit", arguments: [:]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dryRun": false]))
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dryRun": true]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dry_run": NSNumber(value: true)]))
         // Anything that is not the boolean true is a write, as validation would refuse it anyway.
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dryRun": 1]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dryRun": "true"]))
+    }
+
+    // MARK: The engine's operations, folder guard and revision token
+
+    private func operations(_ ops: [[String: Any]], extra: [String: Any] = [:]) throws -> NotesEdit.Parsed {
+        var args: [String: Any] = ["id": id, "expectedContentHash": "abc", "operations": ops]
+        for (key, value) in extra { args[key] = value }
+        return try NotesEdit.parse(args)
+    }
+
+    private func operationCode(_ ops: [[String: Any]], extra: [String: Any] = [:]) -> String? {
+        do {
+            _ = try operations(ops, extra: extra)
+            return nil
+        } catch { return (error as? NotesPrivate.Failure)?.code }
+    }
+
+    private func engineReplace(_ fields: [String: Any]) -> [String: Any] {
+        ["selector": fields].merging(["replacement": ["text": "Pack light"]]) { $1 }
+    }
+
+    func testEngineTextReplacementBecomesReplaceTextOrParagraph() throws {
+        let substring = engineReplace(["kind": "text", "text": "Pack"])
+        XCTAssertEqual(
+            try operations([substring]).edits,
+            [.replaceText(.match(try NoteEdit.TextMatch("Pack")), with: "Pack light")]
+        )
+        let equals = engineReplace(["kind": "text", "text": "Pack", "match": "equals"])
+        XCTAssertEqual(
+            try operations([equals]).edits,
+            [.replaceText(.paragraphText(.containing("Pack")), with: "Pack light")]
+        )
+        // Plain runs join into the replacement text; an occurrence passes through.
+        let runs: [String: Any] = [
+            "selector": ["kind": "text", "text": "Pack", "occurrence": 1],
+            "replacement": ["runs": [["text": "Pack "], ["text": "light"]]],
+        ]
+        XCTAssertEqual(
+            try operations([runs]).edits,
+            [.replaceText(.match(try NoteEdit.TextMatch("Pack", occurrence: 1)), with: "Pack light")]
+        )
+        // The default op is replace, and an operation id changes nothing.
+        let bare: [String: Any] = [
+            "id": "first", "selector": ["kind": "text", "text": "Pack"], "replacement": ["text": "Pack light"],
+        ]
+        XCTAssertEqual(try operations([bare]).edits.count, 1)
+    }
+
+    func testEngineInsertAfterAndBlockReplacementBecomeInsertAndDelete() throws {
+        let insert: [String: Any] = [
+            "op": "insert_after",
+            "selector": ["kind": "text", "text": "Trip", "match": "equals"],
+            "replacement": [
+                "blocks": [
+                    ["type": "body", "text": "Book"],
+                    ["type": "checklist", "items": [["text": "Pack", "checked": true]]],
+                ]
+            ],
+        ]
+        XCTAssertEqual(
+            try operations([insert]).edits,
+            [
+                .insertParagraphs(
+                    [.init("Book"), .init("Pack", style: .checklist, isChecked: true)],
+                    at: .after(.containing("Trip"))
+                )
+            ]
+        )
+        let replaceBlocks: [String: Any] = [
+            "selector": ["kind": "text", "text": "Pack", "match": "equals"],
+            "replacement": ["blocks": [["type": "heading", "text": "Head"]]],
+        ]
+        XCTAssertEqual(
+            try operations([replaceBlocks]).edits,
+            [
+                .insertParagraphs([.init("Head", style: .body)], at: .after(.containing("Pack"))),
+                .deleteParagraphs(.containing("Pack"), through: nil),
+            ]
+        )
+        // A heading block keeps its style through the inserted paragraph.
+        let made = try operations([replaceBlocks])
+        XCTAssertNil(made.objectEdit)
+    }
+
+    func testEngineAttachmentSelectorWithEmptyBlocksDeletesTheAttachment() throws {
+        let op: [String: Any] = [
+            "selector": ["kind": "attachment", "identifier": "11111111-2222-3333-4444-555555555555"],
+            "replacement": ["blocks": [Any]()],
+        ]
+        XCTAssertEqual(
+            try operations([op]).objectEdit,
+            .deleteAttachment("11111111-2222-3333-4444-555555555555")
+        )
+    }
+
+    func testEngineFormsNotesEditCannotDoAreRefusedNotDropped() {
+        func textOp(_ selector: [String: Any], _ replacement: [String: Any]) -> [String: Any] {
+            ["selector": selector, "replacement": replacement]
+        }
+        let textSelector: [String: Any] = ["kind": "text", "text": "Pack"]
+        XCTAssertEqual(
+            operationCode([
+                [
+                    "op": "trim_line_breaks_before", "selector": textSelector,
+                    "expectedLineBreaksBefore": 2, "lineBreaksBefore": 1,
+                ]
+            ]),
+            "unsupported_operation"
+        )
+        XCTAssertEqual(
+            operationCode([textOp(textSelector, ["text": "x"]).merging(["expectedCount": 2]) { $1 }]),
+            "unsupported_operation"
+        )
+        XCTAssertEqual(
+            operationCode([
+                textOp(["kind": "styled", "style": "heading"], ["blocks": [["type": "body", "text": "x"]]])
+            ]),
+            "unsupported_selector"
+        )
+        XCTAssertEqual(
+            operationCode([textOp(["kind": "blank", "style": "heading"], ["blocks": [Any]()])]),
+            "unsupported_selector"
+        )
+        XCTAssertEqual(
+            operationCode([textOp(textSelector, ["runs": [["text": "x", "bold": true]]])]),
+            "unsupported_runs"
+        )
+        XCTAssertEqual(
+            operationCode([textOp(textSelector, ["blocks": [["type": "body", "text": "x"]]])]),
+            "unsupported_replacement"
+        )
+        XCTAssertEqual(
+            operationCode([
+                textOp(
+                    ["kind": "attachment", "identifier": "A1", "expectedUti": "public.jpeg"],
+                    ["blocks": [Any]()]
+                )
+            ]),
+            "unsupported_selector"
+        )
+        XCTAssertEqual(
+            operationCode([
+                textOp(
+                    ["kind": "attachment", "identifier": "A1"],
+                    ["blocks": [["type": "body", "text": "x"]]]
+                )
+            ]),
+            "unsupported_replacement"
+        )
+        XCTAssertEqual(
+            operationCode([
+                [
+                    "op": "insert_after", "selector": ["kind": "text", "text": "Trip", "match": "equals"],
+                    "replacement": ["blocks": [["type": "quote", "text": "x"]]],
+                ]
+            ]),
+            "unsupported_block"
+        )
+        XCTAssertEqual(
+            code(
+                [["op": "delete_paragraph", "paragraph": ["index": 0]]],
+                extra: ["operations": [textOp(textSelector, ["text": "x"])]]
+            ),
+            "invalid_edits"
+        )
+    }
+
+    func testEngineAliasesFolderGuardHashAndTokenParse() throws {
+        let one: [String: Any] = ["op": "delete_paragraph", "paragraph": ["index": 0]]
+        let uuid = "6B2B2A52-1111-2222-3333-444455556666"
+        XCTAssertEqual(try NotesEdit.parse(["note_uuid": uuid, "expectedContentHash": "h", "edits": [one]]).id, uuid)
+        XCTAssertEqual(
+            try NotesEdit.parse(["id": id, "dryRun": true, "folder_identifier": "F1", "edits": [one]]).folderIdentifier,
+            "F1"
+        )
+        XCTAssertNil(try NotesEdit.parse(["id": id, "dryRun": true, "edits": [one]]).expectedHash)
+        XCTAssertEqual(
+            code([one], extra: ["folderIdentifier": "F1", "folder_identifier": "F2"]),
+            "invalid_arguments"
+        )
+        let token = NotesEdit.encodeEditRevision(NotesEdit.EditRevision(note: id, folder: "F1", hash: "abc"))
+        XCTAssertEqual(
+            try NotesEdit.decodeEditRevision(token),
+            NotesEdit.EditRevision(note: id, folder: "F1", hash: "abc")
+        )
+        XCTAssertThrowsError(try NotesEdit.decodeEditRevision("not a token")) { error in
+            XCTAssertTrue(error is NotesEdit.EditRevisionError)
+        }
+        let applied = try NotesEdit.parse(["id": id, "revision_before": token, "edits": [one]])
+        XCTAssertEqual(applied.expectedHash, "abc")
+        XCTAssertEqual(applied.revision?.folder, "F1")
+        XCTAssertEqual(code([one], extra: ["dryRun": true, "revisionBefore": token]), "invalid_arguments")
+        XCTAssertEqual(
+            code([one], extra: ["revisionBefore": token, "expectedContentHash": "other"]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(code([one], extra: ["revisionBefore": "garbage"]), "invalid_revisionBefore")
+    }
+
+    func testFormatTextHighlightParsesAColorNameOrItsRemoval() throws {
+        let coloured = try parse([
+            ["op": "format_text", "paragraph": ["index": 0], "highlight": "Mint"]
+        ])
+        XCTAssertEqual(coloured.formats.first?.highlight, .set(4))
+        let cleared = try parse([
+            ["op": "format_text", "paragraph": ["index": 0], "highlight": NSNull()]
+        ])
+        XCTAssertEqual(cleared.formats.first?.highlight, .clear)
+        XCTAssertEqual(
+            code([["op": "format_text", "paragraph": ["index": 0], "highlight": "Green"]]),
+            "invalid_highlight"
+        )
+    }
+
+    func testDeleteRowByNumberOrByKeyAndValue() throws {
+        let attachment = "11111111-2222-3333-4444-555555555555"
+        XCTAssertEqual(
+            try parse([["op": "delete_row", "attachment": attachment, "row": 2]]).objectEdit,
+            .deleteRow(table: .attachment(attachment), row: 2, key: nil, value: nil)
+        )
+        XCTAssertEqual(
+            try parse([["op": "delete_row", "table": 0, "key": "Name", "value": ""]]).objectEdit,
+            .deleteRow(table: .index(0), row: nil, key: "Name", value: "")
+        )
+        XCTAssertEqual(
+            code([["op": "delete_row", "table": 0, "row": 1, "key": "Name"]]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(code([["op": "delete_row", "table": 0]]), "missing_key")
     }
 
     // MARK: The tool
@@ -211,13 +441,15 @@ final class NotesEditTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testTheSchemaIsAnObjectWithFlatEditsAndRequiredHash() throws {
+    func testTheSchemaIsAnObjectWithFlatEditsAndTheEngineSpellings() throws {
         let defaults = suite()
         NotesWriteTools.setWritesEnabled(true, in: defaults)
         let tool = NotesPrivateTools.edit(defaults: defaults)
         let root = try schema(tool)
         XCTAssertEqual(root["type"] as? String, "object")
-        XCTAssertEqual(Set(root["required"] as? [String] ?? []), ["id", "expectedContentHash", "edits"])
+        // Nothing is required at the schema root: the note may be id, note_uuid or note_id, the
+        // edits may be operations, and the hash may come from a revisionBefore instead.
+        XCTAssertEqual(Set(root["required"] as? [String] ?? []), [])
         XCTAssertEqual(Set((root["properties"] as? [String: Any] ?? [:]).keys), NotesEdit.allowedProperties)
         let edits = try XCTUnwrap((root["properties"] as? [String: Any])?["edits"] as? [String: Any])
         XCTAssertEqual(edits["minItems"] as? Int, 1)
@@ -690,6 +922,52 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.result?["verified"] as? Bool, true)
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, false)
         XCTAssertEqual(ran.result?["contentHash"] as? String, NotesContentHash.hash(of: "Plan"))
+    }
+
+    func testADryRunWithoutAHashMintsARevisionBeforeFromTheNote() async throws {
+        let ran = await call(
+            dryRun: true,
+            writes: false,
+            extra: ["expectedContentHash": NSNull(), "folder_identifier": "folder-1"]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["edit_snapshot", "edit_decode"])
+        let revision = try NotesEdit.decodeEditRevision(
+            try XCTUnwrap(ran.result?["revisionBefore"] as? String)
+        )
+        XCTAssertEqual(revision.note, "x-coredata://S/ICNote/p9")
+        XCTAssertEqual(revision.folder, "folder-1")
+        XCTAssertEqual(revision.hash, NotesContentHash.hash(of: "Plan"))
+        XCTAssertEqual(ran.result?["baseContentHash"] as? String, revision.hash)
+    }
+
+    func testAnApplyWithARevisionBeforeIsHeldToTheNoteFolderAndText() async throws {
+        func token(note: String = "x-coredata://S/ICNote/p9", folder: String = "f") -> String {
+            NotesEdit.encodeEditRevision(
+                NotesEdit.EditRevision(note: note, folder: folder, hash: NotesContentHash.hash(of: "Plan"))
+            )
+        }
+        let ran = await call(
+            dryRun: false,
+            writes: true,
+            extra: ["expectedContentHash": NSNull(), "revisionBefore": token()]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_decode", "edit_apply"])
+        let apply = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertEqual(apply.args["folderIdentifier"] as? String, "f")
+        let wrongNote = await call(
+            dryRun: false,
+            writes: true,
+            extra: ["expectedContentHash": NSNull(), "revisionBefore": token(note: "x-coredata://S/ICNote/p999")]
+        )
+        XCTAssertEqual((wrongNote.error as? NotesPrivate.Failure)?.code, "invalid_revisionBefore")
+        let wrongFolder = await call(
+            dryRun: false,
+            writes: true,
+            extra: ["expectedContentHash": NSNull(), "revisionBefore": token(folder: "elsewhere")]
+        )
+        XCTAssertEqual((wrongFolder.error as? NotesPrivate.Failure)?.code, "stale")
     }
 
     func testAnEmptyLastParagraphNeverPairsWithAnEmptyParagraphInTheMiddle() throws {
@@ -2059,6 +2337,26 @@ final class NotesEditObjectTests: XCTestCase {
         XCTAssertEqual(ran.result?["dryRun"] as? Bool, true)
         XCTAssertEqual(ran.result?["planner"] as? String, "object")
         XCTAssertFalse(FileManager.default.fileExists(atPath: ran.backups.path))
+    }
+
+    func testADeleteRowDryRunMintsARevisionBeforeWithTheTableDigest() async throws {
+        let tableRows: [[String]] = [["a", "b"], ["c", "d"]]
+        let ran = await run(
+            ["op": "delete_row", "attachment": attachment, "key": "c", "value": "d"],
+            dryRun: true,
+            states: [rows(row("A1"))],
+            plan: ["op": "delete_row", "tableBefore": tableRows, "tableAfter": [["a", "b"]]]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        let write = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertEqual(write.args["key"] as? String, "c")
+        XCTAssertEqual(write.args["value"] as? String, "d")
+        let revision = try NotesEdit.decodeEditRevision(
+            try XCTUnwrap(ran.result?["revisionBefore"] as? String)
+        )
+        XCTAssertEqual(revision.note, id)
+        XCTAssertEqual(revision.table, NotesEdit.tableDigest(tableRows))
     }
 
     func testADeleteBacksUpFirstAndExpectsOnlyItsAttachmentToBeMarked() async throws {
