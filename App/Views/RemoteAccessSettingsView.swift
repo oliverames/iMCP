@@ -46,6 +46,9 @@ struct RemoteAccessSettingsView: View {
                 publicAddressSection
                 advancedSection
             }
+            if serverController.hub.identity == nil {
+                JoinHubSection(hub: serverController.hub)
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Remote Access")
@@ -312,6 +315,7 @@ private struct HubSettingsSection: View {
     @State private var nickname = ""
     @State private var forgetting: String?
     @State private var trusting: String?
+    @State private var isConfirmingLeaveHub = false
     /// The key shown when Trust was pressed, which is the only key that Trust pins.
     @State private var trustingKey: String?
 
@@ -328,6 +332,34 @@ private struct HubSettingsSection: View {
                 }
                 RowLabel(title: "Serving now", subtitle: servingText(identity)) {
                     SettingsIcon(symbol: "arrow.triangle.branch", color: .blue)
+                }
+                if let code = hub.joinCode {
+                    Button {
+                        copyToSettingsPasteboard(code)
+                    } label: {
+                        RowLabel(title: "Copy Join Details") {
+                            SettingsIcon(symbol: "link", color: .teal)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                if isManuallyJoined(identity) {
+                    Button {
+                        isConfirmingLeaveHub = true
+                    } label: {
+                        RowLabel(title: "Leave Hub…") {
+                            SettingsIcon(symbol: "rectangle.portrait.and.arrow.right", color: .red)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .alert("Leave this hub?", isPresented: $isConfirmingLeaveHub) {
+                        Button("Leave Hub", role: .destructive) { hub.leaveHub() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(
+                            "This Mac stops syncing with the hub and forgets its hub key. The other Macs keep serving."
+                        )
+                    }
                 }
             }
             if let error = hub.lastError {
@@ -391,6 +423,23 @@ private struct HubSettingsSection: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text(trustMessage(trusting, key: trustingKey))
+            }
+            if !hub.peers.isEmpty {
+                Section {
+                    ForEach(hub.peers) { peer in
+                        RowLabel(
+                            title: hub.macs.name(for: peer.node),
+                            subtitle: "\(peer.node).\(identity.domain), \(otherServerStatus(peer))"
+                        ) {
+                            SettingsIcon(
+                                symbol: "desktopcomputer",
+                                color: hub.serving == peer.node ? .green : .gray
+                            )
+                        }
+                    }
+                } header: {
+                    Text("Other Servers")
+                }
             }
         }
     }
@@ -517,6 +566,20 @@ private struct HubSettingsSection: View {
         return parts.joined(separator: ", ")
     }
 
+    /// A Mac that joined by a join code, rather than through the dev bootstrap's domain.
+    private func isManuallyJoined(_ identity: HubIdentity) -> Bool {
+        identity.domain != FunnelPolicy.normalizedHost(DevBootstrap.cloudflareNodeDomain ?? "")
+    }
+
+    private func otherServerStatus(_ peer: HubController.PeerStatus) -> String {
+        if hub.serving == peer.node { return "Serving now" }
+        if hub.macs.isPaused(peer.node) { return "Paused" }
+        if let lastSeen = peer.lastSeen {
+            return "Last seen \(lastSeen.formatted(.relative(presentation: .named)))"
+        }
+        return "Not seen"
+    }
+
     private func servingText(_ identity: HubIdentity) -> String {
         guard let serving = hub.serving else { return "Not known yet" }
         let name = hub.macs.name(for: serving)
@@ -543,6 +606,53 @@ private struct HubSettingsSection: View {
     private func seenText(_ date: Date?) -> String {
         guard let date else { return "Not seen" }
         return isRecent(date) ? "Up" : "Last seen \(date.formatted(.relative(presentation: .named)))"
+    }
+}
+
+/// Joining a hub with a join code copied from a Mac that is in it, below the usual Tailscale choices.
+private struct JoinHubSection: View {
+    @ObservedObject var hub: HubController
+
+    @State private var code = ""
+    @State private var macName = ""
+    @State private var isJoining = false
+
+    var body: some View {
+        Section {
+            TextField("Join code", text: $code)
+            TextField("Mac name (optional)", text: $macName)
+            LabeledContent {
+                Button("Join Hub") {
+                    isJoining = true
+                    let name = macName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        _ = await hub.join(code: code, name: name.isEmpty ? nil : name)
+                        isJoining = false
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isJoining || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } label: {
+                RowLabel(
+                    title: "Join this hub",
+                    subtitle: "This Mac then shares settings and app approvals with the hub's Macs"
+                ) {
+                    SettingsIcon(symbol: "link.circle.fill", color: .indigo)
+                }
+            }
+            if isJoining {
+                Label("Joining…", systemImage: "hourglass")
+                    .foregroundStyle(.secondary)
+            }
+            if let error = hub.lastError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Join a Hub")
+        } footer: {
+            Text("Copy the join details from another Mac in Settings, then paste them here.")
+        }
     }
 }
 

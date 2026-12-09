@@ -60,6 +60,39 @@ struct HubIdentity: Equatable, Sendable {
         let role = HubRole(rawValue: defaults.string(forKey: DefaultsKey.role) ?? "") ?? .fallback
         return HubIdentity(node: node, domain: domain, role: role)
     }
+
+    /// A code that joins another Mac to this hub: the hub's domain and its key, as `imcp-hub://<domain>/<token>`.
+    static func joinCode(domain: String, token: Data) -> String {
+        "imcp-hub://\(FunnelPolicy.normalizedHost(domain))/\(token.base64EncodedString())"
+    }
+
+    /// The domain and hub key in a join code, or `nil` if the code is malformed.
+    static func parseJoinCode(_ code: String) -> (domain: String, token: Data)? {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("imcp-hub://") else { return nil }
+        let rest = trimmed.dropFirst("imcp-hub://".count)
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let tokenText = String(rest[rest.index(after: slash)...])
+        guard !tokenText.isEmpty,
+            tokenText.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "/" || $0 == "=") }),
+            let token = HubKeyStore.key(fromBase64: tokenText)
+        else { return nil }
+        let domain = FunnelPolicy.normalizedHost(String(rest[..<slash]))
+        guard isValidJoinDomain(domain) else { return nil }
+        return (domain, token)
+    }
+
+    private static func isValidJoinDomain(_ domain: String) -> Bool {
+        guard !domain.isEmpty, domain.count <= 253 else { return false }
+        for label in domain.split(separator: ".", omittingEmptySubsequences: false) {
+            let startsRight = label.first.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false
+            let endsRight = label.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false
+            guard !label.isEmpty, label.count <= 63, startsRight, endsRight,
+                label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+            else { return false }
+        }
+        return true
+    }
 }
 
 // MARK: - Key
@@ -112,6 +145,12 @@ enum HubKeyStore {
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw KeychainClientRecordStorage.Error.status(status) }
+    }
+
+    /// Removes the stored hub key.
+    @discardableResult
+    static func delete() -> Bool {
+        SecItemDelete(query as CFDictionary) == errSecSuccess
     }
 }
 
@@ -185,6 +224,26 @@ enum HubSigning {
         Data("imcp-hub-grants-v2\n\(field(node))\(field(String(issuedAt)))\(json)".utf8)
     }
 
+    /// The bytes signed for the Macs' arrangement: the signing Mac's public key, its stamp in whole milliseconds,
+    /// the serving order, the paused Macs, and the nicknames by node. The hub carries `signer` (the public key) and
+    /// `sig` through raw, so the Macs can check the arrangement against their pinned keys.
+    static func arrangementMessage(
+        signer: String,
+        updatedAt: Int64,
+        order: [String],
+        paused: [String],
+        nicknames: [String: String]
+    ) -> Data {
+        let canonical = nicknames.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
+        let orderPart = order.joined(separator: ",")
+        let pausedPart = paused.joined(separator: ",")
+        let text =
+            "imcp-hub-arrangement-v1\n\(field(signer))\(field(String(updatedAt)))"
+            + "\(field(orderPart))\(field(pausedPart))\(field(canonical))"
+        return Data(text.utf8)
+    }
+
     /// The bytes signed for one setting change: the Mac, the key, the value or its removal, and the exact stamp.
     static func settingMessage(node: String, key: String, value: String?, updatedAt: Double) -> Data {
         let valuePart = value.map { "v" + field($0) } ?? "n"
@@ -238,6 +297,27 @@ enum HubSigning {
             let message = settingMessage(node: node, key: key, value: entry.value, updatedAt: entry.updatedAt)
             return verify(entry.sig, message: message, publicKey: publicKey)
         }
+    }
+
+    /// Whether this arrangement was signed by a trusted Mac and isn't stamped more than a minute ahead of `now`.
+    /// `keyFor` gives the key to check `signer`'s signature with, or `nil` for a signer that isn't trusted.
+    static func verifiedArrangement(
+        _ macs: HubMacs,
+        now: Double,
+        keyFor: (String) -> String?
+    ) -> Bool {
+        guard let signer = macs.signer, !signer.isEmpty, let sig = macs.sig, !sig.isEmpty,
+            let updatedAt = macs.updatedAt, Double(updatedAt) <= now + maximumClockLead,
+            let publicKey = keyFor(signer)
+        else { return false }
+        let message = arrangementMessage(
+            signer: signer,
+            updatedAt: updatedAt,
+            order: macs.order,
+            paused: macs.paused,
+            nicknames: macs.nicknames
+        )
+        return verify(sig, message: message, publicKey: publicKey)
     }
 }
 
@@ -613,6 +693,12 @@ struct HubMacs: Codable, Equatable, Sendable {
     var order: [String] = []
     var paused: [String] = []
     var nicknames: [String: String] = [:]
+    /// The signing Mac's public key, when the arrangement was signed (see ``HubSigning/arrangementMessage``).
+    var signer: String? = nil
+    /// The arrangement's signature: base64 of the 64-byte signature over the signed bytes.
+    var sig: String? = nil
+    /// When the signing Mac stamped the arrangement, in whole milliseconds since 1970.
+    var updatedAt: Int64? = nil
 
     static let maximumNicknameLength = 60
 
@@ -725,6 +811,15 @@ final class HubController: ObservableObject {
     /// Set once this Mac has re-sent its settings signed, after updating from a build that didn't sign them.
     static let resignedDefaultsKey = "hubSettingsResigned"
 
+    /// Whether this Mac has applied a signed arrangement (kept here only, never synced). An unsigned arrangement
+    /// is taken only until then, so nothing unverified can replace a signed one afterwards.
+    static let appliedSignedArrangementDefaultsKey = "hubAppliedSignedArrangement"
+
+    var hasAppliedSignedArrangement: Bool {
+        get { defaults.bool(forKey: Self.appliedSignedArrangementDefaultsKey) }
+        set { defaults.set(newValue, forKey: Self.appliedSignedArrangementDefaultsKey) }
+    }
+
     static let syncInterval: Duration = .seconds(10)
 
     @Published private(set) var identity: HubIdentity?
@@ -746,6 +841,7 @@ final class HubController: ObservableObject {
     private let oauth: OAuthAuthority
     private let transport: HubClient.Transport
     private let calendarNames: @MainActor () -> [String: CalendarNames]
+    private let computerName: String?
     private let publicResources: (@MainActor () -> Set<String>)?
     private var key: Data?
     private var state: HubSettingsState
@@ -783,6 +879,7 @@ final class HubController: ObservableObject {
         self.oauth = oauth
         self.transport = transport
         self.calendarNames = calendarNames
+        self.computerName = computerName
 
         if defaults === UserDefaults.standard {
             DevBootstrap.seedHubIfNeeded(defaults: defaults, computerName: computerName) { secret in
@@ -832,6 +929,88 @@ final class HubController: ObservableObject {
 
     /// This Mac's public signing key, as the other Macs see it.
     var signingPublicKey: String? { signingKey.map(HubSigning.publicKey(of:)) }
+
+    /// A join code for another Mac to join this hub, when this Mac joined one and has its key.
+    var joinCode: String? {
+        guard let identity else { return nil }
+        let stored = (defaults === UserDefaults.standard ? HubKeyStore.load() : nil) ?? key
+        guard let stored else { return nil }
+        return HubIdentity.joinCode(domain: identity.domain, token: stored)
+    }
+
+    /// Writes the join defaults for `domain` (and `name`, sanitized, when it gives one). Split from the Keychain
+    /// write so tests can check this half with their own defaults.
+    nonisolated static func writeJoinDefaults(domain: String, name: String?, defaults: UserDefaults) {
+        defaults.set(FunnelPolicy.normalizedHost(domain), forKey: HubIdentity.DefaultsKey.nodeDomain)
+        if let name, let sanitized = RemoteAccessServer.sanitizedHostname(name), !sanitized.isEmpty {
+            defaults.set(sanitized, forKey: HubIdentity.DefaultsKey.ownNode)
+        }
+    }
+
+    /// Clears the join defaults `join` wrote.
+    nonisolated static func clearJoinDefaults(defaults: UserDefaults) {
+        defaults.removeObject(forKey: HubIdentity.DefaultsKey.nodeDomain)
+        defaults.removeObject(forKey: HubIdentity.DefaultsKey.ownNode)
+    }
+
+    /// Re-reads this Mac's hub identity after a join or a leave, and gives the tunnel its new address. Identity
+    /// is only resolved while a domain is stored, so leaving a hub stops it instead of falling back to the
+    /// bootstrap's domain.
+    private func reloadIdentity() {
+        if defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain) != nil {
+            identity = HubIdentity.resolve(defaults: defaults, computerName: computerName)
+        } else {
+            identity = nil
+        }
+        tunnel.configureHub(nodeHostname: identity?.nodeHost)
+    }
+
+    /// Joins the hub named by a join code, storing its key and this Mac's name when one is given, then restarts
+    /// hub sync. Returns whether this Mac joined.
+    @discardableResult
+    func join(code: String, name: String? = nil) async -> Bool {
+        guard let parsed = HubIdentity.parseJoinCode(code) else {
+            lastError = "That join code isn't valid. Copy it again from the other Mac."
+            return false
+        }
+        if defaults === UserDefaults.standard {
+            do {
+                try HubKeyStore.save(parsed.token)
+            } catch {
+                lastError = error.localizedDescription
+                return false
+            }
+        }
+        key = parsed.token
+        hasKey = true
+        Self.writeJoinDefaults(domain: parsed.domain, name: name, defaults: defaults)
+        reloadIdentity()
+        guard identity != nil else {
+            lastError = "iMCP+ couldn't use that join code to name this Mac."
+            return false
+        }
+        lastError = nil
+        start()
+        await syncNow()
+        return identity != nil
+    }
+
+    /// Leaves the hub this Mac joined manually: forgets its domain, name and hub key, and stops syncing.
+    func leaveHub() {
+        if defaults === UserDefaults.standard {
+            HubKeyStore.delete()
+        }
+        key = nil
+        hasKey = false
+        Self.clearJoinDefaults(defaults: defaults)
+        reloadIdentity()
+        stop()
+        peers = []
+        serving = nil
+        lastSync = nil
+        macs = HubMacs()
+        lastError = nil
+    }
 
     /// Starts the sync loop. Called once the server is up.
     func start() {
@@ -901,20 +1080,26 @@ final class HubController: ObservableObject {
     }
 
     /// Drops another Mac from the hub, and this Mac's trust in its key. It joins again at its next sync if it is
-    /// still running.
+    /// still running. The signed arrangement without it goes first, so the hub can't relay it back in.
     func forget(_ node: String) async {
         guard node != identity?.node else { return }
+        var next = macs
+        next.order.removeAll { $0 == node }
+        next.paused.removeAll { $0 == node }
+        next.nicknames[node] = nil
+        await save(next)
+        if let client {
+            do {
+                try await client.forget(node)
+                peers.removeAll { $0.node == node }
+                lastError = nil
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
         if trustStore.unpin(node) {
             trustStore.save(to: defaults)
             refreshTrust()
-        }
-        guard let client else { return }
-        do {
-            try await client.forget(node)
-            peers.removeAll { $0.node == node }
-            lastError = nil
-        } catch {
-            lastError = error.localizedDescription
         }
         await syncNow()
     }
@@ -927,10 +1112,32 @@ final class HubController: ObservableObject {
     private func save(_ next: HubMacs) async {
         guard let client else { return }
         let before = macs
-        macs = next
+        var stamped = next
+        let updatedAt = Int64((Date().timeIntervalSince1970 * 1000).rounded())
+        stamped.updatedAt = updatedAt
+        if let signingKey, let signer = signingPublicKey {
+            stamped.signer = signer
+            stamped.sig = HubSigning.sign(
+                HubSigning.arrangementMessage(
+                    signer: signer,
+                    updatedAt: updatedAt,
+                    order: stamped.order,
+                    paused: stamped.paused,
+                    nicknames: stamped.nicknames
+                ),
+                with: signingKey
+            )
+        } else {
+            stamped.signer = nil
+            stamped.sig = nil
+        }
+        macs = stamped
         do {
-            macs = try await client.setMacs(next)
+            macs = try await client.setMacs(stamped)
             lastError = nil
+            if macs.signer != nil, macs.sig != nil, !hasAppliedSignedArrangement {
+                hasAppliedSignedArrangement = true
+            }
         } catch {
             macs = before
             lastError = error.localizedDescription
@@ -940,8 +1147,9 @@ final class HubController: ObservableObject {
 
     /// One sync with the hub.
     func syncNow() async {
-        guard !isSyncing, let identity, let key else {
-            if key == nil { lastError = "This Mac has no hub key." }
+        guard !isSyncing else { return }
+        guard let identity, let key else {
+            if self.identity != nil, self.key == nil { lastError = "This Mac has no hub key." }
             return
         }
         isSyncing = true
@@ -994,14 +1202,14 @@ final class HubController: ObservableObject {
         lastError = nil
         lastSync = Date()
         serving = response.serving
-        if let macs = response.macs { self.macs = macs }
+        pinOnFirstUse(response.peers)
+        if let remoteMacs = response.macs { applyRemoteMacs(remoteMacs) }
         if resigns { defaults.set(true, forKey: Self.resignedDefaultsKey) }
         if sendsGrants {
             lastUploadedGrantsHash = snapshot?.hash
             if let grantsIssuedAt { lastGrantsIssuedAt = grantsIssuedAt }
         }
 
-        pinOnFirstUse(response.peers)
         let presented = Dictionary(
             response.peers.compactMap { peer in peer.signingKey.map { (peer.node, $0) } },
             uniquingKeysWith: { first, _ in first }
@@ -1060,6 +1268,44 @@ final class HubController: ObservableObject {
     private func verifyingKey(for node: String, presented: String?) -> String? {
         if node == identity?.node { return signingPublicKey }
         return trustStore.verifyingKey(for: node, presented: presented)
+    }
+
+    /// The key to check an arrangement's signature with. `signer` is the signing Mac's public key (the hub keeps
+    /// it only as a signing key); a node name is also taken, for an arrangement a build signed that way. The key
+    /// is this Mac's own for its echo, and the pinned store key otherwise: a signer Mac may present another key in
+    /// this sync, so the presented key is not the one to check with.
+    private func arrangementKey(for signer: String) -> String? {
+        if signer == identity?.node || signer == signingPublicKey {
+            return signingPublicKey
+        }
+        if let pinned = trustStore.pins[signer] {
+            return pinned
+        }
+        if trustStore.pins.values.contains(signer) {
+            return signer
+        }
+        return nil
+    }
+
+    /// Takes the hub's arrangement only when this Mac's key signed it (its echo), when a pinned Mac signed it, or,
+    /// until a signed one has been applied, when it is unsigned, for Macs from before signing. Nothing
+    /// unverified replaces the arrangement once a signed one was applied.
+    private func applyRemoteMacs(_ remote: HubMacs) {
+        let received = Date().timeIntervalSince1970 * 1000
+        if HubSigning.verifiedArrangement(remote, now: received, keyFor: { arrangementKey(for: $0) }) {
+            macs = remote
+            if !hasAppliedSignedArrangement { hasAppliedSignedArrangement = true }
+            return
+        }
+        if remote.signer == nil, remote.sig == nil, !hasAppliedSignedArrangement {
+            macs = remote
+            return
+        }
+        if firstReport("macs:\(remote.signer ?? "unsigned")@\(remote.updatedAt ?? 0)") {
+            log.notice(
+                "Ignored the hub's Mac arrangement from \(remote.signer ?? "an unknown Mac", privacy: .public): not signed by a trusted Mac"
+            )
+        }
     }
 
     /// Whether `skip` is new, for logging each refusal once. The set is bounded, so a flood only repeats logs.

@@ -747,6 +747,7 @@ private final class FakeHub: @unchecked Sendable {
     private var grants: [String: (hash: String, json: String, signature: String?, issuedAt: Int64?)] = [:]
     private var seen: [String: Double] = [:]
     private var signingKeys: [String: String] = [:]
+    private var macs: [String: Any]?
     private(set) var tokens: [String] = []
     var now: Double = 1_000_000
 
@@ -769,6 +770,21 @@ private final class FakeHub: @unchecked Sendable {
         }
     }
 
+    /// The arrangement a Mac posted, kept raw as the hub keeps it.
+    func setMacs(_ object: [String: Any]) -> [String: Any] {
+        lock.withLock {
+            macs = object
+            return object
+        }
+    }
+
+    /// What someone holding only the hub key can post: an arrangement under any Mac's name.
+    func plantMacs(_ value: HubMacs) throws {
+        let data = try JSONEncoder().encode(value)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        lock.withLock { macs = object }
+    }
+
     /// What someone holding only the hub key can post: a setting under any Mac's name.
     func plantSetting(_ key: String, value: String?, updatedAt: Double, node: String, sig: String?) {
         lock.withLock {
@@ -784,8 +800,13 @@ private final class FakeHub: @unchecked Sendable {
             if request.url?.path.hasSuffix("/forget") == true { return (Data("{}".utf8), ok) }
             let body = try XCTUnwrap(request.httpBody)
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
-            let answer = self.lock.withLock {
-                self.sync(object, token: request.value(forHTTPHeaderField: "Authorization"))
+            let answer: [String: Any]
+            if request.url?.path.hasSuffix("/macs") == true {
+                answer = ["macs": self.setMacs(object)]
+            } else {
+                answer = self.lock.withLock {
+                    self.sync(object, token: request.value(forHTTPHeaderField: "Authorization"))
+                }
             }
             let data = try JSONSerialization.data(withJSONObject: answer)
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
@@ -831,7 +852,9 @@ private final class FakeHub: @unchecked Sendable {
             }
             return entry
         }
-        return ["now": now, "settings": settings, "peers": peers, "serving": "mac-a"]
+        var answer: [String: Any] = ["now": now, "settings": settings, "peers": peers, "serving": "mac-a"]
+        if let macs { answer["macs"] = macs }
+        return answer
     }
 }
 
@@ -1349,5 +1372,319 @@ final class HubControllerTests: XCTestCase {
         await macB.syncNow()
         XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [current.id], "The same snapshot again")
         XCTAssertNil(macB.lastError)
+    }
+
+    // MARK: Signed arrangements
+
+    func testUnsignedArrangementIsTakenUntilASignedOneApplies() async throws {
+        let hub = FakeHub()
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        try hub.plantMacs(HubMacs(order: ["mac-a"], nicknames: ["mac-a": "Basement"]))
+        await macB.syncNow()
+        XCTAssertEqual(macB.macs.name(for: "mac-a"), "Basement")
+        XCTAssertFalse(macB.hasAppliedSignedArrangement)
+    }
+
+    func testSignedArrangementReachesTheOtherMacAndUnsignedAfterwardsDoesNot() async throws {
+        let hub = FakeHub()
+        let (macA, _) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, _) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        await macA.syncNow()
+        await macB.syncNow()
+        XCTAssertEqual(macB.trustStore.pins["mac-a"], macA.signingPublicKey)
+
+        await macA.rename("mac-b", to: "Office")
+        await macB.syncNow()
+        XCTAssertEqual(macB.macs.name(for: "mac-b"), "Office")
+        XCTAssertTrue(macB.hasAppliedSignedArrangement)
+        XCTAssertEqual(macB.macs.signer, macA.signingPublicKey)
+
+        // Planted with only the hub key, unsigned: it must not replace the signed arrangement.
+        try hub.plantMacs(HubMacs(order: ["evil"], nicknames: ["mac-a": "Evil"]))
+        await macB.syncNow()
+        XCTAssertEqual(macB.macs.name(for: "mac-b"), "Office")
+        XCTAssertEqual(macB.macs.name(for: "mac-a"), "mac-a")
+    }
+
+    // MARK: Joining and leaving
+
+    func testJoinWithACodeThenLeave() async throws {
+        let hub = FakeHub()
+        let suite = "HubControllerTests-join-\(UUID().uuidString)"
+        suites.append(suite)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tunnel = CloudflareTunnelController(
+            secretStorage: InMemoryCloudflareSecretStorage(),
+            defaults: defaults,
+            containerCertURL: URL(fileURLWithPath: "/nonexistent/cert.pem"),
+            certSearchURLs: [],
+            computerName: "joined-mac"
+        )
+        // No name and no domain yet, so no identity until it joins (a name is what join writes).
+        let controller = HubController(
+            tunnel: tunnel,
+            defaults: defaults,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage()),
+            transport: hub.transport,
+            computerName: nil,
+            calendarNames: { [:] },
+            autoTrustedNodes: []
+        )
+        XCTAssertNil(controller.identity)
+
+        let refused = await controller.join(code: "not a join code", name: nil)
+        XCTAssertFalse(refused)
+        XCTAssertNotNil(controller.lastError)
+        XCTAssertNil(controller.identity)
+
+        let token = Data(repeating: 7, count: 32)
+        let code = HubIdentity.joinCode(domain: "hub.example.com", token: token)
+        let joined = await controller.join(code: code, name: "Office Mac")
+        XCTAssertTrue(joined)
+        XCTAssertEqual(controller.identity?.node, "office-mac")
+        XCTAssertEqual(controller.identity?.domain, "hub.example.com")
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain), "hub.example.com")
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode), "office-mac")
+        XCTAssertEqual(controller.joinCode, code)
+
+        controller.leaveHub()
+        XCTAssertNil(controller.identity)
+        XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain))
+        XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode))
+        XCTAssertNil(controller.joinCode)
+    }
+}
+
+final class HubArrangementTests: XCTestCase {
+    private func signedArrangement(
+        key: Curve25519.Signing.PrivateKey,
+        updatedAt: Int64
+    ) -> HubMacs {
+        let signer = HubSigning.publicKey(of: key)
+        var macs = HubMacs(
+            order: ["mac-a", "mac-b"],
+            paused: ["mac-b"],
+            nicknames: ["mac-b": "Office", "mac-a": "Home"],
+            signer: signer,
+            updatedAt: updatedAt
+        )
+        macs.sig = HubSigning.sign(
+            HubSigning.arrangementMessage(
+                signer: signer,
+                updatedAt: updatedAt,
+                order: macs.order,
+                paused: macs.paused,
+                nicknames: macs.nicknames
+            ),
+            with: key
+        )
+        return macs
+    }
+
+    func testArrangementSignsAndVerifiesAndTamperingIsRejected() {
+        let key = Curve25519.Signing.PrivateKey()
+        let signer = HubSigning.publicKey(of: key)
+        let updatedAt: Int64 = 1_800_000_000_000
+        let macs = signedArrangement(key: key, updatedAt: updatedAt)
+        let now = Double(updatedAt)
+        XCTAssertTrue(HubSigning.verifiedArrangement(macs, now: now, keyFor: { $0 == signer ? signer : nil }))
+
+        var tampered = macs
+        tampered.order = ["mac-b", "mac-a"]
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(tampered, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Order"
+        )
+
+        tampered = macs
+        tampered.paused = []
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(tampered, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Paused"
+        )
+
+        tampered = macs
+        tampered.nicknames["mac-a"] = "Changed"
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(tampered, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Nickname"
+        )
+
+        tampered = macs
+        tampered.updatedAt = updatedAt + 1
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(tampered, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Stamp"
+        )
+
+        tampered = macs
+        let intruder = Curve25519.Signing.PrivateKey()
+        tampered.sig = HubSigning.sign(
+            HubSigning.arrangementMessage(
+                signer: signer,
+                updatedAt: updatedAt,
+                order: macs.order,
+                paused: macs.paused,
+                nicknames: macs.nicknames
+            ),
+            with: intruder
+        )
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(tampered, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Another key"
+        )
+
+        // Nickname order in the dictionary does not change the signed bytes.
+        let first = HubSigning.arrangementMessage(
+            signer: signer,
+            updatedAt: updatedAt,
+            order: [],
+            paused: [],
+            nicknames: ["b": "2", "a": "1"]
+        )
+        let second = HubSigning.arrangementMessage(
+            signer: signer,
+            updatedAt: updatedAt,
+            order: [],
+            paused: [],
+            nicknames: ["a": "1", "b": "2"]
+        )
+        XCTAssertEqual(first, second)
+    }
+
+    func testVerifiedArrangementRejectsFarFutureStampsAndUnknownSigners() {
+        let key = Curve25519.Signing.PrivateKey()
+        let signer = HubSigning.publicKey(of: key)
+        let now: Double = 1_800_000_000_000
+
+        let farFuture = signedArrangement(key: key, updatedAt: Int64(now) + 5 * 60_000)
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(farFuture, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Stamped too far ahead"
+        )
+
+        let atTheLead = signedArrangement(key: key, updatedAt: Int64(now) + Int64(HubSigning.maximumClockLead))
+        XCTAssertTrue(
+            HubSigning.verifiedArrangement(atTheLead, now: now, keyFor: { $0 == signer ? signer : nil }),
+            "Stamped exactly a minute ahead"
+        )
+
+        let macs = signedArrangement(key: key, updatedAt: Int64(now))
+        XCTAssertFalse(HubSigning.verifiedArrangement(macs, now: now, keyFor: { _ in nil }), "Unknown signer")
+        XCTAssertFalse(
+            HubSigning.verifiedArrangement(
+                macs,
+                now: now,
+                keyFor: { $0 == signer ? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" : nil }
+            ),
+            "Wrong key for the signer"
+        )
+
+        var unsigned = macs
+        unsigned.signer = nil
+        XCTAssertFalse(HubSigning.verifiedArrangement(unsigned, now: now, keyFor: { _ in signer }), "No signer")
+        unsigned = macs
+        unsigned.sig = nil
+        XCTAssertFalse(HubSigning.verifiedArrangement(unsigned, now: now, keyFor: { _ in signer }), "No signature")
+        unsigned = macs
+        unsigned.updatedAt = nil
+        XCTAssertFalse(HubSigning.verifiedArrangement(unsigned, now: now, keyFor: { _ in signer }), "No stamp")
+    }
+
+    func testLegacyArrangementJSONWithoutSigningFieldsDecodes() throws {
+        let legacy = #"{"order":["mac-a"],"paused":["mac-b"],"nicknames":{"mac-a":"Home"}}"#
+        let macs = try JSONDecoder().decode(HubMacs.self, from: Data(legacy.utf8))
+        XCTAssertEqual(macs.order, ["mac-a"])
+        XCTAssertEqual(macs.paused, ["mac-b"])
+        XCTAssertEqual(macs.nicknames, ["mac-a": "Home"])
+        XCTAssertNil(macs.signer)
+        XCTAssertNil(macs.sig)
+        XCTAssertNil(macs.updatedAt)
+
+        // A signed arrangement keeps its signing fields through a round trip.
+        let signed = signedArrangement(key: Curve25519.Signing.PrivateKey(), updatedAt: 1_800_000_000_000)
+        let data = try JSONEncoder().encode(signed)
+        XCTAssertEqual(try JSONDecoder().decode(HubMacs.self, from: data), signed)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNotNil(object["signer"])
+        XCTAssertNotNil(object["sig"])
+        XCTAssertEqual((object["updatedAt"] as? NSNumber)?.int64Value, 1_800_000_000_000)
+    }
+
+    func testParseJoinCode() {
+        let token = Data(repeating: 4, count: 32)
+        let code = HubIdentity.joinCode(domain: "Hub.Example.COM.", token: token)
+        let parsed = HubIdentity.parseJoinCode(code)
+        XCTAssertEqual(parsed?.domain, "hub.example.com")
+        XCTAssertEqual(parsed?.token, token)
+
+        // A token whose base64 contains slashes still round-trips.
+        let slashed = Data(repeating: 0xFF, count: 32)
+        XCTAssertTrue(slashed.base64EncodedString().contains("/"))
+        let parsedSlashed = HubIdentity.parseJoinCode("imcp-hub://imcp.dev/\(slashed.base64EncodedString())")
+        XCTAssertEqual(parsedSlashed?.domain, "imcp.dev")
+        XCTAssertEqual(parsedSlashed?.token, slashed)
+
+        let validToken = token.base64EncodedString()
+        let invalid = [
+            "",
+            "imcp-hub://",
+            "imcp-hub://example.com",
+            "imcp-hub://example.com/",
+            "https://example.com/\(validToken)",
+            "imcp-hub://exam ple.com/\(validToken)",
+            "imcp-hub://example.com/not base64!",
+            "imcp-hub://example.com/\(validToken) extra",
+            "imcp-hub://example.com/AA==",
+            "imcp-hub://-example.com/\(validToken)",
+            "imcp-hub://example-.com/\(validToken)",
+            "imcp-hub://example..com/\(validToken)",
+            "imcp-hub://example.com:8080/\(validToken)",
+            "imcp-hub:///\(validToken)",
+            "imcp-hub://exam_ple.com/\(validToken)",
+        ]
+        for code in invalid {
+            XCTAssertNil(HubIdentity.parseJoinCode(code), code)
+        }
+
+        // A key shorter than sixteen bytes is not a hub key.
+        let short = HubIdentity.joinCode(domain: "imcp.dev", token: Data(repeating: 1, count: 15))
+        XCTAssertNil(HubIdentity.parseJoinCode(short))
+    }
+
+    func testJoinDefaultsWriteOnlyAUsableName() throws {
+        let suite = "HubArrangementTests-join-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+
+        HubController.writeJoinDefaults(domain: "Hub.Example.COM.", name: "Office Mac!", defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain), "hub.example.com")
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode), "office-mac")
+
+        HubController.writeJoinDefaults(domain: "other.example.com", name: nil, defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain), "other.example.com")
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode), "office-mac")
+
+        HubController.writeJoinDefaults(domain: "third.example.com", name: "!!!", defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode), "office-mac")
+
+        HubController.clearJoinDefaults(defaults: defaults)
+        XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.nodeDomain))
+        XCTAssertNil(defaults.string(forKey: HubIdentity.DefaultsKey.ownNode))
     }
 }

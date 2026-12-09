@@ -1,3 +1,13 @@
+## 2026-12-08 - Signed hub arrangement, join a hub, other servers (#47, engines#13)
+
+**What changed**: The Macs' arrangement (serving order, paused Macs, nicknames) is now signed per Mac like grants and settings. Each Mac signs its arrangement with its Curve25519 key; the hub merges signed-over-unsigned with stamps (the Worker change is in the engines repo's hub companion commit) and relays it; a Mac applies an arrangement only when its signature verifies against the signer's pinned key (or it is this Mac's own), and ignores unsigned arrangements once a signed one has applied. Forget now saves a signed arrangement without the Mac first, then asks the hub to drop its copies. A second Mac can join with a join code (`imcp-hub://<domain>/<token>`, copied from a joined Mac's Remote Access pane) instead of the dev bootstrap, and a manually joined Mac can leave; bootstrap-joined Macs keep working unchanged. The pane also lists the other servers this Mac knows (hub peers with address and status). Reordering stays on Move Up/Down buttons: Form sections cannot host List drag on macOS.
+
+**Verified**: hub Worker tests 29 of 29 (8 new mergeMacs cases); imcp-serverTests HubController, HubArrangement, SyncedSettings, and HubSettingsState classes pass (28 tests), including signed-arrangement round-trips, tamper rejection, unsigned-after-signed refusal, and join/leave defaults; `RemoteAccessBindingTests.testStartingASessionClosesSessionsThatWentIdle` passes (the #12 sweep test); changed files format-clean.
+
+**Not verified**: nothing was deployed and no live hub was touched. The Worker change needs Oliver's go to deploy to imcp.dev, and the two-Mac dance (join code from one Mac to the other, nickname sync, forget) is a live check for #13.
+
+---
+
 ## 2026-12-08 - iOS Location and Maps on the current MapKit APIs (#32)
 
 **What changed**: `location_geocode` and `location_reverse-geocode` use `MKGeocodingRequest`/`MKReverseGeocodingRequest` on iOS 26 and macOS 26, with the CLGeocoder path kept for older macOS (the iOS target is 26-only and treats warnings as errors, so the legacy path is compiled out there). Address components come from `MKAddressRepresentations` (city, region, country, and street/postal code from the full address lines), since the new requests expose fewer fields than CLPlacemark did. Directions and coordinate map items use `MKMapItem(location:address:)` the same way. `Location.swift` and `Maps.swift` are back in the iOS target's Services exception removals, restoring iOS parity. Also fixed a latent iOS-only compile error in `RemindersJournal`'s replay equality (NSDictionary bridging), found by the first iOS build since M4.
