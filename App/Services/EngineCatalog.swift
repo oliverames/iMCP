@@ -371,10 +371,13 @@ final class EngineCatalog: @unchecked Sendable {
     ]
 
     /// The Mail engine's covered tools, each naming the native tools that replace it.
-    /// Regenerated from the Mail manifest's `covered` list (engines at df26b80, 29 tools).
-    /// Inert for now: the Mail engine stays bundled because `mail_run`/`mail_cli` and the
-    /// other pinned remainders are still uncovered, so this map is not wired into
-    /// `retirementRefusal(for:)` — activating it waits for Mail's escape hatches to retire.
+    /// Regenerated from the Mail manifest's `covered` list (engines at 615f1b4, 41 tools).
+    /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
+    /// these tools is refused with its replacements, as the Reminders engine's tools have
+    /// been since M8. The escape hatches (`mail_run`, `mail_cli`) are here too: every
+    /// command they could reach has a native tool above or a recorded deliberate drop
+    /// (`mail_status` names the body index and attachments --save; its permissions
+    /// entries name the prompting forms it never raises).
     static let retiredMailTools: [String: [String]] = [
         "mail_doctor": ["mail_status"],
         "mail_capabilities": ["mail_status"],
@@ -405,6 +408,53 @@ final class EngineCatalog: @unchecked Sendable {
         "mail_remind_me": ["mail_remind_me_list"],
         "mail_unsubscribe_info": ["mail_messages_unsubscribe_info"],
         "mail_rule_set_enabled": ["mail_rule_set_enabled"],
+        "mail_accounts": ["mail_accounts_list"],
+        "mail_body": ["mail_messages_body"],
+        "mail_drafts": ["mail_drafts"],
+        "mail_headers": ["mail_messages_headers"],
+        "mail_inbox": ["mail_inbox"],
+        "mail_info": ["mail_info"],
+        "mail_links": ["mail_messages_links"],
+        "mail_search": ["mail_messages_search"],
+        "mail_show": ["mail_show"],
+        "mail_mailboxes": ["mail_mailboxes_list"],
+        "mail_cli": ["mail_template_delete", "mail_messages_open", "mail_status"],
+        "mail_run": [
+            "mail_accounts_list",
+            "mail_attachment_fetch",
+            "mail_businesses_list",
+            "mail_categories",
+            "mail_drafts",
+            "mail_flags_list",
+            "mail_inbox",
+            "mail_info",
+            "mail_mailboxes_list",
+            "mail_messages_attachments",
+            "mail_messages_body",
+            "mail_messages_events",
+            "mail_messages_flagged",
+            "mail_messages_follow_up",
+            "mail_messages_headers",
+            "mail_messages_high_impact",
+            "mail_messages_in_mailbox",
+            "mail_messages_links",
+            "mail_messages_search",
+            "mail_messages_send_later",
+            "mail_messages_unsubscribe_info",
+            "mail_messages_urgent",
+            "mail_remind_me_list",
+            "mail_rules_list",
+            "mail_senders_list",
+            "mail_show",
+            "mail_signatures_list",
+            "mail_smart_mailboxes_list",
+            "mail_status",
+            "mail_index_schema",
+            "mail_store_stats",
+            "mail_summaries",
+            "mail_thread",
+            "mail_vips_list",
+        ],
     ]
 
     private func retirements() -> [String: [String]] {
@@ -469,12 +519,12 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
-    /// and the Notes engine's covered tools refuse from theirs ahead of it, escape hatches
-    /// included (the Notes-only activation: Mail's map stays inert while its engine is
-    /// bundled for the still-uncovered `mail_run`/`mail_cli`).
+    /// and the Notes and Mail engines' covered tools refuse from theirs ahead of them,
+    /// escape hatches included, both maps activated once their engines' last tools
+    /// were covered (Notes at 55, Mail at 41).
     func retirementRefusal(for tool: String) -> String? {
         if let replacement = retirements()[tool] ?? Self.retiredNotesTools[tool]
-            ?? Self.retiredRemindersTools[tool]
+            ?? Self.retiredMailTools[tool] ?? Self.retiredRemindersTools[tool]
         {
             return EngineRetirement(tool: tool, replacement: replacement).refusal
         }

@@ -32,13 +32,9 @@ final class EngineCoverageConformanceTests: XCTestCase {
         // engines manifest records (presentation flags, write `--timeout`,
         // `reveal --separately`, compose `--require-non-system-paper`).
         "notes": [:],
-        "mail": [
-            // What no other Mail tool does: build/drop the body index, show a message
-            // in Mail, permissions, template delete. Tier E drops it last.
-            "mail_cli": "command-line escape hatch (index/open/permissions/template delete), dropped last",
-            // The escape hatch, dropped last after `mail_cli` (Tier E).
-            "mail_run": "escape hatch, dropped last",
-        ],
+        // Mail is fully covered: mailboxes parity and the misc run-command reads
+        // landed last, and the escape hatches retired with them (Tier E).
+        "mail": [:],
     ]
 
     /// Covered tool names that are not in the offered list (former names, `needsApp`,

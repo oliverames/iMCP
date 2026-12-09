@@ -185,7 +185,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertTrue(native.isSuperset(of: ["reminders_status", "reminders_resolve_location", "reminders_show"]))
     }
 
-    // MARK: - Notes and Mail retirement maps (Notes activated, Mail inert)
+    // MARK: - Notes and Mail retirement maps (both activated)
 
     func testTheNotesMapNamesAReplacementForEveryCoveredToolItLists() {
         let map = EngineCatalog.retiredNotesTools
@@ -215,21 +215,25 @@ final class RemindersEngineRetirementTests: XCTestCase {
 
     func testTheMailMapNamesAReplacementForEveryCoveredToolItLists() {
         let map = EngineCatalog.retiredMailTools
-        XCTAssertEqual(map.count, 29)
+        XCTAssertEqual(map.count, 40)
         XCTAssertEqual(map["mail_doctor"], ["mail_status"])
         XCTAssertEqual(map["mail_recent"], ["mail_messages_search"])
         XCTAssertEqual(map["mail_attachment_fetch"], ["mail_attachment_fetch"])
         XCTAssertEqual(map["mail_rule_set_enabled"], ["mail_rule_set_enabled"])
+        XCTAssertEqual(map["mail_accounts"], ["mail_accounts_list"])
+        XCTAssertEqual(map["mail_cli"], ["mail_template_delete", "mail_messages_open", "mail_status"])
+        XCTAssertEqual(map["mail_run"]?.count, 34)
+        XCTAssertEqual(map["mail_run"]?.first, "mail_accounts_list")
+        XCTAssertEqual(map["mail_run"]?.last, "mail_vips_list")
         XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
-        XCTAssertNil(map["mail_run"])
-        XCTAssertNil(map["mail_cli"])
-        XCTAssertNil(map["mail_accounts"])
+        // `mail_mailboxes` stays uncovered until its parity slice lands.
+        XCTAssertNil(map["mail_mailboxes"])
     }
 
-    func testTheNotesMapRefusesWithItsReplacementsWhileTheMailMapRefusesNothing() throws {
+    func testTheNotesAndMailMapsRefuseWithTheirReplacements() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
         let catalog = EngineCatalog(bundled: [], defaults: defaults)
-        // Notes-only activation: a covered Notes tool refuses from the built-in map even with
+        // A covered Notes tool refuses from the built-in map even with
         // no engine bundled, naming its replacements.
         XCTAssertEqual(
             catalog.retirementRefusal(for: "notes_doctor"),
@@ -243,11 +247,27 @@ final class RemindersEngineRetirementTests: XCTestCase {
             catalog.retirementRefusal(for: "reminders_today_numbered"),
             "reminders_today_numbered was retired. Use reminders_today instead."
         )
-        // Mail's map is inert: its engine stays bundled for the uncovered remainder, so a
-        // covered Mail tool still answers until mail_run/mail_cli retire.
-        XCTAssertNil(catalog.retirementRefusal(for: "mail_doctor"))
-        XCTAssertNil(catalog.retirementRefusal(for: "mail_rule_set_enabled"))
-        XCTAssertNil(catalog.retirementRefusal(for: "mail_run"))
+        // Both engine maps are active: covered tools refuse with their replacements
+        // even with no engine bundled (Notes at 55, Mail at 41).
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "mail_doctor"),
+            "mail_doctor was retired. Use mail_status instead."
+        )
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "mail_rule_set_enabled"),
+            "mail_rule_set_enabled was retired. Use mail_rule_set_enabled instead."
+        )
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "mail_cli"),
+            "mail_cli was retired. Use mail_template_delete and mail_messages_open and mail_status instead."
+        )
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "mail_mailboxes"),
+            "mail_mailboxes was retired. Use mail_mailboxes_list instead."
+        )
+        let runRefusal = try XCTUnwrap(catalog.retirementRefusal(for: "mail_run"))
+        XCTAssertTrue(runRefusal.hasPrefix("mail_run was retired. Use mail_accounts_list and mail_attachment_fetch"))
+        XCTAssertTrue(runRefusal.hasSuffix("and mail_vips_list instead."))
         // The Notes escape hatches retired with the rest of the engine: each refuses with
         // the by-list the engines manifest declares for it.
         for tool in ["notes_read_command", "notes_run"] {
