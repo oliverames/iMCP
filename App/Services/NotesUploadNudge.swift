@@ -340,11 +340,31 @@ extension NotesUploadNudge {
 // MARK: - The sync push (quit and relaunch Notes)
 
 /// Quits Notes gracefully and relaunches it hidden, so its launch-time sync sweep picks up changes written
-/// outside Notes. This is the Notes engine's sync-push without `--verify-folder`: whether a privately
-/// created folder has been adopted by the running Notes app has no native readout (the bridge reads the
-/// database directly, where the folder already is), so a push verifies only what can be verified — Notes
-/// quit, Notes running again, and the sync status readable afterwards — and says uploads are not verified.
+/// outside Notes. This is the Notes engine's sync-push, including `--verify-folder`: each named folder is
+/// first resolved in the Notes database, which proves it is saved whether or not the running Notes app has
+/// adopted it yet, and after the relaunch and the sync-status readback it is looked for by exact name
+/// through Notes scripting in its account, and under its parent folder when it has one. The database read
+/// alone can never prove adoption, because it already holds folders the running app has not picked up;
+/// scripting is the readout of what the running app itself lists. Upload stays unverified either way.
 enum NotesSyncPush {
+    /// One ordinary folder as the Notes database holds it, before Notes is asked to quit.
+    struct FolderRecord: Equatable, Sendable {
+        var identifier: String
+        var name: String
+        var account: String
+        var parent: String?
+        /// The identifier of the parent folder, empty at the account root. Kept so a name or path
+        /// can be resolved against the folder tree.
+        var parentIdentifier: String = ""
+    }
+
+    /// How many folders of one exact name Notes scripting lists in an account: directly in the
+    /// account, and directly under a same-named parent folder there.
+    struct AdoptionCounts: Equatable, Sendable {
+        var flat: Int
+        var nested: Int
+    }
+
     struct Environment: Sendable {
         var isNotesRunning: @Sendable () async -> Bool
         /// Asks Notes to quit the way quitting by hand does. Throws when it cannot be asked.
@@ -353,6 +373,22 @@ enum NotesSyncPush {
         var launchNotes: @Sendable () async throws -> Void
         /// The per-account sync totals read back after the relaunch, or throws when they cannot be read.
         var syncStatus: @Sendable () async throws -> [String: Int]
+        /// Resolves each folder to verify, by identifier, name, or path, among the folders saved in
+        /// the Notes database. Throws before Notes is quit when one is missing, ambiguous, or in
+        /// another account than `account` names. The default environment has no database reader, so
+        /// it refuses honestly instead of guessing.
+        var resolveFolders: @Sendable (_ specs: [String], _ account: String?) async throws -> [FolderRecord] = { _, _ in
+            throw NotesPrivate.Failure(
+                code: "folder_resolution_unavailable",
+                message:
+                    "The folders to verify could not be read from the Notes database, so Notes was not quit. Check that the Notes database is readable, then try again.",
+            )
+        }
+        /// How many folders of the exact name Notes scripting lists in the account, directly and
+        /// under the parent, or nil when scripting cannot be read this time.
+        var folderAdoptionCounts:
+            @Sendable (_ account: String, _ name: String, _ parent: String?) async -> AdoptionCounts? = { _, _, _ in nil
+            }
         var sleep: @Sendable (Duration) async throws -> Void
 
         static let live = Environment(
@@ -389,19 +425,201 @@ enum NotesSyncPush {
                 let status = try await NotesPrivate.syncStatus(defaults: .standard)
                 return status["total"] as? [String: Int] ?? [:]
             },
+            resolveFolders: { specs, account in
+                // A scripting identifier names the same saved folder by its database row, so it is
+                // translated to the folder's UUID before the records are matched.
+                var specs = specs
+                let scripted = specs.filter { $0.lowercased().hasPrefix("x-coredata://") }
+                if !scripted.isEmpty,
+                    let mapped = try? await NotesService.shared.databaseIDMapper.uuids(forScriptIDs: scripted),
+                    !mapped.isEmpty
+                {
+                    specs = specs.map { mapped[$0] ?? $0 }
+                }
+                let records = try await NotesService.shared.syncVerifyFolderRecords()
+                return try NotesSyncPush.resolve(specs, account: account, in: records)
+            },
+            folderAdoptionCounts: { account, name, parent in
+                guard
+                    let fields = try? await AppleNotesScriptRunner().run(
+                        NotesOrganizeScripts.source,
+                        calling: NotesOrganizeScripts.folderAdoptionCounts(account: account, name: name, parent: parent)
+                    ),
+                    fields.count == 2, let flat = Int(fields[0]), let nested = Int(fields[1])
+                else { return nil }
+                return AdoptionCounts(flat: flat, nested: nested)
+            },
             sleep: { try await Task.sleep(for: $0) }
         )
     }
 
-    /// Refuses when Notes is not running, quits it and waits for it to be gone (never forcing it), relaunches
-    /// it and waits for it to be running again, then reads the sync status back. Each wait is bounded by
-    /// `timeout`. The result carries `uploadVerified: false`: a relaunch starts the sweep, it does not prove
-    /// any upload finished.
+    /// The saved folders the specs name, in spec order, each once. A spec is a folder identifier
+    /// (its UUID, as `notes_folders` returns it), an exact name, or a path such as `Parent/Child`,
+    /// scoped to `account` when one is given. An identifier that no saved folder has, a name or path
+    /// that matches none, several matches, and a folder in another account than the one given are
+    /// each refused with their own code, before Notes is touched.
+    static func resolve(_ specs: [String], account: String?, in records: [FolderRecord]) throws -> [FolderRecord] {
+        let wantedAccount = account?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func inAccount(_ record: FolderRecord) -> Bool {
+            guard let wantedAccount, !wantedAccount.isEmpty else { return true }
+            return record.account.compare(wantedAccount, options: [.caseInsensitive, .diacriticInsensitive])
+                == .orderedSame
+        }
+        func entries(of list: [FolderRecord]) -> [NotesFolderResolver.Entry] {
+            list.map { NotesFolderResolver.Entry(id: $0.identifier, name: $0.name, parentID: $0.parentIdentifier) }
+        }
+        func failure(_ code: String, _ message: String) -> NotesPrivate.Failure {
+            NotesPrivate.Failure(code: code, message: message)
+        }
+        var resolved: [FolderRecord] = []
+        for raw in specs {
+            let spec = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !spec.isEmpty else {
+                throw failure(
+                    "invalid_verifyFolders",
+                    "Each folder to verify must be a non-empty identifier, name, or path."
+                )
+            }
+            let byID = records.filter { $0.identifier.caseInsensitiveCompare(spec) == .orderedSame }
+            if !byID.isEmpty {
+                guard let hit = byID.first(where: inAccount) else {
+                    throw failure(
+                        "folder_account_mismatch",
+                        "Folder \(spec) is in account \(byID[0].account), not \(wantedAccount ?? ""). Nothing was relaunched."
+                    )
+                }
+                if !resolved.contains(where: { $0.identifier.caseInsensitiveCompare(hit.identifier) == .orderedSame }) {
+                    resolved.append(hit)
+                }
+                continue
+            }
+            if UUID(uuidString: spec) != nil {
+                throw failure(
+                    "folder_not_found",
+                    "Folder \(spec) is not an active folder in the local Notes store. Nothing was relaunched; run notes_folders to list folder identifiers."
+                )
+            }
+            let parts = spec.split(separator: "/", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty }) else {
+                throw failure("invalid_verifyFolders", "Folder path \(spec) has an empty part.")
+            }
+            let scoped = records.filter(inAccount)
+            do {
+                let found = try NotesFolderResolver.resolve(parts, in: entries(of: scoped))
+                if let hit = scoped.first(where: { $0.identifier == found.id }) {
+                    if !resolved.contains(where: {
+                        $0.identifier.caseInsensitiveCompare(hit.identifier) == .orderedSame
+                    }) {
+                        resolved.append(hit)
+                    }
+                    continue
+                }
+                throw failure(
+                    "folder_not_found",
+                    "Folder \(spec) is not in the local Notes store. Nothing was relaunched."
+                )
+            } catch NotesFolderResolver.Failure.ambiguous(let candidates) {
+                throw failure(
+                    "folder_ambiguous",
+                    "\(spec) matches more than one folder: \(candidates.joined(separator: ", ")). Give the full path or the folder's identifier. Nothing was relaunched."
+                )
+            } catch NotesFolderResolver.Failure.notFound {
+                if let wantedAccount, !wantedAccount.isEmpty,
+                    let foundElsewhere = try? NotesFolderResolver.resolve(parts, in: entries(of: records)),
+                    let hit = records.first(where: { $0.identifier == foundElsewhere.id })
+                {
+                    throw failure(
+                        "folder_account_mismatch",
+                        "Folder \(spec) is in account \(hit.account), not \(wantedAccount). Nothing was relaunched."
+                    )
+                }
+                throw failure(
+                    "folder_not_found",
+                    "Folder \(spec) is not an active folder in the local Notes store. Nothing was relaunched; run notes_folders to list folders."
+                )
+            }
+        }
+        return resolved
+    }
+
+    /// Polls Notes scripting, as the engine's check does, until the folder is listed by exact name in
+    /// its account or under its parent, or `timeout` passes. The entry keeps saved, adopted, and
+    /// uploaded apart, as the engine's does: a folder can be saved locally and still not adopted.
+    private static func verifyFolder(
+        _ folder: FolderRecord,
+        timeout: Duration,
+        pollInterval: Duration,
+        environment: Environment
+    ) async throws -> [String: Any] {
+        var adopted = false
+        var parentVerified: Bool? = folder.parent == nil ? nil : false
+        var sawCounts = false
+        var elapsed: Duration = .zero
+        let step = pollInterval > .zero ? pollInterval : .milliseconds(500)
+        while true {
+            if let counts = await environment.folderAdoptionCounts(folder.account, folder.name, folder.parent) {
+                sawCounts = true
+                if folder.parent != nil { parentVerified = counts.nested > 0 }
+                if counts.flat > 0 || counts.nested > 0 {
+                    adopted = true
+                    break
+                }
+            }
+            if elapsed >= timeout { break }
+            let pause = min(step, timeout - elapsed)
+            try await environment.sleep(pause)
+            elapsed += pause
+        }
+        let reason: String
+        if adopted {
+            reason = folder.parent != nil && parentVerified != true ? "adopted_parent_unverified" : "adopted"
+        } else if sawCounts {
+            reason = "not_adopted"
+        } else {
+            reason = "scripting_unavailable"
+        }
+        var entry: [String: Any] = [
+            "identifier": folder.identifier,
+            "name": folder.name,
+            "account": folder.account,
+            "parent": folder.parent ?? NSNull(),
+            "saved": true,
+            "adoptedByNotes": adopted,
+            "uploadVerified": false,
+            "verified": adopted,
+            "reason": reason,
+        ]
+        entry["parentVerified"] = parentVerified.map { $0 as Any } ?? NSNull()
+        return entry
+    }
+
+    /// Resolves any folders to verify in the database, refuses when Notes is not running, quits it and
+    /// waits for it to be gone (never forcing it), relaunches it and waits for it to be running again,
+    /// reads the sync status back, then checks each folder's adoption through scripting. Each wait is
+    /// bounded by `timeout`. The result carries `uploadVerified: false`: a relaunch starts the sweep,
+    /// it does not prove any upload finished.
     static func run(
         timeout: Duration,
         pollInterval: Duration = .milliseconds(500),
+        verifyFolders: [String] = [],
+        account: String? = nil,
         environment: Environment
     ) async throws -> [String: Any] {
+        var savedFolders: [FolderRecord] = []
+        if !verifyFolders.isEmpty {
+            do {
+                savedFolders = try await environment.resolveFolders(verifyFolders, account)
+            } catch let failure as NotesPrivate.Failure {
+                throw failure
+            } catch {
+                throw NotesPrivate.Failure(
+                    code: "folder_resolution_unavailable",
+                    message:
+                        "The folders to verify could not be read from the Notes database (\(error.localizedDescription)), so Notes was not quit. Check that the Notes database is readable, then try again.",
+                )
+            }
+        }
         guard await environment.isNotesRunning() else {
             throw NotesPrivate.Failure(
                 code: "notes_not_running",
@@ -432,15 +650,42 @@ enum NotesSyncPush {
             )
         }
         let totals = try await environment.syncStatus()
-        return [
-            "status": "scheduled",
+        var verification: [[String: Any]] = []
+        var warnings: [String] = []
+        for folder in savedFolders {
+            let entry = try await verifyFolder(
+                folder,
+                timeout: timeout,
+                pollInterval: pollInterval,
+                environment: environment
+            )
+            verification.append(entry)
+            if entry["adoptedByNotes"] as? Bool != true {
+                var warning =
+                    "folder '\(folder.name)' (\(folder.identifier)) is saved in the local store "
+                    + "but Notes.app did not show it in account '\(folder.account)' within \(Int(timeout.components.seconds))s"
+                if entry["reason"] as? String == "scripting_unavailable" {
+                    warning += "; Notes scripting could not be read, so adoption could not be checked"
+                }
+                warning += "; quit and reopen Notes.app, then check again"
+                warnings.append(warning)
+            }
+        }
+        let verificationFailed = !warnings.isEmpty
+        var result: [String: Any] = [
+            "status": verificationFailed ? "verification_failed" : "scheduled",
             "sweepStarted": true,
             "uploadVerified": false,
-            "verified": true,
+            "verified": !verificationFailed,
             "notesWasRunning": true,
             "notesRestarted": true,
             "syncStatus": totals,
+            "warnings": warnings,
         ]
+        if !savedFolders.isEmpty {
+            result["folderVerification"] = verification
+        }
+        return result
     }
 
     /// Polls `condition`, sleeping `pollInterval` between checks, until it holds or `timeout` (counted in

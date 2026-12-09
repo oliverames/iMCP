@@ -1304,6 +1304,39 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The live ordinary folders of the Notes database as plain records, for the sync push's
+    /// folder verification before Notes is quit. Recently deleted folders are left out, as the
+    /// Notes engine's store read leaves them out; smart folders are a separate listing.
+    func syncVerifyFolderRecords() async throws -> [NotesSyncPush.FolderRecord] {
+        try checkDatabaseAccess()
+        let snapshot = try await self.withStore { store in
+            try await store.withSnapshot { (try $0.folders(), try $0.accounts()) }
+        }
+        let accountNames = Dictionary(
+            snapshot.1.map { ($0.id.description.lowercased(), $0.name ?? "Unnamed Account") },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let live = snapshot.0.filter { !$0.isRecentlyDeleted }
+        let byID = Dictionary(
+            live.map { ($0.id.description.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return live.map { folder in
+            let account =
+                folder.account?.name
+                ?? folder.account.flatMap { accountNames[$0.id.description.lowercased()] }
+                ?? "Unnamed Account"
+            let parent = folder.parentID.flatMap { byID[$0.description.lowercased()] }
+            return NotesSyncPush.FolderRecord(
+                identifier: folder.id.description,
+                name: folder.name,
+                account: account,
+                parent: parent?.name,
+                parentIdentifier: folder.parentID?.description ?? ""
+            )
+        }
+    }
+
     /// Reads a folder and the folders inside it from the database, for `notes_delete_folder`.
     var folderTreeReader: NotesDatabaseFolderTreeReader {
         let box = UncheckedServiceBox(service: self)

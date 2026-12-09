@@ -150,6 +150,7 @@ final class NotesOrganizeTests: XCTestCase {
             NotesOrganizeScripts.moveNote(id: "x", account: nil, folder: NotesFolderPath(components: ["A"])),
             NotesOrganizeScripts.renameFolder(account: nil, folder: NotesFolderPath(components: ["A"]), newName: "B"),
             NotesOrganizeScripts.showFolder(account: nil, folder: NotesFolderPath(components: ["A"])),
+            NotesOrganizeScripts.folderAdoptionCounts(account: "iCloud", name: "A", parent: "B"),
         ]
         for call in calls {
             XCTAssertTrue(NotesOrganizeScripts.source.contains("on \(call.name)("), call.name)
