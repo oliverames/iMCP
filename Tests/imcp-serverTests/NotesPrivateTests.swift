@@ -287,7 +287,7 @@ final class NotesPrivateTests: XCTestCase {
         let listed = service.listedTools(defaults: service.defaults)
         XCTAssertEqual(
             Set(listed.map(\.name)),
-            Set(NotesPrivate.readActions.keys).union(["notes_structure", "notes_edit"])
+            Set(NotesPrivate.readActions.keys).union(["notes_structure", "notes_edit", "notes_status"])
         )
         for tool in listed {
             XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
@@ -320,7 +320,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 10)
+        XCTAssertEqual(listed.count, 11)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -1434,5 +1434,36 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(result, "ran")
         result = await code(tools[0], [:])
         XCTAssertEqual(result, "ran")
+    }
+
+    func testStatusReportShapesTheDoctorAndCapabilitiesViews() {
+        let bridge: [String: Any] = [
+            "os": "27.3.0", "storeOpen": true, "notes": 42, "missingSelectors": [String](), "stores": 1,
+        ]
+        let on = NotesPrivate.statusReport(bridge, privateEnabled: true)
+        let store = try? XCTUnwrap(on["store"] as? [String: Any])
+        XCTAssertEqual(store?["readable"] as? Bool, true)
+        XCTAssertEqual(store?["schemaOk"] as? Bool, true)
+        let features = on["features"] as? [String: [String: Any]]
+        XCTAssertEqual(features?["coreDeepWrites"]?["available"] as? Bool, true)
+        XCTAssertEqual(features?["smartFolders"]?["available"] as? Bool, true)
+        XCTAssertEqual(features?["paperAuthoring"]?["available"] as? Bool, false)
+        XCTAssertNotNil(features?["paperAuthoring"]?["reason"])
+
+        let missing = NotesPrivate.statusReport(
+            ["storeOpen": true, "missingSelectors": ["ICNote setIsPinned:"]],
+            privateEnabled: true
+        )
+        let missingStore = missing["store"] as? [String: Any]
+        XCTAssertEqual(missingStore?["schemaOk"] as? Bool, false)
+        let missingFeatures = missing["features"] as? [String: [String: Any]]
+        XCTAssertEqual(missingFeatures?["coreDeepWrites"]?["available"] as? Bool, false)
+
+        let off = NotesPrivate.statusReport(bridge, privateEnabled: false)
+        let offFeatures = off["features"] as? [String: [String: Any]]
+        XCTAssertEqual(offFeatures?["nativeTags"]?["available"] as? Bool, false)
+        XCTAssertNotNil(offFeatures?["nativeTags"]?["reason"])
+        XCTAssertEqual(offFeatures?["smartFolders"]?["available"] as? Bool, true)
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_status", arguments: [:]))
     }
 }

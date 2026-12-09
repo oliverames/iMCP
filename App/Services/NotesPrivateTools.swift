@@ -115,6 +115,7 @@ enum NotesPrivateTools {
         attachmentGuard: NotesAttachmentGuard = .unreadable
     ) -> [Tool] {
         [
+            statusTool(defaults: defaults),
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults, attachmentGuard: attachmentGuard),
             link(defaults: defaults),
@@ -144,6 +145,29 @@ enum NotesPrivateTools {
             defaults: defaults,
             attachmentGuard: attachmentGuard
         )
+    }
+
+    /// How the private Notes tools stand, without reading any note: whether the Notes store opens,
+    /// whether every private selector this macOS needs is present, and which native features are live.
+    /// Unlike the other private tools it answers while Private Notes features is off, and says so in
+    /// helpers.private.ready and the features' reasons.
+    static func statusTool(defaults: UserDefaults) -> Tool {
+        let settings = Settings(defaults: defaults)
+        return Tool(
+            name: "notes_status",
+            description:
+                "Report how the private Notes tools stand, without reading any note: whether the Notes store opens, whether this Mac's private Notes selectors are all present, and which native features (deep edits, tags, smart folders, links, drawings) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces.",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(title: "Notes Status", readOnlyHint: true, openWorldHint: false)
+        ) { _ in
+            let bridge = try await NotesPrivate.perform(NotesPrivate.Request(action: "status", args: [:]))
+            return try Value(
+                jsonObject: NotesPrivate.statusReport(
+                    bridge,
+                    privateEnabled: NotesPrivate.isEnabled(defaults: settings.defaults)
+                )
+            )
+        }
     }
 
     static func structure(defaults: UserDefaults) -> Tool {

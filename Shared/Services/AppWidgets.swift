@@ -182,6 +182,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "reminders_export": return "document-text"
         case "reminders_import": return "collection:Imported"
         case "reminders_stats": return "reminders-stats"
+        case "notes_status": return "notes-status"
         case "reminders_status": return "reminders-status"
         case "notes_structure": return "notes-structure"
         case "messages_export": return "document-text"

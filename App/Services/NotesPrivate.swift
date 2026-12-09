@@ -275,6 +275,9 @@ enum NotesPrivate {
     /// Turns one tool call into a bridge request, or throws a clear input error.
     static func request(tool: String, arguments args: [String: Any]) throws -> Request {
         switch tool {
+        case "notes_status":
+            try reject(args, allowed: [])
+            return Request(action: "status", args: [:])
         case "notes_structure":
             try reject(args, allowed: ["id", "blocks", "paragraphs"])
             return Request(
@@ -649,6 +652,42 @@ enum NotesPrivate {
         ]
     }
 
+    /// The bridge's status check shaped as the engine's doctor and capabilities reports shaped theirs,
+    /// so the widget draws `notes_status` the way it drew those. Pure.
+    static func statusReport(_ bridge: [String: Any], privateEnabled: Bool) -> [String: Any] {
+        let missing = bridge["missingSelectors"] as? [String] ?? []
+        let storeOpen = bridge["storeOpen"] as? Bool ?? false
+        let ready = storeOpen && missing.isEmpty
+        func feature(_ available: Bool, _ reason: String? = nil) -> [String: Any] {
+            var entry: [String: Any] = ["available": available]
+            if let reason { entry["reason"] = reason }
+            return entry
+        }
+        let privateReason = privateEnabled ? nil : "Private Notes features are off."
+        let bridgeReason = ready ? nil : "Some private selectors are missing on this macOS version."
+        return [
+            "store": ["readable": storeOpen, "schemaOk": missing.isEmpty],
+            "helpers": [
+                "bridge": ["ready": storeOpen],
+                "private": ["ready": privateEnabled && ready],
+            ],
+            "features": [
+                "coreDeepWrites": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                "nativeTags": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                "smartFolders": feature(true),
+                "paragraphLinks": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                "sectionLinkChips": feature(privateEnabled && ready, privateReason ?? bridgeReason),
+                "paperAuthoring": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                "paperRasterRead": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                "paperVectorDecode": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                "paperSVGAnalysis": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+            ],
+            "os": bridge["os"] ?? "",
+            "notes": bridge["notes"] ?? 0,
+            "missingSelectors": missing,
+        ]
+    }
+
     /// The actions that only read, for each private tool that also changes things.
     /// They stay available while "Allow tools that make changes" is off.
     static let readActions: [String: [String]] = [
@@ -661,7 +700,7 @@ enum NotesPrivate {
     /// Which tool calls change something. Reads (`get`, `list`, structure) do not.
     /// Anything else does, so a missing or unknown action counts as a change.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        if tool == "notes_structure" { return false }
+        if tool == "notes_structure" || tool == "notes_status" { return false }
         // A dry run of notes_edit plans and previews the edit and writes nothing.
         if tool == NotesEdit.toolName
             || (tool == "notes_table"

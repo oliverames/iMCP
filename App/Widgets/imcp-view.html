@@ -2494,6 +2494,32 @@ body {
     card.append(rows);
     return card;
   }
+  function renderNotesStatus(data) {
+    if (!data || typeof data !== "object" || !data.store) return renderAuto(data);
+    const card = el("article", "card mac reminders");
+    card.append(header("Notes", str(data.os, 60)));
+    const yes = (ok, text) => el("div", "rrow", el("div", "rmain", el("div", "rtitle", text)), el("div", "rcount", ok ? "✓" : "—"));
+    const rows = el("div", "rrows");
+    rows.append(yes(data.store.readable === true && data.store.schemaOk !== false, "Notes database readable"));
+    const helpers = data.helpers || {};
+    rows.append(yes(!!(helpers.bridge && helpers.bridge.ready), "Notes bridge ready"));
+    rows.append(yes(!!(helpers.private && helpers.private.ready), "Private Notes features ready"));
+    const features = data.features && typeof data.features === "object" ? data.features : {};
+    const featureNames = {
+      coreDeepWrites: "Edits through Notes", nativeTags: "Tags", smartFolders: "Smart folders",
+      paragraphLinks: "Links to paragraphs", sectionLinkChips: "Links to sections",
+      paperAuthoring: "Creating drawings", paperRasterRead: "Reading drawings",
+      paperVectorDecode: "Reading drawing strokes", paperSVGAnalysis: "Drawing shapes",
+    };
+    for (const [name, v] of Object.entries(features)) {
+      if (!v || typeof v !== "object") continue;
+      const title = featureNames[name] || mailHumanize(name);
+      rows.append(yes(v.available === true, title + (v.available === true ? "" : (v.reason ? " — " + oneLine(v.reason, 120) : ""))));
+    }
+    card.append(rows);
+    return card;
+  }
+
   function renderNoteStructure(data) {
     if (!data || typeof data !== "object" || !data.title) return renderAuto(data);
     const card = el("article", "card mac reminders");
@@ -2609,6 +2635,7 @@ body {
     "notes-default": renderNotesDefault,
     "notes-attachments": renderNoteAttachments,
     "reminders-status": renderRemindersStatus,
+    "notes-status": renderNotesStatus,
     "notes-structure": renderNoteStructure,
     "document-text": renderDocumentText,
     "resolved-place": renderResolvedPlace,
