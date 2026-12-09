@@ -56,16 +56,21 @@ struct MobileFeatures: Codable, Equatable, Sendable {
     var approvals = false
     /// Whether the Mac syncs its tool-call history to the phone.
     var activityHistory = true
+    /// Which phone domains the owner wants on, by domain raw value, when they have a preference.
+    /// Absent (or missing a domain) leaves that domain to the phone's own switch.
+    var domains: [String: Bool]?
 
-    init(approvals: Bool = false, activityHistory: Bool = true) {
+    init(approvals: Bool = false, activityHistory: Bool = true, domains: [String: Bool]? = nil) {
         self.approvals = approvals
         self.activityHistory = activityHistory
+        self.domains = domains
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         approvals = try container.decodeIfPresent(Bool.self, forKey: .approvals) ?? false
         activityHistory = try container.decodeIfPresent(Bool.self, forKey: .activityHistory) ?? true
+        domains = try container.decodeIfPresent([String: Bool].self, forKey: .domains)
     }
 }
 

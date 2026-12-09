@@ -7,6 +7,11 @@ extension MobileDomain {
         switch self {
         case .health: return "heart.fill"
         case .alarms: return "alarm.fill"
+        case .contacts: return "person.crop.circle.fill"
+        case .location: return "location.fill"
+        case .calendar: return "calendar"
+        case .reminders: return "list.bullet"
+        case .home: return "house.fill"
         }
     }
 
@@ -15,6 +20,11 @@ extension MobileDomain {
         switch self {
         case .health: return .pink
         case .alarms: return .orange
+        case .contacts: return .brown
+        case .location: return .blue
+        case .calendar: return .red
+        case .reminders: return .orange
+        case .home: return .orange
         }
     }
 }
@@ -104,8 +114,7 @@ struct DeviceServiceView: View {
 
             if enabled {
                 Section {
-                    switch domain {
-                    case .health:
+                    if domain == .health {
                         NavigationLink {
                             HealthAccessView()
                         } label: {
@@ -113,7 +122,7 @@ struct DeviceServiceView: View {
                                 SettingsIcon(symbol: "heart.text.square.fill", color: .pink)
                             }
                         }
-                    case .alarms:
+                    } else if domain == .alarms {
                         NavigationLink {
                             AlarmListView()
                         } label: {
@@ -183,6 +192,11 @@ extension MobileDomain {
         switch self {
         case .health: return "Health samples, statistics, workouts, and clinical records."
         case .alarms: return "Alarms and timers that AI apps set on this device."
+        case .contacts: return "Search, create, and update contacts on this device."
+        case .location: return "This device's current location, and address conversion."
+        case .calendar: return "View, create, update, and delete events on this device."
+        case .reminders: return "View, create, update, and complete reminders on this device."
+        case .home: return "Control homes, accessories, scenes, and automations from this device."
         }
     }
 }

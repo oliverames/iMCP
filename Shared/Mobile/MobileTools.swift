@@ -67,7 +67,8 @@ enum MobileTools {
             required: [String] = [],
             read: Bool = false,
             idempotent: Bool = false,
-            destructive: Bool = false
+            destructive: Bool = false,
+            loose: Bool = false
         ) -> Tool {
             Tool(
                 name: name,
@@ -75,7 +76,7 @@ enum MobileTools {
                 inputSchema: .object(
                     properties: .init(uniqueKeysWithValues: properties.sorted { $0.key < $1.key }),
                     required: required,
-                    additionalProperties: false
+                    additionalProperties: loose ? true : false
                 ),
                 annotations: annotations(read: read, idempotent: idempotent, destructive: destructive)
             ) { input in
@@ -191,6 +192,424 @@ enum MobileTools {
                     destructive: true
                 ),
             ]
+        case .contacts:
+            // The same tools the Mac's Contacts service offers, answered by the phone's Contacts store.
+            // `contacts_me` stays Mac-only: iOS has no My Card lookup.
+            let contactProperties: [String: JSONSchema] = [
+                "givenName": .string(), "familyName": .string(), "organizationName": .string(),
+                "jobTitle": .string(), "phoneNumbers": .object(properties: [:], additionalProperties: true),
+                "emailAddresses": .object(properties: [:], additionalProperties: true),
+                "postalAddresses": .object(properties: [:], additionalProperties: true),
+                "birthday": .object(properties: [:], additionalProperties: true),
+            ]
+            tools = [
+                tool(
+                    "contacts_search",
+                    "Search contacts on the iPhone or iPad by name, phone number, and/or email. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "name": .string(description: "Name to search for"),
+                        "phone": .string(description: "Phone number to search for"),
+                        "email": .string(description: "Email address to search for"),
+                        "limit": .integer(description: "Maximum number of contacts to return.", minimum: 1),
+                    ],
+                    read: true
+                ),
+                tool(
+                    "contacts_list",
+                    "List contacts on the iPhone or iPad in a stable order, with limit and offset to page. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "limit": .integer(description: "Maximum number of contacts to return.", minimum: 1),
+                        "offset": .integer(description: "Number of contacts to skip.", minimum: 0),
+                    ],
+                    read: true
+                ),
+                tool(
+                    "contacts_update",
+                    "Update a contact on the iPhone or iPad. Only provide values for properties that need to be changed. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    contactProperties.merging([
+                        "identifier": .string(description: "Unique identifier of the contact to update")
+                    ]) { _, new in new },
+                    required: ["identifier"],
+                    destructive: true
+                ),
+                tool(
+                    "contacts_create",
+                    "Create a new contact on the iPhone or iPad with the specified information. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    contactProperties,
+                    required: ["givenName"]
+                ),
+            ]
+        case .location:
+            tools = [
+                tool(
+                    "location_current",
+                    "Get the iPhone or iPad's current location. When it isn't connected, the last fix it sent is used. Needs iMCP+ on the iPhone or iPad to have been reachable at least once for a cached fix.",
+                    read: true
+                ),
+                tool(
+                    "location_geocode",
+                    "Convert a postal address to geographic coordinates, using the iPhone or iPad.",
+                    ["address": .string(description: "Postal address to geocode")],
+                    required: ["address"],
+                    read: true
+                ),
+                tool(
+                    "location_reverse-geocode",
+                    "Convert geographic coordinates to an address, using the iPhone or iPad.",
+                    [
+                        "latitude": .number(description: "Latitude"),
+                        "longitude": .number(description: "Longitude"),
+                    ],
+                    required: ["latitude", "longitude"],
+                    read: true,
+                    loose: true
+                ),
+            ]
+        case .calendar:
+            tools = [
+                tool(
+                    "calendars_list",
+                    "List the calendars available on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true
+                ),
+                tool(
+                    "events_fetch",
+                    "Get events from the calendars on the iPhone or iPad, with flexible filtering by date range, calendar, and text. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "start": start, "end": end,
+                        "calendars": .array(description: "Names of calendars to fetch from.", items: .string()),
+                        "query": .string(description: "Text to search for in event titles and locations."),
+                        "includeAllDay": .boolean(description: "Include all-day events.", default: true),
+                        "hasAlarms": .boolean(), "isRecurring": .boolean(),
+                    ],
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "events_create",
+                    "Create a new calendar event on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "title": .string(), "start": start, "end": end,
+                        "calendar": .string(description: "Calendar to use."),
+                        "location": .string(), "notes": .string(), "url": .string(format: .uri),
+                        "isAllDay": .boolean(default: false),
+                        "alarms": .array(
+                            description: "Alarm configurations for the event.",
+                            items: .object(properties: [:], additionalProperties: true)
+                        ),
+                    ],
+                    required: ["title", "start", "end"],
+                    loose: true
+                ),
+                tool(
+                    "events_delete",
+                    "Delete a calendar event on the iPhone or iPad by identifier. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "identifier": .string(description: "The event identifier"),
+                        "start": .string(description: "Start date of the occurrence to delete, for recurring events."),
+                        "span": .string(description: "thisEvent or futureEvents, for recurring events."),
+                    ],
+                    required: ["identifier"],
+                    idempotent: true,
+                    destructive: true
+                ),
+                tool(
+                    "events_update",
+                    "Update a calendar event on the iPhone or iPad. Only provide values for properties that need to be changed; pass null to clear title, location, notes, url, or alarms. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    [
+                        "identifier": .string(description: "The event identifier"),
+                        "occurrence": .string(
+                            description: "Start date of the occurrence to update, for recurring events."
+                        ),
+                        "calendar": .string(description: "Calendar to move the event to."),
+                        "span": .string(description: "thisEvent or futureEvents, for recurring events."),
+                    ],
+                    required: ["identifier"],
+                    destructive: true,
+                    loose: true
+                ),
+            ]
+        case .reminders:
+            // The public EventKit tools only. Private ReminderKit tools, `reminders_show`, and
+            // `reminders_status` stay on the Mac, so they are not routed to the phone.
+            // Schemas are deliberately loose here: the Mac lists the exact schema and validates
+            // against it before forwarding, and the phone's own tool validates again.
+            tools = [
+                tool(
+                    "reminders_lists",
+                    "List reminder lists on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_list_icons",
+                    "List the icons a reminder list on the iPhone or iPad can use. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_fetch",
+                    "Fetch reminders on the iPhone or iPad, optionally from one list. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_today",
+                    "List reminders due today on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_upcoming",
+                    "List upcoming reminders on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_overdue",
+                    "List overdue reminders on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_search",
+                    "Search reminders on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_get",
+                    "Get one reminder on the iPhone or iPad by identifier. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_lists_get",
+                    "Get one reminder list on the iPhone or iPad by identifier. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_resolve_location",
+                    "Resolve a reminder location on the iPhone or iPad to coordinates. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_create",
+                    "Create a reminder on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "reminders_update",
+                    "Update a reminder on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "reminders_complete",
+                    "Mark a reminder on the iPhone or iPad complete or incomplete. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "reminders_delete",
+                    "Delete a reminder on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_delete_batch",
+                    "Delete several reminders on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_lists_create",
+                    "Create a reminder list on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "reminders_lists_rename",
+                    "Rename a reminder list on the iPhone or iPad, and optionally change its color. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "reminders_lists_delete",
+                    "Delete a reminder list on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "reminders_lists_update",
+                    "Update a reminder list on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+            ]
+        case .home:
+            tools = [
+                tool(
+                    "homes_list",
+                    "List homes, counts, primary home, and authorization status on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "home_export",
+                    "Export rooms, zones, accessories, services, scenes, and automations from a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "rooms_list",
+                    "List rooms in a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "zones_list",
+                    "List zones in a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_list",
+                    "List accessories in a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_get",
+                    "Inspect an accessory on the iPhone or iPad and its characteristics. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "characteristics_read",
+                    "Read live characteristic values on the iPhone or iPad, one result per UUID. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "scenes_list",
+                    "List scenes in a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "automations_list",
+                    "List automations exposed by HomeKit on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    read: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_identify",
+                    "Ask an accessory to identify itself. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_rename",
+                    "Rename an accessory on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "services_rename",
+                    "Rename a service within an accessory on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_assign_room",
+                    "Move accessories to a room on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "accessories_remove",
+                    "Remove an accessory from its home on the iPhone or iPad. Pairing is required to add it again. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "rooms_create",
+                    "Create a room on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "rooms_rename",
+                    "Rename a room on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "rooms_remove",
+                    "Remove a room on the iPhone or iPad; its accessories return to the Default Room. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "zones_create",
+                    "Create a zone on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "zones_update",
+                    "Rename a zone or change its rooms on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "zones_remove",
+                    "Remove a zone on the iPhone or iPad without removing its rooms. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "characteristics_write",
+                    "Write a characteristic value on the iPhone or iPad after checking its format and limits. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "scenes_create",
+                    "Create a scene on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "scenes_update",
+                    "Rename a scene or set characteristic actions on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "scenes_execute",
+                    "Execute a scene on the iPhone or iPad and change its devices. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+                tool(
+                    "scenes_remove",
+                    "Remove a scene from a home on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "automations_update",
+                    "Rename an automation or change whether it is enabled on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    idempotent: true,
+                    loose: true
+                ),
+                tool(
+                    "automations_remove",
+                    "Remove an automation on the iPhone or iPad. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    destructive: true,
+                    loose: true
+                ),
+                tool(
+                    "automations_create",
+                    "Create an automation on the iPhone or iPad for a timer, characteristic value, sunrise, or sunset. Needs iMCP+ on the iPhone or iPad to be reachable.",
+                    loose: true
+                ),
+            ]
         }
         tools.append(
             tool(
@@ -207,8 +626,34 @@ enum MobileTools {
         switch tool {
         case "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch": return .health
         case "alarms_list", "alarms_create", "timers_create", "alarms_cancel": return .alarms
+        case "contacts_search", "contacts_list", "contacts_update", "contacts_create": return .contacts
+        case "location_current", "location_geocode", "location_reverse-geocode": return .location
+        case "calendars_list", "events_fetch", "events_create", "events_delete", "events_update": return .calendar
+        case "reminders_lists", "reminders_list_icons", "reminders_fetch", "reminders_today",
+            "reminders_upcoming", "reminders_overdue", "reminders_search", "reminders_get", "reminders_lists_get",
+            "reminders_resolve_location", "reminders_create", "reminders_update", "reminders_complete",
+            "reminders_delete", "reminders_delete_batch", "reminders_lists_create", "reminders_lists_rename",
+            "reminders_lists_delete", "reminders_lists_update":
+            return .reminders
+        case "homes_list", "home_export", "rooms_list", "rooms_create", "rooms_rename", "rooms_remove",
+            "zones_list", "zones_create", "zones_update", "zones_remove", "accessories_list", "accessories_get",
+            "accessories_identify", "accessories_rename", "accessories_remove", "accessories_assign_room",
+            "characteristics_read", "characteristics_write", "services_rename", "scenes_list", "scenes_create",
+            "scenes_update", "scenes_execute", "scenes_remove", "automations_list", "automations_create",
+            "automations_update", "automations_remove":
+            return .home
         default: return nil
         }
+    }
+
+    /// Domains the phone can answer instead of the Mac, for tools the Mac also lists.
+    /// The Mac routes a call to the phone only while the phone reports the domain on.
+    static let routedDomains: [MobileDomain] = [.contacts, .location, .calendar, .reminders, .home]
+
+    /// Whether `tool` is one the Mac may route to the phone (see `routedDomains`).
+    static func isRouted(_ tool: String) -> Bool {
+        guard let domain = domain(of: tool) else { return false }
+        return routedDomains.contains(domain)
     }
 
     /// The short name of a HealthKit type, such as `stepCount`,
@@ -306,6 +751,11 @@ enum MobileEnvelope {
     static let staleAfter: [MobileDomain: TimeInterval] = [
         .health: 4 * 3_600,
         .alarms: 3_600,
+        .contacts: 86_400,
+        .location: 3_600,
+        .calendar: 3_600,
+        .reminders: 3_600,
+        .home: 3_600,
     ]
 
     static let emptyHealthNote =

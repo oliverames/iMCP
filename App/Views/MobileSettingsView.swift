@@ -337,6 +337,35 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .contacts: return "Contacts"
+        case .location: return "Location"
+        case .calendar: return "Calendar"
+        case .reminders: return "Reminders"
+        case .home: return "Home"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .health: return "heart.fill"
+        case .alarms: return "alarm.fill"
+        case .contacts: return "person.crop.circle.fill"
+        case .location: return "location.fill"
+        case .calendar: return "calendar"
+        case .reminders: return "list.bullet"
+        case .home: return "house.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .health: return .pink
+        case .alarms: return .orange
+        case .contacts: return .brown
+        case .location: return .blue
+        case .calendar: return .red
+        case .reminders: return .orange
+        case .home: return .orange
         }
     }
 }

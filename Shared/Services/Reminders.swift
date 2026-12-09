@@ -494,11 +494,13 @@ final class RemindersService: Service {
                     "identifier": .string(reminderList.calendarIdentifier),
                     "title": .string(reminderList.title),
                     "source": .string(reminderList.source.title),
-                    "color": .string(reminderList.color.accessibilityName),
                     "colorHex": Self.hex(of: reminderList).map { .string($0) } ?? .null,
                     "isEditable": .bool(reminderList.allowsContentModifications),
                     "isSubscribed": .bool(reminderList.isSubscribed),
                 ]
+                #if os(macOS)
+                    row["color"] = .string(reminderList.color.accessibilityName)
+                #endif
                 if let found = counts[reminderList.calendarIdentifier] {
                     row["counts"] = found
                 } else if wantsCounts {
@@ -1285,9 +1287,11 @@ final class RemindersService: Service {
                 "identifier": .string(list.calendarIdentifier),
                 "title": .string(list.title),
                 "source": .string(list.source.title),
-                "color": .string(list.color.accessibilityName),
                 "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
             ]
+            #if os(macOS)
+                created["color"] = .string(list.color.accessibilityName)
+            #endif
             if let options {
                 created["options"] = try await Self.applyPrivateListOptions(
                     options,
@@ -1668,27 +1672,30 @@ final class RemindersService: Service {
             let calendar = Calendar.current
             let active = reminders.filter { !$0.isCompleted }
             let details = await self.privateListDetails(listID: list.calendarIdentifier)
+            var fields: [String: Value] = [
+                "identifier": .string(list.calendarIdentifier),
+                "title": .string(list.title),
+                "source": .string(list.source.title),
+                "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
+                "isEditable": .bool(list.allowsContentModifications),
+                "isSubscribed": .bool(list.isSubscribed),
+                "activeCount": .int(active.count),
+                "completedCount": .int(reminders.count - active.count),
+                "overdueCount": .int(
+                    active.filter {
+                        RemindersQuery.Views.isOverdue(
+                            $0.dueDateComponents,
+                            now: now,
+                            calendar: calendar
+                        )
+                    }.count
+                ),
+            ]
+            #if os(macOS)
+                fields["color"] = .string(list.color.accessibilityName)
+            #endif
             return RemindersLists.merge(
-                [
-                    "identifier": .string(list.calendarIdentifier),
-                    "title": .string(list.title),
-                    "source": .string(list.source.title),
-                    "color": .string(list.color.accessibilityName),
-                    "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
-                    "isEditable": .bool(list.allowsContentModifications),
-                    "isSubscribed": .bool(list.isSubscribed),
-                    "activeCount": .int(active.count),
-                    "completedCount": .int(reminders.count - active.count),
-                    "overdueCount": .int(
-                        active.filter {
-                            RemindersQuery.Views.isOverdue(
-                                $0.dueDateComponents,
-                                now: now,
-                                calendar: calendar
-                            )
-                        }.count
-                    ),
-                ],
+                fields,
                 details: details.rows?[list.calendarIdentifier.lowercased()],
                 note: details.note
             )
@@ -2040,9 +2047,11 @@ final class RemindersService: Service {
                 "identifier": .string(list.calendarIdentifier),
                 "title": .string(list.title),
                 "source": .string(list.source.title),
-                "color": .string(list.color.accessibilityName),
                 "colorHex": Self.hex(of: list).map { .string($0) } ?? .null,
             ]
+            #if os(macOS)
+                updated["color"] = .string(list.color.accessibilityName)
+            #endif
             if let options {
                 // A failed private change puts the title and color back, so the call changes all or nothing.
                 var rollback: (() throws -> String)?
@@ -2085,66 +2094,72 @@ final class RemindersService: Service {
                 openWorldHint: false
             )
         ) { _ in
-            let catalog = EngineCatalog.shared
-            let engine = EngineCatalog.remindersEngine
-            let engineTools = catalog.toolNames(for: engine)
-            let inputs = RemindersStatus.Inputs(
-                access: RemindersStatus.accessName(EKEventStore.authorizationStatus(for: .reminder).rawValue),
-                os: ProcessInfo.processInfo.operatingSystemVersionString,
-                changesAllowed: RemindersPrivate.writesEnabled(in: .standard),
-                privateEnabled: RemindersPrivate.isEnabled(),
-                lists: await self.isActivated
-                    ? RemindersStatus.ListCounts(
-                        total: self.eventStore.calendars(for: .reminder).count,
-                        shared: self.sharedLists().count
-                    ) : nil,
-                probe: await RemindersStatus.probe(),
-                switchedOff: RemindersStatus.switchedOff(
-                    among: Self.shared.tools.map(\.name),
-                    isDisabled: { RemindersQuery.isToolDisabled($0) }
-                ),
-                engineBundled: catalog.isBundled(engine),
-                engineTools: engineTools.count,
-                covered: catalog.declaredCoverage().filter { engineTools.contains($0.tool) },
-                retired: catalog.declaredRetirements().filter { engineTools.contains($0.tool) }
-            )
-            return RemindersStatus.report(inputs)
+            #if os(macOS)
+                let catalog = EngineCatalog.shared
+                let engine = EngineCatalog.remindersEngine
+                let engineTools = catalog.toolNames(for: engine)
+                let inputs = RemindersStatus.Inputs(
+                    access: RemindersStatus.accessName(EKEventStore.authorizationStatus(for: .reminder).rawValue),
+                    os: ProcessInfo.processInfo.operatingSystemVersionString,
+                    changesAllowed: RemindersPrivate.writesEnabled(in: .standard),
+                    privateEnabled: RemindersPrivate.isEnabled(),
+                    lists: await self.isActivated
+                        ? RemindersStatus.ListCounts(
+                            total: self.eventStore.calendars(for: .reminder).count,
+                            shared: self.sharedLists().count
+                        ) : nil,
+                    probe: await RemindersStatus.probe(),
+                    switchedOff: RemindersStatus.switchedOff(
+                        among: Self.shared.tools.map(\.name),
+                        isDisabled: { RemindersQuery.isToolDisabled($0) }
+                    ),
+                    engineBundled: catalog.isBundled(engine),
+                    engineTools: engineTools.count,
+                    covered: catalog.declaredCoverage().filter { engineTools.contains($0.tool) },
+                    retired: catalog.declaredRetirements().filter { engineTools.contains($0.tool) }
+                )
+                return RemindersStatus.report(inputs)
+            #else
+                return ["available": true] as Value
+            #endif
         }
 
         // MARK: Show in Reminders
 
-        RemindersShow.tool
+        #if os(macOS)
+            RemindersShow.tool
 
-        // MARK: Private metadata (ReminderKit, on unless "Private Reminders features" is turned off)
+            // MARK: Private metadata (ReminderKit, on unless "Private Reminders features" is turned off)
 
-        RemindersPrivateTools.tags
-        RemindersPrivateTools.addLink
-        RemindersPrivateTools.flag
-        RemindersPrivateTools.getPrivate
-        RemindersPrivateTools.sections
-        RemindersPrivateTools.subtasks
-        RemindersPrivateTools.listAppearance
-        RemindersPrivateTools.listPin
-        RemindersPrivateTools.sharees
-        RemindersPrivateTools.listSharing
-        RemindersPrivateTools.groups
-        RemindersPrivateTools.smartLists
-        RemindersPrivateTools.templates
-        RemindersPrivateTools.recentlyDeleted
-        RemindersPrivateTools.restore
-        RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
-        RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
-        RemindersPrivateTools.smartListItems { try await self.smartListItems($0) }
-        RemindersPrivateTools.smartFilterPreview { try await self.smartFilterPreview($0) }
-        RemindersPrivateTools.exportReminders { try await self.exportReminders($0) }
-        RemindersPrivateTools.importReminders { try await self.importReminders($0) }
-        RemindersPrivateTools.stats { try await self.stats($0) }
-        RemindersPrivateTools.move
-        RemindersPrivateTools.assign
-        RemindersPrivateTools.earlyReminder
-        RemindersPrivateTools.messagingContact
-        RemindersPrivateTools.attachments
-        RemindersPrivateTools.attachmentAdd
+            RemindersPrivateTools.tags
+            RemindersPrivateTools.addLink
+            RemindersPrivateTools.flag
+            RemindersPrivateTools.getPrivate
+            RemindersPrivateTools.sections
+            RemindersPrivateTools.subtasks
+            RemindersPrivateTools.listAppearance
+            RemindersPrivateTools.listPin
+            RemindersPrivateTools.sharees
+            RemindersPrivateTools.listSharing
+            RemindersPrivateTools.groups
+            RemindersPrivateTools.smartLists
+            RemindersPrivateTools.templates
+            RemindersPrivateTools.recentlyDeleted
+            RemindersPrivateTools.restore
+            RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
+            RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
+            RemindersPrivateTools.smartListItems { try await self.smartListItems($0) }
+            RemindersPrivateTools.smartFilterPreview { try await self.smartFilterPreview($0) }
+            RemindersPrivateTools.exportReminders { try await self.exportReminders($0) }
+            RemindersPrivateTools.importReminders { try await self.importReminders($0) }
+            RemindersPrivateTools.stats { try await self.stats($0) }
+            RemindersPrivateTools.move
+            RemindersPrivateTools.assign
+            RemindersPrivateTools.earlyReminder
+            RemindersPrivateTools.messagingContact
+            RemindersPrivateTools.attachments
+            RemindersPrivateTools.attachmentAdd
+        #endif
     }
 
     // MARK: - Shared helpers for the views, search, and batch tools
@@ -4928,8 +4943,10 @@ final class RemindersService: Service {
         case .move(let date):
             return alarms.map { old in
                 let moved = EKAlarm(absoluteDate: date)
-                moved.soundName = old.soundName
-                moved.emailAddress = old.emailAddress
+                #if os(macOS)
+                    moved.soundName = old.soundName
+                    moved.emailAddress = old.emailAddress
+                #endif
                 return moved
             }
         }
@@ -6021,7 +6038,11 @@ final class RemindersService: Service {
             case .query(let query):
                 let mapItem = try await Self.searchLocation(query)
                 title = mapItem.name ?? query
-                coordinate = mapItem.placemark.coordinate
+                #if os(iOS)
+                    coordinate = mapItem.location.coordinate
+                #else
+                    coordinate = mapItem.placemark.coordinate
+                #endif
             case .coordinate(let locationTitle, let locationCoordinate):
                 title = locationTitle
                 coordinate = locationCoordinate
@@ -6045,13 +6066,15 @@ final class RemindersService: Service {
             alarm.structuredLocation = structuredLocation
         }
 
-        if let soundName = parsedAlarm.soundName {
-            alarm.soundName = soundName
-        }
+        #if os(macOS)
+            if let soundName = parsedAlarm.soundName {
+                alarm.soundName = soundName
+            }
 
-        if let emailAddress = parsedAlarm.emailAddress {
-            alarm.emailAddress = emailAddress
-        }
+            if let emailAddress = parsedAlarm.emailAddress {
+                alarm.emailAddress = emailAddress
+            }
+        #endif
 
         return alarm
     }
@@ -6074,59 +6097,121 @@ final class RemindersService: Service {
         }
     }
 
+    #if os(iOS)
+        /// MapKit geocoding on iOS, where CLGeocoder is deprecated.
+        /// Candidates carry fewer address components than CLPlacemark did, so the street and postal
+        /// code come from the full address representation, as in Location.swift.
+        @available(iOS 26.0, *)
+        private static func geocodeMapKit(
+            _ address: String
+        ) async throws -> [RemindersQuery.GeocodeCandidate] {
+            guard let request = MKGeocodingRequest(addressString: address) else { return [] }
+            let items: [MKMapItem]
+            do {
+                items = try await request.mapItems
+            } catch let error as CLError {
+                switch error.code {
+                case .geocodeFoundNoResult: return []
+                case .denied:
+                    throw RemindersInputError(
+                        code: "location_lookup_denied",
+                        message: "The geocoder refused the lookup (location_lookup_denied)."
+                    )
+                default:
+                    throw RemindersInputError(
+                        code: "location_lookup_failed",
+                        message:
+                            "The geocoder failed: \(error.localizedDescription) (location_lookup_failed)."
+                    )
+                }
+            }
+            return items.map { item in
+                let representations = item.addressRepresentations
+                let lines =
+                    representations?.fullAddress(includingRegion: true, singleLine: false)?
+                    .components(separatedBy: "\n") ?? []
+                var region: String?
+                if let city = representations?.cityName,
+                    let withContext = representations?.cityWithContext,
+                    withContext.hasPrefix(city + ",")
+                {
+                    let rest = String(withContext.dropFirst(city.count + 1))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !rest.isEmpty { region = rest }
+                }
+                return RemindersQuery.GeocodeCandidate(
+                    name: item.name,
+                    thoroughfare: lines.first.flatMap { $0.isEmpty ? nil : $0 },
+                    subThoroughfare: nil,
+                    locality: representations?.cityName,
+                    postalCode: lines.count > 1 ? lines[1].split(separator: " ").last.map(String.init) : nil,
+                    administrativeArea: region,
+                    country: representations?.regionName,
+                    latitude: item.location.coordinate.latitude,
+                    longitude: item.location.coordinate.longitude,
+                    radiusMeters: nil
+                )
+            }
+        }
+    #endif
+
     /// Apple's geocoder, with a 10-second limit.
     private static func geocode(
         _ address: String
     ) async throws -> [RemindersQuery.GeocodeCandidate] {
-        let geocoder = CLGeocoder()
-        return try await withThrowingTaskGroup(of: [RemindersQuery.GeocodeCandidate].self) { group in
-            group.addTask {
-                do {
-                    let placemarks = try await geocoder.geocodeAddressString(address)
-                    return placemarks.compactMap { placemark in
-                        guard let location = placemark.location else { return nil }
-                        return RemindersQuery.GeocodeCandidate(
-                            name: placemark.name,
-                            thoroughfare: placemark.thoroughfare,
-                            subThoroughfare: placemark.subThoroughfare,
-                            locality: placemark.locality,
-                            postalCode: placemark.postalCode,
-                            administrativeArea: placemark.administrativeArea,
-                            country: placemark.country,
-                            latitude: location.coordinate.latitude,
-                            longitude: location.coordinate.longitude,
-                            radiusMeters: (placemark.region as? CLCircularRegion)?.radius
-                        )
-                    }
-                } catch let error as CLError {
-                    switch error.code {
-                    case .geocodeFoundNoResult: return []
-                    case .denied:
-                        throw RemindersInputError(
-                            code: "location_lookup_denied",
-                            message: "The geocoder refused the lookup (location_lookup_denied)."
-                        )
-                    default:
-                        throw RemindersInputError(
-                            code: "location_lookup_failed",
-                            message:
-                                "The geocoder failed: \(error.localizedDescription) (location_lookup_failed)."
-                        )
+        #if os(iOS)
+            return try await Self.geocodeMapKit(address)
+        #else
+            let geocoder = CLGeocoder()
+            return try await withThrowingTaskGroup(of: [RemindersQuery.GeocodeCandidate].self) { group in
+                group.addTask {
+                    do {
+                        let placemarks = try await geocoder.geocodeAddressString(address)
+                        return placemarks.compactMap { placemark in
+                            guard let location = placemark.location else { return nil }
+                            return RemindersQuery.GeocodeCandidate(
+                                name: placemark.name,
+                                thoroughfare: placemark.thoroughfare,
+                                subThoroughfare: placemark.subThoroughfare,
+                                locality: placemark.locality,
+                                postalCode: placemark.postalCode,
+                                administrativeArea: placemark.administrativeArea,
+                                country: placemark.country,
+                                latitude: location.coordinate.latitude,
+                                longitude: location.coordinate.longitude,
+                                radiusMeters: (placemark.region as? CLCircularRegion)?.radius
+                            )
+                        }
+                    } catch let error as CLError {
+                        switch error.code {
+                        case .geocodeFoundNoResult: return []
+                        case .denied:
+                            throw RemindersInputError(
+                                code: "location_lookup_denied",
+                                message: "The geocoder refused the lookup (location_lookup_denied)."
+                            )
+                        default:
+                            throw RemindersInputError(
+                                code: "location_lookup_failed",
+                                message:
+                                    "The geocoder failed: \(error.localizedDescription) (location_lookup_failed)."
+                            )
+                        }
                     }
                 }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(10))
+                    geocoder.cancelGeocode()
+                    throw RemindersInputError(
+                        code: "location_lookup_timeout",
+                        message: "The geocoder did not answer within 10 seconds (location_lookup_timeout)."
+                    )
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { return [] }
+                return result
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                geocoder.cancelGeocode()
-                throw RemindersInputError(
-                    code: "location_lookup_timeout",
-                    message: "The geocoder did not answer within 10 seconds (location_lookup_timeout)."
-                )
-            }
-            defer { group.cancelAll() }
-            guard let result = try await group.next() else { return [] }
-            return result
-        }
+        #endif
     }
 
     /// Resolves a free-text location query to a place, the way the Maps

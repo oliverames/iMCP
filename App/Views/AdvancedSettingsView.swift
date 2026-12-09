@@ -362,7 +362,7 @@ private struct MobileDetailsSection: View {
                     Text(syncText(domain)).foregroundStyle(.secondary)
                 } label: {
                     RowLabel(title: domain.label) {
-                        SettingsIcon(symbol: domain == .health ? "heart.fill" : "alarm.fill", color: .pink)
+                        SettingsIcon(symbol: domain.symbolName, color: domain.tint)
                     }
                 }
             }

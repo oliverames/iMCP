@@ -216,7 +216,7 @@
 		D2E1A00000000000000000F4 /* ../../App/Services/RemindersPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */; };
 		D2E1A0000000000000000102 /* ../../Shared/Services/RemindersLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000101 /* ../../Shared/Services/RemindersLists.swift */; };
 		D2E1A0000000000000000104 /* RemindersListsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000103 /* RemindersListsTests.swift */; };
-		D2E1A0000000000000000111 /* ../../App/Services/RemindersDeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000110 /* ../../App/Services/RemindersDeepLink.swift */; };
+		D2E1A0000000000000000111 /* ../../Shared/Services/RemindersDeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000110 /* ../../Shared/Services/RemindersDeepLink.swift */; };
 		D2E1A0000000000000000113 /* ../../App/Services/RemindersShow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000112 /* ../../App/Services/RemindersShow.swift */; };
 		D2E1A0000000000000000115 /* RemindersEngineRetirementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */; };
 		D2E1A0000000000000000121 /* ../../Shared/Services/RemindersRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */; };
@@ -534,7 +534,7 @@
 		D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersPrivateTools.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000101 /* ../../Shared/Services/RemindersLists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersLists.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000103 /* RemindersListsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersListsTests.swift; sourceTree = "<group>"; };
-		D2E1A0000000000000000110 /* ../../App/Services/RemindersDeepLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersDeepLink.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000110 /* ../../Shared/Services/RemindersDeepLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersDeepLink.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000112 /* ../../App/Services/RemindersShow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/RemindersShow.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersEngineRetirementTests.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersRecord.swift; sourceTree = "<group>"; };
@@ -675,21 +675,26 @@
 				Engines/EngineHost.swift,
 				Engines/EngineModels.swift,
 				Engines/EngineProcess.swift,
-				Home/HomeAccess.swift,
-				Home/HomeBackend.swift,
-				Home/HomeError.swift,
 				Home/HomeHelperXPC.swift,
-				Home/HomeTools.swift,
 				Home/HomeWindowPresence.swift,
 				Services/AppKitExtensions.swift,
 				Services/Home.swift,
 				Services/HomeHelperLocator.swift,
-				Services/Reminders.swift,
 				Services/Utilities.swift,
 				Terminal/TerminalModels.swift,
 				Terminal/TerminalRunner.swift,
 			);
 			target = C60000000000000000000002 /* iMCP iOS */;
+		};
+		S20000000000000000000001 /* Exceptions for "Shared" folder in "iMCP" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"HomeKitLive/HomeKit+Extensions.swift",
+				HomeKitLive/HomeKitBackend.swift,
+				HomeKitLive/HomeKitStore.swift,
+				HomeKitLive/HomeModels.swift,
+			);
+			target = F8F44E6C2D59038D0075D79C /* iMCP */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -712,6 +717,7 @@
 			exceptions = (
 				C5000000000000000000000B /* Exceptions for "Shared" folder in "iMCP Helper" target */,
 				S10000000000000000000001 /* Exceptions for "Shared" folder in "iMCP iOS" target */,
+				S20000000000000000000001 /* Exceptions for "Shared" folder in "iMCP" target */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -1009,7 +1015,7 @@
 				D2E1A00000000000000000F3 /* ../../App/Services/RemindersPrivateTools.swift */,
 				D2E1A0000000000000000101 /* ../../Shared/Services/RemindersLists.swift */,
 				D2E1A0000000000000000103 /* RemindersListsTests.swift */,
-				D2E1A0000000000000000110 /* ../../App/Services/RemindersDeepLink.swift */,
+				D2E1A0000000000000000110 /* ../../Shared/Services/RemindersDeepLink.swift */,
 				D2E1A0000000000000000112 /* ../../App/Services/RemindersShow.swift */,
 				D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */,
 				D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */,
@@ -1679,7 +1685,7 @@
 				D2E1A00000000000000000F4 /* ../../App/Services/RemindersPrivateTools.swift in Sources */,
 				D2E1A0000000000000000102 /* ../../Shared/Services/RemindersLists.swift in Sources */,
 				D2E1A0000000000000000104 /* RemindersListsTests.swift in Sources */,
-				D2E1A0000000000000000111 /* ../../App/Services/RemindersDeepLink.swift in Sources */,
+				D2E1A0000000000000000111 /* ../../Shared/Services/RemindersDeepLink.swift in Sources */,
 				D2E1A0000000000000000113 /* ../../App/Services/RemindersShow.swift in Sources */,
 				D2E1A0000000000000000115 /* RemindersEngineRetirementTests.swift in Sources */,
 				D2E1A0000000000000000121 /* ../../Shared/Services/RemindersRecord.swift in Sources */,

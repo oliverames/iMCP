@@ -16,10 +16,27 @@ final class MobileToolsTests: XCTestCase {
             Set(calls),
             [
                 "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch",
-                "alarms_list", "alarms_create", "timers_create", "alarms_cancel", "mobile_status",
+                "alarms_list", "alarms_create", "timers_create", "alarms_cancel",
+                "contacts_search", "contacts_list", "contacts_update", "contacts_create",
+                "location_current", "location_geocode", "location_reverse-geocode",
+                "calendars_list", "events_fetch", "events_create", "events_delete", "events_update",
+                "reminders_lists", "reminders_list_icons", "reminders_fetch", "reminders_today",
+                "reminders_upcoming", "reminders_overdue", "reminders_search", "reminders_get",
+                "reminders_lists_get", "reminders_resolve_location", "reminders_create",
+                "reminders_update", "reminders_complete", "reminders_delete", "reminders_delete_batch",
+                "reminders_lists_create", "reminders_lists_rename", "reminders_lists_delete",
+                "reminders_lists_update",
+                "homes_list", "home_export", "rooms_list", "rooms_create", "rooms_rename",
+                "rooms_remove", "zones_list", "zones_create", "zones_update", "zones_remove",
+                "accessories_list", "accessories_get", "accessories_identify", "accessories_rename",
+                "accessories_remove", "accessories_assign_room", "characteristics_read",
+                "characteristics_write", "services_rename", "scenes_list", "scenes_create",
+                "scenes_update", "scenes_execute", "scenes_remove", "automations_list",
+                "automations_create", "automations_update", "automations_remove",
+                "mobile_status",
             ]
         )
-        XCTAssertEqual(calls.count, 9)
+        XCTAssertEqual(calls.count, 68)
     }
 
     func testEachServiceHasItsToolsAndTheStatusTool() {
@@ -34,6 +51,41 @@ final class MobileToolsTests: XCTestCase {
             names(.alarms),
             ["alarms_list", "alarms_create", "timers_create", "alarms_cancel", "mobile_status"]
         )
+        XCTAssertEqual(
+            names(.contacts),
+            ["contacts_search", "contacts_list", "contacts_update", "contacts_create", "mobile_status"]
+        )
+        XCTAssertEqual(
+            names(.location),
+            ["location_current", "location_geocode", "location_reverse-geocode", "mobile_status"]
+        )
+        XCTAssertEqual(
+            names(.calendar),
+            ["calendars_list", "events_fetch", "events_create", "events_delete", "events_update", "mobile_status"]
+        )
+        XCTAssertEqual(
+            names(.reminders),
+            [
+                "reminders_lists", "reminders_list_icons", "reminders_fetch", "reminders_today",
+                "reminders_upcoming", "reminders_overdue", "reminders_search", "reminders_get",
+                "reminders_lists_get", "reminders_resolve_location", "reminders_create",
+                "reminders_update", "reminders_complete", "reminders_delete", "reminders_delete_batch",
+                "reminders_lists_create", "reminders_lists_rename", "reminders_lists_delete",
+                "reminders_lists_update", "mobile_status",
+            ]
+        )
+        XCTAssertEqual(
+            names(.home),
+            [
+                "homes_list", "home_export", "rooms_list", "rooms_create", "rooms_rename",
+                "rooms_remove", "zones_list", "zones_create", "zones_update", "zones_remove",
+                "accessories_list", "accessories_get", "accessories_identify", "accessories_rename",
+                "accessories_remove", "accessories_assign_room", "characteristics_read",
+                "characteristics_write", "services_rename", "scenes_list", "scenes_create",
+                "scenes_update", "scenes_execute", "scenes_remove", "automations_list",
+                "automations_create", "automations_update", "automations_remove", "mobile_status",
+            ]
+        )
         XCTAssertEqual(MobileTools.domain(of: "timers_create"), .alarms)
         XCTAssertNil(MobileTools.domain(of: "mobile_status"))
     }
@@ -41,13 +93,57 @@ final class MobileToolsTests: XCTestCase {
     func testAnnotationsAreExplicit() {
         let reads: Set<String> = [
             "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch",
-            "alarms_list", "mobile_status",
+            "alarms_list",
+            "contacts_search", "contacts_list",
+            "location_current", "location_geocode", "location_reverse-geocode",
+            "calendars_list", "events_fetch",
+            "reminders_lists", "reminders_list_icons", "reminders_fetch", "reminders_today",
+            "reminders_upcoming", "reminders_overdue", "reminders_search", "reminders_get",
+            "reminders_lists_get", "reminders_resolve_location",
+            "homes_list", "home_export", "rooms_list", "zones_list", "accessories_list",
+            "accessories_get", "characteristics_read", "scenes_list", "automations_list",
+            "mobile_status",
+        ]
+        let destructive: Set<String> = [
+            "alarms_cancel",
+            "contacts_update",
+            "events_delete", "events_update",
+            "reminders_delete", "reminders_delete_batch", "reminders_lists_delete",
+            "accessories_remove", "rooms_remove", "zones_remove", "scenes_remove", "automations_remove",
         ]
         for tool in MobileTools.all(backend: backend) {
             XCTAssertEqual(tool.annotations.readOnlyHint, reads.contains(tool.name), tool.name)
-            XCTAssertEqual(tool.annotations.destructiveHint, tool.name == "alarms_cancel", tool.name)
+            XCTAssertEqual(tool.annotations.destructiveHint, destructive.contains(tool.name), tool.name)
             XCTAssertEqual(tool.annotations.openWorldHint, false, tool.name)
         }
+    }
+
+    func testRoutedToolsAreExactlyTheToolsOfTheRoutedDomains() {
+        XCTAssertEqual(MobileTools.routedDomains, [.contacts, .location, .calendar, .reminders, .home])
+        for tool in MobileTools.all(backend: backend) where tool.name != MobileTools.statusTool {
+            let domain = MobileTools.domain(of: tool.name)
+            XCTAssertNotNil(domain, tool.name)
+            XCTAssertEqual(
+                MobileTools.isRouted(tool.name),
+                domain.map { MobileTools.routedDomains.contains($0) } ?? false,
+                tool.name
+            )
+        }
+        for domain in MobileTools.routedDomains {
+            for tool in MobileTools.tools(for: domain, backend: backend)
+            where tool.name != MobileTools.statusTool {
+                XCTAssertTrue(MobileTools.isRouted(tool.name), tool.name)
+                XCTAssertEqual(MobileTools.domain(of: tool.name), domain, tool.name)
+            }
+        }
+        for domain in [MobileDomain.health, .alarms] {
+            for tool in MobileTools.tools(for: domain, backend: backend)
+            where tool.name != MobileTools.statusTool {
+                XCTAssertFalse(MobileTools.isRouted(tool.name), tool.name)
+            }
+        }
+        XCTAssertFalse(MobileTools.isRouted(MobileTools.statusTool))
+        XCTAssertNil(MobileTools.domain(of: MobileTools.statusTool))
     }
 
     func testDescriptionsStateTheLimitsOfEachFramework() throws {

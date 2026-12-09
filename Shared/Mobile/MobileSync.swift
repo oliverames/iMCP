@@ -9,6 +9,17 @@ import Foundation
 enum MobileDomain: String, CaseIterable, Codable, Sendable {
     case health
     case alarms
+    case contacts
+    case location
+    case calendar
+    case reminders
+    case home
+
+    /// The Mac's synced preference key for whether this domain is on on the phone,
+    /// such as `phoneContactsEnabled`. The hosting Mac writes it when the phone's
+    /// owner toggles the domain on the device, the hub syncs it between Macs, and
+    /// the Mac sends it back to the phone in its configuration.
+    var preferenceKey: String { "phone\(rawValue.capitalized)Enabled" }
 }
 
 /// The kinds of data that the phone sends to the Mac's cache.
@@ -18,11 +29,14 @@ enum MobileKind: String, Codable, CaseIterable, Sendable {
     case workout = "health.workout"
     case clinicalRecord = "health.clinical"
     case alarm = "alarm"
+    /// The last location fix the phone reported, for `location_current` while it is away.
+    case locationFix = "location.fix"
 
     var domain: MobileDomain {
         switch self {
         case .healthSample, .healthStatistic, .workout, .clinicalRecord: return .health
         case .alarm: return .alarms
+        case .locationFix: return .location
         }
     }
 }

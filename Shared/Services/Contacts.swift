@@ -119,6 +119,10 @@ final class ContactsService: Service {
         case .authorized:
             log.debug("Contacts access authorized")
             return
+        case .limited:
+            // iOS limited access: the store answers with the contacts the person picked.
+            log.debug("Contacts access limited")
+            return
         case .denied:
             log.error("Contacts access denied")
             throw NSError(

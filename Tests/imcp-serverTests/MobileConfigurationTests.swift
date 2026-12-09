@@ -26,6 +26,31 @@ final class MobileConfigurationTests: XCTestCase {
 
     // MARK: - Encoding and compatibility
 
+    func testDomainPreferencesRoundTripAndLegacyDecodesWithoutThem() throws {
+        let features = MobileFeatures(
+            approvals: true,
+            activityHistory: false,
+            domains: ["contacts": true, "home": false]
+        )
+        let configuration = MobileConfiguration(
+            revision: 3,
+            macName: "Mac",
+            service: "iMCP on Mac",
+            routes: [],
+            features: features
+        )
+        let decoded = try MobileCoding.decoder.decode(
+            MobileConfiguration.self,
+            from: MobileCoding.encoder.encode(configuration)
+        )
+        XCTAssertEqual(decoded, configuration)
+        // A configuration from before domain preferences decodes to no preference.
+        let legacy = #"{"revision":1,"macName":"Mac","service":"iMCP on Mac","features":{"approvals":true}}"#
+        let older = try MobileCoding.decoder.decode(MobileConfiguration.self, from: Data(legacy.utf8))
+        XCTAssertNil(older.features.domains)
+        XCTAssertTrue(older.features.approvals)
+    }
+
     func testConfigurationRoundTrips() throws {
         let configuration = MobileConfigurationBuilder.build(state(), revision: 7)
         let data = try MobileCoding.encoder.encode(configuration)

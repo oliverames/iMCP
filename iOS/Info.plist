@@ -47,6 +47,16 @@
 	<string>iMCP+ reads the health records you choose and sends them to iMCP+ on your Mac, where the AI apps you connect can use them.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>iMCP+ only reads the health data you choose to share. It doesn't write to or change your Health data.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>iMCP+ needs access to provide event information to the MCP server.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>iMCP+ needs access to provide contact information to the MCP server.</string>
+	<key>NSHomeKitUsageDescription</key>
+	<string>iMCP+ uses HomeKit to inspect and organize your homes, accessories, scenes, and automations.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>iMCP+ needs access to provide location information to the MCP server.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>iMCP+ needs access to provide reminders information to the MCP server.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

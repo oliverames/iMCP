@@ -375,17 +375,23 @@ private struct HubSettingsSection: View {
             )
         }
         if let identity = hub.identity {
-            let nodes = hub.arrangedNodes
+            let sources = hub.sourceOrder
             Section {
-                ForEach(Array(nodes.enumerated()), id: \.element) { index, node in
-                    macRow(node, identity: identity, index: index, count: nodes.count)
+                ForEach(Array(sources.enumerated()), id: \.element) { index, source in
+                    if source == "ios" {
+                        iosRow(index: index, count: sources.count)
+                    } else {
+                        macRow(source, identity: identity, index: index, count: sources.count)
+                    }
                 }
             } header: {
-                Text("Macs")
+                Text("Servers")
             } footer: {
                 Text(
-                    "The first Mac that answers serves AI apps, in this order. A paused Mac keeps sharing settings "
-                        + "but serves nothing while another Mac can. Names show on every Mac."
+                    "The first server that answers serves AI apps, in this order. A paused server keeps sharing "
+                        + "settings but serves nothing while another can. The iOS app's tools are answered by your "
+                        + "paired iPhone or iPad through the Mac it is connected to, ahead of a Mac only while iOS "
+                        + "ranks above it. Names show on every Mac."
                 )
             }
             .alert("Rename Mac", isPresented: isRenaming) {
@@ -488,6 +494,40 @@ private struct HubSettingsSection: View {
                     color: paused
                         ? .gray : (macHealthy(node, identity: identity) && !needsTrust(node) ? .green : .orange)
                 )
+            }
+        }
+    }
+
+    /// The iOS app as a server: its tools ride the Mac the phone is connected to, so there is
+    /// nothing to rename or forget, only to pause and to order.
+    @ViewBuilder
+    private func iosRow(index: Int, count: Int) -> some View {
+        let paused = hub.macs.isPaused("ios")
+        LabeledContent {
+            Menu {
+                Button(paused ? "Resume Serving" : "Pause Serving") {
+                    Task { await hub.setPaused("ios", !paused) }
+                }
+                Divider()
+                Button("Move Up") { Task { await hub.moveSource("ios", by: -1) } }
+                    .disabled(index == 0)
+                Button("Move Down") { Task { await hub.moveSource("ios", by: 1) } }
+                    .disabled(index == count - 1)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("Actions for iOS App")
+        } label: {
+            RowLabel(
+                title: "iOS App",
+                subtitle: paused
+                    ? "Paused — this Mac answers instead"
+                    : "Paired iPhone or iPad tools, through the Mac it is connected to"
+            ) {
+                SettingsIcon(symbol: "iphone", color: paused ? .gray : .green)
             }
         }
     }

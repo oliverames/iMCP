@@ -232,15 +232,25 @@ enum HubSigning {
         updatedAt: Int64,
         order: [String],
         paused: [String],
-        nicknames: [String: String]
+        nicknames: [String: String],
+        sources: [String] = []
     ) -> Data {
         let canonical = nicknames.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
             .joined(separator: "\n")
         let orderPart = order.joined(separator: ",")
         let pausedPart = paused.joined(separator: ",")
+        // v1 signs no sources, so arrangements stamped before sources existed still verify.
+        // v2 adds the server order (Mac nodes and "ios") the owner chose.
+        guard !sources.isEmpty else {
+            let text =
+                "imcp-hub-arrangement-v1\n\(field(signer))\(field(String(updatedAt)))"
+                + "\(field(orderPart))\(field(pausedPart))\(field(canonical))"
+            return Data(text.utf8)
+        }
+        let sourcesPart = sources.joined(separator: ",")
         let text =
-            "imcp-hub-arrangement-v1\n\(field(signer))\(field(String(updatedAt)))"
-            + "\(field(orderPart))\(field(pausedPart))\(field(canonical))"
+            "imcp-hub-arrangement-v2\n\(field(signer))\(field(String(updatedAt)))"
+            + "\(field(orderPart))\(field(pausedPart))\(field(canonical))\(field(sourcesPart))"
         return Data(text.utf8)
     }
 
@@ -315,7 +325,8 @@ enum HubSigning {
             updatedAt: updatedAt,
             order: macs.order,
             paused: macs.paused,
-            nicknames: macs.nicknames
+            nicknames: macs.nicknames,
+            sources: macs.sources
         )
         return verify(sig, message: message, publicKey: publicKey)
     }
@@ -430,6 +441,9 @@ struct HubTrustStore: Codable, Equatable, Sendable {
 /// the iPhone's activity history, and the calendar and reminder list choices.
 /// Out (per Mac): the hub identity, the tunnel, shared Files folders, and Terminal.
 enum SyncedSettings {
+    /// The owner's server order (Mac node names and "ios"), shared like the other preferences.
+    static let serverOrderKey = "serverSourceOrder"
+
     static let serviceKeys: [String] = [
         "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "filesEnabled", "healthEnabled",
         "homeEnabled", "locationEnabled", "mapsEnabled", "mailEnabled", "messagesEnabled", "musicEnabled",
@@ -453,6 +467,8 @@ enum SyncedSettings {
         RemoteApprovals.fullAccessDefaultsKey,
         MobileService.activityHistoryKey,
     ]).union(calendarKeys)
+        .union(Set(MobileDomain.allCases.map(\.preferenceKey)))
+        .union([serverOrderKey])
 
     static let prefixes = [ServiceWrites.settingKey(forService: "")]
     /// Terminal's settings stay on each Mac, including its "Allow tools that make changes".
@@ -660,6 +676,8 @@ struct HubSyncRequest: Encodable, Sendable {
     var knownGrants: [String: String]
     /// This Mac's public signing key, which the hub relays to the other Macs.
     var signingKey: String?
+    /// The mobile domains this Mac's paired phone serves, for the hub's routing. Omitted when there are none.
+    var mobileDomains: [String]? = nil
 }
 
 struct HubPeer: Decodable, Equatable, Sendable {
@@ -673,6 +691,8 @@ struct HubPeer: Decodable, Equatable, Sendable {
     var grantsIssuedAt: Int64?
     /// The public signing key the Mac sent with its last sync.
     var signingKey: String?
+    /// The mobile domains the Mac's paired phone serves, when it advertised any with its last sync.
+    var mobileDomains: [String]?
 }
 
 struct HubSyncResponse: Decodable, Sendable {
@@ -691,6 +711,9 @@ struct HubSyncResponse: Decodable, Sendable {
 /// the ones paused (in the hub for settings, sent no requests), and their nicknames.
 struct HubMacs: Codable, Equatable, Sendable {
     var order: [String] = []
+    /// The owner's server order: Mac node names and "ios" for the iOS app, best first.
+    /// Empty in arrangements from before server ordering existed.
+    var sources: [String] = []
     var paused: [String] = []
     var nicknames: [String: String] = [:]
     /// The signing Mac's public key, when the arrangement was signed (see ``HubSigning/arrangementMessage``).
@@ -805,6 +828,8 @@ final class HubController: ObservableObject {
         /// The public signing key the Mac presents.
         var signingKey: String?
         var trust: HubPeerTrust = .noKey
+        /// The mobile domains the Mac's paired phone serves.
+        var mobileDomains: [String] = []
         var id: String { node }
     }
 
@@ -829,12 +854,18 @@ final class HubController: ObservableObject {
     @Published private(set) var peers: [PeerStatus] = []
     @Published private(set) var lastError: String?
     /// The Macs' arrangement as the hub last gave it.
-    @Published private(set) var macs = HubMacs()
+    @Published private(set) var macs = HubMacs() {
+        // Mirrored so MobileService routing can read the paused sources from defaults.
+        didSet { defaults.set(macs.paused, forKey: MobileService.sourcePausedKey) }
+    }
     /// The signing keys this Mac pinned for the other Macs.
     @Published private(set) var trustStore: HubTrustStore
 
     /// Called with the keys of shared settings that were written here, so that the server picks them up.
     var onSettingsApplied: ((Set<String>) -> Void)?
+
+    /// The mobile domains this Mac's paired phone serves now, advertised to the hub with each sync.
+    var mobileDomainsProvider: (@MainActor () async -> [String])?
 
     private let defaults: UserDefaults
     private let tunnel: CloudflareTunnelController
@@ -1051,15 +1082,39 @@ final class HubController: ObservableObject {
 
     /// Moves `node` up (negative) or down (positive) the serving order.
     func move(_ node: String, by offset: Int) async {
-        var order = arrangedNodes
-        guard let from = order.firstIndex(of: node) else { return }
+        await moveSource(node, by: offset)
+    }
+
+    /// The owner's server order: the Macs in serving order with the iOS app where the
+    /// synced preference puts it (last when nobody has ordered yet).
+    var sourceOrder: [String] {
+        let nodes = arrangedNodes
+        let preferred = defaults.stringArray(forKey: SyncedSettings.serverOrderKey) ?? []
+        var order = preferred.filter { $0 == "ios" || nodes.contains($0) }
+        for node in nodes where !order.contains(node) { order.append(node) }
+        if !order.contains("ios") { order.append("ios") }
+        return order
+    }
+
+    /// Sets the server order everywhere: the synced preference the phone and routing read,
+    /// and the arrangement (Macs only) the hub routes requests by.
+    func setSourceOrder(_ order: [String]) async {
+        defaults.set(order, forKey: SyncedSettings.serverOrderKey)
+        var next = macs
+        next.order = order.filter { $0 != "ios" }
+        next.sources = order
+        await save(next)
+    }
+
+    /// Moves a source (a Mac node, or "ios") up (negative) or down (positive) the server order.
+    func moveSource(_ source: String, by offset: Int) async {
+        var order = sourceOrder
+        guard let from = order.firstIndex(of: source) else { return }
         let to = min(max(from + offset, 0), order.count - 1)
         guard to != from else { return }
         order.remove(at: from)
-        order.insert(node, at: to)
-        var next = macs
-        next.order = order
-        await save(next)
+        order.insert(source, at: to)
+        await setSourceOrder(order)
     }
 
     /// Trusts `expectedKey` for `node`, the key the owner was shown, replacing any key pinned for it. Refused if the
@@ -1085,6 +1140,7 @@ final class HubController: ObservableObject {
         guard node != identity?.node else { return }
         var next = macs
         next.order.removeAll { $0 == node }
+        next.sources.removeAll { $0 == node }
         next.paused.removeAll { $0 == node }
         next.nicknames[node] = nil
         await save(next)
@@ -1123,7 +1179,8 @@ final class HubController: ObservableObject {
                     updatedAt: updatedAt,
                     order: stamped.order,
                     paused: stamped.paused,
-                    nicknames: stamped.nicknames
+                    nicknames: stamped.nicknames,
+                    sources: stamped.sources
                 ),
                 with: signingKey
             )
@@ -1178,6 +1235,7 @@ final class HubController: ObservableObject {
             grantsSignature = HubSigning.sign(message, with: signingKey)
             grantsIssuedAt = issuedAt
         }
+        let providedDomains = (await mobileDomainsProvider?() ?? []).filter { !$0.isEmpty }
         let request = HubSyncRequest(
             node: identity.node,
             role: identity.role,
@@ -1188,7 +1246,8 @@ final class HubController: ObservableObject {
             grantsSignature: grantsSignature,
             grantsIssuedAt: grantsIssuedAt,
             knownGrants: knownGrants,
-            signingKey: signingPublicKey
+            signingKey: signingPublicKey,
+            mobileDomains: providedDomains.isEmpty ? nil : providedDomains
         )
         let client = HubClient(host: identity.hubHost, token: HubKeyStore.token(for: key), transport: transport)
         let response: HubSyncResponse
@@ -1228,7 +1287,8 @@ final class HubController: ObservableObject {
                 node: $0.node,
                 lastSeen: $0.lastSeen.map { Date(timeIntervalSince1970: $0 / 1000) },
                 signingKey: $0.signingKey,
-                trust: trustStore.trust(of: $0.node, presented: $0.signingKey)
+                trust: trustStore.trust(of: $0.node, presented: $0.signingKey),
+                mobileDomains: $0.mobileDomains ?? []
             )
         }
         .sorted { $0.node < $1.node }

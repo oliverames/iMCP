@@ -189,6 +189,40 @@ final class MobileCacheTests: XCTestCase {
         XCTAssertFalse(stale(.health, 60))
         XCTAssertTrue(stale(.health, MobileEnvelope.staleAfter[.health]! + 1))
         XCTAssertTrue(stale(.alarms, MobileEnvelope.staleAfter[.alarms]! + 1))
+        for domain in MobileDomain.allCases {
+            XCTAssertNotNil(MobileEnvelope.staleAfter[domain], domain.rawValue)
+            guard let threshold = MobileEnvelope.staleAfter[domain] else { continue }
+            XCTAssertFalse(stale(domain, 60), domain.rawValue)
+            XCTAssertFalse(stale(domain, threshold), domain.rawValue)
+            XCTAssertTrue(stale(domain, threshold + 1), domain.rawValue)
+        }
+    }
+
+    func testLocationFixRoundTrip() async throws {
+        let cache = try makeCache()
+        let fixAt = Date(timeIntervalSince1970: 1_767_225_600)
+        try await cache.apply(
+            MobileBatch(
+                sequence: 1,
+                syncedAt: ["location": fixAt],
+                records: [
+                    MobileRecord(
+                        kind: .locationFix,
+                        id: "fix-1",
+                        key: nil,
+                        start: fixAt,
+                        end: nil,
+                        payload: Data(#"{"latitude":44.47,"longitude":-73.21,"label":"Burlington"}"#.utf8)
+                    )
+                ]
+            )
+        )
+        let rows = try await cache.records(.locationFix, limit: 1)
+        XCTAssertEqual(rows.map(\.id), ["fix-1"])
+        XCTAssertEqual(rows.first?.payload.objectValue?["label"], "Burlington")
+        XCTAssertEqual(rows.first?.payload.objectValue?["latitude"], .double(44.47))
+        let locationSyncedAt = await cache.syncedAt(.location)
+        XCTAssertEqual(locationSyncedAt, fixAt)
     }
 
     func testLiveEnvelopeIsNeverStale() {
@@ -279,4 +313,188 @@ final class MobileServiceOfflineTests: XCTestCase {
         XCTAssertNotNil(object["services"]?.objectValue?["health"])
         XCTAssertEqual(object["services"]?.objectValue?["health"]?.objectValue?["stale"], true)
     }
+
+    /// The phone's services as `setPhoneStatus` keeps them: `services.<domain>.enabled`.
+    private func phoneStatus(domains: [String]) -> Value {
+        .object([
+            "services": .object(
+                Dictionary(uniqueKeysWithValues: domains.map { ($0, Value.object(["enabled": .bool(true)])) })
+            )
+        ])
+    }
+
+    func testRoutedToolWithoutALinkFallsBackToTheMacTool() async throws {
+        let (service, cache, directory) = try makeService()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await cache.setPhoneStatus(phoneStatus(domains: ["contacts"]))
+        let tool = try XCTUnwrap(
+            MobileTools.tools(for: .contacts, backend: service).first { $0.name == "contacts_search" }
+        )
+        let routed = await service.routedTool(tool)
+        XCTAssertNil(routed, "Without a link the Mac's own contacts tool runs.")
+    }
+
+    func testRoutedLocationCurrentAnswersFromTheCachedFixWithoutALink() async throws {
+        let (service, cache, directory) = try makeService()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await cache.setPhoneStatus(phoneStatus(domains: ["location"]))
+        let fixAt = Date(timeIntervalSince1970: 1_767_225_600)
+        try await cache.apply(
+            MobileBatch(
+                sequence: 1,
+                syncedAt: ["location": fixAt],
+                records: [
+                    MobileRecord(
+                        kind: .locationFix,
+                        id: "fix-1",
+                        key: nil,
+                        start: fixAt,
+                        end: nil,
+                        payload: Data(#"{"latitude":44.47,"longitude":-73.21,"label":"Burlington"}"#.utf8)
+                    )
+                ]
+            )
+        )
+        let tool = try XCTUnwrap(
+            MobileTools.tools(for: .location, backend: service).first { $0.name == "location_current" }
+        )
+        let maybeRouted = await service.routedTool(tool)
+        let routed = try XCTUnwrap(maybeRouted)
+        let value = try await routed.callAsFunction([:])
+        XCTAssertEqual(value.objectValue?["label"], "Burlington")
+        XCTAssertEqual(value.objectValue?["latitude"], .double(44.47))
+    }
+
+    func testRoutedToolForwardsToTheConnectedPhone() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = try MobileCache(
+            url: directory.appendingPathComponent("cache.sqlite"),
+            key: SymmetricKey(size: .bits256)
+        )
+        let pairings = MobileMemoryPairings()
+        let device = MobileDevice(id: "phone-1", name: "Phone", pairedAt: Date())
+        try pairings.save(device, key: SymmetricKey(size: .bits256))
+        let service = MobileService(
+            cache: cache,
+            pairings: pairings,
+            reconnectGrace: .milliseconds(50),
+            advertise: false,
+            pollInterval: .seconds(60)
+        )
+        let link = RoutedFakeLink(device: device)
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        let tool = try XCTUnwrap(
+            MobileTools.tools(for: .contacts, backend: service).first { $0.name == "contacts_search" }
+        )
+        let maybeRouted = await service.routedTool(tool)
+        let routed = try XCTUnwrap(maybeRouted)
+        let value = try await routed.callAsFunction(["name": "Ada"])
+        XCTAssertEqual(value.objectValue?["results"]?.arrayValue?.first?.objectValue?["given_name"], "Ada")
+        XCTAssertEqual(link.calls.filter { $0.tool == "contacts_search" }.count, 1)
+        await service.stop()
+    }
+
+    private func makeRoutedService(defaults: UserDefaults) throws -> (MobileService, URL, RoutedFakeLink) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cache = try MobileCache(
+            url: directory.appendingPathComponent("cache.sqlite"),
+            key: SymmetricKey(size: .bits256)
+        )
+        let pairings = MobileMemoryPairings()
+        let device = MobileDevice(id: "phone-1", name: "Phone", pairedAt: Date())
+        try pairings.save(device, key: SymmetricKey(size: .bits256))
+        let service = MobileService(
+            cache: cache,
+            pairings: pairings,
+            defaults: defaults,
+            reconnectGrace: .milliseconds(50),
+            advertise: false,
+            pollInterval: .seconds(60)
+        )
+        return (service, directory, RoutedFakeLink(device: device))
+    }
+
+    func testPhoneDomainsBecomeSyncedPreferences() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let (service, directory, link) = try makeRoutedService(defaults: defaults)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        _ = try await service.call("mobile_status", [:])
+        XCTAssertEqual(defaults.bool(forKey: MobileDomain.contacts.preferenceKey), true)
+        XCTAssertEqual(defaults.bool(forKey: MobileDomain.location.preferenceKey), true)
+        await service.stop()
+    }
+
+    func testServerOrderDecidesBetweenThisMacAndThePhone() async throws {
+        let suiteName = "tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set("test-mac", forKey: HubIdentity.DefaultsKey.ownNode)
+        defaults.set("example.com", forKey: HubIdentity.DefaultsKey.nodeDomain)
+        let (service, directory, link) = try makeRoutedService(defaults: defaults)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let attached = await service.attach(link)
+        XCTAssertTrue(attached)
+        let tool = try XCTUnwrap(
+            MobileTools.tools(for: .contacts, backend: service).first { $0.name == "contacts_search" }
+        )
+        // This Mac ahead of iOS: the Mac's own tool runs.
+        defaults.set(["test-mac", "ios"], forKey: SyncedSettings.serverOrderKey)
+        let macFirst = await service.routedTool(tool)
+        XCTAssertNil(macFirst)
+        // iOS ahead of this Mac: the call goes to the phone.
+        defaults.set(["ios", "test-mac"], forKey: SyncedSettings.serverOrderKey)
+        let phoneFirst = await service.routedTool(tool)
+        XCTAssertNotNil(phoneFirst)
+        await service.stop()
+    }
+}
+
+/// A phone connection for routed-tool tests: answers the status, sync and contacts calls the
+/// service makes around a routed call, and records what it was sent.
+private final class RoutedFakeLink: MobilePeerLink, @unchecked Sendable {
+    struct Call {
+        let tool: String
+        let input: [String: Value]
+    }
+
+    let device: MobileDevice
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+
+    init(device: MobileDevice) {
+        self.device = device
+    }
+
+    var calls: [Call] { lock.withLock { recorded } }
+
+    func call(_ tool: String, _ input: [String: Value]) async throws -> String {
+        lock.withLock { recorded.append(Call(tool: tool, input: input)) }
+        switch tool {
+        case MobileTools.statusTool:
+            return #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+        case MobileLink.pullTool:
+            return String(
+                decoding: try MobileCoding.encoder.encode(MobileBatch(sequence: 0, syncedAt: [:], records: [])),
+                as: UTF8.self
+            )
+        case MobileConfigLink.applyTool:
+            return #"{"revision":1,"applied":true}"#
+        case "contacts_search":
+            return #"{"results":[{"given_name":"\#(input["name"]?.stringValue ?? "")"}]}"#
+        default:
+            return "{}"
+        }
+    }
+
+    func close() async {}
 }

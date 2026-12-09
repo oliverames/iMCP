@@ -1426,6 +1426,7 @@ final class ServerController: ObservableObject {
             }
             self.applyRemoteAccessConfiguration()
             self.hub.onSettingsApplied = { [weak self] keys in self?.applySyncedSettings(keys) }
+            self.hub.mobileDomainsProvider = { await MobileService.shared.liveDomains() }
             self.hub.start()
         }
     }
@@ -1440,6 +1441,8 @@ final class ServerController: ObservableObject {
         let servicesChanged = !keys.isDisjoint(with: SyncedSettings.serviceKeys)
         // The iPhone's activity history is part of its configuration, as when the toggle changes here.
         let activityChanged = keys.contains(MobileService.activityHistoryKey)
+        // A phone-domain preference changed on another Mac goes to the phone in its configuration.
+        let phonePreferencesChanged = !keys.isDisjoint(with: Set(MobileDomain.allCases.map(\.preferenceKey)))
         if activityChanged { refreshRemoteMobileConfiguration() }
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration
@@ -1447,6 +1450,7 @@ final class ServerController: ObservableObject {
         Task {
             if servicesChanged { await MobileService.shared.servicesChanged() }
             if activityChanged { await MobileService.shared.applyTransportSettings() }
+            if phonePreferencesChanged { await MobileService.shared.pushConfiguration() }
             await networkManager.updateDisabledTools(tools, generation: generation)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             self.refreshEngineTools()
@@ -2689,6 +2693,8 @@ actor ServerNetworkManager {
                     guard let tool = service.tools.first(where: { $0.name == params.name }) else {
                         continue
                     }
+                    // A routed tool runs on the paired phone instead, when the phone serves its domain.
+                    let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
                     // An engine's tool leaves its whole result here.
                     let reply = ToolReplyBox()
@@ -2705,7 +2711,7 @@ actor ServerNetworkManager {
                                     siriConfirmed: siriConfirmed,
                                     operation: {
                                         try await ToolCallApproval.execute(
-                                            tool: tool,
+                                            tool: effectiveTool,
                                             in: service,
                                             arguments: params.arguments ?? [:],
                                             clientName: resolvedClient,

@@ -8,7 +8,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
     private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var activeReads: Set<UUID> = []
     private var reads: [UUID: CheckedContinuation<Value, Error>] = [:]
-    /// Called when macOS changes the app's Home access.
+    /// Called when the system changes the app's Home access.
     var onAccessChange: (@MainActor () -> Void)?
 
     /// A public download is signed without the HomeKit entitlement.
@@ -20,7 +20,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
 
     var homes: [HMHome] { manager?.homes ?? [] }
 
-    /// What macOS says about Home access. Until HomeKit knows, it is still checking.
+    /// What HomeKit says about Home access. Until HomeKit knows, it is still checking.
     var access: HomeAccess {
         guard let status = manager?.authorizationStatus else { return .checking }
         if Self.isRefused(status) { return .denied }
@@ -33,15 +33,23 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
                 "This download of iMCP+ has no Home tools: Apple lets only App Store apps use HomeKit."
             )
         }
-        // Creating the manager makes macOS ask for access, which only Allow in iMCP may start.
-        guard HomeAccessGate.isRequested(in: .standard) else {
-            throw HomeError(HomeAccessGate.notRequestedMessage)
-        }
-        if manager == nil {
-            // A Mac Catalyst app that made its manager before it had any scene has been reported to abort.
-            guard await HelperWindow.ensureScene() else {
-                throw HomeError("iMCP+ Helper's window isn't open yet, so HomeKit can't load. Retry in a few seconds.")
+        #if targetEnvironment(macCatalyst)
+            // Creating the manager makes the system ask for access, which only Allow in iMCP+ may start.
+            // The iOS app enforces its own ask flag (PhoneSettings) before dispatching a call,
+            // so only the Helper needs this gate.
+            guard HomeAccessGate.isRequested(in: .standard) else {
+                throw HomeError(HomeAccessGate.notRequestedMessage)
             }
+        #endif
+        if manager == nil {
+            #if targetEnvironment(macCatalyst)
+                // A Mac Catalyst app that made its manager before it had any scene has been reported to abort.
+                guard await HelperWindow.ensureScene() else {
+                    throw HomeError(
+                        "iMCP+ Helper's window isn't open yet, so HomeKit can't load. Retry in a few seconds."
+                    )
+                }
+            #endif
             // Another call may have made the manager while this one waited.
             if manager == nil {
                 manager = HMHomeManager()
@@ -66,7 +74,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         try checkAuthorization()
         guard manager?.authorizationStatus.contains(.authorized) == true else {
             throw HomeError(
-                "HomeKit access is not authorized. Turn on iMCP+ in System Settings → Privacy & Security → HomeKit."
+                "HomeKit access is not authorized. Allow Home access for iMCP+ in Settings, then try again."
             )
         }
     }
@@ -75,7 +83,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         guard let status = manager?.authorizationStatus else { return }
         if Self.isRefused(status) {
             throw HomeError(
-                "HomeKit access is not authorized. Turn on iMCP+ in System Settings → Privacy & Security → HomeKit."
+                "HomeKit access is not authorized. Allow Home access for iMCP+ in Settings, then try again."
             )
         }
     }

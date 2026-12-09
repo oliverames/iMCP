@@ -27,6 +27,11 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .contacts: return "Contacts"
+        case .location: return "Location"
+        case .calendar: return "Calendar"
+        case .reminders: return "Reminders"
+        case .home: return "Home"
         }
     }
 
@@ -39,6 +44,21 @@ extension MobileDomain {
         case .alarms:
             return
                 "Lets AI apps that you approve in iMCP+ set alarms and timers on this device. They sound even in silent mode and Focus, and you can cancel them here."
+        case .contacts:
+            return
+                "Sends calls about this device's contacts to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can search, create, and update contacts while Contacts is on in iMCP+."
+        case .location:
+            return
+                "Lets AI apps that you approve in iMCP+ ask for this device's current location while Location is on in iMCP+. The last fix is kept on your Mac for when this device is away."
+        case .calendar:
+            return
+                "Sends calls about this device's calendars to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can view and change events while Calendar is on in iMCP+."
+        case .reminders:
+            return
+                "Sends calls about this device's reminders to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can view and change reminders while Reminders is on in iMCP+."
+        case .home:
+            return
+                "Lets AI apps that you approve in iMCP+ control your homes from this device while Home is on in iMCP+. Changes are still confirmed on your Mac first."
         }
     }
 }
@@ -71,6 +91,11 @@ actor PhoneBackend: MobileBackend {
     nonisolated let services: [MobileDomain: any PhoneService] = [
         .health: HealthPhoneService(),
         .alarms: AlarmsPhoneService(),
+        .contacts: ContactsPhoneService(),
+        .location: LocationPhoneService(),
+        .calendar: CalendarPhoneService(),
+        .reminders: RemindersPhoneService(),
+        .home: HomePhoneService(),
     ]
     private var outbox: MobileOutbox?
     /// Syncs in progress, and domains that changed again while one ran.
@@ -242,6 +267,42 @@ actor PhoneBackend: MobileBackend {
         } else {
             PhoneSettings.setEnabled(domain, false)
             await service.stopBackgroundDelivery()
+        }
+    }
+
+    /// Applies the Mac's synced preferences for which domains are on. Turning a domain off
+    /// needs no answer from iOS; turning one on happens only when iOS already allows it,
+    /// so a configuration arriving in the background never puts up a permission prompt.
+    func applyDomainPreferences(_ preferences: [String: Bool]) async {
+        for domain in MobileDomain.allCases {
+            guard let desired = preferences[domain.rawValue], desired != PhoneSettings.isEnabled(domain) else {
+                continue
+            }
+            if !desired {
+                try? await setEnabled(domain, false)
+            } else if await isAuthorizedForEnable(domain) {
+                try? await setEnabled(domain, true)
+            }
+        }
+    }
+
+    /// Whether iOS already allows `domain` enough that turning it on asks for nothing new.
+    private func isAuthorizedForEnable(_ domain: MobileDomain) async -> Bool {
+        guard let service = services[domain], case .object(let details) = await service.status() else {
+            return false
+        }
+        switch domain {
+        case .health:
+            return details["requested_groups"]?.arrayValue?.isEmpty == false
+        case .alarms, .home:
+            return details["authorization"] == .string("authorized")
+        case .contacts:
+            return details["authorization"] == .string("authorized")
+                || details["authorization"] == .string("limited")
+        case .calendar, .reminders:
+            return details["authorization"] == .string("fullAccess")
+        case .location:
+            return details["authorized"] == .bool(true)
         }
     }
 

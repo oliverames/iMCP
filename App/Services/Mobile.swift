@@ -130,6 +130,8 @@ actor MobileService: MobileBackend {
     static let disabledRoutesKey = "mobileDisabledRoutes"
     /// Whether the Mac tells the phone to show activity history. On unless turned off.
     static let activityHistoryKey = "mobileActivityHistoryEnabled"
+    /// The hub arrangement's paused list, mirrored here so routing reads it without the hub controller.
+    static let sourcePausedKey = "serverSourcePaused"
 
     private let log = Logger.service("mobile")
     private var cache: MobileCache?
@@ -210,7 +212,10 @@ actor MobileService: MobileBackend {
         defaults: UserDefaults = .standard,
         hasPairedDevice: @autoclosure () -> Bool = MobileService.shared.hasPairedDevice
     ) -> Bool {
-        ["alarmsEnabled", "healthEnabled"].contains { defaults.bool(forKey: $0) }
+        [
+            "alarmsEnabled", "healthEnabled", "contactsEnabled", "locationEnabled", "calendarEnabled",
+            "remindersEnabled", "homeEnabled",
+        ].contains { defaults.bool(forKey: $0) }
             || (RemoteApprovals.isEnabled(in: defaults) && hasPairedDevice())
     }
 
@@ -237,7 +242,11 @@ actor MobileService: MobileBackend {
 
     /// Whether `service` is one of the services that this actor serves.
     nonisolated static func serves(_ service: any Service) -> Bool {
-        service is HealthService || service is AlarmsService
+        // By name, so this file does not depend on every service's file being in every target.
+        [
+            "HealthService", "AlarmsService", "ContactsService", "LocationService", "CalendarService",
+            "RemindersService", "HomeService",
+        ].contains(service.serviceID)
     }
 
     /// Opens the cache and listens for paired devices, if there are any.
@@ -329,7 +338,8 @@ actor MobileService: MobileBackend {
                 ),
                 features: MobileFeatures(
                     approvals: RemoteApprovals.isEnabled(in: defaults),
-                    activityHistory: defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true
+                    activityHistory: defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true,
+                    domains: phoneDomainPreferences()
                 )
             )
         }
@@ -348,6 +358,17 @@ actor MobileService: MobileBackend {
                 activityHistory: defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true
             )
         )
+    }
+
+    /// The synced phone-domain preferences to offer the phone, or nil when none are set.
+    private func phoneDomainPreferences() -> [String: Bool]? {
+        var preferences: [String: Bool] = [:]
+        for domain in MobileDomain.allCases {
+            if let value = defaults.object(forKey: domain.preferenceKey) as? Bool {
+                preferences[domain.rawValue] = value
+            }
+        }
+        return preferences.isEmpty ? nil : preferences
     }
 
     /// What the Mac offers, with the revision that this offer has.
@@ -913,7 +934,9 @@ actor MobileService: MobileBackend {
             }
             let hello = try MobileCoding.decoder.decode(MobileHello.self, from: helloFrame)
             let (device, welcome, keys) = try await authenticate(
-                hello, requiresExchange: true, nonce: challenge.data
+                hello,
+                requiresExchange: true,
+                nonce: challenge.data
             )
             try await wire.sendFrame(try MobileCoding.encoder.encode(welcome))
             guard let device, let keys else {
@@ -1188,8 +1211,28 @@ actor MobileService: MobileBackend {
         guard let text = try? await link.call(MobileTools.statusTool, [:]),
             let status = try? JSONDecoder().decode(Value.self, from: Data(text.utf8))
         else { return nil }
-        try? await openCache().setPhoneStatus(status)
+        let cache = try? openCache()
+        let previous = await cache?.phoneStatus()
+        try? await cache?.setPhoneStatus(status)
+        recordPhonePreferences(from: status, previous: previous)
         return status
+    }
+
+    /// Writes the synced preference for a domain the person toggled on the phone.
+    ///
+    /// Only a change is a preference: a first sighting sets the baseline when no preference
+    /// exists yet, and a steady state never overwrites one another Mac set, because the phone
+    /// would otherwise undo a Mac-side change before it has applied it.
+    private func recordPhonePreferences(from status: Value, previous: Value?) {
+        let services = status.objectValue?["services"]?.objectValue ?? [:]
+        let previousServices = previous?.objectValue?["services"]?.objectValue ?? [:]
+        for domain in MobileDomain.allCases {
+            guard let enabled = services[domain.rawValue]?.objectValue?["enabled"]?.boolValue else { continue }
+            let wasEnabled = previousServices[domain.rawValue]?.objectValue?["enabled"]?.boolValue
+            let baseline = wasEnabled == nil && defaults.object(forKey: domain.preferenceKey) == nil
+            guard baseline || wasEnabled != enabled else { continue }
+            defaults.set(enabled, forKey: domain.preferenceKey)
+        }
     }
 
     private func syncLoop(_ link: any MobilePeerLink) async {
@@ -1379,17 +1422,25 @@ actor MobileService: MobileBackend {
         if listener == nil, advertise { try? await start() }
         if tool == MobileTools.statusTool { return try await status() }
         guard let link else { return try await cached(tool, MobileArguments(input)) }
-        return try await live(tool, input, readOnly: definition.annotations.readOnlyHint == true, link: link)
+        return try await live(
+            tool,
+            input,
+            readOnly: definition.annotations.readOnlyHint == true,
+            idempotent: definition.annotations.idempotentHint == true,
+            link: link
+        )
     }
 
     /// Sends a call to the phone.
     /// After a lost connection, a call is sent again only if repeating it is safe:
-    /// reads, and alarm changes that carry an ID the phone deduplicates.
-    /// A lost read that can't be retried answers from the cache.
+    /// reads, idempotent tools, and alarm changes that carry an ID the phone deduplicates.
+    /// A lost read that can't be retried answers from the cache; a lost write that can't be
+    /// retried safely may already have completed on the phone, so it is reported, not repeated.
     private func live(
         _ tool: String,
         _ input: [String: Value],
         readOnly: Bool,
+        idempotent: Bool,
         link: any MobilePeerLink
     ) async throws -> Value {
         var input = input
@@ -1407,7 +1458,9 @@ actor MobileService: MobileBackend {
                 note: "The iPhone or iPad is locked, so HealthKit can't be read live."
             )
         }
-        if let next = await waitForLink(to: link.device) {
+        let retrySafe =
+            readOnly || idempotent || tool == "alarms_create" || tool == "timers_create" || tool == "alarms_cancel"
+        if retrySafe, let next = await waitForLink(to: link.device) {
             do {
                 return try await send(tool, input, readOnly: readOnly, to: next)
             } catch is MobileLinkLost {
@@ -1415,11 +1468,19 @@ actor MobileService: MobileBackend {
             }
         }
         if readOnly { return try await cached(tool, MobileArguments(input)) }
+        if tool == "alarms_cancel" {
+            throw MobileError(
+                "The connection to the iPhone or iPad was lost before it answered, so the alarm may already be cancelled. Retrying is safe."
+            )
+        }
         let id = input["id"]?.stringValue ?? ""
+        if tool == "alarms_create" || tool == "timers_create" {
+            throw MobileError(
+                "The connection to the iPhone or iPad was lost before it answered, so the alarm may exist. Check alarms_list after it reconnects. Retrying with id \(id) is safe: it won't create a second alarm."
+            )
+        }
         throw MobileError(
-            tool == "alarms_cancel"
-                ? "The connection to the iPhone or iPad was lost before it answered, so the alarm may already be cancelled. Retrying is safe."
-                : "The connection to the iPhone or iPad was lost before it answered, so the alarm may exist. Check alarms_list after it reconnects. Retrying with id \(id) is safe: it won't create a second alarm."
+            "\(tool): connection lost before answer, change may have completed on iPhone/iPad, check before retrying."
         )
     }
 
@@ -1436,6 +1497,160 @@ actor MobileService: MobileBackend {
         } catch {
             throw MobileError("The iPhone or iPad returned invalid JSON: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Routed tools
+
+    /// The phone's last reported status, from the cache.
+    private func cachedPhoneStatus() async -> Value? {
+        guard let cache = try? openCache() else { return nil }
+        return await cache.phoneStatus()
+    }
+
+    /// Whether the phone says `domain` is on. With no cached status and a connection,
+    /// the phone is asked first and the cache is read again.
+    private func phoneDomainEnabled(_ domain: MobileDomain) async -> Bool {
+        func enabled(_ status: Value?) -> Bool {
+            status?.objectValue?["services"]?.objectValue?[domain.rawValue]?.objectValue?["enabled"] == .bool(true)
+        }
+        if let status = await cachedPhoneStatus() { return enabled(status) }
+        if let link {
+            _ = await refreshPhoneStatus(link)
+            return enabled(await cachedPhoneStatus())
+        }
+        return false
+    }
+
+    /// The last location fix the phone sent, for `location_current` while it is away.
+    private func cachedLocationPayload() async -> Value? {
+        guard let cache = try? openCache() else { return nil }
+        guard let rows = try? await cache.records(.locationFix, limit: 1) else { return nil }
+        return rows.first?.payload
+    }
+
+    /// Whether the synced server order puts the iOS app ahead of this Mac. With no order
+    /// or no hub identity here, the phone stays preferred as it was before ordering.
+    private func isPhonePreferredOverThisMac() -> Bool {
+        let order = defaults.stringArray(forKey: SyncedSettings.serverOrderKey) ?? []
+        guard !order.isEmpty, let node = HubIdentity.joined(defaults: defaults)?.node else { return true }
+        let iosRank = order.firstIndex(of: "ios") ?? order.count
+        let selfRank = order.firstIndex(of: node) ?? Int.max
+        return iosRank < selfRank
+    }
+
+    /// Whether the owner paused the iOS app as a serving source in the hub arrangement.
+    private func isPhoneSourcePaused() -> Bool {
+        (defaults.stringArray(forKey: Self.sourcePausedKey) ?? []).contains("ios")
+    }
+
+    /// The proxy for a tool the phone serves instead of this Mac, or nil when the Mac's own tool
+    /// should run: the phone doesn't report the tool's domain on, or (except for a cached
+    /// location fix) the iPhone or iPad isn't connected.
+    func routedTool(_ matched: Tool) async -> Tool? {
+        guard MobileTools.isRouted(matched.name), let domain = MobileTools.domain(of: matched.name) else {
+            return nil
+        }
+        guard await phoneDomainEnabled(domain) else { return nil }
+        // The owner's server order decides between this Mac and the phone for the routed
+        // tools. location_current stays with the phone: its fix is where the person is,
+        // and this Mac's is not. A paused iOS source is never called live.
+        if matched.name != "location_current", !isPhonePreferredOverThisMac() { return nil }
+        if link != nil, isPhoneSourcePaused() { return nil }
+        if link != nil {
+            return Tool(
+                name: matched.name,
+                description: matched.description,
+                inputSchema: matched.inputSchema,
+                rawInputSchema: matched.rawInputSchema,
+                annotations: matched.annotations,
+                meta: matched.meta
+            ) { input in
+                try await self.sendRouted(matched, input)
+            }
+        }
+        if matched.name == "location_current", let payload = await cachedLocationPayload() {
+            return Tool(
+                name: matched.name,
+                description: matched.description,
+                inputSchema: matched.inputSchema,
+                rawInputSchema: matched.rawInputSchema,
+                annotations: matched.annotations,
+                meta: matched.meta
+            ) { _ in
+                payload
+            }
+        }
+        return nil
+    }
+
+    /// Sends a routed call to the phone and returns its answer as the phone's own tool would.
+    ///
+    /// A Home write is approved on this Mac first, with names read from the phone.
+    /// After a lost connection a read, or a write the phone can repeat safely, is sent once more
+    /// to the same device if it reconnects in time; any other write is reported as possibly
+    /// completed, because the phone may have made the change before the connection went.
+    private func sendRouted(_ matched: Tool, _ input: [String: Value]) async throws -> Value {
+        try ToolInput.validate(input, schema: matched.inputSchema)
+        guard let domain = MobileTools.domain(of: matched.name) else {
+            throw MobileError("Unknown mobile tool: \(matched.name)")
+        }
+        let readOnly = matched.annotations.readOnlyHint == true
+        guard let link else {
+            throw MobileError(
+                "\(matched.name) needs iMCP+ to be open on the iPhone or iPad and connected to this Mac."
+            )
+        }
+        if domain == .home && matched.isWrite {
+            let names = await homeWriteNames(for: input, via: link)
+            try await HomeService.shared.approveHomeWrite(tool: matched.name, input: input, names: names)
+        }
+        do {
+            return try await send(matched.name, input, readOnly: readOnly, to: link)
+        } catch is MobileLinkLost {
+            detach(link)
+        }
+        let retryable = readOnly || matched.annotations.idempotentHint == true
+        if retryable, let next = await waitForLink(to: link.device) {
+            do {
+                return try await send(matched.name, input, readOnly: readOnly, to: next)
+            } catch is MobileLinkLost {
+                detach(next)
+            }
+        }
+        if readOnly {
+            throw MobileError("\(matched.name): connection lost before answer.")
+        }
+        throw MobileError(
+            "\(matched.name): connection lost before answer, change may have completed on iPhone/iPad, check before retrying."
+        )
+    }
+
+    /// Names for what a Home write refers to by identifier, read live from the phone.
+    /// A failure leaves the identifiers as they are.
+    private func homeWriteNames(for input: [String: Value], via link: any MobilePeerLink) async -> [String: String] {
+        guard !HomeConfirmation.identifiers(in: input).isEmpty else { return [:] }
+        guard let homes = try? await send("homes_list", [:], readOnly: true, to: link),
+            let homesList = homes.objectValue?["homes"]?.arrayValue
+        else { return [:] }
+        var names: [String: String] = [:]
+        for home in homesList {
+            guard let id = home.objectValue?["id"]?.stringValue,
+                let export = try? await send("home_export", ["home": .string(id)], readOnly: true, to: link)
+            else { continue }
+            names.merge(HomeConfirmation.names(in: export)) { first, _ in first }
+        }
+        return names
+    }
+
+    /// The mobile domains the connected phone reports on, for the hub's routing.
+    func liveDomains() async -> [String] {
+        guard let link else { return [] }
+        _ = await refreshPhoneStatus(link)
+        guard let status = await cachedPhoneStatus() else { return [] }
+        return MobileDomain.allCases.filter {
+            status.objectValue?["services"]?.objectValue?[$0.rawValue]?.objectValue?["enabled"] == .bool(true)
+        }
+        .map(\.rawValue)
     }
 
     // MARK: - Cache

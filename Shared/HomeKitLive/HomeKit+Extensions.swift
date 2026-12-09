@@ -83,7 +83,7 @@ enum HomeValue {
     }
 }
 
-private let homeErrorLog = Logger.service("helper.homekit")
+private let homeErrorLog = Logger.service("homekit")
 
 func homeErrorMessage(_ error: Error) -> String {
     if let error = error as? HomeError { return error.message }
@@ -94,7 +94,7 @@ func homeErrorMessage(_ error: Error) -> String {
     guard error.domain == HMErrorDomain else { return error.localizedDescription }
     switch HMError.Code(rawValue: error.code) {
     case .homeAccessNotAuthorized:
-        return "HomeKit access is not authorized. Turn on iMCP+ in System Settings → Privacy & Security → HomeKit."
+        return "HomeKit access is not authorized. Allow Home access for iMCP+ in Settings, then try again."
     case .accessoryNotReachable: return "The accessory is not reachable. Check its power and connection."
     case .readOnlyCharacteristic: return "The characteristic is read-only."
     case .insufficientPrivileges: return "This operation requires a home owner or administrator."

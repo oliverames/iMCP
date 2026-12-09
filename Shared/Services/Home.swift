@@ -221,6 +221,13 @@ actor HomeService: Service, HomeBackend {
         return try await perform(tool, input)
     }
 
+    /// Approves one Home write that the paired iPhone will perform, with names resolved by the caller.
+    func approveHomeWrite(tool: String, input: [String: Value], names: [String: String]) async throws {
+        try await confirmer.approve(
+            HomeConfirmation.request(tool: tool, input: input, names: names, clientName: ToolCallContext.clientName)
+        ) {}
+    }
+
     /// Names for what a change refers to by identifier, read from iMCP Helper's export of each home.
     /// A failure leaves the identifiers as they are.
     private func names(for input: [String: Value]) async -> [String: String] {

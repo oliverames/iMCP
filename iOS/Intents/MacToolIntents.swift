@@ -438,6 +438,22 @@ struct CalendarEventsIntent {
 
 @available(iOS 27.3, *)
 @AppIntent(.tool)
+struct LocationCurrentIntent {
+    static let title: LocalizedStringResource = "Current Location"
+    static let description = IntentDescription(
+        "Gets the user's current location. When Location is on in iMCP+ on the iPhone or iPad and it is connected, that fix is used; otherwise the last fix the phone sent, or this computer's location.",
+        searchKeywords: ["location", "current", "where am i", "gps", "here", "computer"]
+    )
+    static var supportedModes: IntentModes { .background }
+    static var parameterSummary: some ParameterSummary { Summary("Where am I?") }
+
+    func perform() async throws -> some ReturnsValue<String> {
+        return .result(value: try await runMacTool("location_current", [:]))
+    }
+}
+
+@available(iOS 27.3, *)
+@AppIntent(.tool)
 struct HomeAccessoriesIntent {
     static let title: LocalizedStringResource = "Home Accessories"
     static let description = IntentDescription(
