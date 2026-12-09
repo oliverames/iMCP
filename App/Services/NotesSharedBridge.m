@@ -763,7 +763,7 @@ static NSDictionary *actionRevision(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireReadable(note);
-        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note) }];
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note), @"pinned" : YN(boolVal(note, @"isPinned")) }];
         id folder = safeValue(note, @"folder");
         if (folder) {
             out[@"folderIdentifier"] = nn(strVal(folder, @"identifier"));
@@ -1473,6 +1473,7 @@ static NSDictionary *actionPin(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        requireUnchanged(note, args, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
         BOOL want = [args[@"pinned"] boolValue];
@@ -1659,6 +1660,46 @@ static id newTodoStyle(BOOL done, NSString **uuidOut) {
     return style;
 }
 
+/// Replaces text in a note through Notes' own edit. Defined with the edit machinery below.
+static void replaceInNote(id note, NSRange range, NSAttributedString *with);
+
+/// A paragraph's own style, read terminator-first: a paragraph that starts with a chip carries
+/// no style on its first character, so the style on its line feed (or then its first styled
+/// character) is the paragraph's.
+static id paragraphStyleForParagraph(NSAttributedString *body, NSRange paragraphRange, NSRange enclosingRange) {
+    NSUInteger terminator = NSMaxRange(paragraphRange);
+    if (terminator < NSMaxRange(enclosingRange) && terminator < body.length) {
+        id style = [body attribute:paragraphStyleKey() atIndex:terminator effectiveRange:nil];
+        if (style) return style;
+    }
+    NSRange scan = NSIntersectionRange(enclosingRange, NSMakeRange(0, body.length));
+    if (!scan.length) return nil;
+    __block id found = nil;
+    [body enumerateAttribute:paragraphStyleKey() inRange:scan options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (value) { found = value; *stop = YES; }
+    }];
+    return found;
+}
+
+static NSUInteger paragraphStyleValueOf(id style) {
+    if (!style) return kStyleBody;
+    return [style respondsToSelector:SEL_(style)] ? ((U0)objc_msgSend)(style, SEL_(style)) : kStyleBody;
+}
+
+/// Whole checklist paragraphs, terminator included, by the style on their terminator.
+static NSArray *checklistParagraphRanges(NSAttributedString *body) {
+    NSMutableArray *ranges = [NSMutableArray array];
+    if (!body.length) return ranges;
+    [body.string enumerateSubstringsInRange:NSMakeRange(0, body.length)
+                                     options:NSStringEnumerationByParagraphs
+                                  usingBlock:^(NSString *substring, NSRange paragraphRange, NSRange enclosingRange, BOOL *stop) {
+        if (paragraphStyleValueOf(paragraphStyleForParagraph(body, paragraphRange, enclosingRange)) == kStyleChecklist) {
+            [ranges addObject:[NSValue valueWithRange:enclosingRange]];
+        }
+    }];
+    return ranges;
+}
+
 static NSDictionary *actionChecklistAdd(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -1670,11 +1711,78 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
         NSString *key = paragraphStyleKey();
         NSAttributedString *body = bodyOf(note);
         NSArray *beforeBlocks = blocksOf(note, 5000);
+        BOOL replace = [args[@"replace"] boolValue];
+        NSArray *existingRanges = replace ? checklistParagraphRanges(body) : @[];
+        NSMutableArray *added = [NSMutableArray array];
+        NSUInteger linksAdded = 0;
+        if (replace && existingRanges.count) {
+            // Replace removes every checklist paragraph whole, terminator included, and puts the
+            // new list where the first one was, so other content keeps its place. An item holding
+            // a tag, mention, link, or attachment is refused: deleting its glyph would leave the
+            // record behind.
+            NSString *text = body.string;
+            NSMutableIndexSet *removal = [NSMutableIndexSet indexSet];
+            for (NSValue *value in existingRanges) {
+                NSRange range = value.rangeValue;
+                if (range.length && [text rangeOfString:@"￼" options:NSLiteralSearch range:range].location != NSNotFound) {
+                    fail(@"unsupported_note", @"Checklist replace cannot remove items that hold tags, mentions, links, or attachments; remove those first or append instead");
+                }
+                [removal addIndexesInRange:range];
+            }
+            // An unterminated item ends the note. Take the break before its run too, or the
+            // paragraph above would keep an empty line after it.
+            if (removal.count && removal.lastIndex + 1 == text.length && [text characterAtIndex:removal.lastIndex] != '\n') {
+                __block NSUInteger runStart = removal.lastIndex;
+                [removal enumerateRangesWithOptions:NSEnumerationReverse usingBlock:^(NSRange range, BOOL *stop) {
+                    runStart = range.location;
+                    *stop = YES;
+                }];
+                if (runStart > 0 && [text characterAtIndex:runStart - 1] == '\n') [removal addIndex:runStart - 1];
+            }
+            NSMutableArray *deletions = [NSMutableArray array];
+            [removal enumerateRangesUsingBlock:^(NSRange range, BOOL *stop) { [deletions addObject:[NSValue valueWithRange:range]]; }];
+            NSAttributedString *empty = [[NSAttributedString alloc] initWithString:@""];
+            for (NSValue *value in [deletions reverseObjectEnumerator]) replaceInNote(note, value.rangeValue, empty);
+            NSAttributedString *now = bodyOf(note);
+            NSUInteger insertIndex = MIN(removal.firstIndex, now.length);
+            BOOL closeLast = insertIndex < now.length;
+            NSMutableAttributedString *insertion = [NSMutableAttributedString new];
+            if (insertIndex > 0 && insertIndex <= now.length && [now.string characterAtIndex:insertIndex - 1] != '\n') {
+                NSRange before = [now.string paragraphRangeForRange:NSMakeRange(insertIndex - 1, 0)];
+                id style = paragraphStyleForParagraph(now, before, before);
+                [insertion appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:style ? @{ key : style } : @{}]];
+            }
+            for (NSUInteger i = 0; i < items.count; i++) {
+                NSString *uuid = nil;
+                id style = newTodoStyle([args[@"done"] boolValue], &uuid);
+                NSString *itemText = items[i];
+                if (i + 1 < items.count || closeLast) itemText = [itemText stringByAppendingString:@"\n"];
+                NSUInteger n = 0;
+                [insertion appendAttributedString:linkedFor(args, [[NSAttributedString alloc] initWithString:itemText attributes:@{ key : style }], &n)];
+                linksAdded += n;
+                [added addObject:items[i]];
+            }
+            replaceInNote(note, NSMakeRange(insertIndex, 0), insertion);
+            saveContext(m);
+            NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+                NSArray *blocks = blocksOf(fn, 5000);
+                NSArray *cl = [IMCPNotesRules checklistItemsFromBlocks:blocks];
+                BOOL ok = cl.count == added.count;
+                for (NSUInteger i = 0; ok && i < added.count; i++) {
+                    ok = [cl[i][@"text"] isEqualToString:added[i]] && [cl[i][@"done"] boolValue] == [args[@"done"] boolValue];
+                }
+                // Everything that was not a checklist item is still there, in order.
+                NSMutableArray *keptBefore = [NSMutableArray array], *keptAfter = [NSMutableArray array];
+                for (NSDictionary *b in beforeBlocks) if (![b[@"style"] isEqualToString:@"checklist"]) [keptBefore addObject:b[@"text"] ?: @""];
+                for (NSDictionary *b in blocks) if (![b[@"style"] isEqualToString:@"checklist"]) [keptAfter addObject:b[@"text"] ?: @""];
+                ok = ok && [keptBefore isEqualToArray:keptAfter];
+                return @{ @"ok" : @(ok), @"items" : cl };
+            });
+            return writeResult(@{ @"id" : nn(noteURI(note)), @"added" : added, @"linksAdded" : @(linksAdded), @"checklist" : res[@"items"], @"replaced" : @YES, @"removedItemCount" : @(existingRanges.count) }, [res[@"ok"] boolValue], @"The replaced checklist items did not read back as expected, or other paragraphs changed.");
+        }
         NSMutableAttributedString *add = [NSMutableAttributedString new];
         NSAttributedString *sep = separatorFor(body);
         if (sep) [add appendAttributedString:sep];
-        NSMutableArray *added = [NSMutableArray array];
-        NSUInteger linksAdded = 0;
         for (NSUInteger i = 0; i < items.count; i++) {
             NSString *uuid = nil;
             id style = newTodoStyle([args[@"done"] boolValue], &uuid);
@@ -1803,6 +1911,76 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
     });
 }
 
+/// A paragraph as its matching reads it: attachment glyphs gone, ends trimmed.
+static NSString *normalizedParagraphTextForMatch(NSString *text) {
+    if (![text isKindOfClass:[NSString class]]) return @"";
+    NSString *stripped = [text stringByReplacingOccurrencesOfString:@"￼" withString:@""];
+    return [stripped stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+/// One paragraph as it displays: each inline token glyph becomes the text it shows (a tag, a
+/// chip's stored text or its target's title), every other glyph drops, then it is normalized.
+static NSString *displayedParagraphTextForMatch(id note, NSAttributedString *body, NSRange paragraphRange, NSManagedObjectContext *moc) {
+    NSString *string = body.string;
+    NSMutableString *text = [NSMutableString string];
+    __block NSUInteger cursor = paragraphRange.location;
+    [body enumerateAttribute:NSAttachmentAttributeName inRange:paragraphRange options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (!value) return;
+        for (NSUInteger index = range.location; index < NSMaxRange(range); index++) {
+            if ([string characterAtIndex:index] != 0xFFFC) continue;
+            [text appendString:[string substringWithRange:NSMakeRange(cursor, index - cursor)]];
+            NSString *uti = attachmentUTI(value) ?: @"";
+            if (isLinkUTI(uti) || isHashtagUTI(uti)) {
+                id model = modelInlineAttachment(value, note, moc);
+                NSString *alt = model ? (strVal(model, @"altText") ?: @"") : @"";
+                if (!alt.length) alt = inlineAlt(value);
+                if (!alt.length && model) {
+                    id linked = safeValue(model, @"linkedNote");
+                    if (linked) alt = strVal(linked, @"title") ?: @"";
+                }
+                [text appendString:alt];
+            }
+            cursor = index + 1;
+        }
+    }];
+    [text appendString:[string substringWithRange:NSMakeRange(cursor, NSMaxRange(paragraphRange) - cursor)]];
+    return normalizedParagraphTextForMatch(text);
+}
+
+/// Puts `insertion` right after the one paragraph that `match` names by its visible text, taking
+/// that paragraph's style, as the engine's after-match link does. No match, or several, refuses.
+static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion, NSString *match) {
+    NSAttributedString *body = bodyOf(note);
+    if (!body.length || !insertion.length || !match.length) fail(@"invalid_request", @"note, insertion, and afterMatch are required");
+    NSManagedObjectContext *moc = [(NSManagedObject *)note managedObjectContext];
+    NSString *s = body.string;
+    NSString *wanted = normalizedParagraphTextForMatch(match);
+    __block NSRange found = NSMakeRange(NSNotFound, 0);
+    __block NSUInteger matches = 0;
+    NSUInteger pos = 0;
+    while (pos < s.length) {
+        NSUInteger start, end, contentsEnd;
+        [s getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(pos, 0)];
+        NSRange paragraph = NSMakeRange(start, contentsEnd - start);
+        BOOL holdsGlyph = paragraph.length && [s rangeOfString:@"￼" options:NSLiteralSearch range:paragraph].location != NSNotFound;
+        if ([normalizedParagraphTextForMatch([s substringWithRange:paragraph]) isEqualToString:wanted]
+            || (holdsGlyph && [displayedParagraphTextForMatch(note, body, paragraph, moc) isEqualToString:wanted])) {
+            found = paragraph;
+            matches++;
+        }
+        if (end >= s.length) break;
+        pos = end;
+    }
+    if (matches == 0) fail(@"paragraph_not_found", @"No visible paragraph exactly matches afterMatch");
+    if (matches > 1) fail(@"ambiguous_paragraph", @"More than one visible paragraph exactly matches afterMatch");
+    NSMutableAttributedString *styled = [insertion mutableCopy];
+    if (found.length && found.location < body.length) {
+        id style = [body attribute:paragraphStyleKey() atIndex:found.location effectiveRange:nil];
+        if (style) [styled addAttribute:paragraphStyleKey() value:style range:NSMakeRange(0, styled.length)];
+    }
+    replaceInNote(note, NSMakeRange(NSMaxRange(found), 0), styled);
+}
+
 static NSDictionary *actionLinkInsert(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -1828,11 +2006,18 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         if (label.length && [inlineAtt respondsToSelector:SEL_(setAltText:)]) ((V1)objc_msgSend)(inlineAtt, SEL_(setAltText:), label);
         id textAtt = send1(cls(@"ICInlineTextAttachment"), SEL_(textAttachmentWithAttachment:), inlineAtt);
         if (![textAtt isKindOfClass:[NSTextAttachment class]]) fail(@"notes_private_changed", @"NotesShared no longer gives an NSTextAttachment for a note link.");
+        NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
         NSMutableAttributedString *add = [NSMutableAttributedString new];
-        NSAttributedString *sep = separatorFor(bodyOf(note));
-        if (sep) [add appendAttributedString:sep];
         [add appendAttributedString:[NSAttributedString attributedStringWithAttachment:textAtt]];
-        appendTo(note, add);
+        if (afterMatch.length) {
+            insertAfterMatchingParagraph(note, add, afterMatch);
+        } else {
+            NSAttributedString *sep = separatorFor(bodyOf(note));
+            NSMutableAttributedString *payload = [NSMutableAttributedString new];
+            if (sep) [payload appendAttributedString:sep];
+            [payload appendAttributedString:add];
+            appendTo(note, payload);
+        }
         saveContext(m);
         NSString *targetURI = noteURI(target);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -1841,7 +2026,7 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
             for (NSDictionary *l in links) if ([l[@"targetId"] isEqualToString:targetURI]) hit = l;
             return @{ @"ok" : @(hit != nil), @"link" : nn(hit) };
         });
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"link" : res[@"link"], @"targetUrl" : nn(deepLink(target)) }, [res[@"ok"] boolValue], @"The link to the other note did not read back.");
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"link" : res[@"link"], @"targetUrl" : nn(deepLink(target)), @"placement" : afterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : afterMatch.length ? afterMatch : (id)[NSNull null] }, [res[@"ok"] boolValue], @"The link to the other note did not read back.");
     });
 }
 
@@ -1857,9 +2042,10 @@ static NSData *dataFromBase64(id text) {
     return [text isKindOfClass:[NSString class]] && [text length] ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
 }
 
-/// Appends a web address to the end of a note, on its own paragraph. With the link preview that the app fetched
-/// (`cardMetadata`), it is a link card, the object Notes makes when a link is pasted. Without one, it is a line of
-/// text that carries a link. The reply says which (`kind`).
+/// Adds a web address to a note, on its own paragraph at the end, or right after the paragraph
+/// `afterMatch` names. With the link preview that the app fetched (`cardMetadata`), it is a link
+/// card, the object Notes makes when a link is pasted. Without one, it is a line of text that
+/// carries a link. The reply says which (`kind`) and where it went (`placement`).
 static NSDictionary *actionLinkURL(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -1872,9 +2058,12 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         if (!url || url.host.length == 0 || !([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) fail(@"invalid_url", @"A link needs an http or https address.");
         NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
         BOOL card = [args[@"card"] boolValue] && metadata.length > 0;
+        NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
         NSMutableAttributedString *add = [NSMutableAttributedString new];
-        NSAttributedString *sep = separatorFor(bodyOf(note));
-        if (sep) [add appendAttributedString:sep];
+        if (!afterMatch.length) {
+            NSAttributedString *sep = separatorFor(bodyOf(note));
+            if (sep) [add appendAttributedString:sep];
+        }
         NSString *ident = nil;
         if (card) {
             SEL create = SEL_(addURLAttachmentWithURL:);
@@ -1912,7 +2101,11 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
             NSString *label = [args[@"label"] isKindOfClass:[NSString class]] && [args[@"label"] length] ? args[@"label"] : url.absoluteString;
             [add appendAttributedString:[[NSAttributedString alloc] initWithString:label attributes:@{ NSLinkAttributeName : url }]];
         }
-        appendTo(note, add);
+        if (afterMatch.length) {
+            insertAfterMatchingParagraph(note, add, afterMatch);
+        } else {
+            appendTo(note, add);
+        }
         saveContext(m);
         NSString *wanted = url.absoluteString;
         BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -1924,7 +2117,356 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
             }];
             return @(hit);
         }) boolValue];
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"url" : wanted, @"kind" : card ? @"card" : @"link" }, verified, card ? @"The link card did not read back." : @"The link did not read back.");
+        return writeResult(@{ @"id" : nn(noteURI(note)), @"url" : wanted, @"kind" : card ? @"card" : @"link", @"placement" : afterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : afterMatch.length ? afterMatch : (id)[NSNull null] }, verified, card ? @"The link card did not read back." : @"The link did not read back.");
+    });
+}
+
+/// A fresh Body paragraph style, as a section-link chip carries.
+static id newBodyParagraphStyle(void) {
+    Class sc = cls(@"ICTTParagraphStyle");
+    id style = send0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+    need(style, SEL_(setStyle:));
+    ((VU)objc_msgSend)(style, SEL_(setStyle:), kStyleBody);
+    return style;
+}
+
+/// Whether a link token names a section: an applenotes address with a paragraphID that is a UUID.
+static BOOL tokenIdentifiesSectionLink(NSString *token) {
+    if (![token isKindOfClass:[NSString class]] || !token.length ||
+        ![[token lowercaseString] hasPrefix:@"applenotes:"]) return NO;
+    NSURLComponents *components = [NSURLComponents componentsWithString:token];
+    for (NSURLQueryItem *item in components.queryItems ?: @[]) {
+        if ([item.name isEqualToString:@"paragraphID"] &&
+            [[NSUUID alloc] initWithUUIDString:item.value ?: @""] != nil) return YES;
+    }
+    return NO;
+}
+
+/// The inline attachment behind a section-link glyph at `index`, or nil when there is none there.
+static id sectionLinkModelAtIndex(NSAttributedString *body, NSUInteger index, id note, NSManagedObjectContext *moc) {
+    if (index >= body.length) return nil;
+    id att = [body attribute:NSAttachmentAttributeName atIndex:index effectiveRange:nil];
+    if (!att || !isLinkUTI(attachmentUTI(att) ?: @"")) return nil;
+    id model = modelInlineAttachment(att, note, moc);
+    return tokenIdentifiesSectionLink(strVal(model, @"tokenContentIdentifier")) ? model : nil;
+}
+
+static NSUInteger indexAfterTitleLine(NSAttributedString *body) {
+    NSString *text = body.string ?: @"";
+    NSRange nl = [text rangeOfString:@"\n"];
+    return nl.location == NSNotFound ? text.length : nl.location + 1;
+}
+
+/// Where a chip below the title goes: after the title line, past any section-link chips there.
+static NSUInteger indexAfterTitleAndLeadingSectionLinks(NSAttributedString *body, id note, NSManagedObjectContext *moc) {
+    NSString *text = body.string ?: @"";
+    NSUInteger index = indexAfterTitleLine(body);
+    while (index < body.length && sectionLinkModelAtIndex(body, index, note, moc)) {
+        index++;
+        if (index < body.length && [text characterAtIndex:index] == '\n') index++;
+    }
+    return index;
+}
+
+/// The glyph ranges of the note's section-link chips, merged, and their inline attachments. A
+/// chip alone on its line takes the line feed with it; a chip inside prose takes only itself.
+static NSDictionary *sectionLinkDeletions(NSAttributedString *body, id note, NSManagedObjectContext *moc) {
+    NSMutableArray *entries = [NSMutableArray array];
+    [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (!value || !isLinkUTI(attachmentUTI(value) ?: @"")) return;
+        id model = modelInlineAttachment(value, note, moc);
+        if (!tokenIdentifiesSectionLink(strVal(model, @"tokenContentIdentifier"))) return;
+        NSUInteger start = range.location, length = range.length;
+        NSString *text = body.string;
+        BOOL beginsLine = range.location == 0 || [text characterAtIndex:range.location - 1] == '\n';
+        BOOL endsLine = NSMaxRange(range) == text.length || [text characterAtIndex:NSMaxRange(range)] == '\n';
+        if (beginsLine && endsLine) {
+            if (NSMaxRange(range) < text.length) length += 1;
+            else if (range.location > 0) { start -= 1; length += 1; }
+        }
+        [entries addObject:@{ @"range" : [NSValue valueWithRange:NSMakeRange(start, length)], @"model" : model ?: [NSNull null] }];
+    }];
+    NSMutableArray *merged = [NSMutableArray array];
+    NSMutableArray *models = [NSMutableArray array];
+    for (NSDictionary *entry in entries) {
+        id model = entry[@"model"];
+        if (model != [NSNull null] && ![models containsObject:model]) [models addObject:model];
+        NSRange next = [entry[@"range"] rangeValue];
+        if (next.location == NSNotFound || next.length == 0) continue;
+        NSUInteger count = merged.count;
+        if (!count) { [merged addObject:[NSValue valueWithRange:next]]; continue; }
+        NSRange last = [merged[count - 1] rangeValue];
+        if (next.location <= NSMaxRange(last)) {
+            NSUInteger end = MAX(NSMaxRange(last), NSMaxRange(next));
+            merged[count - 1] = [NSValue valueWithRange:NSMakeRange(last.location, end - last.location)];
+        } else {
+            [merged addObject:[NSValue valueWithRange:next]];
+        }
+    }
+    return @{ @"ranges" : merged, @"models" : models };
+}
+
+/// Paragraph identifiers a second, independent load of the note also reports: the ones Notes
+/// actually stored. A style's fresh random UUID is in no file and would point at nothing.
+static NSSet *storedParagraphIdentifiers(id note, NSString *key) {
+    id result = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+        NSMutableSet *stored = [NSMutableSet set];
+        for (NSDictionary *p in paragraphsOf(bodyOf(fn), key)) {
+            for (NSString *ident in p[@"identifiers"]) [stored addObject:[ident uppercaseString]];
+        }
+        return stored;
+    });
+    return [result isKindOfClass:[NSSet class]] ? result : [NSSet set];
+}
+
+/// The target paragraph a section link names. A paragraph ID names any paragraph. A heading names
+/// one heading or subheading: the one whose text equals it, ignoring case, else the one that
+/// contains it; several candidates refuse. With neither, the first heading or subheading.
+static NSRange findSectionParagraph(NSAttributedString *body, NSString *heading, NSString *paragraphId, NSString **sectionNameOut, NSRange *enclosingOut, NSRange *contentsOut) {
+    NSString *wantHeading = nil;
+    if (heading) {
+        wantHeading = [[heading stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+        if (!wantHeading.length && !paragraphId.length) fail(@"invalid_request", @"heading must not be empty; omit it for the first heading");
+    }
+    NSUUID *wantUUID = nil;
+    if (paragraphId.length) {
+        wantUUID = [[NSUUID alloc] initWithUUIDString:paragraphId];
+        if (!wantUUID) fail(@"invalid_request", @"paragraphId is not a valid UUID");
+    }
+    NSRange foundRange = NSMakeRange(NSNotFound, 0), foundContents = NSMakeRange(NSNotFound, 0);
+    NSString *foundName = @"";
+    NSMutableArray *exact = [NSMutableArray array], *containing = [NSMutableArray array];
+    NSString *s = body.string;
+    NSUInteger pos = 0;
+    while (pos < s.length) {
+        NSUInteger start, end, contentsEnd;
+        [s getParagraphStart:&start end:&end contentsEnd:&contentsEnd forRange:NSMakeRange(pos, 0)];
+        NSRange contents = NSMakeRange(start, contentsEnd - start);
+        NSRange enclosing = NSMakeRange(start, end - start);
+        NSString *text = normalizedParagraphTextForMatch([s substringWithRange:contents]);
+        id style = paragraphStyleForParagraph(body, contents, enclosing);
+        if (wantUUID) {
+            NSString *ident = paragraphIdentifier(style);
+            if (ident && [[[NSUUID alloc] initWithUUIDString:ident] isEqual:wantUUID]) {
+                foundRange = enclosing;
+                foundContents = contents;
+                foundName = text;
+                break;
+            }
+        } else {
+            NSUInteger styleValue = paragraphStyleValueOf(style);
+            BOOL isHeading = styleValue == kStyleHeading || styleValue == kStyleSubheading;
+            if (isHeading && text.length) {
+                NSDictionary *candidate = @{ @"range" : [NSValue valueWithRange:enclosing], @"contents" : [NSValue valueWithRange:contents], @"name" : text };
+                if (!wantHeading.length) {
+                    foundRange = enclosing;
+                    foundContents = contents;
+                    foundName = text;
+                    break;
+                }
+                NSString *folded = [text lowercaseString];
+                if ([folded isEqualToString:wantHeading]) [exact addObject:candidate];
+                else if ([folded rangeOfString:wantHeading].location != NSNotFound) [containing addObject:candidate];
+            }
+        }
+        if (end >= s.length) break;
+        pos = end;
+    }
+    if (wantHeading.length && foundRange.location == NSNotFound) {
+        NSArray *matches = exact.count ? exact : containing;
+        if (matches.count > 1) fail(@"ambiguous_paragraph", [NSString stringWithFormat:@"heading '%@' matches %lu headings; use the exact heading text or a paragraph ID", heading, (unsigned long)matches.count]);
+        if (matches.count == 1) {
+            foundRange = [matches[0][@"range"] rangeValue];
+            foundContents = [matches[0][@"contents"] rangeValue];
+            foundName = matches[0][@"name"];
+        }
+    }
+    if (foundRange.location == NSNotFound) return foundRange;
+    if (sectionNameOut) *sectionNameOut = foundName ?: @"";
+    if (enclosingOut) *enclosingOut = foundRange;
+    if (contentsOut) *contentsOut = foundContents;
+    return foundRange;
+}
+
+/// The paragraph at `enclosing` with `uuid` on every styled run, terminator included, and
+/// nothing else changed. A paragraph with no styled run becomes Body with the UUID.
+static NSAttributedString *paragraphWithStyleUUID(NSAttributedString *body, NSRange enclosing, NSUUID *uuid, NSString *key) {
+    NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:enclosing] mutableCopy];
+    __block BOOL styled = NO;
+    [body enumerateAttribute:key inRange:enclosing options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
+        if (!style) return;
+        styled = YES;
+        id changed = send0(style, SEL_(mutableCopy));
+        need(changed, SEL_(setUuid:));
+        ((V1)objc_msgSend)(changed, SEL_(setUuid:), uuid);
+        [replacement addAttribute:key value:changed range:NSMakeRange(r.location - enclosing.location, r.length)];
+    }];
+    if (!styled) {
+        id style = newBodyParagraphStyle();
+        need(style, SEL_(setUuid:));
+        ((V1)objc_msgSend)(style, SEL_(setUuid:), uuid);
+        [replacement addAttribute:key value:style range:NSMakeRange(0, replacement.length)];
+    }
+    return replacement;
+}
+
+/// The inline link attachment a section chip stands on: Notes draws the chip from its token,
+/// which names the target note and the paragraph in it, and shows `altText` as its text.
+static id createSectionLinkAttachment(id source, NSManagedObjectContext *moc, NSString *inlineId, NSString *altText, NSString *token) {
+    NSEntityDescription *entity = [NSEntityDescription entityForName:@"ICInlineAttachment" inManagedObjectContext:moc];
+    if (!entity) fail(@"notes_private_changed", @"Notes has no ICInlineAttachment entity for a section link.");
+    id att = [NSEntityDescription insertNewObjectForEntityForName:@"ICInlineAttachment" inManagedObjectContext:moc];
+    NSDate *now = [NSDate date];
+    [att setValue:inlineId forKey:@"identifier"];
+    [att setValue:@"com.apple.notes.inlinetextattachment.link" forKey:@"typeUTI"];
+    [att setValue:altText forKey:@"altText"];
+    [att setValue:token forKey:@"tokenContentIdentifier"];
+    [att setValue:source forKey:@"note"];
+    id account = safeValue(source, @"account");
+    if (account) [att setValue:account forKey:@"account"];
+    if (entity.attributesByName[@"creationDate"]) [att setValue:now forKey:@"creationDate"];
+    if (entity.attributesByName[@"modificationDate"]) [att setValue:now forKey:@"modificationDate"];
+    if (entity.attributesByName[@"markedForDeletion"]) [att setValue:@NO forKey:@"markedForDeletion"];
+    if ([source respondsToSelector:SEL_(addInlineAttachmentsObject:)]) {
+        ((V1)objc_msgSend)(source, SEL_(addInlineAttachmentsObject:), att);
+    }
+    markChanged(att, @"section link");
+    return att;
+}
+
+/// The glyph a section chip stands on in the text, carrying its Body style.
+static NSAttributedString *sectionLinkGlyph(NSString *inlineId, id chipStyle, NSString *key) {
+    Class tt = cls(@"ICTTAttachment");
+    id glyphAtt = send0(send0(tt, SEL_(alloc)), SEL_(init));
+    need(glyphAtt, SEL_(setAttachmentIdentifier:));
+    need(glyphAtt, SEL_(setAttachmentUTI:));
+    ((V1)objc_msgSend)(glyphAtt, SEL_(setAttachmentIdentifier:), inlineId);
+    ((V1)objc_msgSend)(glyphAtt, SEL_(setAttachmentUTI:), @"com.apple.notes.inlinetextattachment.link");
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+    attrs[NSAttachmentAttributeName] = glyphAtt;
+    if (chipStyle) attrs[key] = chipStyle;
+    attrs[@"TTTimestamp"] = @((NSInteger)[[NSDate date] timeIntervalSince1970]);
+    return [[NSAttributedString alloc] initWithString:@"￼" attributes:attrs];
+}
+
+/// Adds a section-link chip to a note, at the end or below the title, first removing the note's
+/// existing section chips when asked. The chip names one heading or paragraph of the target (this
+/// note by default, another with its folder), minting that paragraph's identifier in the target
+/// when it has none Notes stored.
+static NSDictionary *actionLinkSection(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id source = findNote(args[@"id"]);
+        requireUnchanged(source, args, m);
+        requireEditable(source);
+        requireFolder(source, args[@"folderIdentifier"]);
+        NSString *targetIdent = [args[@"target"] isKindOfClass:[NSString class]] && [args[@"target"] length] ? args[@"target"] : args[@"id"];
+        id target = findNote(targetIdent);
+        BOOL sameNote = [[source objectID] isEqual:[target objectID]];
+        NSString *targetFolderIdent = [args[@"targetFolderIdentifier"] isKindOfClass:[NSString class]] ? args[@"targetFolderIdentifier"] : nil;
+        if (sameNote) {
+            if (targetFolderIdent.length) fail(@"invalid_target", @"targetFolderIdentifier goes with a target in another note.");
+        } else {
+            if (!targetFolderIdent.length) fail(@"invalid_target_folder", @"A section link into another note needs targetFolderIdentifier.");
+            requireFolder(target, targetFolderIdent);
+        }
+        requireReadable(target);
+        NSString *key = paragraphStyleKey();
+        NSString *position = [args[@"position"] isKindOfClass:[NSString class]] && [args[@"position"] length] ? args[@"position"] : @"end";
+        if (![position isEqualToString:@"end"] && ![position isEqualToString:@"belowTitle"]) fail(@"invalid_request", @"position must be end or belowTitle");
+        BOOL clearExisting = [args[@"clearExistingSectionLinks"] boolValue];
+        NSString *heading = [args[@"heading"] isKindOfClass:[NSString class]] ? args[@"heading"] : nil;
+        NSString *paragraphId = [args[@"paragraphId"] isKindOfClass:[NSString class]] ? args[@"paragraphId"] : nil;
+        if (heading.length && paragraphId.length) fail(@"invalid_request", @"Pass heading or paragraphId, not both");
+        NSAttributedString *targetBody = bodyOf(target);
+        if (!targetBody.length) fail(@"invalid_request", @"target note has no text to link to");
+        NSString *sectionName = @"";
+        NSRange enclosingRange = NSMakeRange(NSNotFound, 0), contentsRange = NSMakeRange(NSNotFound, 0);
+        NSRange found = findSectionParagraph(targetBody, heading, paragraphId, &sectionName, &enclosingRange, &contentsRange);
+        if (found.location == NSNotFound) {
+            if (paragraphId.length) fail(@"invalid_request", [NSString stringWithFormat:@"no paragraph with id %@ in target note", paragraphId]);
+            if (heading.length) fail(@"invalid_request", [NSString stringWithFormat:@"heading '%@' not found in target note", heading]);
+            fail(@"invalid_request", @"no heading found in target note");
+        }
+        id existingStyle = paragraphStyleForParagraph(targetBody, contentsRange, enclosingRange);
+        NSString *existingIdent = paragraphIdentifier(existingStyle);
+        NSUUID *paraUUID = existingIdent ? [[NSUUID alloc] initWithUUIDString:existingIdent] : nil;
+        BOOL minted = NO;
+        if (!paraUUID || ![storedParagraphIdentifiers(target, key) containsObject:[paraUUID.UUIDString uppercaseString]]) {
+            requireEditable(target);
+            paraUUID = [NSUUID UUID];
+            minted = YES;
+        }
+        NSString *targetUUID = strVal(target, @"identifier");
+        if (!targetUUID.length) fail(@"link_failed", @"Notes gave the target note no identifier.");
+        targetUUID = [targetUUID uppercaseString];
+        NSString *paraUUIDString = [paraUUID.UUIDString uppercaseString];
+        NSString *token = [NSString stringWithFormat:@"applenotes://showNote?identifier=%@&paragraphID=%@", targetUUID, paraUUIDString];
+        if (!sectionName.length) sectionName = normalizedParagraphTextForMatch([[targetBody string] substringWithRange:contentsRange]);
+        if (minted) {
+            replaceInNote(target, enclosingRange, paragraphWithStyleUUID(targetBody, enclosingRange, paraUUID, key));
+            saveContext(m);
+        }
+        NSString *inlineId = [[[NSUUID UUID] UUIDString] uppercaseString];
+        createSectionLinkAttachment(source, m, inlineId, sectionName, token);
+        id chipStyle = newBodyParagraphStyle();
+        NSAttributedString *glyph = sectionLinkGlyph(inlineId, chipStyle, key);
+        NSAttributedString *sourceBody = bodyOf(source);
+        if (clearExisting) {
+            NSDictionary *deletions = sectionLinkDeletions(sourceBody, source, m);
+            for (id model in deletions[@"models"]) {
+                if ([model respondsToSelector:SEL_(markForDeletion)]) {
+                    ((void (*)(id, SEL))objc_msgSend)(model, SEL_(markForDeletion));
+                } else {
+                    [m deleteObject:model];
+                }
+            }
+            for (NSValue *value in [deletions[@"ranges"] reverseObjectEnumerator]) {
+                NSRange range = value.rangeValue;
+                if (NSMaxRange(range) <= bodyOf(source).length) replaceInNote(source, range, [[NSAttributedString alloc] initWithString:@""]);
+            }
+            sourceBody = bodyOf(source);
+        }
+        BOOL belowTitle = [position isEqualToString:@"belowTitle"];
+        if (belowTitle) {
+            NSUInteger insertIndex = indexAfterTitleAndLeadingSectionLinks(sourceBody, source, m);
+            if (insertIndex < sourceBody.length) {
+                // The chip gets its own line, closed with the chip's own style.
+                NSMutableAttributedString *payload = [NSMutableAttributedString new];
+                [payload appendAttributedString:glyph];
+                [payload appendAttributedString:[[NSAttributedString alloc] initWithString:@"\n" attributes:chipStyle ? @{ key : chipStyle } : @{}]];
+                replaceInNote(source, NSMakeRange(insertIndex, 0), payload);
+            } else {
+                NSMutableAttributedString *payload = [NSMutableAttributedString new];
+                NSAttributedString *sep = separatorFor(sourceBody);
+                if (sep) [payload appendAttributedString:sep];
+                [payload appendAttributedString:glyph];
+                appendTo(source, payload);
+            }
+        } else {
+            NSMutableAttributedString *payload = [NSMutableAttributedString new];
+            NSAttributedString *sep = separatorFor(sourceBody);
+            if (sep) [payload appendAttributedString:sep];
+            [payload appendAttributedString:glyph];
+            appendTo(source, payload);
+        }
+        saveContext(m);
+        NSString *wantedToken = token;
+        NSString *wantedId = inlineId;
+        BOOL verified = [readFresh(source, ^id(id fn, NSManagedObjectContext *f) {
+            __block BOOL hit = NO;
+            NSAttributedString *now = bodyOf(fn);
+            if (!now.length) return @NO;
+            [now enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, now.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+                if (hit || !value) return;
+                NSString *ident = [value respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(value, SEL_(attachmentIdentifier)) : nil;
+                if (![ident isKindOfClass:[NSString class]] || ![ident isEqualToString:wantedId]) return;
+                id model = modelInlineAttachment(value, fn, f);
+                hit = [strVal(model, @"tokenContentIdentifier") isEqualToString:wantedToken];
+            }];
+            return @(hit);
+        }) boolValue];
+        return writeResult(@{ @"id" : nn(noteURI(source)), @"target" : targetUUID, @"section" : sectionName ?: @"", @"paragraphId" : paraUUIDString, @"token" : token, @"uuidMinted" : YN(minted), @"position" : position, @"placement" : belowTitle ? @"belowTitle" : @"end", @"clearExistingSectionLinks" : YN(clearExisting) }, verified, @"The section link did not read back.");
     });
 }
 
@@ -3509,6 +4051,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"link.list"]) return actionLinkList(args);
     if ([action isEqualToString:@"link.insert"]) return actionLinkInsert(args);
     if ([action isEqualToString:@"link.url"]) return actionLinkURL(args);
+    if ([action isEqualToString:@"link.section"]) return actionLinkSection(args);
     if ([action isEqualToString:@"paragraph.list"]) return actionParagraphList(args);
     if ([action isEqualToString:@"paragraph.assign"]) return actionParagraphAssign(args);
     if ([action isEqualToString:@"edit_snapshot"]) return actionEditSnapshot(args);

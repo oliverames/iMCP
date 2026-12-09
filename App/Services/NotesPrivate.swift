@@ -291,13 +291,29 @@ enum NotesPrivate {
         case "notes_pin":
             try reject(
                 args,
-                allowed: ["id", "pinned", "expected_pinned", "folderIdentifier", "folder_identifier"]
+                allowed: [
+                    "id", "pinned", "expected_pinned", "expectedContentHash", "folderIdentifier",
+                    "folder_identifier", "dryRun", "dry_run", "revisionBefore", "revision_before",
+                ]
             )
             guard let pinned = try bool(args, "pinned") else { throw fail("missing_pinned", "pinned is required.") }
-            var out: [String: Any] = ["id": try noteID(args), "pinned": pinned]
-            if let expected = try bool(args, "expected_pinned") { out["expectedPinned"] = expected }
+            let id = try noteID(args)
+            var out: [String: Any] = ["id": id, "pinned": pinned]
+            let explicitPinned = try bool(args, "expected_pinned")
+            if let explicitPinned { out["expectedPinned"] = explicitPinned }
             if let folder = try folderGuard(args) { out["folderIdentifier"] = folder }
-            return Request(action: "pin", args: out)
+            let guardResult = try revisionGuard(args, for: id, what: "pin")
+            if let token = guardResult.token, let bound = tokenPinned(token) {
+                if let explicitPinned, explicitPinned != bound {
+                    throw fail(
+                        "invalid_arguments",
+                        "Pass revisionBefore or expected_pinned, not both unless they agree."
+                    )
+                }
+                out["expectedPinned"] = bound
+            }
+            if guardResult.dryRun { out["dryRun"] = true }
+            return Request(action: "pin", args: out, expectedHashes: guardResult.expected)
         case "notes_checklist": return try checklist(args)
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
@@ -496,6 +512,75 @@ enum NotesPrivate {
         return camel ?? snake
     }
 
+    /// The guarded two-step for a one-note change, as the rich append takes it: `dryRun` previews
+    /// and mints a revisionBefore, and a real change with `revisionBefore` is held to the hash the
+    /// token bound (an `expectedContentHash` beside it must agree). Without either, an
+    /// `expectedContentHash` is taken as given, when the caller gave one. `what` names the dry run
+    /// for a bad token's refusal.
+    private static func revisionGuard(
+        _ args: [String: Any],
+        for id: String,
+        what: String
+    ) throws -> (expected: [String: String], dryRun: Bool, token: String?) {
+        let dryRun = try appendFlag(args, "dryRun", "dry_run")
+        let token = try appendRevisionText(args)
+        let expectedText = try string(args, "expectedContentHash", limit: 128)
+        if dryRun {
+            guard token == nil else { throw fail("invalid_arguments", "dryRun takes no revisionBefore.") }
+            guard expectedText == nil else {
+                throw fail("invalid_arguments", "dryRun takes no expectedContentHash.")
+            }
+            return ([:], true, nil)
+        }
+        if let token {
+            let revision: MoveRevision
+            do {
+                revision = try decodeMoveRevision(token, what: what)
+            } catch let error as MoveRevisionError {
+                throw fail("invalid_revisionBefore", error.message)
+            }
+            if let expectedText, expectedText != revision.hash {
+                throw fail(
+                    "invalid_arguments",
+                    "Pass revisionBefore or expectedContentHash, not both unless they agree."
+                )
+            }
+            return ([id: revision.hash], false, token)
+        }
+        return (expectedText.map { [id: $0] } ?? [:], false, nil)
+    }
+
+    /// Refuses a dry run or token where the action has neither (a read, or the multi-note tag
+    /// replace, whose tokens would be one per note).
+    private static func refuseRevisionGuard(_ args: [String: Any], _ message: String) throws {
+        if try appendFlag(args, "dryRun", "dry_run") {
+            throw fail("invalid_arguments", message)
+        }
+        guard try appendRevisionText(args) == nil else { throw fail("invalid_arguments", message) }
+    }
+
+    /// The pinned state a pin dry run bound into its token, when it minted one. The token is a
+    /// move revision (`v`, `note`, `folder`, `hash`) with this one extra field, read back here so
+    /// the real pin can derive its `expectedPinned` from the preview.
+    private static func tokenPinned(_ token: String) -> Bool? {
+        guard let data = Data(base64Encoded: token),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let pinned = object["pinned"] as? String
+        else { return nil }
+        return pinned == "true" ? true : pinned == "false" ? false : nil
+    }
+
+    /// A pin revision token: the move revision fields, plus the pinned state the dry run read.
+    private static func encodePinRevision(_ revision: MoveRevision, pinned: Bool?) -> String {
+        guard let pinned else { return encodeMoveRevision(revision) }
+        let object: [String: String] = [
+            "v": "1", "note": revision.note, "folder": revision.folder, "hash": revision.hash,
+            "pinned": pinned ? "true" : "false",
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return data.base64EncodedString()
+    }
+
     /// The text-only incoming blocks an attachment-preserving append takes, as the engine's compose
     /// validates them: no divider, table, attachment, rich link card, or note-link run, because any
     /// of those would add an attachment the preservation could not account for.
@@ -551,6 +636,7 @@ enum NotesPrivate {
             allowed: [
                 "action", "id", "ids", "folder", "account", "tags", "old", "new", "expectedContentHash",
                 "expectedContentHashes", "folderIdentifier", "folder_identifier",
+                "dryRun", "dry_run", "revisionBefore", "revision_before",
             ]
         )
         let action = try oneOf(args, "action", ["list", "add", "remove", "replace"])
@@ -560,6 +646,7 @@ enum NotesPrivate {
             if folderGuardValue != nil {
                 throw fail("invalid_arguments", "list changes nothing, so it takes no folderIdentifier.")
             }
+            try refuseRevisionGuard(args, "list changes nothing, so it takes no dryRun or revisionBefore.")
             if args["expectedContentHash"] != nil || args["expectedContentHashes"] != nil {
                 throw fail("invalid_arguments", "list changes nothing, so it takes no content hash.")
             }
@@ -588,12 +675,18 @@ enum NotesPrivate {
             let id = try noteID(args)
             var changeArgs: [String: Any] = ["mode": action, "id": id, "tags": try tagList(args)]
             if let folderGuardValue { changeArgs["folderIdentifier"] = folderGuardValue }
+            let guardResult = try revisionGuard(args, for: id, what: "tag change")
+            if guardResult.dryRun { changeArgs["dryRun"] = true }
             return Request(
                 action: "tags.change",
                 args: changeArgs,
-                expectedHashes: try expectedHash(args, for: id)
+                expectedHashes: guardResult.expected
             )
         default:
+            try refuseRevisionGuard(
+                args,
+                "replace changes several notes, so it takes no dryRun or revisionBefore; add and remove one note at a time do."
+            )
             if args["tags"] != nil || args["folder"] != nil {
                 throw fail("invalid_arguments", "replace takes ids (or id), old, and new.")
             }
@@ -628,8 +721,8 @@ enum NotesPrivate {
         try reject(
             args,
             allowed: [
-                "action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify",
-                "folderIdentifier", "folder_identifier",
+                "action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify", "replace",
+                "folderIdentifier", "folder_identifier", "dryRun", "dry_run", "revisionBefore", "revision_before",
             ]
         )
         let folderGuardValue = try folderGuard(args)
@@ -643,18 +736,24 @@ enum NotesPrivate {
             if args["index"] != nil || args["text"] != nil {
                 throw fail(
                     "invalid_arguments",
-                    "add takes id, items, and optionally done, linkify, and expectedContentHash."
+                    "add takes id, items, and optionally done, replace, linkify, and expectedContentHash."
                 )
             }
             var out: [String: Any] = [
                 "id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false,
             ]
+            if try bool(args, "replace") == true { out["replace"] = true }
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
             if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
-            return Request(action: "checklist.add", args: out, expectedHashes: try expectedHash(args, for: id))
+            let guardResult = try revisionGuard(args, for: id, what: "checklist change")
+            if guardResult.dryRun { out["dryRun"] = true }
+            return Request(action: "checklist.add", args: out, expectedHashes: guardResult.expected)
         default:
             if args["linkify"] != nil {
                 throw fail("invalid_arguments", "linkify only applies to add.")
+            }
+            if args["replace"] != nil {
+                throw fail("invalid_arguments", "replace only applies to add.")
             }
             if args["items"] != nil {
                 throw fail(
@@ -679,7 +778,9 @@ enum NotesPrivate {
                 throw fail("missing_item", "Pass index (from 0) or text to say which item.")
             }
             if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
-            return Request(action: "checklist.set", args: out, expectedHashes: try expectedHash(args, for: id))
+            let guardResult = try revisionGuard(args, for: id, what: "checklist change")
+            if guardResult.dryRun { out["dryRun"] = true }
+            return Request(action: "checklist.set", args: out, expectedHashes: guardResult.expected)
         }
     }
 
@@ -690,7 +791,10 @@ enum NotesPrivate {
     static func tableEdit(_ args: [String: Any]) throws -> [String: Any]? {
         let action = try oneOf(args, "action", ["get", "create"] + tableEditActions)
         guard tableEditActions.contains(action) else { return nil }
-        let common = ["action", "id", "table", "attachment", "expectedContentHash", "linkify", "dryRun"]
+        let common = [
+            "action", "id", "table", "attachment", "expectedContentHash", "linkify", "dryRun", "dry_run",
+            "folderIdentifier", "folder_identifier", "revisionBefore", "revision_before",
+        ]
         let own: [String: [String]] = [
             "append_rows": ["rows"], "insert_rows": ["rows", "at"], "set_cell": ["row", "column", "text"],
         ]
@@ -704,7 +808,12 @@ enum NotesPrivate {
         }
         if edit["table"] == nil, edit["attachment"] == nil { edit["table"] = 0 }
         var out: [String: Any] = ["id": try noteID(args), "edits": [edit]]
-        for key in ["expectedContentHash", "linkify", "dryRun"] where args[key] != nil { out[key] = args[key] }
+        // The edit's own guards ride along: a dry run's revisionBefore (which also binds the
+        // table), and the folder guard, are checked by notes_edit as it checks them itself.
+        for key in [
+            "expectedContentHash", "linkify", "dryRun", "dry_run", "folderIdentifier", "folder_identifier",
+            "revisionBefore", "revision_before",
+        ] where args[key] != nil { out[key] = args[key] }
         return out
     }
 
@@ -737,12 +846,14 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "rows", "expectedContentHash", "linkify", "folderIdentifier", "folder_identifier",
+                "dryRun", "dry_run", "revisionBefore", "revision_before",
             ]
         )
         let action = try oneOf(args, "action", ["get", "create"])
         let id = try noteID(args)
         let folderGuardValue = try folderGuard(args)
         if action == "get" {
+            try refuseRevisionGuard(args, "get changes nothing, so it takes no dryRun or revisionBefore.")
             if args["rows"] != nil || args["expectedContentHash"] != nil || args["linkify"] != nil
                 || folderGuardValue != nil
             {
@@ -753,7 +864,20 @@ enum NotesPrivate {
         var out: [String: Any] = ["id": id, "rows": try tableRows(args)]
         if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
         if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
-        return Request(action: "table.create", args: out, expectedHashes: try expectedHash(args, for: id))
+        let guardResult = try revisionGuard(args, for: id, what: "table create")
+        if guardResult.dryRun { out["dryRun"] = true }
+        return Request(action: "table.create", args: out, expectedHashes: guardResult.expected)
+    }
+
+    /// The target folder a section link into another note must still find that note in, under
+    /// either spelling.
+    private static func targetFolderGuard(_ args: [String: Any]) throws -> String? {
+        let camel = try string(args, "targetFolderIdentifier", limit: 500)
+        let snake = try string(args, "target_folder_identifier", limit: 500)
+        if let camel, let snake, camel.caseInsensitiveCompare(snake) != .orderedSame {
+            throw fail("invalid_arguments", "Pass targetFolderIdentifier or target_folder_identifier, not both.")
+        }
+        return camel ?? snake
     }
 
     private static func link(_ args: [String: Any]) throws -> Request {
@@ -761,16 +885,22 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "target", "label", "expectedContentHash", "url", "card", "folderIdentifier",
-                "folder_identifier",
+                "folder_identifier", "afterMatch", "dryRun", "dry_run", "revisionBefore", "revision_before",
+                "heading", "paragraphId", "position", "clearExistingSectionLinks",
+                "targetFolderIdentifier", "target_folder_identifier",
             ]
         )
-        let action = try oneOf(args, "action", ["get", "list", "insert", "insert_url"])
+        let action = try oneOf(args, "action", ["get", "list", "insert", "insert_url", "insert_section"])
         let id = try noteID(args)
         let folderGuardValue = try folderGuard(args)
         switch action {
         case "get", "list":
+            try refuseRevisionGuard(args, "\(action) changes nothing, so it takes no dryRun or revisionBefore.")
             if args["target"] != nil || args["label"] != nil || args["expectedContentHash"] != nil
                 || args["url"] != nil || args["card"] != nil || folderGuardValue != nil
+                || args["afterMatch"] != nil || args["heading"] != nil || args["paragraphId"] != nil
+                || args["position"] != nil || args["clearExistingSectionLinks"] != nil
+                || args["targetFolderIdentifier"] != nil || args["target_folder_identifier"] != nil
             {
                 throw fail("invalid_arguments", "\(action) takes only id.")
             }
@@ -782,30 +912,135 @@ enum NotesPrivate {
                     "insert_url takes id, url, and optionally card, label, and expectedContentHash."
                 )
             }
+            try refuseSectionKeys(args, action: "insert_url")
             guard let address = try string(args, "url", required: true, limit: NotesLinkCards.maxURLLength),
                 let url = NotesLinkCards.validatedURL(address)
             else {
                 throw fail("invalid_url", "url must be an http or https address, such as https://example.com/page.")
             }
-            var out: [String: Any] = ["id": id, "url": url.absoluteString, "card": try bool(args, "card") ?? true]
+            let card = try bool(args, "card") ?? true
+            var out: [String: Any] = ["id": id, "url": url.absoluteString, "card": card]
             if let label = try string(args, "label", limit: 200) {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
             }
+            if let afterMatch = try string(args, "afterMatch", limit: 4096) {
+                guard !card else {
+                    throw fail(
+                        "invalid_arguments",
+                        "afterMatch works with a plain link (card: false); a link card goes at the end of the note."
+                    )
+                }
+                out["afterMatch"] = afterMatch
+            }
             if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
-            return Request(action: "link.url", args: out, expectedHashes: try expectedHash(args, for: id))
+            let guardResult = try revisionGuard(args, for: id, what: "link change")
+            if guardResult.dryRun { out["dryRun"] = true }
+            return Request(action: "link.url", args: out, expectedHashes: guardResult.expected)
+        case "insert_section":
+            return try sectionLink(args, id: id, folderGuardValue: folderGuardValue)
         default:
             if args["url"] != nil || args["card"] != nil {
                 throw fail("invalid_arguments", "insert takes id and target. Use insert_url for a web address.")
             }
+            try refuseSectionKeys(args, action: "insert")
             var out: [String: Any] = ["id": id, "target": try noteID(args, "target")]
             if let label = try string(args, "label", limit: 200) {
                 guard !label.contains("\n") else { throw fail("invalid_label", "label must be one line.") }
                 out["label"] = label
             }
+            if let afterMatch = try string(args, "afterMatch", limit: 4096) { out["afterMatch"] = afterMatch }
             if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
-            return Request(action: "link.insert", args: out, expectedHashes: try expectedHash(args, for: id))
+            let guardResult = try revisionGuard(args, for: id, what: "link change")
+            if guardResult.dryRun { out["dryRun"] = true }
+            return Request(action: "link.insert", args: out, expectedHashes: guardResult.expected)
         }
+    }
+
+    /// The section-link keys, refused where they do not belong: a note chip (`insert`) and a web
+    /// link (`insert_url`) take a target or an address, not a heading, a position, or another
+    /// note's folder.
+    private static func refuseSectionKeys(_ args: [String: Any], action: String) throws {
+        if args["heading"] != nil || args["paragraphId"] != nil || args["position"] != nil
+            || args["clearExistingSectionLinks"] != nil || args["targetFolderIdentifier"] != nil
+            || args["target_folder_identifier"] != nil
+        {
+            throw fail(
+                "invalid_arguments",
+                "\(action) takes no heading, paragraphId, position, clearExistingSectionLinks, or target folder. Use insert_section for a section link."
+            )
+        }
+    }
+
+    /// A section-link chip: a chip into this note (or another, with its folder) naming one
+    /// heading or paragraph of the target, at the end or below the title, first removing the
+    /// note's existing section links when asked. Neither heading nor paragraphId names the
+    /// target's first heading. The guarded two-step rides along as on the other link changes.
+    private static func sectionLink(
+        _ args: [String: Any],
+        id: String,
+        folderGuardValue: String?
+    ) throws -> Request {
+        if args["url"] != nil || args["card"] != nil || args["label"] != nil {
+            throw fail(
+                "invalid_arguments",
+                "insert_section takes id and optionally target, heading or paragraphId, position, and clearExistingSectionLinks. Use insert and insert_url for those links."
+            )
+        }
+        if args["afterMatch"] != nil {
+            throw fail(
+                "invalid_arguments",
+                "insert_section takes no afterMatch; position says where the chip goes."
+            )
+        }
+        let heading = try string(args, "heading", limit: 4096)
+        let paragraphText = try string(args, "paragraphId", limit: 64)
+        if heading != nil, paragraphText != nil {
+            throw fail("invalid_arguments", "Pass heading or paragraphId, not both.")
+        }
+        var paragraphID: String?
+        if let paragraphText {
+            guard UUID(uuidString: paragraphText) != nil else {
+                throw fail("invalid_paragraphId", "paragraphId must be a paragraph UUID.")
+            }
+            paragraphID = paragraphText
+        }
+        let position: String
+        switch try string(args, "position", limit: 32)?.lowercased() {
+        case nil, "end": position = "end"
+        case "below_title", "belowtitle": position = "belowTitle"
+        default:
+            throw fail("invalid_position", "position must be end or below_title.")
+        }
+        let targetFolder = try targetFolderGuard(args)
+        var out: [String: Any] = ["id": id, "position": position]
+        if args["target"] != nil {
+            let target = try noteID(args, "target")
+            out["target"] = target
+            // As the engine's preview refuses: a link into another note names its folder. Only
+            // UUID against UUID can be told apart here; mixed id forms are the bridge's to tell.
+            if targetFolder == nil, UUID(uuidString: id) != nil, UUID(uuidString: target) != nil,
+                id.caseInsensitiveCompare(target) != .orderedSame
+            {
+                throw fail(
+                    "invalid_arguments",
+                    "targetFolderIdentifier is required for a section link into another note."
+                )
+            }
+        } else if targetFolder != nil {
+            throw fail(
+                "invalid_arguments",
+                "targetFolderIdentifier goes with target, for a link into another note."
+            )
+        }
+        if let heading { out["heading"] = heading }
+        if let paragraphID { out["paragraphId"] = paragraphID }
+        if try bool(args, "clearExistingSectionLinks") == true { out["clearExistingSectionLinks"] = true }
+        if let targetFolder { out["targetFolderIdentifier"] = targetFolder }
+        if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
+        let guardResult = try revisionGuard(args, for: id, what: "section link")
+        if guardResult.dryRun { out["dryRun"] = true }
+        return Request(action: "link.section", args: out, expectedHashes: guardResult.expected)
     }
 
     // MARK: - Responses
@@ -975,8 +1210,8 @@ enum NotesPrivate {
                     (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
                 ))
         {
-            // notes_edit also takes the engine's dry_run spelling; the table edits take only dryRun.
-            let raw = args["dryRun"] ?? (tool == NotesEdit.toolName ? args["dry_run"] : nil)
+            // notes_edit also takes the engine's dry_run spelling, and the table edits do too now.
+            let raw = args["dryRun"] ?? args["dry_run"]
             guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
             return !flag.boolValue
         }
@@ -990,6 +1225,24 @@ enum NotesPrivate {
                 }
             }
             return true
+        }
+        // A dry run of a guarded one-note change previews it and writes nothing, as notes_edit's
+        // does: tags add/remove, checklist add/set, table create, the link changes, and pin.
+        let action = (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let dryRunActions: [String: Set<String>] = [
+            "notes_native_tags": ["add", "remove"],
+            "notes_checklist": ["add", "set"],
+            "notes_table": ["create"],
+            "notes_link": ["insert", "insert_url", "insert_section"],
+        ]
+        if tool == "notes_pin" || dryRunActions[tool]?.contains(action) == true {
+            for key in ["dryRun", "dry_run"] {
+                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                    flag.boolValue
+                {
+                    return false
+                }
+            }
         }
         // The action as validation reads it, so this check and the bridge act on the same value.
         guard let reads = readActions[tool],
@@ -1138,6 +1391,161 @@ enum NotesPrivate {
         }
     }
 
+    /// A dry run of a one-note change (tags, checklist, table create, links, pin): writes nothing
+    /// and returns the revisionBefore token for the real change, binding the note, the folder it
+    /// is in, and a hash of its text, as the rich append's preview does. A pin token also binds
+    /// the pinned state the bridge reads, so the real pin derives its expectedPinned from it.
+    /// `extra` echoes what the change will do, for the person approving it.
+    private static func changePreview(
+        _ request: Request,
+        bridge: Bridge,
+        runner: any NotesScriptRunning,
+        extra: [String: Any] = [:],
+        embedPinned: Bool = false
+    ) async throws -> [String: Any] {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The preview lost the note's id.")
+        }
+        let read = try await bridge(Request(action: "revision", args: ["id": id]))
+        guard let scriptID = read["id"] as? String, read["revision"] as? String != nil else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
+        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        if current.isPasswordProtected {
+            throw fail(
+                "note_locked",
+                "That note is password protected, so its contents cannot be read."
+            )
+        }
+        if let folder = request.args["folderIdentifier"] as? String {
+            let known = [current.folderID, read["folderIdentifier"] as? String, read["folderId"] as? String]
+                .compactMap { $0 }
+            guard known.contains(where: { $0.caseInsensitiveCompare(folder) == .orderedSame }) else {
+                throw fail(
+                    "folder_changed",
+                    "The note is not in folder \(folder). Nothing was written."
+                )
+            }
+        }
+        let pinnedNow: Bool? = {
+            if let flag = read["pinned"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() {
+                return flag.boolValue
+            }
+            return read["pinned"] as? Bool
+        }()
+        let revision = MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+        var result: [String: Any] = [
+            "id": scriptID,
+            "name": current.title,
+            "title": current.title,
+            "dryRun": true,
+            "revisionBefore": embedPinned
+                ? encodePinRevision(revision, pinned: pinnedNow) : encodeMoveRevision(revision),
+            "folderIdentifier": (read["folderIdentifier"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                ?? current.folderID,
+        ]
+        if embedPinned, let pinnedNow { result["currentlyPinned"] = pinnedNow }
+        for (key, value) in extra { result[key] = value }
+        return shape(result, isWrite: false)
+    }
+
+    /// What a dry run echoes of the change it previews, by bridge action.
+    private static func previewExtras(for request: Request) -> [String: Any] {
+        let args = request.args
+        switch request.action {
+        case "tags.change":
+            var extra: [String: Any] = ["mode": args["mode"] ?? ""]
+            if let tags = args["tags"] { extra["tags"] = tags }
+            return extra
+        case "checklist.add":
+            var extra: [String: Any] = [
+                "items": args["items"] ?? [], "done": args["done"] ?? false,
+                "replace": args["replace"] ?? false,
+            ]
+            if extra["replace"] as? Bool != true { extra["replace"] = false }
+            return extra
+        case "checklist.set":
+            var extra: [String: Any] = ["done": args["done"] ?? false]
+            if let index = args["index"] { extra["index"] = index }
+            if let text = args["text"] { extra["text"] = text }
+            return extra
+        case "table.create":
+            let rows = args["rows"] as? [[String]] ?? []
+            return ["rowCount": rows.count, "columnCount": rows.first?.count ?? 0]
+        case "link.insert":
+            var extra: [String: Any] = ["target": args["target"] ?? "", "placement": "end"]
+            if let label = args["label"] { extra["label"] = label }
+            if let afterMatch = args["afterMatch"] as? String {
+                extra["placement"] = "afterMatch"
+                extra["afterMatch"] = afterMatch
+            }
+            return extra
+        case "link.url":
+            return ["url": args["url"] ?? "", "card": args["card"] ?? true, "placement": "end"]
+        case "link.section":
+            var extra: [String: Any] = [
+                "target": args["target"] ?? args["id"] ?? "",
+                "position": args["position"] ?? "end",
+                "clearExistingSectionLinks": args["clearExistingSectionLinks"] ?? false,
+            ]
+            if let heading = args["heading"] { extra["heading"] = heading }
+            if let paragraphID = args["paragraphId"] { extra["paragraphId"] = paragraphID }
+            return extra
+        case "pin":
+            return ["pinned": args["pinned"] ?? false]
+        default:
+            return [:]
+        }
+    }
+
+    /// Refuses a change whose revisionBefore was issued for another note, or for this note in
+    /// another folder. The hash half of the token is checked by `holdingRevisions`, which holds
+    /// the write to the bridge revision taken after that check, as it holds an expectedContentHash.
+    private static func verifyChangeRevision(
+        _ request: Request,
+        token: String,
+        what: String,
+        bridge: Bridge,
+        runner: any NotesScriptRunning
+    ) async throws {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The change lost the note's id.")
+        }
+        let revision: MoveRevision
+        do {
+            revision = try decodeMoveRevision(token, what: what)
+        } catch let error as MoveRevisionError {
+            throw fail("invalid_revisionBefore", error.message)
+        }
+        let read = try await bridge(Request(action: "revision", args: ["id": id]))
+        guard let scriptID = read["id"] as? String else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
+        }
+        guard revision.note == scriptID else {
+            throw fail("invalid_arguments", "revisionBefore was issued for a different note")
+        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        guard revision.folder == current.folderID else {
+            throw fail(
+                "folder_changed",
+                "the note is no longer in the folder it was in for the dry run; run the \(what) with dryRun again"
+            )
+        }
+    }
+
+    /// The dry-run word for a bridge action's token, as its builder names it.
+    private static func revisionWhat(for action: String) -> String? {
+        switch action {
+        case "tags.change": return "tag change"
+        case "checklist.add", "checklist.set": return "checklist change"
+        case "table.create": return "table create"
+        case "link.insert", "link.url": return "link change"
+        case "link.section": return "section link"
+        case "pin": return "pin"
+        default: return nil
+        }
+    }
+
     /// Validates a tool call, runs it, and shapes the result. The settings are checked first.
     static func run(
         tool: String,
@@ -1192,6 +1600,22 @@ enum NotesPrivate {
                 (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
             if let revisionText {
                 try await appendRevisionCheck(request, revisionText, bridge: bridge, runner: runner)
+            }
+        }
+        if let what = revisionWhat(for: request.action) {
+            if request.args["dryRun"] as? Bool == true {
+                return try await changePreview(
+                    request,
+                    bridge: bridge,
+                    runner: runner,
+                    extra: previewExtras(for: request),
+                    embedPinned: request.action == "pin"
+                )
+            }
+            let revisionText =
+                (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
+            if let revisionText {
+                try await verifyChangeRevision(request, token: revisionText, what: what, bridge: bridge, runner: runner)
             }
         }
         var cardNote: String?

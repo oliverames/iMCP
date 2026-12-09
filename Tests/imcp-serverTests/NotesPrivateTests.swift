@@ -1259,7 +1259,7 @@ final class NotesPrivateTests: XCTestCase {
                 self.log.append(request.action)
                 if request.action == "revision" {
                     return [
-                        "id": scriptID, "revision": "r1",
+                        "id": scriptID, "revision": "r1", "pinned": false,
                         "folderIdentifier": "F00DF00D-1111-2222-3333-444455556666",
                         "folderId": "x-coredata://STORE/ICFolder/p2",
                     ]
@@ -1402,6 +1402,468 @@ final class NotesPrivateTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? NotesWriteError, .stale)
         }
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    // MARK: Guarded changes (dryRun / revisionBefore) and checklist replace
+
+    /// A pin token as a pin dry run mints it: the move revision fields plus the pinned state.
+    private func pinToken(pinned: Bool, hash: String = "abc123") -> String {
+        let object: [String: String] = [
+            "v": "1", "note": other, "folder": "f", "hash": hash, "pinned": pinned ? "true" : "false",
+        ]
+        return ((try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data())
+            .base64EncodedString()
+    }
+
+    func testGuardedChangeDryRunAndRevisionBeforeBuilders() throws {
+        let token = encodeMoveRevision(MoveRevision(note: other, folder: "f", hash: "abc123"))
+        // Tags: add and remove take the two-step; list and the multi-note replace do not.
+        let tagDry = try request("notes_native_tags", ["action": "add", "id": id, "tags": ["a"], "dry_run": true])
+        XCTAssertEqual(tagDry.args["dryRun"] as? Bool, true)
+        XCTAssertEqual(tagDry.expectedHashes, [:])
+        XCTAssertFalse(
+            NotesPrivate.isWrite(tool: "notes_native_tags", arguments: ["action": "add", "id": id, "dryRun": true])
+        )
+        XCTAssertEqual(
+            try request("notes_native_tags", ["action": "remove", "id": id, "tags": ["a"], "revisionBefore": token])
+                .expectedHashes,
+            [id: "abc123"]
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                ["action": "add", "id": id, "tags": ["a"], "dryRun": true, "expectedContentHash": "h"]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                ["action": "add", "id": id, "tags": ["a"], "dryRun": true, "revision_before": token]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_native_tags", ["action": "add", "id": id, "tags": ["a"], "revisionBefore": "nope"])?.code,
+            "invalid_revisionBefore"
+        )
+        XCTAssertEqual(
+            failure("notes_native_tags", ["action": "list", "id": id, "dryRun": true])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                ["action": "replace", "ids": [id], "old": "a", "new": "b", "revisionBefore": token] as [String: Any]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                ["action": "replace", "ids": [id], "old": "a", "new": "b", "dryRun": true] as [String: Any]
+            )?.code,
+            "invalid_arguments"
+        )
+
+        // Checklist: add and set take it; get does not.
+        let listDry = try request("notes_checklist", ["action": "add", "id": id, "items": ["a"], "dryRun": true])
+        XCTAssertEqual(listDry.args["dryRun"] as? Bool, true)
+        XCTAssertFalse(
+            NotesPrivate.isWrite(tool: "notes_checklist", arguments: ["action": "add", "id": id, "dry_run": true])
+        )
+        XCTAssertEqual(
+            try request(
+                "notes_checklist",
+                ["action": "set", "id": id, "index": 0, "done": true, "revision_before": token]
+            )
+            .expectedHashes,
+            [id: "abc123"]
+        )
+        XCTAssertEqual(
+            failure("notes_checklist", ["action": "get", "id": id, "dryRun": true])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_checklist",
+                [
+                    "action": "set", "id": id, "index": 0, "done": true, "revisionBefore": token,
+                    "expectedContentHash": "no",
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+
+        // Table create takes it; get does not. The edits take it through notes_edit.
+        let tableDry = try request("notes_table", ["action": "create", "id": id, "rows": [["a"]], "dry_run": true])
+        XCTAssertEqual(tableDry.action, "table.create")
+        XCTAssertEqual(tableDry.args["dryRun"] as? Bool, true)
+        XCTAssertFalse(
+            NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "create", "id": id, "dryRun": true])
+        )
+        XCTAssertEqual(
+            try request("notes_table", ["action": "create", "id": id, "rows": [["a"]], "revisionBefore": token])
+                .expectedHashes,
+            [id: "abc123"]
+        )
+        XCTAssertEqual(
+            failure("notes_table", ["action": "get", "id": id, "dryRun": true])?.code,
+            "invalid_arguments"
+        )
+        let editToken = try request(
+            "notes_table",
+            ["action": "append_rows", "id": id, "rows": [["a"]], "revisionBefore": token, "folderIdentifier": "FOLDER"]
+        )
+        XCTAssertEqual(editToken.args["revisionBefore"] as? String, token)
+        let editParsed = try NotesEdit.parse(editToken.args)
+        XCTAssertEqual(editParsed.revision?.hash, "abc123")
+        XCTAssertEqual(editParsed.folderIdentifier, "FOLDER")
+        XCTAssertFalse(
+            NotesPrivate.isWrite(tool: "notes_table", arguments: ["action": "append_rows", "dry_run": true])
+        )
+
+        // Links: insert, insert_url, and insert_section take it; get and list do not.
+        XCTAssertFalse(
+            NotesPrivate.isWrite(
+                tool: "notes_link",
+                arguments: ["action": "insert", "id": id, "target": other, "dryRun": true]
+            )
+        )
+        XCTAssertEqual(
+            try request("notes_link", ["action": "insert", "id": id, "target": other, "revisionBefore": token])
+                .expectedHashes,
+            [id: "abc123"]
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "get", "id": id, "dryRun": true])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                ["action": "insert", "id": id, "target": other, "dryRun": true, "expectedContentHash": "h"]
+            )?.code,
+            "invalid_arguments"
+        )
+    }
+
+    func testChecklistReplaceBuilder() throws {
+        let replaced = try request(
+            "notes_checklist",
+            ["action": "add", "id": id, "items": ["a", "b"], "replace": true]
+        )
+        XCTAssertEqual(replaced.action, "checklist.add")
+        XCTAssertEqual(replaced.args["replace"] as? Bool, true)
+        let appended = try request("notes_checklist", ["action": "add", "id": id, "items": ["a"]])
+        XCTAssertNil(appended.args["replace"])
+        XCTAssertEqual(
+            failure("notes_checklist", ["action": "set", "id": id, "index": 0, "done": true, "replace": true])?.code,
+            "invalid_arguments"
+        )
+    }
+
+    func testLinkAfterMatchAndSectionBuilders() throws {
+        let inserted = try request(
+            "notes_link",
+            ["action": "insert", "id": id, "target": other, "afterMatch": "Intro paragraph"]
+        )
+        XCTAssertEqual(inserted.action, "link.insert")
+        XCTAssertEqual(inserted.args["afterMatch"] as? String, "Intro paragraph")
+
+        let plain = try request(
+            "notes_link",
+            ["action": "insert_url", "id": id, "url": "https://example.com", "card": false, "afterMatch": "Intro"]
+        )
+        XCTAssertEqual(plain.action, "link.url")
+        XCTAssertEqual(plain.args["afterMatch"] as? String, "Intro")
+        // A card goes at the end; afterMatch needs a plain link.
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                ["action": "insert_url", "id": id, "url": "https://example.com", "afterMatch": "Intro"]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                ["action": "insert_url", "id": id, "url": "https://example.com", "card": true, "afterMatch": "Intro"]
+            )?.code,
+            "invalid_arguments"
+        )
+
+        // Section links: the target defaults to this note, and neither heading nor paragraphId
+        // names its first heading.
+        let section = try request("notes_link", ["action": "insert_section", "id": id])
+        XCTAssertEqual(section.action, "link.section")
+        XCTAssertEqual(section.args["position"] as? String, "end")
+        XCTAssertNil(section.args["target"])
+        XCTAssertNil(section.args["heading"])
+
+        let headed = try request(
+            "notes_link",
+            [
+                "action": "insert_section", "id": id, "target": other, "heading": "Work",
+                "position": "below_title", "clearExistingSectionLinks": true,
+                "targetFolderIdentifier": "FOLDER", "dryRun": true,
+            ]
+        )
+        XCTAssertEqual(headed.args["target"] as? String, other)
+        XCTAssertEqual(headed.args["heading"] as? String, "Work")
+        XCTAssertEqual(headed.args["position"] as? String, "belowTitle")
+        XCTAssertEqual(headed.args["clearExistingSectionLinks"] as? Bool, true)
+        XCTAssertEqual(headed.args["targetFolderIdentifier"] as? String, "FOLDER")
+        XCTAssertEqual(headed.args["dryRun"] as? Bool, true)
+        XCTAssertFalse(
+            NotesPrivate.isWrite(tool: "notes_link", arguments: ["action": "insert_section", "id": id, "dryRun": true])
+        )
+
+        let byParagraph = try request(
+            "notes_link",
+            ["action": "insert_section", "id": id, "paragraphId": "11111111-2222-3333-4444-555555555555"]
+        )
+        XCTAssertEqual(byParagraph.args["paragraphId"] as? String, "11111111-2222-3333-4444-555555555555")
+
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                [
+                    "action": "insert_section", "id": id, "heading": "Work",
+                    "paragraphId": "11111111-2222-3333-4444-555555555555",
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_section", "id": id, "paragraphId": "nope"])?.code,
+            "invalid_paragraphId"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_section", "id": id, "position": "start"])?.code,
+            "invalid_position"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_section", "id": id, "targetFolderIdentifier": "FOLDER"])?.code,
+            "invalid_arguments"
+        )
+        // Two UUIDs name two notes the builder can tell apart: the other note's folder is required.
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                [
+                    "action": "insert_section", "id": "11111111-2222-3333-4444-555555555555",
+                    "target": "22222222-3333-4444-5555-666666666666",
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertNotNil(
+            try? request(
+                "notes_link",
+                [
+                    "action": "insert_section", "id": "11111111-2222-3333-4444-555555555555",
+                    "target": "22222222-3333-4444-5555-666666666666", "targetFolderIdentifier": "FOLDER",
+                ]
+            )
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_section", "id": id, "url": "https://example.com"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_section", "id": id, "afterMatch": "Intro"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert", "id": id, "target": other, "heading": "Work"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "insert_url", "id": id, "url": "https://example.com", "position": "end"])?
+                .code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_link", ["action": "get", "id": id, "afterMatch": "Intro"])?.code,
+            "invalid_arguments"
+        )
+    }
+
+    func testPinRevisionBeforeBuilders() throws {
+        let dry = try request("notes_pin", ["id": id, "pinned": true, "dryRun": true])
+        XCTAssertEqual(dry.args["dryRun"] as? Bool, true)
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_pin", arguments: ["id": id, "pinned": true, "dry_run": true]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_pin", arguments: ["id": id, "pinned": true]))
+
+        let hashed = try request("notes_pin", ["id": id, "pinned": true, "expectedContentHash": "h"])
+        XCTAssertEqual(hashed.expectedHashes, [id: "h"])
+        XCTAssertNil(hashed.args["expectedPinned"])
+
+        // A plain move token bounds the text and folder; a pin token also bounds the pinned
+        // state, which the apply derives as its expectedPinned.
+        let plain = encodeMoveRevision(MoveRevision(note: other, folder: "f", hash: "abc123"))
+        let plainPin = try request("notes_pin", ["id": id, "pinned": true, "revisionBefore": plain])
+        XCTAssertEqual(plainPin.expectedHashes, [id: "abc123"])
+        XCTAssertNil(plainPin.args["expectedPinned"])
+
+        let bound = try request("notes_pin", ["id": id, "pinned": true, "revisionBefore": pinToken(pinned: false)])
+        XCTAssertEqual(bound.expectedHashes, [id: "abc123"])
+        XCTAssertEqual(bound.args["expectedPinned"] as? Bool, false)
+        let agreeing = try request(
+            "notes_pin",
+            ["id": id, "pinned": true, "revisionBefore": pinToken(pinned: true), "expected_pinned": true]
+        )
+        XCTAssertEqual(agreeing.args["expectedPinned"] as? Bool, true)
+        XCTAssertEqual(
+            failure(
+                "notes_pin",
+                ["id": id, "pinned": true, "revisionBefore": pinToken(pinned: true), "expected_pinned": false]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_pin", ["id": id, "pinned": true, "dryRun": true, "revisionBefore": plain])?.code,
+            "invalid_arguments"
+        )
+    }
+
+    func testChecklistDryRunMintsTheTokenAndWritesNothing() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(false, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        runner.log = { probe.log.append($0) }
+        let result = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: ["id": id, "action": "add", "items": ["one"], "replace": true, "dry_run": true],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(result["dryRun"] as? Bool, true)
+        XCTAssertEqual(result["title"] as? String, "Plan")
+        XCTAssertEqual(result["items"] as? [String], ["one"])
+        XCTAssertEqual(result["replace"] as? Bool, true)
+        let token = try XCTUnwrap(result["revisionBefore"] as? String)
+        XCTAssertEqual(
+            try decodeMoveRevision(token, what: "checklist change"),
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        XCTAssertEqual(probe.log, ["revision", "getNote"])
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testChecklistWithRevisionBeforeIsHeldToTheToken() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        runner.log = { probe.log.append($0) }
+        let token = encodeMoveRevision(
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        _ = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: ["id": id, "action": "add", "items": ["one"], "replace": true, "revisionBefore": token],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(probe.log, ["revision", "getNote", "revision", "getNote", "checklist.add"])
+        XCTAssertEqual(probe.writes.first?.args["replace"] as? Bool, true)
+        XCTAssertEqual(probe.writes.first?.args["expectedRevisions"] as? [String: String], [id: "r1"])
+    }
+
+    func testChecklistRevisionBeforeRefusesAnotherFolder() async {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        let token = encodeMoveRevision(
+            MoveRevision(note: other, folder: "elsewhere", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_checklist",
+                arguments: ["id": id, "action": "set", "index": 0, "done": true, "revisionBefore": token],
+                defaults: defaults,
+                bridge: probe.bridge(scriptID: other),
+                runner: runner
+            )
+            XCTFail("expected a refusal")
+        } catch let error as NotesPrivate.Failure {
+            XCTAssertEqual(error.code, "folder_changed")
+        } catch { XCTFail("\(error)") }
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testPinDryRunTokenCarriesThePinnedState() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(false, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        let preview = try await NotesPrivate.run(
+            tool: "notes_pin",
+            arguments: ["id": id, "pinned": true, "dryRun": true],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(preview["dryRun"] as? Bool, true)
+        XCTAssertEqual(preview["currentlyPinned"] as? Bool, false)
+        XCTAssertEqual(preview["pinned"] as? Bool, true)
+        let token = try XCTUnwrap(preview["revisionBefore"] as? String)
+        XCTAssertEqual(
+            try decodeMoveRevision(token, what: "pin"),
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        // The token the bridge read backs also carries the pinned state.
+        let data = try XCTUnwrap(Data(base64Encoded: token))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["pinned"] as? String, "false")
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        // Passing it back derives expectedPinned for the bridge, beside the held revision.
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        _ = try await NotesPrivate.run(
+            tool: "notes_pin",
+            arguments: ["id": id, "pinned": true, "revisionBefore": token],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.first?.args["expectedPinned"] as? Bool, false)
+        XCTAssertEqual(probe.writes.first?.args["expectedRevisions"] as? [String: String], [id: "r1"])
+    }
+
+    func testSectionLinkDryRunMintsTheTokenAndWritesNothing() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(false, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        let result = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: [
+                "id": id, "action": "insert_section", "heading": "Work", "position": "below_title",
+                "clearExistingSectionLinks": true, "dryRun": true,
+            ],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(result["dryRun"] as? Bool, true)
+        XCTAssertEqual(result["heading"] as? String, "Work")
+        XCTAssertEqual(result["position"] as? String, "belowTitle")
+        XCTAssertEqual(result["clearExistingSectionLinks"] as? Bool, true)
+        XCTAssertEqual(result["target"] as? String, id)
+        XCTAssertNotNil(result["revisionBefore"] as? String)
         XCTAssertTrue(probe.writes.isEmpty)
     }
 

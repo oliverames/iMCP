@@ -199,7 +199,7 @@ enum NotesPrivateTools {
             name: "notes_native_tags",
             title: "Native Note Tags",
             description:
-                "Read or change a note's real native tags (the tag chips Notes keeps, not plain #text). Actions: list (the tags of one note with id, the tags used in a folder with folder, or the account-wide inventory with neither), add, remove (only that note's tags; tag definitions stay), and replace (ids or id, old, new: adds the new tag, reads it back, then removes the old one). Tags are single words with or without a leading #. Pass expectedContentHash (or expectedContentHashes for replace on several notes) to refuse a change to a note that changed since it was read. Changes are verified by reading the tags back. Changes need Allow tools that make changes.",
+                "Read or change a note's real native tags (the tag chips Notes keeps, not plain #text). Actions: list (the tags of one note with id, the tags used in a folder with folder, or the account-wide inventory with neither), add, remove (only that note's tags; tag definitions stay), and replace (ids or id, old, new: adds the new tag, reads it back, then removes the old one). Tags are single words with or without a leading #. Pass expectedContentHash (or expectedContentHashes for replace on several notes) to refuse a change to a note that changed since it was read. add and remove also take the guarded two-step: with dryRun nothing is written and the result carries revisionBefore (binding the note, its folder, and its text hash), and passing it back applies only if all three still match; a dry run works while Allow tools that make changes is off. Changes are verified by reading the tags back. Changes need Allow tools that make changes.",
             properties: [
                 "action": actions(["list", "add", "remove", "replace"]),
                 "id": .string(description: idHelp),
@@ -219,6 +219,22 @@ enum NotesPrivateTools {
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
+                "dryRun": .boolean(
+                    description:
+                        "add and remove: preview the change without writing; the result carries revisionBefore for the real change",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this add or remove returned; the change is refused unless the note, its folder, and its text still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
+                ),
             ],
             required: ["action"],
             defaults: defaults
@@ -230,16 +246,32 @@ enum NotesPrivateTools {
             name: "notes_pin",
             title: "Pin or Unpin Note",
             description:
-                "Pin a note to the top of its list or unpin it, without touching its text. Pass expected_pinned to refuse the change if the note is not in the state you last saw. Verified by reading the state back. Needs Allow tools that make changes.",
+                "Pin a note to the top of its list or unpin it, without touching its text. Pass expected_pinned to refuse the change if the note is not in the state you last saw, or expectedContentHash to refuse it if the note's text changed since you read it. With dryRun, nothing is written and the result carries revisionBefore (binding the note, its folder, its text, and the pinned state it read, as currentlyPinned); passing it back applies the pin only if all still match. Verified by reading the state back. Needs Allow tools that make changes; a dry run writes nothing and works while they are off.",
             properties: [
                 "id": .string(description: idHelp),
                 "pinned": .boolean(description: "true to pin, false to unpin"),
                 "expected_pinned": .boolean(
                     description: "The pinned state you last read; the call is refused if it differs"
                 ),
+                "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                ),
+                "dryRun": .boolean(
+                    description: "Preview the pin change without writing; the result carries revisionBefore",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this pin returned; the change is refused unless the note, its folder, its text, and its pinned state still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
                 ),
             ],
             required: ["id", "pinned"],
@@ -252,7 +284,7 @@ enum NotesPrivateTools {
             name: "notes_checklist",
             title: "Note Checklist",
             description:
-                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end; existing text and styles are untouched; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by its exact text). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read. Verified by reading the checklist back. add and set need Allow tools that make changes.",
+                "Work with a note's real checklist items (the tappable circles in Notes). Actions: get (every item with its done state), add (append 1 to 128 one-line items at the end, or with replace: true first remove the existing items and put the new list where the first one was; existing text and styles are otherwise untouched, and an item that holds a tag, link, or attachment refuses a replace; web and mail addresses in the items become tappable links unless linkify is false), and set (mark one item done or not done, chosen by index from 0 or by its exact text). Pass expectedContentHash to add or set to refuse the change if the note changed since it was read, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, and its text hash), and passing it back applies only if all three still match; a dry run works while Allow tools that make changes is off. Verified by reading the checklist back. add and set need Allow tools that make changes.",
             properties: [
                 "action": actions(["get", "add", "set"]),
                 "id": .string(description: idHelp),
@@ -274,6 +306,27 @@ enum NotesPrivateTools {
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
+                "replace": .boolean(
+                    description:
+                        "For add: remove the existing checklist items first and put the new list where the first one was (default false, append)",
+                    default: false
+                ),
+                "dryRun": .boolean(
+                    description:
+                        "add and set: preview the change without writing; the result carries revisionBefore (for add, with the new items and whether they replace)",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this add or set returned; the change is refused unless the note, its folder, and its text still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
+                ),
             ],
             required: ["action", "id"],
             defaults: defaults
@@ -286,7 +339,7 @@ enum NotesPrivateTools {
             name: "notes_table",
             title: "Note Table",
             description:
-                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rectangular rows of one-line strings, 1 to 1000 rows of 1 to 100 cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get, go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes.",
+                "Work with a note's native tables. Actions: get (every table with its cells), create (append a new native table from rectangular rows of one-line strings, 1 to 1000 rows of 1 to 100 cells), append_rows (add rows after the last row of an existing table), insert_rows (add rows before row at, from 0), and set_cell (change one cell's text; empty clears it). append_rows and insert_rows take rows with exactly as many cells as the table has columns. The three edits name the table by table (its number among the note's tables, from 0 in text order; default 0) or attachment (its identifier from notes_structure), need expectedContentHash from notes_get (or revisionBefore from a dry run, which also binds the table), go through Notes' own table code, back up the table's cells first (tableBackup), and read every cell and the note's text back (verified); they return the new contentHash. Pass dryRun: true to an edit to see the table before and after without saving, or to create to preview it (with its row and column counts) without writing: both results carry revisionBefore, binding the note, its folder, and its text hash, and passing it back applies only if all still match. Addresses in cells become links unless linkify is false. Pass expectedContentHash to create to refuse the change if the note changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Every change needs Allow tools that make changes; a dry run of create works while they are off.",
             properties: [
                 "action": actions(["get", "create", "append_rows", "insert_rows", "set_cell"]),
                 "id": .string(description: idHelp),
@@ -313,8 +366,20 @@ enum NotesPrivateTools {
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
                 "dryRun": .boolean(
-                    description: "append_rows, insert_rows, set_cell: describe the change and save nothing",
+                    description:
+                        "create: preview the table without writing, carrying revisionBefore. append_rows, insert_rows, set_cell: describe the change and save nothing",
                     default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this create or edit returned; the change is refused unless the note, its folder, and its text (and for an edit, its table) still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
                 ),
                 "linkify": .boolean(
                     description:
@@ -334,11 +399,14 @@ enum NotesPrivateTools {
             name: "notes_link",
             title: "Note Links",
             description:
-                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (append a native link chip to another note at the end of the note; label sets the visible text), and insert_url (append a web address to the end of the note on its own line). insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP+ fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a line of text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to insert or insert_url to refuse the change if the note (not the target) changed since it was read, and folderIdentifier to refuse it unless the note is still in that folder. Both are verified by reading the result back and need Allow tools that make changes.",
+                "Links between notes, and web links. Actions: get (the note's real notes://showNote link, which opens it in Notes on Mac and iPhone), list (the links to other notes inside a note), insert (add a native link chip to another note at the end of the note; label sets the visible text; afterMatch, a whole paragraph's text, puts it right after that paragraph instead), insert_section (add a section-link chip naming one heading or paragraph of a note: target defaults to this note, heading its text or paragraphId its UUID, neither its first heading; position end (default) or below_title puts it under any existing section chips; clearExistingSectionLinks first removes the note's section-link chips; a target other than this note needs targetFolderIdentifier), and insert_url (append a web address to the end of the note on its own line, or with card false and afterMatch right after that paragraph). insert_url makes a link card, with the page's title, summary, and picture, like the one Notes makes when a link is pasted. iMCP+ fetches the preview from the web (about 10 seconds at most) and, when it can't, or when card is false, adds the address as a text that is a tappable link, and says so in cardNote. The card goes at the end of the note, not inside a paragraph; to link words inside text, write the address in the text (the other Notes write tools link it). Pass expectedContentHash to a change to refuse it if the note (not the target) changed since it was read, folderIdentifier to refuse it unless the note is still in that folder, or dryRun: with it nothing is written and the result carries revisionBefore (binding the note, its folder, and its text hash), and passing it back applies only if all three still match; a dry run works while Allow tools that make changes is off. Changes are verified by reading the result back and need Allow tools that make changes.",
             properties: [
-                "action": actions(["get", "list", "insert", "insert_url"]),
+                "action": actions(["get", "list", "insert", "insert_url", "insert_section"]),
                 "id": .string(description: idHelp),
-                "target": .string(description: "The note to link to, for insert. Same forms as id"),
+                "target": .string(
+                    description:
+                        "The note to link to, for insert, or the note whose section insert_section names (default: this note). Same forms as id"
+                ),
                 "label": .string(
                     description:
                         "Visible text of the link, for insert (default: the target's title), or for insert_url's plain link (default: the address)"
@@ -349,10 +417,54 @@ enum NotesPrivateTools {
                         "For insert_url: make a link card (default true). false adds a line of text that is a link",
                     default: true
                 ),
+                "afterMatch": .string(
+                    description:
+                        "For insert, or insert_url with card false: the whole paragraph (by its visible text) to put the link right after, instead of at the end. Refused if no paragraph or several match"
+                ),
+                "heading": .string(
+                    description:
+                        "For insert_section: the heading or subheading of the target to name, by its text (exact, else the one containing it). Omit with paragraphId for the target's first heading"
+                ),
+                "paragraphId": .string(
+                    description: "For insert_section instead of heading: the target paragraph's UUID"
+                ),
+                "position": .string(
+                    description:
+                        "For insert_section: end (default) or below_title (right under the title, after any existing section-link chips)",
+                    default: .string("end"),
+                    enum: [.string("end"), .string("below_title")]
+                ),
+                "clearExistingSectionLinks": .boolean(
+                    description: "For insert_section: first remove the note's existing section-link chips",
+                    default: false
+                ),
+                "targetFolderIdentifier": .string(
+                    description:
+                        "For insert_section into another note: the folder that note must still be in, by its @id or x-coredata:// id"
+                ),
+                "target_folder_identifier": .string(
+                    description: "The same folder as targetFolderIdentifier, under the spelling the Notes engine took."
+                ),
                 "expectedContentHash": hashHelp,
                 "folderIdentifier": .string(description: folderGuardHelp),
                 "folder_identifier": .string(
                     description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                ),
+                "dryRun": .boolean(
+                    description:
+                        "insert, insert_url, insert_section: preview the change without writing; the result carries revisionBefore",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this link change returned; the change is refused unless the note, its folder, and its text still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
                 ),
             ],
             required: ["action", "id"],
