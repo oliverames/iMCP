@@ -3,6 +3,10 @@ import Foundation
 import Envelope
 import OSLog
 
+// Parts of this file are ported from MailCTL by Federico Viticci (MIT licensed):
+// the mailbox-role heuristic table (engine/accounts.py) and the body URL
+// extraction (engine/emlx.py). Each port says so again where it lands.
+
 private let log = Logger.service("mail")
 private let defaultMailDirectoryURL = FileManager.userHomeDirectoryURL.appendingPathComponent("Library/Mail")
 private let mailDirectoryBookmarkKey = "me.mattt.iMCP.mailDirectoryBookmark"
@@ -105,11 +109,131 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
 
         Tool(
+            name: "mail_status",
+            description:
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, and which native features (mailbox list, search views, message read, headers, body, links, attachment list, accounts, stats, compose) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces. Native Mail writes are not available yet; the features the Envelope index does not expose (flagged, urgent, follow-up, Remind Me, categories, generated summaries) say so.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail Status",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ in
+            var storeName: String?
+            var indexPresent = false
+            do {
+                let root = try self.resolveBookmarkURL() ?? self.mailDirectoryURL
+                let location = try self.withSecurityScopedAccess(root) { root in
+                    try self.store(for: root).location()
+                }
+                indexPresent = FileManager.default.fileExists(atPath: location.indexURL.path)
+                storeName = location.versionURL.lastPathComponent
+            } catch {
+                log.debug("Mail status could not locate the store: \(error.localizedDescription)")
+            }
+            let readable = self.canAccessDatabase
+            var mailboxCount: Int?
+            if readable {
+                mailboxCount = try? await self.withStore { store in try await store.mailboxes().count }
+            }
+            return MailStatus.report(
+                readable: readable,
+                indexPresent: indexPresent,
+                storeName: storeName,
+                mailboxCount: mailboxCount
+            )
+        }
+
+        Tool(
+            name: "mail_accounts_list",
+            description:
+                "List the Mail accounts the local index names, derived from mail_mailboxes_list: each account's @id and email address when the index records one, and how many mailboxes it owns. Account names, types and special-mailbox settings are not in the Envelope index. Requires folder access.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Accounts",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ in
+            let mailboxes = try await self.withStore { store in try await store.mailboxes() }
+            let accounts = MailAccountList.list(
+                from: mailboxes.map {
+                    MailAccountList.Row(
+                        accountID: $0.account?.id,
+                        email: $0.account?.email,
+                        mailboxID: $0.id.description
+                    )
+                }
+            )
+            log.debug("Successfully listed \(accounts.count) accounts")
+            return [
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": Value.array(accounts.map(\.value)),
+            ]
+        }
+
+        Tool(
+            name: "mail_store_stats",
+            description:
+                "Counts the local Mail index can answer exactly: indexed messages in the whole store and per mailbox, mailbox and account counts, and each mailbox's guessed role. Unread, flagged, urgent, follow-up and category counts are not exposed by the Envelope index and are reported as unavailable, never estimated. Requires folder access.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail Store Stats",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ in
+            let mailboxes = try await self.withStore { store in try await store.mailboxes() }
+            var countsByMailboxID: [String: Int] = [:]
+            for mailbox in mailboxes {
+                if let result = try? await self.withStore({ store in
+                    try await store.search(Envelope.Message.FetchRequest(mailboxID: mailbox.id, limit: 1))
+                }), let count = result.indexedMessageCount {
+                    countsByMailboxID[mailbox.id.description] = count
+                }
+            }
+            var totalCount: Int?
+            if let result = try? await self.withStore({ store in
+                try await store.search(Envelope.Message.FetchRequest(limit: 1))
+            }) {
+                totalCount = result.indexedMessageCount
+            }
+            let accountIDs = Set(mailboxes.compactMap { $0.account?.id })
+            return MailStoreStats.value(
+                indexedMessageCount: totalCount,
+                mailboxes: mailboxes.map { mailbox in
+                    MailStoreStats.MailboxRow(
+                        id: mailbox.id.description,
+                        name: mailbox.name,
+                        role: mailbox.role,
+                        indexedMessageCount: countsByMailboxID[mailbox.id.description] ?? nil
+                    )
+                },
+                accountCount: accountIDs.count
+            )
+        }
+
+        Tool(
             name: "mail_messages_search",
             description:
-                "Search local sender and subject metadata. Filters combine with AND; newest first. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty.",
+                "Search local sender and subject metadata. Filters combine with AND; newest first. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan up to 2000 messages to fill the page and report no scope count.",
             inputSchema: .object(
                 properties: [
+                    "view": .string(
+                        description:
+                            "Named list: recent (default), unread, inbox, or drafts. unread refuses an isRead of true; inbox and drafts match mailboxes by their guessed role",
+                        enum: ["recent", "unread", "inbox", "drafts"]
+                    ),
                     "sender": .string(
                         description: "Sender address substring"
                     ),
@@ -186,14 +310,57 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 request.cursor = parsed
             }
 
+            let view = try self.mailView(in: arguments)
+            if view == .unread {
+                if request.isRead == true {
+                    throw MailError.invalidArgument("view unread cannot be combined with isRead true")
+                }
+                request.isRead = false
+            }
+
             let fetchRequest = request
+            if let role = view.role {
+                return try await self.roleViewSearch(fetchRequest, role: role)
+            }
             return try await self.withStore { store in try await store.search(fetchRequest).value }
         }
 
         Tool(
             name: "mail_messages_read",
             description:
-                "Read local MIME content by a returned message identifier. HTML is returned as labeled data; remote content is never loaded. Attachments are listed without their content; isStoredSeparately marks parts that Mail keeps outside the message file.",
+                "Read local MIME content by a returned message identifier. HTML is returned as labeled data; remote content is never loaded. Attachments are listed without their content; isStoredSeparately marks parts that Mail keeps outside the message file. maxChars cuts the text after that many characters and adds truncated.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Message identifier from mail_messages_search"
+                    ),
+                    "maxChars": .integer(
+                        description: "Cut the text after this many characters (1 to 200000)",
+                        minimum: 1,
+                        maximum: 200_000
+                    ),
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Read Mail",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            let identifier = try self.messageIdentifier(in: arguments)
+            let maxChars = try self.maxChars(in: arguments)
+
+            // The store closes its database connection before it reads the message file.
+            let content = try await self.content(of: identifier)
+            return content.value(for: identifier, maxChars: maxChars)
+        }
+
+        Tool(
+            name: "mail_messages_headers",
+            description:
+                "The decoded headers of one message, in source order, duplicates kept. Values have RFC 2047 encoded words decoded and folded lines joined. The raw header block is not available from the Envelope index. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -204,24 +371,118 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 additionalProperties: false
             ),
             annotations: .init(
-                title: "Read Mail",
+                title: "Read Mail Headers",
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { arguments in
-            guard let id = try self.argument("id", in: arguments, as: \.stringValue),
-                let identifier = Envelope.Message.Identifier(id)
-            else {
-                throw MailError.invalidArgument("id must be an identifier from mail_messages_search")
-            }
+        ) { arguments -> Value in
+            let identifier = try self.messageIdentifier(in: arguments)
+            let content = try await self.content(of: identifier)
+            return [
+                "@id": .string(identifier.description),
+                "headers": .array(content.headers.map { ["name": .string($0.name), "value": .string($0.value)] }),
+            ]
+        }
 
-            // The store closes its database connection before it reads the message file.
-            let content = try await self.withStore { store in
-                try await store.readMessage(identifier) { file in
-                    try Envelope.Content(emlx: file.data, expectedMessageID: file.message.messageID)
-                }
-            }
-            return content.value(for: identifier)
+        Tool(
+            name: "mail_messages_body",
+            description:
+                "The decoded body text of one message: the plain-text body when Mail has one, else the HTML source. There is no way to ask for the HTML body when a plain-text body exists. maxChars cuts the text after that many characters. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Message identifier from mail_messages_search"
+                    ),
+                    "maxChars": .integer(
+                        description: "Cut the text after this many characters (1 to 200000)",
+                        minimum: 1,
+                        maximum: 200_000
+                    ),
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Read Mail Body",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            let identifier = try self.messageIdentifier(in: arguments)
+            let maxChars = try self.maxChars(in: arguments)
+            let content = try await self.content(of: identifier)
+            let body = MailTextTruncation.truncated(content.body, maxChars: maxChars)
+            return [
+                "@id": .string(identifier.description),
+                "text": .string(body.text),
+                "encodingFormat": .string(content.mediaType),
+                "truncated": .bool(body.truncated),
+            ]
+        }
+
+        Tool(
+            name: "mail_messages_links",
+            description:
+                "The web addresses found in one message's decoded body, in order, duplicates removed, at most 100. For an HTML-only message the addresses are read from the HTML source. Rich links Mail keeps in its index are not in the Envelope index. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Message identifier from mail_messages_search"
+                    )
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Links",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            let identifier = try self.messageIdentifier(in: arguments)
+            let content = try await self.content(of: identifier)
+            return [
+                "@id": .string(identifier.description),
+                "links": .array(
+                    MailLinks.urls(in: content.body).map { ["source": .string("body"), "url": .string($0)] }
+                ),
+            ]
+        }
+
+        Tool(
+            name: "mail_messages_attachments",
+            description:
+                "The attachments of one message as the Envelope index reads them: name, media type, and whether Mail stores the part outside the message file. index is the attachment's position in this list, not a part Mail assigns. Attachment bytes, sizes and download state are not in the Envelope index. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Message identifier from mail_messages_search"
+                    )
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Attachments",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            let identifier = try self.messageIdentifier(in: arguments)
+            let content = try await self.content(of: identifier)
+            return [
+                "@id": .string(identifier.description),
+                "attachment": .array(
+                    content.attachments.enumerated().map { index, attachment in
+                        [
+                            "index": .int(index),
+                            "name": attachment.filename.map(Value.string) ?? .null,
+                            "encodingFormat": .string(attachment.mediaType),
+                            "isStoredSeparately": .bool(attachment.isStoredSeparately),
+                        ]
+                    }
+                ),
+            ]
         }
 
         Tool(
@@ -283,6 +544,105 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             throw MailError.invalidArgument("\(name) has the wrong type")
         }
         return result
+    }
+
+    /// Returns the named view argument, recent when omitted.
+    private func mailView(in arguments: [String: Value]) throws -> MailView {
+        guard let raw = try argument("view", in: arguments, as: \.stringValue) else { return .recent }
+        guard let view = MailView(rawValue: raw) else {
+            throw MailError.invalidArgument("view must be recent, unread, inbox, or drafts")
+        }
+        return view
+    }
+
+    /// Searches for a role view (inbox or drafts) by scanning pages newest-first
+    /// and keeping the messages whose home mailbox guesses to that role.
+    /// The scan stops when the requested limit is filled, the stream ends,
+    /// or 2000 messages have been scanned; a stopped scan's cursor continues it.
+    private func roleViewSearch(
+        _ baseRequest: Envelope.Message.FetchRequest,
+        role: MailMailboxRole
+    ) async throws -> Value {
+        let limit = baseRequest.limit
+        guard (1 ... maximumLimit).contains(limit) else {
+            throw MailToolError(underlying: Envelope.Message.FetchRequest.ValidationError.limitOutOfRange)
+        }
+        return try await withStore { store in
+            let mailboxes = try await store.mailboxes()
+            let rolesByRowID = MailViews.rolesByMailboxRowID(
+                mailboxes.map { ($0.id.rowID, $0.role) }
+            )
+            var request = baseRequest
+            request.limit = maximumLimit
+            var collected: [Envelope.Message] = []
+            var lastScanned: Envelope.Message?
+            var exhausted = false
+            var scanned = 0
+            while collected.count < limit, scanned < MailViews.maximumRoleViewScan {
+                let page = try await store.search(request)
+                scanned += page.records.count
+                for message in page.records {
+                    lastScanned = message
+                    let row = MailViews.Row(mailboxRowID: message.id.mailboxID, isRead: message.isRead)
+                    if MailViews.matches(row, role: role, rolesByRowID: rolesByRowID) {
+                        collected.append(message)
+                        if collected.count >= limit { break }
+                    }
+                }
+                if page.records.isEmpty {
+                    exhausted = true
+                    break
+                }
+                if collected.count >= limit {
+                    // The cursor continues after the last message examined, matching or not.
+                    if page.nextCursor == nil, lastScanned?.id == page.records.last?.id {
+                        exhausted = true
+                    }
+                    break
+                }
+                guard let nextCursor = page.nextCursor else {
+                    exhausted = true
+                    break
+                }
+                request.cursor = nextCursor
+            }
+            let nextCursor =
+                exhausted ? nil : lastScanned.map { Envelope.Message.FetchRequest.Cursor(after: $0) }
+            return Envelope.Store.SearchResult.pageValue(
+                records: collected,
+                nextCursor: nextCursor,
+                indexedMessageCount: nil
+            )
+        }
+    }
+
+    /// Returns the message identifier argument, or throws if it is missing or malformed.
+    private func messageIdentifier(in arguments: [String: Value]) throws -> Envelope.Message.Identifier {
+        guard let id = try argument("id", in: arguments, as: \.stringValue),
+            let identifier = Envelope.Message.Identifier(id)
+        else {
+            throw MailError.invalidArgument("id must be an identifier from mail_messages_search")
+        }
+        return identifier
+    }
+
+    /// Returns the optional maxChars argument, within the engine's bounds.
+    private func maxChars(in arguments: [String: Value]) throws -> Int? {
+        guard let value = try argument("maxChars", in: arguments, as: \.intValue) else { return nil }
+        guard (1 ... 200_000).contains(value) else {
+            throw MailError.invalidArgument("maxChars must be 1 through 200000")
+        }
+        return value
+    }
+
+    /// Reads and parses one message's content.
+    /// The store closes its database connection before it reads the message file.
+    private func content(of identifier: Envelope.Message.Identifier) async throws -> Envelope.Content {
+        try await withStore { store in
+            try await store.readMessage(identifier) { file in
+                try Envelope.Content(emlx: file.data, expectedMessageID: file.message.messageID)
+            }
+        }
     }
 
     /// Returns the mailbox identifier from a `mail_mailboxes_list` `@id` string.
@@ -446,6 +806,341 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     }
 }
 
+/// A mailbox's special role, guessed from its name.
+///
+/// The Envelope index records a mailbox's URL and nothing about its role.
+/// The guess below is the engine's fallback (see `MailMailboxRole.heuristic`),
+/// so a mailbox the engine would call its inbox by name is the one the
+/// native inbox view searches. Mailboxes Mail names differently, per account
+/// settings the index does not carry, are missed.
+enum MailMailboxRole: String, Sendable {
+    case inbox
+    case drafts
+    case sent
+    case junk
+    case trash
+    case archive
+    case allMail = "all-mail"
+    case outbox
+    case sendLater = "send-later"
+}
+
+extension MailMailboxRole {
+    /// The guessed role of a mailbox from its name and URL, if either names a special mailbox.
+    ///
+    /// Ported from MailCTL's `heuristic_role` and `HEURISTIC_ROLES`
+    /// (mailctl/engine/accounts.py, Federico Viticci, MIT licensed): the last
+    /// path component or the trailing two components, lowercased, match a role's
+    /// aliases exactly. The engine first tries the roles Mail's account records
+    /// name; Envelope does not read those, so only the heuristic lands here.
+    /// A trailing `.mbox` (a file mailbox's folder suffix) is stripped first.
+    static func heuristic(name: String?, url: String?) -> MailMailboxRole? {
+        let last = name ?? url.flatMap { URL(string: $0)?.lastPathComponent }
+        let lastLower = last.map { stripMboxSuffix($0).lowercased() }
+        let tail: String? = url.flatMap(URL.init(string:)).map { url in
+            url.pathComponents
+                .suffix(2)
+                .map { stripMboxSuffix($0) }
+                .joined(separator: "/")
+                .lowercased()
+        }
+        let candidates = Set([lastLower, tail].compactMap { $0 })
+        for (role, aliases) in table where aliases.contains(where: candidates.contains) {
+            return role
+        }
+        return nil
+    }
+
+    private static func stripMboxSuffix(_ component: String) -> String {
+        guard component.lowercased().hasSuffix(".mbox") else { return component }
+        return String(component.dropLast(5))
+    }
+
+    /// The engine's `HEURISTIC_ROLES`, in its order.
+    private static let table: [(MailMailboxRole, [String])] = [
+        (.inbox, ["inbox"]),
+        (.drafts, ["drafts"]),
+        (.sent, ["sent messages", "sent mail", "sent"]),
+        (.junk, ["junk", "spam"]),
+        (.trash, ["deleted messages", "trash"]),
+        (.archive, ["archive"]),
+        (.allMail, ["all mail", "[gmail]/all mail"]),
+        (.outbox, ["outbox"]),
+        (.sendLater, ["sendlater", "send later"]),
+    ]
+}
+
+/// A named list `mail_messages_search` can return.
+enum MailView: String, Sendable {
+    case recent
+    case unread
+    case inbox
+    case drafts
+
+    /// The mailbox role this view keeps, for the role views.
+    var role: MailMailboxRole? {
+        switch self {
+        case .inbox: return .inbox
+        case .drafts: return .drafts
+        case .recent, .unread: return nil
+        }
+    }
+}
+
+/// Pure checks behind the search views, over plain rows so tests need no store.
+enum MailViews {
+    /// How many messages a role-view search scans at most to fill one page.
+    static let maximumRoleViewScan = 2000
+
+    /// The two facts about a listed message the views read.
+    struct Row: Sendable, Equatable {
+        let mailboxRowID: Int64
+        let isRead: Bool
+    }
+
+    /// Whether a row is in a named view.
+    static func matches(_ row: Row, view: MailView, rolesByRowID: [Int64: MailMailboxRole]) -> Bool {
+        switch view {
+        case .recent:
+            return true
+        case .unread:
+            return !row.isRead
+        case .inbox, .drafts:
+            guard let role = view.role else { return false }
+            return matches(row, role: role, rolesByRowID: rolesByRowID)
+        }
+    }
+
+    /// Whether a row's home mailbox guesses to the role a role view keeps.
+    static func matches(_ row: Row, role: MailMailboxRole, rolesByRowID: [Int64: MailMailboxRole]) -> Bool {
+        rolesByRowID[row.mailboxRowID] == role
+    }
+
+    /// The guessed role of each mailbox row that has one, by row identifier.
+    static func rolesByMailboxRowID(
+        _ mailboxes: [(rowID: Int64, role: MailMailboxRole?)]
+    ) -> [Int64: MailMailboxRole] {
+        Dictionary(uniqueKeysWithValues: mailboxes.compactMap { rowID, role in role.map { (rowID, $0) } })
+    }
+}
+
+/// Web addresses in a decoded body.
+/// Ported from MailCTL's `extract_urls` and `_URL_RE` (mailctl/engine/emlx.py,
+/// Federico Viticci, MIT licensed): `https?://` runs to whitespace or a quote
+/// or angle bracket, trailing `).,;]>\"'` characters are trimmed, first
+/// occurrence wins. The engine also reads HTML link targets and Mail's rich
+/// links; the native body is the decoded text, or the HTML source when that
+/// is all Mail kept, so this reads what is in that text.
+enum MailLinks {
+    static func urls(in text: String, limit: Int = 100) -> [String] {
+        guard limit > 0,
+            let regex = try? NSRegularExpression(pattern: "https?://[^\\s<>\"']+", options: [.caseInsensitive])
+        else { return [] }
+        let whole = NSRange(text.startIndex..., in: text)
+        var seen = Set<String>()
+        var urls: [String] = []
+        for match in regex.matches(in: text, range: whole) {
+            guard let range = Range(match.range, in: text) else { continue }
+            var url = String(text[range])
+            while let last = url.last, ").,;]>\"'".contains(last) {
+                url.removeLast()
+            }
+            guard !url.isEmpty, seen.insert(url).inserted else { continue }
+            urls.append(url)
+            if urls.count >= limit { break }
+        }
+        return urls
+    }
+}
+
+/// Cuts body text the way the engine's `max_chars` does.
+enum MailTextTruncation {
+    static func truncated(_ text: String, maxChars: Int?) -> (text: String, truncated: Bool) {
+        guard let maxChars, maxChars >= 0, text.count > maxChars else { return (text, false) }
+        return (String(text.prefix(maxChars)), true)
+    }
+}
+
+/// Accounts derived from the mailboxes the index lists.
+enum MailAccountList {
+    /// One mailbox as the grouping reads it.
+    struct Row: Sendable {
+        let accountID: String?
+        let email: String?
+        let mailboxID: String
+    }
+
+    /// One account the index names.
+    struct Account: Sendable {
+        let id: String
+        var email: String?
+        var mailboxIDs: [String]
+
+        var value: Value {
+            [
+                "@id": .string(id),
+                "email": email.map(Value.string) ?? .null,
+                "mailboxCount": .int(mailboxIDs.count),
+                "mailboxes": .array(mailboxIDs.map(Value.string)),
+            ]
+        }
+    }
+
+    /// Groups mailbox rows by account, skipping mailboxes with no account,
+    /// ordered by account identifier.
+    static func list(from rows: [Row]) -> [Account] {
+        var byID: [String: Account] = [:]
+        for row in rows {
+            guard let accountID = row.accountID else { continue }
+            var account = byID[accountID] ?? Account(id: accountID, email: nil, mailboxIDs: [])
+            if account.email == nil { account.email = row.email }
+            account.mailboxIDs.append(row.mailboxID)
+            byID[accountID] = account
+        }
+        return byID.values.sorted { $0.id < $1.id }
+    }
+}
+
+/// Counts the Envelope index can answer, shaped for `mail_store_stats`.
+enum MailStoreStats {
+    /// One mailbox and its indexed message count.
+    struct MailboxRow: Sendable {
+        let id: String
+        let name: String?
+        let role: MailMailboxRole?
+        let indexedMessageCount: Int?
+    }
+
+    static func value(
+        indexedMessageCount: Int?,
+        mailboxes: [MailboxRow],
+        accountCount: Int
+    ) -> Value {
+        [
+            "indexedMessageCount": indexedMessageCount.map { Value.int($0) } ?? .null,
+            "mailboxCount": .int(mailboxes.count),
+            "accountCount": .int(accountCount),
+            "mailboxes": .array(
+                mailboxes.map { mailbox in
+                    [
+                        "@id": .string(mailbox.id),
+                        "name": mailbox.name.map(Value.string) ?? .null,
+                        "role": mailbox.role.map { Value.string($0.rawValue) } ?? .null,
+                        "indexedMessageCount": mailbox.indexedMessageCount.map { Value.int($0) } ?? .null,
+                    ]
+                }
+            ),
+            "unavailable": [
+                "unread": .string("The Envelope index does not expose a count by read state."),
+                "flagged": .string("The Envelope index does not expose the flagged flag."),
+                "urgent": .string("The Envelope index does not expose the urgent flag."),
+                "followUp": .string("The Envelope index does not expose follow-up dates."),
+                "categories": .string("The Envelope index does not expose inbox categories."),
+                "generatedSummaries": .string("The Envelope index does not expose generated summaries."),
+            ],
+        ]
+    }
+}
+
+/// How native Mail stands, shaped as the engine's doctor and capabilities
+/// reports shaped theirs, the way `notes_status` shapes the Notes one.
+/// Pure: the caller measures readability and counts, this only shapes.
+enum MailStatus {
+    static func report(
+        readable: Bool,
+        indexPresent: Bool,
+        storeName: String?,
+        mailboxCount: Int?
+    ) -> Value {
+        func feature(_ available: Bool, _ reason: String? = nil) -> Value {
+            var entry: [String: Value] = ["available": .bool(available)]
+            if let reason { entry["reason"] = .string(reason) }
+            return .object(entry)
+        }
+        let readReason =
+            readable ? nil : "The Mail index is not readable. Switch Mail off and on to select ~/Library/Mail."
+        let envelopeReason = "The Envelope index does not expose this yet."
+        return [
+            "ok": .bool(readable),
+            "store": [
+                "readable": .bool(readable),
+                "indexPresent": .bool(indexPresent),
+                "version": storeName.map(Value.string) ?? .null,
+            ],
+            "helpers": [
+                "envelope": ["ready": .bool(readable)]
+            ],
+            "mailboxes": mailboxCount.map { Value.int($0) } ?? .null,
+            "accessLevel": .string("read"),
+            "writes": feature(
+                false,
+                "Native Mail writes are not available yet; changing mail needs Mail itself, which the native tools do not drive."
+            ),
+            "capabilityHost": [
+                "available": .bool(false),
+                "reason": .string(
+                    "Native Mail reads need no capability host. Mail writes still need Mail through Apple events."
+                ),
+            ],
+            "features": [
+                "mailboxes": feature(readable, readReason),
+                "messageSearch": feature(readable, readReason),
+                "messageRead": feature(readable, readReason),
+                "messageHeaders": feature(readable, readReason),
+                "messageBody": feature(readable, readReason),
+                "messageLinks": feature(readable, readReason),
+                "messageAttachments": feature(readable, readReason),
+                "accounts": feature(readable, readReason),
+                "storeStats": feature(readable, readReason),
+                "compose": feature(true),
+                "categories": feature(false, envelopeReason),
+                "subcategory": feature(false, envelopeReason),
+                "highImpact": feature(false, envelopeReason),
+                "temporary": feature(false, envelopeReason),
+                "generatedSummaries": feature(false, envelopeReason),
+                "timeSensitive": feature(false, envelopeReason),
+                "followUp": feature(false, envelopeReason),
+                "remindMe": feature(false, envelopeReason),
+                "sendLater": feature(false, envelopeReason),
+                "events": feature(false, "Events in the index are not decoded by the native tools yet."),
+                "dataDetection": feature(false, "Data detection is not decoded by the native tools yet."),
+                "bodyIndex": feature(false, "There is no native body search index; body search is not available."),
+                "biome": feature(false, "Biome data is not decoded."),
+            ],
+            "checks": [
+                check(
+                    name: "Mail index",
+                    ok: readable,
+                    detail:
+                        readable
+                        ? "The Envelope index is readable."
+                        : "The Envelope index cannot be read with the current folder grant.",
+                    fix: readable ? nil : "Switch Mail off and on to select ~/Library/Mail."
+                ),
+                check(
+                    name: "Mailbox roles",
+                    ok: readable,
+                    detail:
+                        readable
+                        ? "Special mailboxes are guessed from their names."
+                        : "Mailbox roles cannot be guessed until the index reads.",
+                    fix: readable ? nil : "Switch Mail off and on to select ~/Library/Mail."
+                ),
+            ],
+        ]
+    }
+
+    private static func check(name: String, ok: Bool, detail: String, fix: String?) -> Value {
+        var entry: [String: Value] = [
+            "name": .string(name),
+            "status": .string(ok ? "ok" : "failed"),
+            "detail": .string(detail),
+        ]
+        if let fix { entry["fix"] = .string(fix) }
+        return .object(entry)
+    }
+}
+
 extension EngineCatalog {
     /// The engine whose tools iMCP offers under the Mail service.
     static let mailEngine = "mail"
@@ -517,12 +1212,18 @@ extension Envelope.Account {
 }
 
 extension Envelope.Mailbox {
+    /// The mailbox's guessed special role, if its name or URL names one.
+    var role: MailMailboxRole? {
+        MailMailboxRole.heuristic(name: name, url: url)
+    }
+
     /// The mailbox as a JSON object for tool output.
     var value: Value {
         [
             "@id": .string(id.description),
             "name": name.map(Value.string) ?? .null,
             "url": url.map(Value.string) ?? .null,
+            "role": role.map { Value.string($0.rawValue) } ?? .null,
             "account": account?.value ?? .null,
         ]
     }
@@ -547,16 +1248,22 @@ extension Envelope.Message {
 
 extension Envelope.Content {
     /// The content as a JSON object for tool output.
-    func value(for identifier: Envelope.Message.Identifier) -> Value {
-        [
+    /// - Parameter maxChars: When given, the text is cut after it and `truncated` says whether it was.
+    func value(for identifier: Envelope.Message.Identifier, maxChars: Int? = nil) -> Value {
+        let cut = MailTextTruncation.truncated(body, maxChars: maxChars)
+        var object: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "EmailMessage",
             "@id": .string(identifier.description),
             "headers": .array(headers.map { ["name": .string($0.name), "value": .string($0.value)] }),
-            "text": .string(body),
+            "text": .string(cut.text),
             "encodingFormat": .string(mediaType),
             "attachment": .array(attachments.map(\.value)),
         ]
+        if maxChars != nil {
+            object["truncated"] = .bool(cut.truncated)
+        }
+        return .object(object)
     }
 }
 
