@@ -107,7 +107,7 @@ enum MobileCoding {
 /// so the Mac acts as the MCP client even though the phone dialed in.
 enum MobileLink {
     static let serviceType = "_imcp-mobile._tcp"
-    static let protocolVersion = 1
+    static let protocolVersion = 2
     static let defaultRemotePort: UInt16 = 4628
     static let defaultWebSocketPort: UInt16 = 4629
     static let mobileWebSocketPath = "/mobile"
@@ -378,6 +378,19 @@ extension MobileTransportMode {
 enum MobileRole: String, Codable, Sendable {
     case server
     case client
+}
+
+/// The Mac's per-connection challenge, sent before the phone's hello.
+/// The hello's proof covers it, so a captured hello (revoke included) can't be replayed later.
+struct MobileNonce: Codable, Equatable, Sendable {
+    var nonce: String
+
+    /// A fresh random nonce, base64.
+    static func fresh() -> MobileNonce {
+        MobileNonce(nonce: Data((0 ..< 32).map { _ in UInt8.random(in: 0 ... 255) }).base64EncodedString())
+    }
+
+    var data: Data { Data(base64Encoded: nonce) ?? Data() }
 }
 
 struct MobileHello: Codable, Equatable, Sendable {

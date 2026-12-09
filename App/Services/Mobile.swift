@@ -705,7 +705,8 @@ actor MobileService: MobileBackend {
     /// Returns nil for a device that asked to be forgotten.
     private func authenticate(
         _ hello: MobileHello,
-        requiresExchange: Bool = false
+        requiresExchange: Bool = false,
+        nonce: Data
     ) async throws -> (
         device: MobileDevice?,
         welcome: MobileWelcome,
@@ -727,7 +728,7 @@ actor MobileService: MobileBackend {
                     key: key,
                     device: hello.device,
                     purpose: "pair:\(pairing)",
-                    context: phone
+                    context: phone + nonce
                 )
             else {
                 throw Refusal("The pairing code doesn't match. Scan the code in iMCP+ Settings again.")
@@ -785,9 +786,9 @@ actor MobileService: MobileBackend {
             guard let phone = hello.exchange else {
                 throw Refusal("The device didn't send an encryption key for this connection.")
             }
-            context = phone
+            context = phone + nonce
         } else {
-            context = Data()
+            context = nonce
         }
         let key = pairings.key(for: hello.device)
         let device = pairings.devices().first(where: { $0.id == hello.device })
@@ -852,8 +853,10 @@ actor MobileService: MobileBackend {
         let channel = MobileChannel(connection: connection)
         do {
             try await channel.open()
+            let challenge = MobileNonce.fresh()
+            try await channel.write(challenge)
             let hello = try await channel.read(MobileHello.self)
-            let (device, welcome, _) = try await authenticate(hello)
+            let (device, welcome, _) = try await authenticate(hello, nonce: challenge.data)
             try await channel.write(welcome)
             guard let device else {
                 await channel.disconnect()
@@ -891,6 +894,8 @@ actor MobileService: MobileBackend {
     /// Accepts an upgraded WebSocket wire (from Tailscale Funnel or Cloudflare Tunnel).
     func acceptWebSocket(_ wire: any MobileFrameWire, transportMode: MobileTransportMode) async {
         do {
+            let challenge = MobileNonce.fresh()
+            try await wire.sendFrame(try MobileCoding.encoder.encode(challenge))
             let helloFrame = try await withThrowingTaskGroup(of: Data.self) { group in
                 group.addTask {
                     guard let frame = try await wire.receiveFrame() else {
@@ -907,7 +912,9 @@ actor MobileService: MobileBackend {
                 return try await group.next()!
             }
             let hello = try MobileCoding.decoder.decode(MobileHello.self, from: helloFrame)
-            let (device, welcome, keys) = try await authenticate(hello, requiresExchange: true)
+            let (device, welcome, keys) = try await authenticate(
+                hello, requiresExchange: true, nonce: challenge.data
+            )
             try await wire.sendFrame(try MobileCoding.encoder.encode(welcome))
             guard let device, let keys else {
                 await wire.close()

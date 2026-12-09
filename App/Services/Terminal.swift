@@ -624,8 +624,78 @@ final class TerminalService: Service {
                     }
                     return match.form.pathValues(in: match.values).allSatisfy(isInside)
                         && TerminalCatalog.readOnlyRunAllows(program: program, values: match.values, isInside: isInside)
+                        && Self.gitAlternatesStayInside(
+                            program: program,
+                            workingDirectory: workingDirectory,
+                            arguments: arguments,
+                            isInside: isInside
+                        )
                 }
             }) ?? false
+    }
+
+    /// Whether a git run's repository stays inside the shared folders through its object alternates.
+    /// `git status` and friends read objects from `.git/objects/info/alternates`, so an alternate
+    /// pointing outside the shared folders would read outside them: such a run is not read-only.
+    static func gitAlternatesStayInside(
+        program: String,
+        workingDirectory: String,
+        arguments: [String],
+        isInside: (String) -> Bool
+    ) -> Bool {
+        guard (program as NSString).lastPathComponent == "git" else { return true }
+        // Git finds its repository from -C when given, else from the working directory.
+        let start: String
+        if let dashC = arguments.firstIndex(of: "-C"), dashC + 1 < arguments.count {
+            start = arguments[dashC + 1]
+        } else {
+            start = workingDirectory
+        }
+        var dir = URL(fileURLWithPath: start).resolvingSymlinksInPath()
+        while true {
+            let dotGit = dir.appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) {
+                let gitDir: URL
+                if isDirectory.boolValue {
+                    gitDir = dotGit
+                } else {
+                    // A .git file in a linked worktree: "gitdir: <path>".
+                    guard let text = try? String(contentsOf: dotGit, encoding: .utf8),
+                        text.hasPrefix("gitdir:")
+                    else { return false }
+                    let linked = String(text.dropFirst("gitdir:".count))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    gitDir = URL(fileURLWithPath: linked, relativeTo: dir).resolvingSymlinksInPath()
+                }
+                return alternatesStayInside(gitDir: gitDir, isInside: isInside)
+            }
+            let parent = dir.deletingLastPathComponent().resolvingSymlinksInPath()
+            guard parent.path != dir.path else { return true }
+            dir = parent
+        }
+    }
+
+    private static func alternatesStayInside(gitDir: URL, isInside: (String) -> Bool) -> Bool {
+        var objects = gitDir.appendingPathComponent("objects")
+        if let common = try? String(contentsOf: gitDir.appendingPathComponent("commondir"), encoding: .utf8) {
+            let trimmed = common.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let commonURL = URL(fileURLWithPath: trimmed, relativeTo: gitDir).resolvingSymlinksInPath()
+                if FileManager.default.fileExists(atPath: commonURL.path) {
+                    objects = commonURL.appendingPathComponent("objects")
+                }
+            }
+        }
+        guard let text = try? String(contentsOf: objects.appendingPathComponent("info/alternates"), encoding: .utf8)
+        else { return true }
+        for rawLine in text.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let resolved = URL(fileURLWithPath: line, relativeTo: objects).resolvingSymlinksInPath().path
+            if !isInside(resolved) { return false }
+        }
+        return true
     }
 
     // MARK: - Approval

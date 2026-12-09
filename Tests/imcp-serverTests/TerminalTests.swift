@@ -486,6 +486,49 @@ final class TerminalServiceTests: XCTestCase {
         XCTAssertEqual(after.count, 1)
     }
 
+    func testGitReadOnlyRunWithAlternatesOutsideSharedFoldersAsks() async throws {
+        var git = TerminalService.definition(forProgramAt: "/usr/bin/git")
+        git.readOnlyCommands = ["git -C {repo} status --porcelain"]
+        let (folder, path) = try makeFolder()
+        let repo = path + "/r"
+        try FileManager.default.createDirectory(
+            atPath: repo + "/.git/objects/info",
+            withIntermediateDirectories: true
+        )
+        FileManager.default.createFile(atPath: repo + "/.git/HEAD", contents: Data())
+        let outside = "/tmp/imcp-git-alternates-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: outside) }
+        try "\(outside)\n".write(
+            toFile: repo + "/.git/objects/info/alternates",
+            atomically: true,
+            encoding: .utf8
+        )
+        let (service, helper, confirmer, defaults) = try makeService([git], roots: [folder])
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        let tool = try XCTUnwrap(service.tools.first { $0.name == "terminal_git" })
+        let args: [Value] =
+            try TerminalCommand(TerminalCatalog.gitLog)
+            .arguments(for: ["repo": .string(repo), "count": 5], home: "/h")
+            .map { .string($0) }
+
+        // An alternate outside the shared folders reads outside them: the run must ask.
+        do {
+            _ = try await tool.callAsFunction(["args": .array(args)])
+            XCTFail("a git run whose alternates point outside must ask")
+        } catch is OutboundConfirmationError {}
+        XCTAssertEqual(confirmer.requests.count, 1)
+        let blocked = await helper.runs
+        XCTAssertEqual(blocked.count, 0)
+
+        // Without the alternates file the same run is read-only again.
+        try FileManager.default.removeItem(atPath: repo + "/.git/objects/info/alternates")
+        _ = try await tool.callAsFunction(["args": .array(args)])
+        XCTAssertEqual(confirmer.requests.count, 1)
+        let after = await helper.runs
+        XCTAssertEqual(after.count, 1)
+    }
+
     func testReadOnlyRunsSeeNoSharedFoldersWhileFilesIsOff() throws {
         let (folder, _) = try makeFolder()
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "TerminalFiles.\(UUID().uuidString)"))

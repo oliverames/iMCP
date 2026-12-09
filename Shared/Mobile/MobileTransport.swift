@@ -383,6 +383,7 @@ enum MobileDialer {
         )
     }
 
+
     static func connect(
         to endpoint: NWEndpoint,
         with credentials: Credentials,
@@ -395,7 +396,8 @@ enum MobileDialer {
         let channel = MobileChannel(connection: connection)
         do {
             try await channel.open(timeout: timeout)
-            try await channel.write(credentials.hello)
+            let nonce = try await channel.read(MobileNonce.self, timeout: timeout)
+            try await channel.write(credentials.hello(boundTo: nonce.data))
             let welcome = try await channel.read(MobileWelcome.self, timeout: timeout)
             guard welcome.ok else {
                 throw MobileError(welcome.error ?? "The Mac refused the connection.")
@@ -1060,7 +1062,11 @@ enum MobileWebSocketDialer {
         do {
             let welcome = try await withThrowingTaskGroup(of: MobileWelcome.self) { group in
                 group.addTask {
-                    let helloData = try MobileCoding.encoder.encode(credentials.hello)
+                    guard let nonceFrame = try await wire.receiveFrame() else {
+                        throw MobileError("The Mac closed the WebSocket connection.")
+                    }
+                    let nonce = try MobileCoding.decoder.decode(MobileNonce.self, from: nonceFrame)
+                    let helloData = try MobileCoding.encoder.encode(credentials.hello(boundTo: nonce.data))
                     try await wire.sendFrame(helloData)
                     guard let frame = try await wire.receiveFrame() else {
                         throw MobileError("The Mac closed the WebSocket connection.")
@@ -1126,6 +1132,28 @@ enum MobileWebSocketDialer {
             await wire.close()
             throw error
         }
+    }
+}
+
+extension MobileDialer.Credentials {
+    /// The hello with its proof rebound to this connection's Mac nonce, so a captured
+    /// hello cannot be replayed on a later connection (or by anyone terminating TLS).
+    func hello(boundTo nonce: Data) -> MobileHello {
+        var hello = self.hello
+        let purpose: String
+        let base: Data
+        if let pairing = hello.pairing {
+            purpose = "pair:\(pairing)"
+            base = exchange?.publicKey.rawRepresentation ?? Data()
+        } else {
+            purpose = MobileLink.helloPurpose(revoke: hello.revoke == true, role: hello.role)
+            base = exchange?.publicKey.rawRepresentation ?? Data()
+        }
+        // pairing and WebSocket credentials carry an exchange key, covered by the proof;
+        // LAN credentials have none and their context is the nonce alone.
+        let context = hello.exchange != nil ? base + nonce : nonce
+        hello.proof = MobileLink.proof(key: key, device: hello.device, purpose: purpose, context: context)
+        return hello
     }
 }
 

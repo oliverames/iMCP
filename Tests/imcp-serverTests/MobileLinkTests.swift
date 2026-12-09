@@ -1127,4 +1127,33 @@ extension MobileLinkTests {
         XCTAssertEqual(Set(listed.tools.map { $0.name }), ["mac_read"])
         await client.disconnect()
     }
+
+    func testHelloProofBindsToTheMacNonce() {
+        let key = SymmetricKey(size: .bits256)
+        let nonce = MobileNonce.fresh()
+        // LAN credentials carry no exchange key: the proof covers the nonce alone.
+        let lan = MobileDialer.paired(device: "dev1", name: "Phone", key: key)
+        let bound = lan.hello(boundTo: nonce.data)
+        XCTAssertTrue(
+            MobileLink.verify(bound.proof, key: key, device: "dev1", purpose: "connect", context: nonce.data)
+        )
+        XCTAssertFalse(
+            MobileLink.verify(bound.proof, key: key, device: "dev1", purpose: "connect", context: Data())
+        )
+        XCTAssertFalse(
+            MobileLink.verify(
+                bound.proof, key: key, device: "dev1", purpose: "connect",
+                context: MobileNonce.fresh().data
+            )
+        )
+        // A captured revoke hello is useless on any later connection.
+        let revoke = MobileDialer.paired(device: "dev1", name: "Phone", key: key, revoke: true)
+        let boundRevoke = revoke.hello(boundTo: nonce.data)
+        XCTAssertTrue(
+            MobileLink.verify(boundRevoke.proof, key: key, device: "dev1", purpose: "revoke", context: nonce.data)
+        )
+        XCTAssertFalse(
+            MobileLink.verify(boundRevoke.proof, key: key, device: "dev1", purpose: "revoke", context: Data())
+        )
+    }
 }

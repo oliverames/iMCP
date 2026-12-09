@@ -129,7 +129,9 @@ struct TerminalRunner: Sendable {
         guard !request.arguments.contains(where: { $0.contains("\0") }) else {
             throw TerminalError("An argument contains a null character.")
         }
-        let directory = request.workingDirectory.flatMap { $0.isEmpty ? nil : $0 } ?? home
+        let requested = request.workingDirectory.flatMap { $0.isEmpty ? nil : $0 } ?? home
+        // Canonicalize before checking and spawning, so a linked working directory is the folder that runs.
+        let directory = URL(fileURLWithPath: requested).resolvingSymlinksInPath().path
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue
         else { throw TerminalError("The folder \(directory) doesn't exist.") }
