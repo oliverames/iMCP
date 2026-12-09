@@ -68,10 +68,6 @@ final class EngineCoverageConformanceTests: XCTestCase {
             // (roles and counts) are not claimed under the coverage bar.
             "mail_mailboxes":
                 "native mail_mailboxes_list exists but carries no covered entry; engine mailbox parity unverified",
-            // The native Tier D toggle shares this name but the manifest carries no
-            // covered entry for it yet (see the name-collision pin below).
-            "mail_rule_set_enabled":
-                "native toggle exists under the same name; engines manifest claim pending, also pinned as a name collision",
             // The escape hatch, dropped last after `mail_cli` (Tier E).
             "mail_run": "escape hatch, dropped last",
             // The native search views map recent/unread exactly and inbox/drafts by
@@ -84,26 +80,21 @@ final class EngineCoverageConformanceTests: XCTestCase {
     ]
 
     /// Covered tool names that are not in the offered list (former names, `needsApp`,
-    /// variants, command line), pinned exactly so a new one fails loudly.
-    /// `notes_show`: the payload catalog now offers that tool as `notes_read_blocks`
-    /// (`formerNames` maps `notesctl_show` to it), yet the manifest still carries a
-    /// covered entry for the old name, by the same native tool (`notes_read`) as
-    /// `notes_read_blocks`. Remove this pin when engines drops the stale entry; the
-    /// exact-equality check below fails until then.
+    /// variants, command line), pinned exactly so a new one fails loudly. The stale
+    /// `notes_show` entry was dropped from the manifest (the catalog offers that tool
+    /// as `notes_read_blocks`), so no legacy aliases remain.
     private let legacyCoveredAliasesByEngine: [String: Set<String>] = [
-        "notes": ["notes_show"],
+        "notes": [],
         "mail": [],
     ]
 
     /// Native tool names that equal an offered engine tool name without that engine
     /// tool being covered by the native tool, pinned exactly so a new collision fails
-    /// loudly. `mail_rule_set_enabled`: the native Tier D rule toggle was given the
-    /// engine tool's name, but the manifest has no covered entry for it yet. Remove
-    /// this pin when engines covers it (the expected fix); the exact-equality check
-    /// below fails until then.
+    /// loudly. `mail_rule_set_enabled` is covered by the same-named native toggle in
+    /// the manifest, so it is no longer a bare collision.
     private let pinnedNameCollisionsByEngine: [String: Set<String>] = [
         "notes": [],
-        "mail": ["mail_rule_set_enabled"],
+        "mail": [],
     ]
 
     // MARK: - Manifest loading

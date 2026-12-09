@@ -1419,12 +1419,20 @@ actor RemoteAccessServer {
         // The node's loop also does this, but it doesn't run when Cloudflare Tunnel is the only route.
         await closeIdleSessions()
         if sessions.count + pendingSessions > Self.maximumSessions {
-            // Make room by ending the session that has waited longest without a request or stream.
-            if let oldest = sessions.values.filter({ $0.openStreams == 0 })
-                .min(by: { $0.lastActivity < $1.lastActivity })
-            {
+            // Make room by ending the session that has waited longest without a request.
+            // An open stream is not evidence of life: keep-alive writes can succeed into a
+            // dead relay, stranding the session the client has already left.
+            // Only sessions still starting (counted in pendingSessions, not yet in
+            // `sessions`) can make room impossible.
+            if let oldest = sessions.values.min(by: { $0.lastActivity < $1.lastActivity }) {
+                log.notice("Evicting the stalest remote session to start a new one")
                 await closeSessions { $0.transport === oldest.transport }
             } else {
+                let establishedCount = sessions.count
+                let startingCount = pendingSessions
+                log.error(
+                    "Refusing a remote session: \(establishedCount, privacy: .public) established and \(startingCount, privacy: .public) starting, limit \(Self.maximumSessions, privacy: .public)"
+                )
                 return .error(statusCode: 503, .internalError("Service Unavailable: Too many sessions."))
             }
         }
@@ -1542,8 +1550,13 @@ actor RemoteAccessServer {
     }
 
     private func closeIdleSessions() async {
+        // An open stream does not keep a session alive on its own: the stream's keep-alive
+        // writes can succeed into a relay whose client is gone, so the stream never ends.
+        // Requests are the liveness signal (`lastActivity` moves on every request), and a
+        // session silent past the timeout is closed whether or not its stream still reports
+        // open; the client starts a new session on its next request.
         let cutoff = Date().addingTimeInterval(-idleSessionTimeout)
-        await closeSessions { $0.openStreams == 0 && $0.lastActivity < cutoff }
+        await closeSessions { $0.lastActivity < cutoff }
     }
 
     /// Closes every session, including the ones that are starting.

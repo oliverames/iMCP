@@ -11,6 +11,14 @@ final class NotesTranscriptionTests: XCTestCase {
         private var _durations: [Duration] = []
         var durations: [Duration] { lock.withLock { _durations } }
         func record(_ duration: Duration) { lock.withLock { _durations.append(duration) } }
+
+        /// Records the budget, then really suspends briefly: an instant-returning fake clock
+        /// makes the timeout race scheduling-dependent, so the operation gets a real window
+        /// to claim the gate first (and a genuinely slow operation still loses to it).
+        func sleep(_ duration: Duration) async throws {
+            record(duration)
+            try await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     private struct StubTranscriber: NotesTranscription.Transcriber {
@@ -105,7 +113,7 @@ final class NotesTranscriptionTests: XCTestCase {
             locale: "it-IT",
             transcriber: transcriber,
             durationProbe: { _ in 12.5 },
-            sleep: { [sleeps] in sleeps.record($0) }
+            sleep: { [sleeps] in try await sleeps.sleep($0) }
         )
         XCTAssertEqual(result.status, "ok")
         XCTAssertEqual(result.transcript, "hello world")
@@ -209,7 +217,7 @@ final class NotesTranscriptionTests: XCTestCase {
             locale: "en-US",
             transcriber: slow,
             durationProbe: { _ in 1 },
-            sleep: { [sleeps] in sleeps.record($0) }
+            sleep: { [sleeps] in try await sleeps.sleep($0) }
         )
         XCTAssertEqual(result.status, "error")
         XCTAssertEqual(result.code, "transcription_timeout")

@@ -243,6 +243,8 @@ enum NotesTranscription {
         private let lock = NSLock()
         private var claimed = false
 
+        var isClaimed: Bool { lock.withLock { claimed } }
+
         func claim() -> Bool {
             lock.lock()
             defer { lock.unlock() }
@@ -271,6 +273,14 @@ enum NotesTranscription {
                 }
             }
             Task {
+                // Let the operation run first: it may finish without suspending, and the
+                // timer must not win that race merely by being scheduled first (a test
+                // clock that returns at once would otherwise always time out). With a real
+                // clock the yields cost microseconds against a budget of seconds.
+                for _ in 0 ..< 100 {
+                    if gate.isClaimed { return }
+                    await Task.yield()
+                }
                 let pause = Duration.seconds(max(0, seconds))
                 try? await sleep(pause)
                 if gate.claim() {
