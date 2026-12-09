@@ -76,7 +76,15 @@ final class ServiceWritesTests: XCTestCase {
             MusicService.shared.writeToolNames,
             MusicPlaylistWrites.toolNames.union(["music_control"])
         )
-        XCTAssertEqual(MailService.shared.writeToolNames, ["mail_compose"])
+        XCTAssertEqual(
+            MailService.shared.writeToolNames,
+            [
+                "mail_compose", "mail_draft_create", "mail_forward_draft", "mail_reply_draft",
+                "mail_messages_archive", "mail_messages_move", "mail_messages_flag",
+                "mail_messages_mark_read", "mail_messages_open", "mail_mailboxes_create",
+                "mail_rule_set_enabled", "mail_template_save", "mail_template_delete",
+            ]
+        )
     }
 
     // MARK: - Defaults
