@@ -372,7 +372,7 @@ enum NotesPrivate {
                 "id", "note_id", "note_uuid", "content", "blocks", "format", "position", "linkify",
                 "expectedContentHash", "folderIdentifier", "folder_identifier",
                 "dryRun", "dry_run", "revisionBefore", "revision_before",
-                "preserveAttachments", "preserve_attachments",
+                "preserveAttachments", "preserve_attachments", "unguarded",
             ]
         )
         let id = try appendNoteID(args)
@@ -425,8 +425,19 @@ enum NotesPrivate {
         }
         let expectedText = try string(args, "expectedContentHash", limit: 128)
         let revisionText = try appendRevisionText(args)
+        // The engine's --unguarded: write without the revision check. It can't be combined
+        // with dryRun, revisionBefore, or expectedContentHash, as the engine refuses those mixes.
+        let unguarded = try bool(args, "unguarded") ?? false
         let expected: [String: String]
-        if dryRun {
+        if unguarded {
+            guard !dryRun, revisionText == nil, expectedText == nil else {
+                throw fail(
+                    "invalid_arguments",
+                    "unguarded can't be combined with dryRun, revisionBefore, or expectedContentHash."
+                )
+            }
+            expected = [:]
+        } else if dryRun {
             guard revisionText == nil else {
                 throw fail("invalid_arguments", "dryRun takes no revisionBefore.")
             }

@@ -197,6 +197,43 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertEqual(try NotesIDTable.quickNoteUUIDs(databaseAt: url), ["QUICK"])
     }
 
+    func testLockedFolderlessNotesAreTheLockedRowsWithNoFolder() throws {
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let statements = [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTITLE1 VARCHAR, ZFALLBACKTITLE VARCHAR, ZSNIPPET VARCHAR, ZCREATIONDATE3 REAL,
+                ZMODIFICATIONDATE1 REAL, ZPASSWORDHINT VARCHAR, ZFOLDER INTEGER, ZISPASSWORDPROTECTED INTEGER)
+            """,
+            // A folderless locked draft, and one known only by its fallback title.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 12, 'ORPHAN', 'Secret', 'fb', 'snip', 0, 100, 'hint', NULL, 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 12, 'FALLBACK', NULL, 'Fallback', NULL, NULL, NULL, NULL, NULL, 1)",
+            // A locked note in a folder, an unlocked folderless note, and a folder row are not listed.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 12, 'INFOLDER', 'Kept', NULL, NULL, NULL, NULL, NULL, 9, 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (4, 12, 'OPEN', 'Open', NULL, NULL, NULL, NULL, NULL, NULL, 0)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (5, 11, 'FOLDER', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (6, 12, NULL, 'NoID', NULL, NULL, NULL, NULL, NULL, NULL, 1)",
+        ]
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        let notes = try NotesIDTable.lockedFolderlessNotes(databaseAt: url)
+        XCTAssertEqual(notes.map(\.identifier), ["ORPHAN", "FALLBACK"])
+        XCTAssertEqual(notes.first?.title, "Secret")
+        XCTAssertEqual(notes.first?.snippet, "snip")
+        XCTAssertEqual(notes.first?.created, Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertEqual(notes.first?.modified, Date(timeIntervalSinceReferenceDate: 100))
+        XCTAssertEqual(notes.first?.passwordHint, "hint")
+        XCTAssertEqual(notes.last?.title, "Fallback")
+        XCTAssertNil(notes.last?.modified)
+    }
+
     func testADatabaseWithoutTheQuickNoteColumnFailsTheFilter() throws {
         let folder = try makeFolder()
         let url = try makeDatabase(in: folder)

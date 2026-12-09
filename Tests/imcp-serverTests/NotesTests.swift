@@ -3,6 +3,41 @@ import TopoText
 import XCTest
 
 final class NotesTests: XCTestCase {
+    func testAFolderlessLockedFetchRowHasNoFolder() {
+        let row = NotesService.folderlessLockedProperties(
+            NotesLockedFolderlessNote(
+                identifier: "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10",
+                title: "Secret",
+                snippet: "a preview",
+                created: Date(timeIntervalSinceReferenceDate: 0),
+                modified: Date(timeIntervalSinceReferenceDate: 100),
+                passwordHint: "the year"
+            )
+        )
+        XCTAssertEqual(row["@id"]?.stringValue, "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10")
+        XCTAssertEqual(row["name"]?.stringValue, "Secret")
+        XCTAssertEqual(row["abstract"]?.stringValue, "a preview")
+        XCTAssertEqual(row["dateCreated"]?.stringValue, "2001-01-01T00:00:00Z")
+        XCTAssertEqual(row["dateModified"]?.stringValue, "2001-01-01T00:01:40Z")
+        XCTAssertEqual(row["passwordHint"]?.stringValue, "the year")
+        XCTAssertEqual(row["isLocked"]?.boolValue, true)
+        XCTAssertNil(row["isPartOf"])
+        let bare = NotesService.folderlessLockedProperties(
+            NotesLockedFolderlessNote(
+                identifier: "X",
+                title: "",
+                snippet: nil,
+                created: nil,
+                modified: nil,
+                passwordHint: nil
+            )
+        )
+        XCTAssertEqual(bare["name"]?.stringValue, "New Note")
+        XCTAssertNil(bare["abstract"])
+        XCTAssertNil(bare["dateCreated"])
+        XCTAssertEqual(bare["url"]?.stringValue, "notes://showNote?identifier=X")
+    }
+
     private typealias Attachment = TopoText.Note.Attachment
     private typealias Content = TopoText.Note.Content
     private typealias Paragraph = TopoText.Note.Paragraph

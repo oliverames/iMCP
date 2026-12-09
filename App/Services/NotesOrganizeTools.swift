@@ -1009,7 +1009,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_append",
                 description:
-                    "Add text to the end of a note. Pass expectedContentHash to refuse the write when the note has changed since it was read. \(lossNotice) \(changesNotice)",
+                    "Add text to the end of a note. Pass expectedContentHash to refuse the write when the note has changed since it was read; without it the write is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded) and can't be combined with expectedContentHash. \(lossNotice) \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1019,6 +1019,11 @@ enum NotesOrganizeTools {
                         ),
                         "format": formatValue,
                         "expectedContentHash": hashValue,
+                        "unguarded": .boolean(
+                            description:
+                                "Write without the expectedContentHash check, as the Notes engine's --unguarded did. Can't be combined with expectedContentHash",
+                            default: false
+                        ),
                         "linkify": NotesWriteTools.linkifyValue,
                     ],
                     required: ["id", "text"],
@@ -1035,6 +1040,12 @@ enum NotesOrganizeTools {
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let text = try NotesWriteInput.validatedBody(try requiredString("text", in: arguments))
+                // The engine's --unguarded: this tool's default, refused beside a hash.
+                if try bool("unguarded", in: arguments) ?? false,
+                    try string("expectedContentHash", in: arguments) != nil
+                {
+                    throw NotesWriteError.invalid("unguarded can't be combined with expectedContentHash")
+                }
                 let linkify = try bool("linkify", in: arguments) ?? true
                 let contentFormat = try format(in: arguments)
                 let html =
@@ -1213,7 +1224,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded); unguarded can't be combined with dryRun or revisionBefore. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1246,6 +1257,11 @@ enum NotesOrganizeTools {
                             description:
                                 "The same folder as folderIdentifier, under the spelling the Notes engine took."
                         ),
+                        "unguarded": .boolean(
+                            description:
+                                "Move without the dryRun/revisionBefore check, as the Notes engine's --unguarded did. Can't be combined with dryRun or revisionBefore",
+                            default: false
+                        ),
                     ],
                     required: ["id", "folder"],
                     additionalProperties: false
@@ -1276,6 +1292,10 @@ enum NotesOrganizeTools {
                 let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
                 let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
                 let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument
+                // The engine's --unguarded: the move's default here, refused beside a guard.
+                if try bool("unguarded", in: arguments) ?? false, dryRun || revisionText != nil {
+                    throw NotesWriteError.invalid("unguarded can't be combined with dryRun or revisionBefore")
+                }
                 if dryRun || revisionText != nil || folderIdentifier != nil {
                     let current = try await fetchNote(resolved.scriptID, runner: runner)
                     if let folderIdentifier,
