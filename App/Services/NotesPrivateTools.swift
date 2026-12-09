@@ -19,6 +19,9 @@ enum NotesPrivateTools {
                 "The contentHash that notes_get returned for the note. The change is refused if the note changed since. Checking it reads the note through the Notes app"
         )
 
+    private static let folderGuardHelp =
+        "Refuse the change unless the note is still in this folder, by its @id or x-coredata:// id from notes_folders (the Notes engine's folder_identifier guard)"
+
     /// `UserDefaults` is thread safe, so a tool's closure may keep the one it was made with.
     private struct Settings: @unchecked Sendable {
         let defaults: UserDefaults
@@ -212,6 +215,10 @@ enum NotesPrivateTools {
                         "For replace on several notes: each note's contentHash from notes_get, keyed by its id as given in ids. Covers every note; the whole call is refused if one changed",
                     additionalProperties: .schema(.string())
                 ),
+                "folderIdentifier": .string(description: folderGuardHelp),
+                "folder_identifier": .string(
+                    description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                ),
             ],
             required: ["action"],
             defaults: defaults
@@ -229,6 +236,10 @@ enum NotesPrivateTools {
                 "pinned": .boolean(description: "true to pin, false to unpin"),
                 "expected_pinned": .boolean(
                     description: "The pinned state you last read; the call is refused if it differs"
+                ),
+                "folderIdentifier": .string(description: folderGuardHelp),
+                "folder_identifier": .string(
+                    description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
                 ),
             ],
             required: ["id", "pinned"],
@@ -259,6 +270,10 @@ enum NotesPrivateTools {
                     default: true
                 ),
                 "expectedContentHash": hashHelp,
+                "folderIdentifier": .string(description: folderGuardHelp),
+                "folder_identifier": .string(
+                    description: "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                ),
             ],
             required: ["action", "id"],
             defaults: defaults

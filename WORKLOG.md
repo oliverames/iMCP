@@ -1,3 +1,13 @@
+## 2026-12-09 - Notes Tier 4 (1/2): folder guards, trash preview/apply (engines#10)
+
+**What changed**: The guarded private writes take the engine's folder guard. `notes_native_tags`, `notes_checklist`, and `notes_pin` accept `folderIdentifier` (or the engine's `folder_identifier`): the bridge refuses the change unless the note is still in that folder, checked by UUID or x-coredata:// id in the same call that changes it. `notes_delete` takes the guarded two-step like `notes_move`: `dryRun` moves nothing and returns a `revisionBefore` token in the same format the attachment-trash interceptor already issues (`imcp-notes-delete-v1:` plus the text hash, or `locked`), the real delete refuses unless the text still matches, and `folderIdentifier` refuses unless the note is still in that folder. The engines manifest covers `notes_add_tags`, `notes_remove_tags`, `notes_checklist_add`, `notes_check`, `notes_uncheck`, `notes_pin_by_uuid`, `notes_unpin`, `notes_preview_trash`, and `notes_trash` (26 of 55 engine tools covered; batch, edit/add-content parity, attach, and the plugin tools are the rest of Tier 4, and `notes_run` stays last).
+
+**Verified**: Debug build succeeds; full imcp-serverTests suite passes (1,983 tests, including folder-guard builder tests); changed files format-clean; `engines/assemble.sh` and `check.sh` pass with 26 covered entries in the assembled Notes manifest.
+
+**Not verified**: no live call was made. The bridge folder guard, the delete dry-run token, and folder-check on locked notes are unchecked live; live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Notes Tier 3 public writes (engines#10)
 
 **What changed**: The public writes map onto native tools with their guards. `notes_create_markdown` takes `blocks` beside `markdown`: compose blocks (the engine's `notes_create` input) are rendered to Markdown in Swift following the engine's compose shapes and refusals, then created through the same verified importer; attachment blocks are refused, as the engine's MCP surface refuses them. The bridge's folder finder takes a folder identifier (UUID or x-coredata:// id) beside a name or path, which also covers `notes_import_markdown`. `notes_move` takes the engine's guarded two-step: `dryRun` moves nothing and returns a `revisionBefore` token binding the note, its folder, and a hash of its text, and the real move is refused unless all three still match; `folderIdentifier` refuses unless the note is still in that folder. `notes_create_folder` takes a parent by identifier, resolved to its real path through the folder tree. The engines manifest covers `notes_create_from_blocks`, `notes_import_markdown`, `notes_move_reviewed`, and `notes_mkfolder` (17 of 55 engine tools covered; Tier 4 is next).

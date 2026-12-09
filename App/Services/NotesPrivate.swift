@@ -289,10 +289,14 @@ enum NotesPrivate {
             )
         case "notes_native_tags": return try tags(args)
         case "notes_pin":
-            try reject(args, allowed: ["id", "pinned", "expected_pinned"])
+            try reject(
+                args,
+                allowed: ["id", "pinned", "expected_pinned", "folderIdentifier", "folder_identifier"]
+            )
             guard let pinned = try bool(args, "pinned") else { throw fail("missing_pinned", "pinned is required.") }
             var out: [String: Any] = ["id": try noteID(args), "pinned": pinned]
             if let expected = try bool(args, "expected_pinned") { out["expectedPinned"] = expected }
+            if let folder = try folderGuard(args) { out["folderIdentifier"] = folder }
             return Request(action: "pin", args: out)
         case "notes_checklist": return try checklist(args)
         case "notes_table": return try table(args)
@@ -363,12 +367,16 @@ enum NotesPrivate {
             args,
             allowed: [
                 "action", "id", "ids", "folder", "account", "tags", "old", "new", "expectedContentHash",
-                "expectedContentHashes",
+                "expectedContentHashes", "folderIdentifier", "folder_identifier",
             ]
         )
         let action = try oneOf(args, "action", ["list", "add", "remove", "replace"])
+        let folderGuardValue = try folderGuard(args)
         switch action {
         case "list":
+            if folderGuardValue != nil {
+                throw fail("invalid_arguments", "list changes nothing, so it takes no folderIdentifier.")
+            }
             if args["expectedContentHash"] != nil || args["expectedContentHashes"] != nil {
                 throw fail("invalid_arguments", "list changes nothing, so it takes no content hash.")
             }
@@ -395,9 +403,11 @@ enum NotesPrivate {
                 throw fail("invalid_arguments", "\(action) takes id, tags, and optionally expectedContentHash.")
             }
             let id = try noteID(args)
+            var changeArgs: [String: Any] = ["mode": action, "id": id, "tags": try tagList(args)]
+            if let folderGuardValue { changeArgs["folderIdentifier"] = folderGuardValue }
             return Request(
                 action: "tags.change",
-                args: ["mode": action, "id": id, "tags": try tagList(args)],
+                args: changeArgs,
                 expectedHashes: try expectedHash(args, for: id)
             )
         default:
@@ -419,16 +429,27 @@ enum NotesPrivate {
             guard let old = args["old"], let new = args["new"] else {
                 throw fail("missing_tags", "replace needs old and new.")
             }
+            var replaceArgs: [String: Any] = [
+                "mode": "replace", "ids": ids, "old": try cleanTag(old), "new": try cleanTag(new),
+            ]
+            if let folderGuardValue { replaceArgs["folderIdentifier"] = folderGuardValue }
             return Request(
                 action: "tags.change",
-                args: ["mode": "replace", "ids": ids, "old": try cleanTag(old), "new": try cleanTag(new)],
+                args: replaceArgs,
                 expectedHashes: try expectedHashes(args, for: ids)
             )
         }
     }
 
     private static func checklist(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify"])
+        try reject(
+            args,
+            allowed: [
+                "action", "id", "items", "done", "index", "text", "expectedContentHash", "linkify",
+                "folderIdentifier", "folder_identifier",
+            ]
+        )
+        let folderGuardValue = try folderGuard(args)
         let action = try oneOf(args, "action", ["get", "add", "set"])
         let id = try noteID(args)
         switch action {
@@ -446,6 +467,7 @@ enum NotesPrivate {
                 "id": id, "items": try checklistItems(args), "done": try bool(args, "done") ?? false,
             ]
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
             return Request(action: "checklist.add", args: out, expectedHashes: try expectedHash(args, for: id))
         default:
             if args["linkify"] != nil {
@@ -473,6 +495,7 @@ enum NotesPrivate {
             } else {
                 throw fail("missing_item", "Pass index (from 0) or text to say which item.")
             }
+            if let folderGuardValue { out["folderIdentifier"] = folderGuardValue }
             return Request(action: "checklist.set", args: out, expectedHashes: try expectedHash(args, for: id))
         }
     }
@@ -500,6 +523,16 @@ enum NotesPrivate {
         var out: [String: Any] = ["id": try noteID(args), "edits": [edit]]
         for key in ["expectedContentHash", "linkify", "dryRun"] where args[key] != nil { out[key] = args[key] }
         return out
+    }
+
+    /// The folder a guarded write must still find the note in, under either spelling.
+    private static func folderGuard(_ args: [String: Any]) throws -> String? {
+        let camel = try string(args, "folderIdentifier", limit: 500)
+        let snake = try string(args, "folder_identifier", limit: 500)
+        if let camel, let snake, camel.caseInsensitiveCompare(snake) != .orderedSame {
+            throw fail("invalid_arguments", "Pass folderIdentifier or folder_identifier, not both.")
+        }
+        return camel ?? snake
     }
 
     private static func storedTranscript(_ args: [String: Any]) throws -> Request {

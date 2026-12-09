@@ -586,6 +586,59 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(failure("notes_create_markdown", [:])?.code, "missing_markdown")
     }
 
+    func testFolderGuardPassesThroughToTheBridgeActions() throws {
+        let folder = "F00DF00D-1111-2222-3333-444455556666"
+        XCTAssertEqual(
+            try request(
+                "notes_native_tags",
+                [
+                    "action": "add", "id": id, "tags": ["a"], "folder_identifier": folder,
+                ]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            try request(
+                "notes_checklist",
+                [
+                    "action": "set", "id": id, "done": true, "index": 0, "folderIdentifier": folder,
+                ]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            try request(
+                "notes_pin",
+                [
+                    "id": id, "pinned": true, "folder_identifier": folder,
+                ]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_pin",
+                [
+                    "id": id, "pinned": true, "folderIdentifier": folder, "folder_identifier": "other",
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_native_tags",
+                [
+                    "action": "list", "id": id, "folderIdentifier": folder,
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertNil(
+            try request("notes_native_tags", ["action": "add", "id": id, "tags": ["a"]])
+                .args["folderIdentifier"] as? String
+        )
+    }
+
     func testReplacingTagsOnSeveralNotesNeedsAHashForEachOrNone() throws {
         let replace: [String: Any] = ["action": "replace", "ids": [id, other], "old": "a", "new": "b"]
         func with(_ key: String, _ value: Any) -> [String: Any] {

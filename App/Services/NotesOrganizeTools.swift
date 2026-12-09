@@ -645,13 +645,37 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. \(changesNotice)",
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "expectedContentHash": .string(
                             description:
-                                "The contentHash that notes_get returned for the note. Required unless the note is locked with a password"
+                                "The contentHash that notes_get returned for the note. Required unless the note is locked with a password, or revisionBefore is passed instead"
+                        ),
+                        "folderIdentifier": .string(
+                            description:
+                                "The folder the note must still be in, as its UUID (@id) or x-coredata:// id from notes_folders; the delete is refused unless it is"
+                        ),
+                        "folder_identifier": .string(
+                            description:
+                                "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                        ),
+                        "dryRun": .boolean(
+                            description:
+                                "Plan the delete without writing; the result carries revisionBefore for the real delete",
+                            default: false
+                        ),
+                        "dry_run": .boolean(
+                            description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                            default: false
+                        ),
+                        "revisionBefore": .string(
+                            description:
+                                "The revisionBefore a dryRun of this delete returned; the delete is refused unless the note still has that text"
+                        ),
+                        "revision_before": .string(
+                            description: "The same token, under the spelling the Notes engine took."
                         ),
                     ],
                     required: ["id"],
@@ -667,9 +691,79 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
+                let expectedArgument = try string("expectedContentHash", in: arguments)
+                let dryRunArgument = try bool("dryRun", in: arguments)
+                let dryRunEngineArgument = try bool("dry_run", in: arguments)
+                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
+                let revisionArgument = try string("revisionBefore", in: arguments)
+                let revisionEngineArgument = try string("revision_before", in: arguments)
+                let revisionText = revisionArgument ?? revisionEngineArgument
+                let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
+                let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
+                let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument
+                var expected = expectedArgument
+                if dryRun || revisionText != nil || folderIdentifier != nil {
+                    let current = try await fetchNote(id, runner: runner)
+                    if let folderIdentifier,
+                        !(await moveFolderMatches(
+                            folderIdentifier,
+                            currentFolderID: current.folderID,
+                            mapper: mapper
+                        ))
+                    {
+                        throw NotesWriteError.invalid(
+                            "the note is not in folder \(folderIdentifier) anymore"
+                        )
+                    }
+                    if dryRun {
+                        guard revisionText == nil, expectedArgument == nil else {
+                            throw NotesWriteError.invalid(
+                                "dryRun takes no revisionBefore or expectedContentHash"
+                            )
+                        }
+                        var object: [String: Value] = [
+                            "name": .string(current.title),
+                            "dryRun": .bool(true),
+                            "revisionBefore": .string(
+                                NotesAttachmentTrash.tokenPrefix
+                                    + (current.isPasswordProtected ? "locked" : current.contentHash)
+                            ),
+                        ]
+                        object.merge(await identifiers(id, known: resolved, mapper: mapper)) { $1 }
+                        if !current.folderID.isEmpty {
+                            let folderUUIDs = await mapper.uuids(forResultIDs: [current.folderID])
+                            object.merge(
+                                NotesIdentifiers.fields(current.folderID, uuids: folderUUIDs, prefix: "folder")
+                            ) { $1 }
+                        }
+                        return Value.object(object)
+                    }
+                    if let revisionText {
+                        guard revisionText.hasPrefix(NotesAttachmentTrash.tokenPrefix) else {
+                            throw NotesWriteError.invalid(
+                                "revisionBefore is not a token from a dry-run delete; run it with dryRun first"
+                            )
+                        }
+                        let tokenHash: String? =
+                            revisionText == NotesAttachmentTrash.lockedToken
+                            ? nil
+                            : String(revisionText.dropFirst(NotesAttachmentTrash.tokenPrefix.count))
+                        if revisionText == NotesAttachmentTrash.lockedToken,
+                            !current.isPasswordProtected
+                        {
+                            throw NotesWriteError.stale
+                        }
+                        if let expectedArgument, expectedArgument != tokenHash {
+                            throw NotesWriteError.invalid(
+                                "Pass revisionBefore or expectedContentHash, not both unless they agree"
+                            )
+                        }
+                        expected = tokenHash
+                    }
+                }
                 let (fields, snapshot) = try await deleteReviewedNote(
                     id,
-                    expected: try string("expectedContentHash", in: arguments),
+                    expected: expected,
                     runner: runner,
                     attachmentGuard: attachmentGuard
                 )

@@ -291,6 +291,23 @@ static void requireReadable(id note) {
     if (isLocked(note)) fail(@"note_locked", @"That note is password protected, so its contents cannot be read.");
 }
 
+/// Refuses unless the note is still in the folder the caller named, which is the scope guard the
+/// Notes engine's guarded writes take (its `folder_identifier`). The name is the folder's UUID or
+/// its x-coredata:// id.
+static void requireFolder(id note, id folderIdent) {
+    if (![folderIdent isKindOfClass:[NSString class]] || ![folderIdent length]) return;
+    id folder = safeValue(note, @"folder");
+    BOOL ok = NO;
+    NSString *ident = strVal(folder, @"identifier");
+    if (ident && [ident caseInsensitiveCompare:folderIdent] == NSOrderedSame) ok = YES;
+    if (!ok && folder && [folderIdent hasPrefix:@"x-coredata://"]) {
+        NSURL *u = [NSURL URLWithString:folderIdent];
+        NSManagedObjectID *oid = u ? [[folder managedObjectContext].persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+        if (oid && [[folder objectID] isEqual:oid]) ok = YES;
+    }
+    if (!ok) fail(@"folder_changed", [NSString stringWithFormat:@"The note is no longer in folder %@.", folderIdent]);
+}
+
 static NSString *folderPath(id folder) {
     NSMutableArray *parts = [NSMutableArray array];
     id f = folder;
@@ -1326,6 +1343,7 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
             if ([notes containsObject:candidate]) continue;
             if (!isUnchanged(candidate, ident, args, m)) fail(@"stale", kStaleMessage);
             requireEditable(candidate);
+            requireFolder(candidate, args[@"folderIdentifier"]);
             [notes addObject:candidate];
             [idents addObject:ident];
         }
@@ -1449,6 +1467,7 @@ static NSDictionary *actionPin(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         BOOL want = [args[@"pinned"] boolValue];
         BOOL was = boolVal(note, @"isPinned");
         if (args[@"expectedPinned"] && [args[@"expectedPinned"] boolValue] != was) fail(@"stale", [NSString stringWithFormat:@"The note is %@ now, not %@ as expected. Nothing was changed.", was ? @"pinned" : @"not pinned", [args[@"expectedPinned"] boolValue] ? @"pinned" : @"unpinned"]);
@@ -1639,6 +1658,7 @@ static NSDictionary *actionChecklistAdd(NSDictionary *args) {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         NSArray *items = args[@"items"];
         NSString *key = paragraphStyleKey();
         NSAttributedString *body = bodyOf(note);
@@ -1681,6 +1701,7 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
         requireEditable(note);
+        requireFolder(note, args[@"folderIdentifier"]);
         BOOL done = [args[@"done"] boolValue];
         NSAttributedString *body = bodyOf(note);
         NSString *s = body.string;
