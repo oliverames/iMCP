@@ -42,6 +42,10 @@ extension NotesService {
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
+        // The workspace dispatcher (`notes_mutate_workspace`) runs the
+        // native tools above directly — never an engine tool, and never
+        // itself — so its provider sees this list and nothing else.
+        let mutateTool = NotesWorkspaceMutateTools.tool(toolsProvider: { own })
         let mapper = idMapper
         let read: NoteCard.Reader = { id, fromDatabase in
             if fromDatabase { return await NotesService.shared.cardPage(id: id) }
@@ -53,6 +57,7 @@ extension NotesService {
             return NoteCard.page(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
         }
         return own.map { NoteCard.readingBack($0, read: read) }
+            + [workspaceQueryTool, mutateTool]
             + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
     }
 

@@ -940,7 +940,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// The shared notes, read from the database's own rows, because TopoText doesn't read sharing.
-    private func sharedNoteUUIDs() async throws -> Set<String> {
+    func sharedNoteUUIDs() async throws -> Set<String> {
         try await withNotesFolder { folder in
             try NotesIDTable.sharedNoteUUIDs(
                 databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
@@ -949,7 +949,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// The Quick Notes, read from the database's own rows, because TopoText doesn't expose the flag.
-    private func quickNoteUUIDs() async throws -> Set<String> {
+    func quickNoteUUIDs() async throws -> Set<String> {
         try await withNotesFolder { folder in
             try NotesIDTable.quickNoteUUIDs(
                 databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
@@ -1001,7 +1001,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// so it must not park the server behind an alert or a folder picker,
     /// and concurrent calls must not stack them.
     /// The error tells the client how to grant access from the iMCP menu instead.
-    private func checkDatabaseAccess() throws {
+    func checkDatabaseAccess() throws {
         if canAccessDatabaseAtDefaultPath {
             return
         }
@@ -2081,7 +2081,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// A bookmark that no longer resolves grants nothing, so no call can hold its grant;
     /// if the default path is readable then, as with Full Disk Access, it's used instead.
     /// Errors from TopoText are rethrown as `StoreError`, which describes them for the client.
-    private func withStore<T>(_ operation: (TopoText.Store) async throws -> T) async throws -> T {
+    func withStore<T>(_ operation: (TopoText.Store) async throws -> T) async throws -> T {
         do {
             return try await withNotesFolder { directory in
                 try await operation(TopoText.Store(root: directory, configuration: notesStoreConfiguration))
