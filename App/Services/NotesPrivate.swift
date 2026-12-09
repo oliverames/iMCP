@@ -922,10 +922,57 @@ enum NotesPrivate {
         return options
     }
 
-    /// The sync push's `timeout`: how long each wait (for Notes to quit, then to relaunch) may take.
-    static func syncPushTimeout(_ args: [String: Any]) throws -> Duration {
-        try reject(args, allowed: ["timeout"])
-        return .seconds(try wholeSeconds(args, "timeout", default: 60, range: 1 ... maxSyncTimeoutSeconds))
+    /// The sync push's arguments: `timeout` bounds each wait (for Notes to quit, to relaunch, and for
+    /// a verified folder to be adopted); `verifyFolder` or `verifyFolders` names the saved folders to
+    /// verify after the relaunch, by identifier, exact name, or path; `account` scopes a name or path.
+    struct SyncPushArguments {
+        var timeout: Duration = .seconds(60)
+        var verifyFolders: [String] = []
+        var account: String?
+    }
+
+    static func syncPushArguments(_ args: [String: Any]) throws -> SyncPushArguments {
+        try reject(args, allowed: ["timeout", "verifyFolder", "verifyFolders", "account"])
+        var parsed = SyncPushArguments()
+        parsed.timeout = .seconds(
+            try wholeSeconds(args, "timeout", default: 60, range: 1 ... maxSyncTimeoutSeconds)
+        )
+        let single = try string(args, "verifyFolder")
+        var folders: [String] = []
+        if let raw = args["verifyFolders"], !(raw is NSNull) {
+            guard let list = raw as? [Any], !list.isEmpty, list.count <= 200 else {
+                throw fail(
+                    "invalid_verifyFolders",
+                    "verifyFolders must be an array of 1 to 200 folder identifiers, names, or paths."
+                )
+            }
+            for item in list {
+                guard let text = item as? String else {
+                    throw fail("invalid_verifyFolders", "Each entry in verifyFolders must be a string.")
+                }
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed.count <= 500 else {
+                    throw fail(
+                        "invalid_verifyFolders",
+                        "Each entry in verifyFolders must be a non-empty folder identifier, name, or path of at most 500 characters."
+                    )
+                }
+                folders.append(trimmed)
+            }
+        }
+        if single != nil,
+            let raw = args["verifyFolders"], !(raw is NSNull)
+        {
+            throw fail("invalid_arguments", "Pass verifyFolder or verifyFolders, not both.")
+        }
+        if let single { folders = [single] }
+        parsed.account = try string(args, "account")
+        guard parsed.account == nil || !folders.isEmpty else {
+            throw fail("invalid_arguments", "account only applies with verifyFolder or verifyFolders.")
+        }
+        var seen = Set<String>()
+        parsed.verifyFolders = folders.filter { seen.insert($0.lowercased()).inserted }
+        return parsed
     }
 
     // MARK: - Smart folders
@@ -1901,12 +1948,17 @@ enum NotesPrivate {
             )
         }
         if tool == "notes_sync_push" {
-            let timeout = try syncPushTimeout(arguments)
+            let parsed = try syncPushArguments(arguments)
             guard NotesWriteTools.writesEnabled(in: defaults) else {
                 throw fail("writes_disabled", writesDisabledMessage)
             }
-            var result = try await NotesSyncPush.run(timeout: timeout, environment: syncPushEnvironment)
-            result["timeout"] = Int(timeout.components.seconds)
+            var result = try await NotesSyncPush.run(
+                timeout: parsed.timeout,
+                verifyFolders: parsed.verifyFolders,
+                account: parsed.account,
+                environment: syncPushEnvironment
+            )
+            result["timeout"] = Int(parsed.timeout.components.seconds)
             return shape(result, isWrite: true)
         }
         var request = try request(tool: tool, arguments: arguments)

@@ -557,15 +557,28 @@ enum NotesPrivateTools {
             name: "notes_sync_push",
             title: "Relaunch Notes to Sync",
             description:
-                "Quit and relaunch the Notes app so its launch-time sync picks up changes written outside Notes. This quits Notes.app gracefully, like quitting it by hand, and relaunches it hidden: Notes windows close and reopen, and unsaved editing state in Notes can be lost if Notes cannot save it on quit. Ask the person before using it. It refuses when Notes is not running, and it never forces Notes to quit. Afterwards it verifies that Notes quit, relaunched, and that the sync status can be read; uploadVerified is always false, because a relaunch starts the sweep without proving any upload finished — check the change on another device before calling it synced. This is iMCP+'s own answer to the Notes engine's sync-push command, without its --verify-folder check, which has no native readout yet. timeout (default 60, at most 600) bounds each wait, for Notes to quit and to relaunch. Needs Private Notes features and Allow tools that make changes.",
+                "Quit and relaunch the Notes app so its launch-time sync picks up changes written outside Notes. This quits Notes.app gracefully, like quitting it by hand, and relaunches it hidden: Notes windows close and reopen, and unsaved editing state in Notes can be lost if Notes cannot save it on quit. Ask the person before using it. It refuses when Notes is not running, and it never forces Notes to quit. Afterwards it verifies that Notes quit, relaunched, and that the sync status can be read; uploadVerified is always false, because a relaunch starts the sweep without proving any upload finished — check the change on another device before calling it synced. verifyFolder (or verifyFolders for several, up to 200) names a folder already saved in the Notes database, by its @id from notes_folders, its exact name, or a path such as Parent/Child, optionally scoped by account: a folder that is not in the database, matches more than one folder, or is in another account is refused before Notes is quit. After the relaunch and the sync status readback, each folderVerification entry reports whether the running Notes app shows that folder by exact name in its account (adoptedByNotes, with parentVerified for its parent placement and a reason such as not_adopted or scripting_unavailable), which is the Notes engine's sync-push --verify-folder check; saved in the database and adopted by the app stay separate claims, and neither proves an upload. A folder the app has not adopted within timeout makes status verification_failed and verified false, with the reason in warnings. timeout (default 60, at most 600) bounds each wait: for Notes to quit, to relaunch, and for a verified folder to be adopted. Needs Private Notes features and Allow tools that make changes.",
             properties: [
                 "timeout": .integer(
                     description:
-                        "How long, in seconds, each wait may take: for Notes to quit, and to relaunch (1 to 600, default 60)",
+                        "How long, in seconds, each wait may take: for Notes to quit, to relaunch, and for a verified folder to be adopted (1 to 600, default 60)",
                     default: .int(60),
                     minimum: 1,
                     maximum: 600
-                )
+                ),
+                "verifyFolder": .string(
+                    description:
+                        "One saved folder to verify after the relaunch, by its @id from notes_folders, its exact name, or a path such as Parent/Child. Pass verifyFolder or verifyFolders, not both"
+                ),
+                "verifyFolders": .array(
+                    description:
+                        "Saved folders to verify after the relaunch, each by its @id from notes_folders, its exact name, or a path such as Parent/Child (up to 200). Pass verifyFolder or verifyFolders, not both",
+                    items: .string()
+                ),
+                "account": .string(
+                    description:
+                        "The account the folder named by verifyFolder or verifyFolders is in, such as iCloud. Only applies with a folder to verify; a folder in another account is refused before Notes is quit"
+                ),
             ],
             required: [],
             destructive: true,

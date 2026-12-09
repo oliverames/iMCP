@@ -2487,6 +2487,7 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_nudge", arguments: ["ids": [id]]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_push", arguments: [:]))
         XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_push", arguments: ["timeout": 5]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_push", arguments: ["verifyFolders": ["F"]]))
     }
 
     /// Stand-in Notes for the sync tools: pending reads are scripted, touches recorded, and Notes starts
@@ -2522,6 +2523,10 @@ final class NotesPrivateTests: XCTestCase {
                 recorder.statusCalls += 1
                 return ["uploadPending": 0]
             },
+            resolveFolders: { [recorder] specs, account in
+                try NotesSyncPush.resolve(specs, account: account, in: recorder.folderRecords)
+            },
+            folderAdoptionCounts: { [recorder] _, _, _ in recorder.nextAdoption() },
             sleep: { _ in }
         )
     }
@@ -2579,6 +2584,66 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(recorder.statusCalls, 1)
     }
 
+    func testSyncPushVerifyFolderRunsThroughTheGateAndReportsAdoption() async throws {
+        let recorder = SyncFake(script: [])
+        recorder.folderRecords = [
+            .init(
+                identifier: "8F1B2C3D-0000-4000-8000-00000000AAAA",
+                name: "Agent Inbox",
+                account: "iCloud",
+                parent: nil,
+                parentIdentifier: ""
+            )
+        ]
+        recorder.adoptionScript = [.init(flat: 1, nested: 0)]
+        let result = try await NotesPrivate.run(
+            tool: "notes_sync_push",
+            arguments: ["timeout": 30, "verifyFolder": "8F1B2C3D-0000-4000-8000-00000000AAAA"],
+            defaults: syncDefaults(writes: true),
+            syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+        )
+        XCTAssertEqual(result["status"] as? String, "scheduled")
+        XCTAssertEqual(result["verified"] as? Bool, true)
+        XCTAssertEqual(result["uploadVerified"] as? Bool, false)
+        let entry = try XCTUnwrap((result["folderVerification"] as? [[String: Any]])?.first)
+        XCTAssertEqual(entry["adoptedByNotes"] as? Bool, true)
+        XCTAssertEqual(entry["reason"] as? String, "adopted")
+        XCTAssertEqual(entry["saved"] as? Bool, true)
+        XCTAssertEqual(recorder.quitCalls, 1)
+        XCTAssertEqual(recorder.launchCalls, 1)
+        XCTAssertEqual(recorder.statusCalls, 1)
+        XCTAssertEqual(recorder.adoptionCalls, 1)
+    }
+
+    func testSyncPushVerifyFolderNotAdoptedIsUnverified() async throws {
+        let recorder = SyncFake(script: [])
+        recorder.folderRecords = [
+            .init(
+                identifier: "8F1B2C3D-0000-4000-8000-00000000AAAA",
+                name: "Agent Inbox",
+                account: "iCloud",
+                parent: nil,
+                parentIdentifier: ""
+            )
+        ]
+        recorder.adoptionScript = [.init(flat: 0, nested: 0)]
+        let result = try await NotesPrivate.run(
+            tool: "notes_sync_push",
+            arguments: ["timeout": 1, "verifyFolders": ["Agent Inbox"]],
+            defaults: syncDefaults(writes: true),
+            syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+        )
+        XCTAssertEqual(result["status"] as? String, "verification_failed")
+        XCTAssertEqual(result["verified"] as? Bool, false)
+        XCTAssertNotNil(result["warning"] as? String)
+        let entry = try XCTUnwrap((result["folderVerification"] as? [[String: Any]])?.first)
+        XCTAssertEqual(entry["adoptedByNotes"] as? Bool, false)
+        XCTAssertEqual(entry["reason"] as? String, "not_adopted")
+        let warnings = try XCTUnwrap(result["warnings"] as? [String])
+        XCTAssertTrue(warnings.first?.contains("Agent Inbox") == true, "\(warnings)")
+        XCTAssertGreaterThan(recorder.adoptionCalls, 1)
+    }
+
     func testSyncToolsRefuseWhileWritesAreOffWithoutTouchingAnything() async {
         for (tool, arguments) in [
             ("notes_sync_nudge", ["timeout": 30] as [String: Any]),
@@ -2605,6 +2670,16 @@ final class NotesPrivateTests: XCTestCase {
 
     func testSyncToolArgumentsAreValidatedBeforeAnythingRuns() async {
         let recorder = SyncFake(script: [[id]])
+        recorder.folderRecords = [
+            .init(
+                identifier: "AAAAAAAA-0000-4000-8000-000000000001",
+                name: "F",
+                account: "iCloud",
+                parent: nil,
+                parentIdentifier: ""
+            )
+        ]
+        recorder.adoptionScript = [.init(flat: 1, nested: 0)]
         let environment = syncNudgeEnvironment(recorder: recorder)
         let push = syncPushEnvironment(recorder: recorder)
         func code(_ tool: String, _ arguments: [String: Any]) async -> String? {
@@ -2639,7 +2714,22 @@ final class NotesPrivateTests: XCTestCase {
         )
         await check("notes_sync_nudge", ["bogus": 1], "unknown_property")
         await check("notes_sync_push", ["timeout": 0], "invalid_timeout")
-        await check("notes_sync_push", ["verifyFolders": ["F"]], "unknown_property")
+        await check("notes_sync_push", ["verifyFolderz": ["F"]], "unknown_property")
+        await check(
+            "notes_sync_push",
+            ["verifyFolder": "F", "verifyFolders": ["F"]],
+            "invalid_arguments"
+        )
+        await check("notes_sync_push", ["verifyFolders": []], "invalid_verifyFolders")
+        await check("notes_sync_push", ["verifyFolders": [""]], "invalid_verifyFolders")
+        await check("notes_sync_push", ["verifyFolders": [1]], "invalid_verifyFolders")
+        await check("notes_sync_push", ["verifyFolder": ""], "invalid_verifyFolder")
+        await check("notes_sync_push", ["account": "iCloud"], "invalid_arguments")
+        await check("notes_sync_push", ["verifyFolder": "Missing"], "folder_not_found")
+        XCTAssertEqual(recorder.quitCalls, 0)
+        await check("notes_sync_push", ["verifyFolders": ["F"]], nil)
+        XCTAssertEqual(recorder.quitCalls, 1)
+        XCTAssertEqual(recorder.adoptionCalls, 1)
     }
 
     func testSyncToolsAreOfferedAsWrites() throws {
@@ -2657,7 +2747,14 @@ final class NotesPrivateTests: XCTestCase {
             let properties = try XCTUnwrap(schema["properties"] as? [String: Any], tool.name)
             XCTAssertNotNil(properties["timeout"], tool.name)
         }
+        let pushData = try JSONEncoder().encode(push.inputSchema)
+        let pushSchema = try XCTUnwrap(JSONSerialization.jsonObject(with: pushData) as? [String: Any])
+        let pushProperties = try XCTUnwrap(pushSchema["properties"] as? [String: Any])
+        XCTAssertNotNil(pushProperties["verifyFolder"])
+        XCTAssertNotNil(pushProperties["verifyFolders"])
+        XCTAssertNotNil(pushProperties["account"])
         XCTAssertTrue(String(describing: push.description).contains("quits Notes.app"))
+        XCTAssertTrue(String(describing: push.description).contains("--verify-folder"))
     }
 
     func testSyncToolsAreRefusedByTheServiceGateWhileWritesAreOff() async throws {
@@ -2974,6 +3071,11 @@ private final class SyncFake: @unchecked Sendable {
     var quitCalls = 0
     var launchCalls = 0
     var statusCalls = 0
+    /// The folders saved in the stand-in database, for sync-push folder verification.
+    var folderRecords: [NotesSyncPush.FolderRecord] = []
+    /// What each scripting read answers, in order (the last repeats); nil reads as unavailable.
+    var adoptionScript: [NotesSyncPush.AdoptionCounts?] = [.init(flat: 1, nested: 0)]
+    var adoptionCalls = 0
     private var _touched: [[String]] = []
     private var _askedAbout: [[String]] = []
 
@@ -2991,4 +3093,12 @@ private final class SyncFake: @unchecked Sendable {
 
     func recordTouch(_ ids: [String]) { lock.withLock { _touched.append(ids) } }
     func recordAsk(_ ids: [String]) { lock.withLock { _askedAbout.append(ids) } }
+
+    func nextAdoption() -> NotesSyncPush.AdoptionCounts? {
+        lock.lock()
+        defer { lock.unlock() }
+        adoptionCalls += 1
+        guard !adoptionScript.isEmpty else { return nil }
+        return adoptionScript.count == 1 ? adoptionScript[0] : adoptionScript.removeFirst()
+    }
 }

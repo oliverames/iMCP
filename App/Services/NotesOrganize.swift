@@ -1370,6 +1370,40 @@ enum NotesOrganizeScripts {
         	return results
         end notesUnder
 
+        -- Counts the folders named folderName that Notes itself lists directly in an account (flat) and
+        -- directly under a folder of that account with the parent name (nested), as texts. Exact names
+        -- only, as the Notes engine's sync-push --verify-folder check counts them. A folder counts as a
+        -- child only when its container is the account or the parent, because some versions also list
+        -- nested folders among an account's folders.
+        on folderAdoptionCounts(accountName, folderName, parentName)
+        	set theAccount to my resolveAccount(accountName)
+        	set flatCount to 0
+        	set nestedCount to 0
+        	tell application "Notes"
+        		considering case
+        			repeat with candidate in (folders of theAccount)
+        				try
+        					if (name of candidate) is folderName and (id of (container of candidate)) is (id of theAccount) then set flatCount to flatCount + 1
+        				end try
+        			end repeat
+        			if parentName is not "" then
+        				repeat with parentFolder in (folders of theAccount)
+        					try
+        						if (name of parentFolder) is parentName and (id of (container of parentFolder)) is (id of theAccount) then
+        							repeat with candidate in (folders of parentFolder)
+        								try
+        									if (name of candidate) is folderName and (id of (container of candidate)) is (id of parentFolder) then set nestedCount to nestedCount + 1
+        								end try
+        							end repeat
+        						end if
+        					end try
+        				end repeat
+        			end if
+        		end considering
+        	end tell
+        	return {flatCount as text, nestedCount as text}
+        end folderAdoptionCounts
+
         -- Shows a note in the Notes window.
         on showNote(noteID)
         	set theNote to my findNote(noteID)
@@ -1538,6 +1572,11 @@ enum NotesOrganizeScripts {
     /// Every note in the folder and the folders inside it: id, title, and attachment count for each.
     static func folderNoteTree(account: String?, folder: NotesFolderPath) -> NSAppleScript.Subroutine {
         call("folderNoteTree", [.string(account ?? ""), .strings(folder.components)])
+    }
+
+    /// How many folders of that exact name Notes lists in the account directly, and under a same-named parent.
+    static func folderAdoptionCounts(account: String, name: String, parent: String?) -> NSAppleScript.Subroutine {
+        call("folderAdoptionCounts", [.string(account), .string(name), .string(parent ?? "")])
     }
 
     static func showNote(_ id: String) -> NSAppleScript.Subroutine { call("showNote", [.string(id)]) }
