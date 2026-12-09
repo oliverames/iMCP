@@ -287,7 +287,8 @@ final class NotesPrivateTests: XCTestCase {
         let listed = service.listedTools(defaults: service.defaults)
         XCTAssertEqual(
             Set(listed.map(\.name)),
-            Set(NotesPrivate.readActions.keys).union(["notes_structure", "notes_edit", "notes_status"])
+            Set(NotesPrivate.readActions.keys)
+                .union(["notes_structure", "notes_edit", "notes_status", "notes_stored_transcript"])
         )
         for tool in listed {
             XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
@@ -320,7 +321,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 11)
+        XCTAssertEqual(listed.count, 12)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -534,6 +535,23 @@ final class NotesPrivateTests: XCTestCase {
                 XCTAssertEqual(failure(tool, arguments)?.code, "invalid_arguments", "\(tool) \(action)")
             }
         }
+    }
+
+    func testStoredTranscriptRequestsTheBridgeReadAction() throws {
+        let plain = try request("notes_stored_transcript", ["id": id])
+        XCTAssertEqual(plain.action, "transcript.get")
+        XCTAssertEqual(plain.args["id"] as? String, id)
+        XCTAssertNil(plain.args["attachmentIdentifier"])
+        XCTAssertEqual(
+            try request("notes_stored_transcript", ["id": id, "attachmentIdentifier": "ATT-1"])
+                .args["attachmentIdentifier"] as? String,
+            "ATT-1"
+        )
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_stored_transcript", arguments: ["id": id]))
+        XCTAssertEqual(
+            failure("notes_stored_transcript", ["id": id, "action": "list"])?.code,
+            "unknown_property"
+        )
     }
 
     func testReplacingTagsOnSeveralNotesNeedsAHashForEachOrNone() throws {

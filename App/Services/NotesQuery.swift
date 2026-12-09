@@ -1599,3 +1599,317 @@ private func booleanNumberValue(field: String, value: String) throws -> (op: Str
     }
     return (op, number)
 }
+
+// MARK: - Body reads
+
+// The block, table, and link shapes below follow the Notes engine's decoded output
+// (NotesCTL's notes_proto.py, table_decode.py, and store.py note_links, MIT licensed),
+// built from what TopoText reads from the same body. TopoText does not expose a run's
+// font name or size, so blocks omit those two engine fields.
+
+private func noteBlockStyleName(_ kind: TopoText.Note.ParagraphStyle.Kind) -> String {
+    switch kind {
+    case .body: return "body"
+    case .title: return "title"
+    case .heading: return "heading"
+    case .subheading: return "subheading"
+    case .monospaced: return "monospaced"
+    case .bulletedList: return "bulleted"
+    case .dashedList: return "dashed"
+    case .numberedList: return "numbered"
+    case .checklist: return "checklist"
+    }
+}
+
+private func noteAlignmentName(_ alignment: TopoText.Note.ParagraphStyle.Alignment?) -> String {
+    switch alignment ?? .left {
+    case .left: return "left"
+    case .center: return "center"
+    case .right: return "right"
+    case .justified: return "justified"
+    }
+}
+
+private func noteHighlightName(_ highlight: TopoText.Note.TextRun.Highlight) -> String {
+    switch highlight {
+    case .purple: return "Purple"
+    case .pink: return "Pink"
+    case .orange: return "Orange"
+    case .mint: return "Mint"
+    case .blue: return "Blue"
+    }
+}
+
+private func noteColorValue(_ color: TopoText.Note.TextRun.Color) -> Value {
+    func byte(_ component: Double) -> Int {
+        min(255, max(0, Int((min(1, max(0, component)) * 255).rounded())))
+    }
+    let red = byte(color.red)
+    let green = byte(color.green)
+    let blue = byte(color.blue)
+    if color.alpha >= 0.999 {
+        return .string(String(format: "#%02X%02X%02X", red, green, blue))
+    }
+    return .object([
+        "red": .int(red),
+        "green": .int(green),
+        "blue": .int(blue),
+        "alpha": .double((color.alpha * 1000).rounded() / 1000),
+    ])
+}
+
+/// One run of a block, as the engine's `_run_format_dict` writes it from TopoText's run.
+private func noteBlockRunValue(_ run: TopoText.Note.TextRun) -> (value: Value, text: String) {
+    var object: [String: Value] = [:]
+    var text: String
+    var marker = false
+    if let attachment = run.attachment {
+        marker = true
+        text = attachment.kind.isInline ? (attachment.displayText ?? "") : "[attachment]"
+        object["attachmentIdentifier"] = .string(attachment.id.description)
+        if let uti = attachment.typeIdentifier {
+            object["attachmentUti"] = .string(uti)
+        }
+        if attachment.kind == .noteLink, let token = attachment.tokenIdentifier {
+            object["link"] = .string(token)
+        }
+    } else {
+        marker = run.text.contains("\u{FFFC}")
+        text = run.text.replacingOccurrences(of: "\u{FFFC}", with: "[attachment]")
+    }
+    object["text"] = .string(text)
+    if marker {
+        object["attachmentMarker"] = true
+    }
+    if run.isBold {
+        object["bold"] = true
+    }
+    if run.isItalic {
+        object["italic"] = true
+    }
+    if run.isUnderlined {
+        object["underlined"] = true
+    }
+    if run.isStrikethrough {
+        object["strikethrough"] = true
+    }
+    if let link = run.link {
+        object["link"] = .string(link)
+    }
+    if let highlight = run.highlight {
+        object["highlight"] = .string(noteHighlightName(highlight))
+    }
+    if let color = run.color {
+        object["color"] = noteColorValue(color)
+    }
+    switch run.baselinePosition {
+    case .superscript:
+        object["superscript"] = .int(1)
+    case .subscript:
+        object["superscript"] = .int(-1)
+    case .normal:
+        break
+    }
+    return (.object(object), text)
+}
+
+/// A note's paragraphs as blocks, shaped as the engine's `notes_show` shapes them:
+/// style, text, runs, layout, and checklist items stamped with their 0-based index
+/// (counting empty items, which get no stamp) plus the note and folder identifiers.
+/// Empty body paragraphs are not blocks; they count into the next block's `lineBreaksBefore`.
+func noteBlocks(
+    in content: TopoText.Note.Content,
+    identifier: String?,
+    folderIdentifier: String?
+) -> [Value] {
+    var blocks: [Value] = []
+    var pendingBreaks = 0
+    var checklistIndex = 0
+    for paragraph in content.paragraphs {
+        let styleName = noteBlockStyleName(paragraph.style.kind)
+        var runs: [Value] = []
+        var text = ""
+        for run in paragraph.runs {
+            let built = noteBlockRunValue(run)
+            runs.append(built.value)
+            text += built.text
+        }
+        if text.isEmpty && styleName == "body" {
+            if !blocks.isEmpty {
+                pendingBreaks += 1
+            }
+            continue
+        }
+        var block: [String: Value] = [
+            "style": .string(styleName),
+            "text": .string(text),
+            "lineBreaksBefore": .int(blocks.isEmpty ? 0 : pendingBreaks),
+            "alignment": .string(noteAlignmentName(paragraph.style.alignment)),
+            "indent": .int(paragraph.style.indent),
+            "blockQuote": .bool(paragraph.style.isBlockQuote),
+        ]
+        pendingBreaks = 0
+        if styleName == "checklist" {
+            block["checked"] = .bool(paragraph.style.isChecked)
+            if !text.isEmpty {
+                block["index"] = .int(checklistIndex)
+                if let identifier {
+                    block["identifier"] = .string(identifier)
+                }
+                if let folderIdentifier {
+                    block["folderIdentifier"] = .string(folderIdentifier)
+                    block["folder_identifier"] = .string(folderIdentifier)
+                }
+            }
+            checklistIndex += 1
+        }
+        if !runs.isEmpty {
+            block["runs"] = .array(runs)
+        }
+        blocks.append(.object(block))
+    }
+    return blocks
+}
+
+/// The plain text of one table cell, as the engine's table decode reads it.
+func tableCellText(_ content: TopoText.Note.Content) -> String {
+    content.paragraphs.map { paragraph in
+        paragraph.runs.map { run -> String in
+            if let attachment = run.attachment {
+                return attachment.kind.isInline ? (attachment.displayText ?? "") : "[attachment]"
+            }
+            return run.text.replacingOccurrences(of: "\u{FFFC}", with: "[attachment]")
+        }.joined()
+    }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// A note's decoded tables, in body order: each table attachment's identifier and
+/// rows of cell text. A table TopoText could not decode (no rows) is left out,
+/// as the engine leaves out a blob it cannot decode.
+func noteTableValues(in content: TopoText.Note.Content) -> [Value] {
+    var seen: Set<TopoText.Note.Attachment.ID> = []
+    var values: [Value] = []
+    for paragraph in content.paragraphs {
+        for run in paragraph.runs {
+            guard let attachment = run.attachment,
+                attachment.kind == .table,
+                seen.insert(attachment.id).inserted,
+                let table = attachment.table,
+                !table.rows.isEmpty
+            else { continue }
+            values.append(
+                .object([
+                    "@id": .string(attachment.id.description),
+                    "rows": .array(
+                        table.rows.map { row in
+                            .array(row.map { .string(tableCellText($0)) })
+                        }
+                    ),
+                    "rowCount": .int(table.rows.count),
+                    "columnCount": .int(table.rows.first?.count ?? 0),
+                ])
+            )
+        }
+    }
+    return values
+}
+
+/// The target note and paragraph a Notes link token names, from either stored shape:
+/// `applenotes://showNote?identifier=<uuid>[&paragraphID=<uuid>]` or `applenotes:note/<uuid>`.
+func parseNoteLinkToken(_ token: String) -> (target: String?, paragraphID: String?) {
+    var target: String?
+    var paragraphID: String?
+    if let components = URLComponents(string: token) {
+        for item in components.queryItems ?? [] {
+            if item.name == "identifier" {
+                target = item.value
+            }
+            if item.name == "paragraphID" || item.name == "paragraphId" {
+                paragraphID = item.value
+            }
+        }
+    }
+    if target == nil, let range = token.range(of: ":note/") {
+        var path = String(token[range.upperBound...])
+        if let query = path.firstIndex(of: "?") {
+            path = String(path[..<query])
+        }
+        target = path.isEmpty ? nil : path.uppercased()
+    }
+    return (target, paragraphID)
+}
+
+/// The links in one note's body, shaped as the engine's `note_links` writes them:
+/// inline text links, link cards, and note/section link chips, in body order,
+/// each named with the note they were found in. Inline links are included only
+/// when `includeInlineLinks` (the engine reads them for one note always, and for
+/// a folder or account only when asked to scan bodies).
+func noteLinkEntries(
+    in content: TopoText.Note.Content,
+    noteIdentifier: String,
+    includeInlineLinks: Bool
+) -> [Value] {
+    var entries: [Value] = []
+    var seenInline: Set<String> = []
+    var seenCards: Set<String> = []
+    var seenChips: Set<String> = []
+    for paragraph in content.paragraphs {
+        for run in paragraph.runs {
+            if let attachment = run.attachment {
+                switch attachment.kind {
+                case .webLink:
+                    guard let url = attachment.url?.absoluteString, seenCards.insert(url).inserted else { break }
+                    let entry: [String: Value] = [
+                        "url": .string(url),
+                        "title": .string(attachment.title.flatMap { $0.isEmpty ? nil : $0 } ?? url),
+                        "kind": .string("card"),
+                        "attachmentIdentifier": .string(attachment.id.description),
+                        "noteIdentifier": .string(noteIdentifier),
+                    ]
+                    entries.append(.object(entry))
+                case .noteLink:
+                    let token =
+                        attachment.tokenIdentifier
+                        ?? attachment.linkedNoteID.map { "applenotes://showNote?identifier=\($0.description)" }
+                        ?? attachment.url?.absoluteString
+                    guard let token else { break }
+                    let parsed = parseNoteLinkToken(token)
+                    let kind = parsed.paragraphID != nil ? "section" : "note"
+                    guard seenChips.insert("\(token)|\(kind)").inserted else { break }
+                    let label = attachment.displayText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    var entry: [String: Value] = [
+                        "url": .string(token),
+                        "title": .string(label.isEmpty ? token : label),
+                        "kind": .string(kind),
+                        "noteIdentifier": .string(noteIdentifier),
+                    ]
+                    if let target = parsed.target {
+                        entry["targetNote"] = .string(target)
+                    }
+                    if let paragraphID = parsed.paragraphID {
+                        entry["paragraphId"] = .string(paragraphID)
+                        if !label.isEmpty {
+                            entry["section"] = .string(label)
+                        }
+                    }
+                    entries.append(.object(entry))
+                default:
+                    break
+                }
+                continue
+            }
+            if includeInlineLinks, let link = run.link, seenInline.insert(link).inserted {
+                let title = run.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                entries.append(
+                    .object([
+                        "url": .string(link),
+                        "title": .string(title.isEmpty ? link : title),
+                        "kind": .string("inline"),
+                        "noteIdentifier": .string(noteIdentifier),
+                    ])
+                )
+            }
+        }
+    }
+    return entries
+}

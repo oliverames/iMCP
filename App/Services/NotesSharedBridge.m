@@ -1017,6 +1017,105 @@ static NSDictionary *actionTableGet(NSDictionary *args) {
     });
 }
 
+/// The audio model of an attachment, through its `audioModel` or a fresh `ICAttachmentAudioModel`, or nil.
+static id audioModelForAttachment(id attachment) {
+    if (!attachment) return nil;
+    @try {
+        if ([attachment respondsToSelector:SEL_(audioModel)]) return send0(attachment, SEL_(audioModel));
+        Class modelClass = NSClassFromString(@"ICAttachmentAudioModel");
+        if (modelClass && [modelClass instancesRespondToSelector:SEL_(initWithAttachment:)]) {
+            id alloc = ((F0)objc_msgSend)(modelClass, SEL_(alloc));
+            return ((F1)objc_msgSend)(alloc, SEL_(initWithAttachment:), attachment);
+        }
+    } @catch (__unused NSException *exception) {
+    }
+    return nil;
+}
+
+/// The transcript Notes already stored for a note's voice recordings (or one recording by
+/// attachmentIdentifier), without running speech recognition.
+static NSDictionary *actionTranscriptGet(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireReadable(note);
+        NSString *wanted = [args[@"attachmentIdentifier"] isKindOfClass:[NSString class]] ? args[@"attachmentIdentifier"] : nil;
+        NSArray *candidates = nil;
+        @try {
+            if ([note respondsToSelector:SEL_(attachmentsInOrder)]) {
+                id ordered = ((F0)objc_msgSend)(note, SEL_(attachmentsInOrder));
+                if ([ordered isKindOfClass:[NSArray class]] && [ordered count]) candidates = ordered;
+            }
+        } @catch (__unused NSException *exception) {
+        }
+        if (!candidates) {
+            id visible = safeValue(note, @"visibleAttachments");
+            candidates = [visible isKindOfClass:[NSArray class]] ? visible : allAttachmentsOf(note, m);
+        }
+        NSMutableArray *audio = [NSMutableArray array];
+        for (id attachment in candidates) {
+            if (boolVal(attachment, @"isAudio")) [audio addObject:attachment];
+        }
+        if (!audio.count) {
+            for (id attachment in candidates) {
+                if (audioModelForAttachment(attachment)) [audio addObject:attachment];
+            }
+        }
+        if (wanted.length) {
+            id found = nil;
+            for (id attachment in audio) {
+                if ([strVal(attachment, @"identifier") caseInsensitiveCompare:wanted] == NSOrderedSame) {
+                    found = attachment;
+                    break;
+                }
+            }
+            if (!found) fail(@"not_found", [NSString stringWithFormat:@"No audio attachment with id %@ in this note.", wanted]);
+            audio = [NSMutableArray arrayWithObject:found];
+        }
+        if (!audio.count) fail(@"not_found", @"No voice recordings found in this note.");
+        NSMutableArray *results = [NSMutableArray array];
+        for (id attachment in audio) {
+            NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+            entry[@"attachmentIdentifier"] = nn(strVal(attachment, @"identifier"));
+            id model = audioModelForAttachment(attachment);
+            if (!model) {
+                entry[@"status"] = @"error";
+                entry[@"transcript"] = [NSNull null];
+                entry[@"needsTranscription"] = @NO;
+                entry[@"message"] = @"Attachment is not audio";
+                [results addObject:entry];
+                continue;
+            }
+            BOOL needs = [model respondsToSelector:SEL_(needsTranscription)]
+                && ((B0)objc_msgSend)(model, SEL_(needsTranscription));
+            entry[@"needsTranscription"] = YN(needs);
+            id doc = safeValue(model, @"audioDocument");
+            NSString *transcript = nil;
+            if (doc && [doc respondsToSelector:SEL_(transcriptAsPlainText)]) {
+                @try {
+                    id text = ((F0)objc_msgSend)(doc, SEL_(transcriptAsPlainText));
+                    if ([text isKindOfClass:[NSString class]]) transcript = text;
+                } @catch (__unused NSException *exception) {
+                }
+            }
+            if (transcript.length) {
+                entry[@"status"] = @"ok";
+                entry[@"transcript"] = transcript;
+            } else if (needs) {
+                entry[@"status"] = @"ok";
+                entry[@"transcript"] = [NSNull null];
+                entry[@"message"] = @"Transcript is not available yet";
+            } else {
+                entry[@"status"] = @"error";
+                entry[@"transcript"] = [NSNull null];
+                entry[@"message"] = @"Transcript is not available for this attachment";
+            }
+            [results addObject:entry];
+        }
+        return @{ @"id" : nn(noteURI(note)), @"identifier" : nn(strVal(note, @"identifier")), @"title" : nn(strVal(note, @"title")), @"transcripts" : results };
+    });
+}
+
 static NSDictionary *actionLinkGet(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -3193,6 +3292,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"checklist.add"]) return actionChecklistAdd(args);
     if ([action isEqualToString:@"checklist.set"]) return actionChecklistSet(args);
     if ([action isEqualToString:@"table.get"]) return actionTableGet(args);
+    if ([action isEqualToString:@"transcript.get"]) return actionTranscriptGet(args);
     if ([action isEqualToString:@"table.create"]) return actionTableCreate(args);
     if ([action isEqualToString:@"link.get"]) return actionLinkGet(args);
     if ([action isEqualToString:@"link.list"]) return actionLinkList(args);

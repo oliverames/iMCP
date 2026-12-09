@@ -843,4 +843,137 @@ final class NotesTests: XCTestCase {
             "New Note"
         )
     }
+
+    // MARK: - Tier 2 body reads
+
+    func testNoteBlocksShapeParagraphsRunsAndChecklistStamps() {
+        let content = Content(paragraphs: [
+            Paragraph(style: .init(kind: .title), runs: [Run(text: "Trip")]),
+            Paragraph(runs: [
+                Run(text: "Book "),
+                Run(text: "flights", isBold: true, link: "https://example.com/f"),
+                attachment("T1", type: "com.apple.notes.inlinetextattachment.hashtag", text: "#Travel"),
+                Run(text: " now"),
+                attachment("I1", type: "public.jpeg"),
+            ]),
+            Paragraph(runs: []),
+            Paragraph(runs: []),
+            Paragraph(style: .init(kind: .checklist, isChecked: true), runs: [Run(text: "Passport")]),
+            Paragraph(style: .init(kind: .checklist), runs: []),
+            Paragraph(style: .init(kind: .checklist), runs: [Run(text: "Visa")]),
+            Paragraph(
+                style: .init(kind: .heading, indent: 2, isBlockQuote: true, alignment: .center),
+                runs: [Run(text: "Head")]
+            ),
+        ])
+        let blocks = noteBlocks(in: content, identifier: "NOTE-1", folderIdentifier: "FOLD-1")
+            .map { $0.objectValue ?? [:] }
+        XCTAssertEqual(blocks.count, 6)
+        XCTAssertEqual(blocks[0]["style"]?.stringValue, "title")
+        XCTAssertEqual(blocks[0]["text"]?.stringValue, "Trip")
+        XCTAssertEqual(blocks[0]["lineBreaksBefore"]?.intValue, 0)
+        XCTAssertEqual(blocks[1]["text"]?.stringValue, "Book flights#Travel now[attachment]")
+        let runs = blocks[1]["runs"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(runs.count, 5)
+        XCTAssertEqual(runs[1]["bold"]?.boolValue, true)
+        XCTAssertEqual(runs[1]["link"]?.stringValue, "https://example.com/f")
+        XCTAssertEqual(runs[2]["attachmentMarker"]?.boolValue, true)
+        XCTAssertEqual(runs[2]["attachmentIdentifier"]?.stringValue, "T1")
+        XCTAssertEqual(
+            runs[2]["attachmentUti"]?.stringValue,
+            "com.apple.notes.inlinetextattachment.hashtag"
+        )
+        XCTAssertEqual(runs[2]["text"]?.stringValue, "#Travel")
+        XCTAssertEqual(runs[4]["attachmentIdentifier"]?.stringValue, "I1")
+        XCTAssertEqual(blocks[2]["style"]?.stringValue, "checklist")
+        XCTAssertEqual(blocks[2]["checked"]?.boolValue, true)
+        XCTAssertEqual(blocks[2]["index"]?.intValue, 0)
+        XCTAssertEqual(blocks[2]["identifier"]?.stringValue, "NOTE-1")
+        XCTAssertEqual(blocks[2]["folderIdentifier"]?.stringValue, "FOLD-1")
+        XCTAssertEqual(blocks[2]["folder_identifier"]?.stringValue, "FOLD-1")
+        XCTAssertEqual(blocks[2]["lineBreaksBefore"]?.intValue, 2)
+        XCTAssertEqual(blocks[3]["text"]?.stringValue, "")
+        XCTAssertNil(blocks[3]["index"])
+        XCTAssertEqual(blocks[4]["index"]?.intValue, 2)
+        XCTAssertEqual(blocks[5]["style"]?.stringValue, "heading")
+        XCTAssertEqual(blocks[5]["indent"]?.intValue, 2)
+        XCTAssertEqual(blocks[5]["alignment"]?.stringValue, "center")
+        XCTAssertEqual(blocks[5]["blockQuote"]?.boolValue, true)
+    }
+
+    func testNoteTableValuesDecodeCellsInBodyOrder() {
+        func cell(_ text: String) -> Content {
+            Content(paragraphs: [Paragraph(runs: [Run(text: text)])])
+        }
+        let table = TopoText.Note.Table(rows: [[cell("A1"), cell("B1")], [cell("A2"), Content()]])
+        let attachment = Attachment(
+            id: Attachment.ID("TB1")!,
+            typeIdentifier: "com.apple.notes.table",
+            table: table
+        )
+        let content = Content(paragraphs: [
+            Paragraph(runs: [Run(text: "\u{FFFC}", attachment: attachment)])
+        ])
+        let values = noteTableValues(in: content)
+        XCTAssertEqual(values.count, 1)
+        let object = values[0].objectValue
+        XCTAssertEqual(object?["@id"]?.stringValue, "TB1")
+        XCTAssertEqual(object?["rowCount"]?.intValue, 2)
+        XCTAssertEqual(object?["columnCount"]?.intValue, 2)
+        let rows = object?["rows"]?.arrayValue?.compactMap { $0.arrayValue?.compactMap { $0.stringValue } }
+        XCTAssertEqual(rows, [["A1", "B1"], ["A2", ""]])
+        XCTAssertTrue(noteTableValues(in: sample).isEmpty)
+    }
+
+    func testNoteLinkEntriesNameInlineCardAndNoteLinks() {
+        func chip(_ id: String, _ label: String, _ token: String) -> Run {
+            Run(
+                text: "\u{FFFC}",
+                attachment: Attachment(
+                    id: Attachment.ID(id)!,
+                    typeIdentifier: "com.apple.notes.inlinetextattachment.link",
+                    displayText: label,
+                    tokenIdentifier: token
+                )
+            )
+        }
+        let content = Content(paragraphs: [
+            Paragraph(runs: [
+                Run(text: "site", link: "https://example.com"),
+                Run(text: "site", link: "https://example.com"),
+                attachment("T1", type: "com.apple.notes.inlinetextattachment.hashtag", text: "#Travel"),
+                attachment("W1", type: "public.url", url: "https://example.org/a"),
+                chip("L1", "Other Note", "applenotes://showNote?identifier=TARGET-1"),
+                chip("L2", "Section Head", "applenotes://showNote?identifier=TARGET-2&paragraphID=PARA-1"),
+            ])
+        ])
+        let entries = noteLinkEntries(in: content, noteIdentifier: "NOTE-1", includeInlineLinks: true)
+            .map { $0.objectValue ?? [:] }
+        XCTAssertEqual(entries.map { $0["kind"]?.stringValue }, ["inline", "card", "note", "section"])
+        XCTAssertEqual(entries[0]["url"]?.stringValue, "https://example.com")
+        XCTAssertEqual(entries[0]["title"]?.stringValue, "site")
+        XCTAssertEqual(entries[0]["noteIdentifier"]?.stringValue, "NOTE-1")
+        XCTAssertEqual(entries[1]["url"]?.stringValue, "https://example.org/a")
+        XCTAssertEqual(entries[1]["attachmentIdentifier"]?.stringValue, "W1")
+        XCTAssertEqual(entries[2]["targetNote"]?.stringValue, "TARGET-1")
+        XCTAssertEqual(entries[2]["title"]?.stringValue, "Other Note")
+        XCTAssertNil(entries[2]["paragraphId"])
+        XCTAssertEqual(entries[3]["paragraphId"]?.stringValue, "PARA-1")
+        XCTAssertEqual(entries[3]["section"]?.stringValue, "Section Head")
+        let scoped = noteLinkEntries(in: content, noteIdentifier: "NOTE-1", includeInlineLinks: false)
+            .map { $0.objectValue?["kind"]?.stringValue }
+        XCTAssertEqual(scoped, ["card", "note", "section"])
+    }
+
+    func testParseNoteLinkTokenReadsBothStoredShapes() {
+        let shown = parseNoteLinkToken("applenotes://showNote?identifier=ABC&paragraphID=P1")
+        XCTAssertEqual(shown.target, "ABC")
+        XCTAssertEqual(shown.paragraphID, "P1")
+        let noteForm = parseNoteLinkToken("applenotes:note/abc-123?ownerIdentifier=zz")
+        XCTAssertEqual(noteForm.target, "ABC-123")
+        XCTAssertNil(noteForm.paragraphID)
+        let web = parseNoteLinkToken("https://example.com")
+        XCTAssertNil(web.target)
+        XCTAssertNil(web.paragraphID)
+    }
 }

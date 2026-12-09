@@ -147,7 +147,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "voice_memo_rename": return "done:Recording Renamed"
         case "mail_compose": return "done:New Message Opened in Mail"
         case "utilities_beep": return "done:Sound Played"
-        case "voice_memo_transcript_fetch", "voicemail_transcript_fetch": return "transcript"
+        case "voice_memo_transcript_fetch", "voicemail_transcript_fetch", "notes_stored_transcript":
+            return "transcript"
         case "messages_attachments": return "messages-attachments"
         case "phone_call": return "done:Call Requested"
         case "notes_stats": return "notes-stats"

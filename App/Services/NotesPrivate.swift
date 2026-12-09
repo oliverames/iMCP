@@ -297,6 +297,7 @@ enum NotesPrivate {
         case "notes_checklist": return try checklist(args)
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
+        case "notes_stored_transcript": return try storedTranscript(args)
         case "notes_append_rich":
             try reject(args, allowed: ["id", "content", "format", "expectedContentHash", "linkify"])
             let format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
@@ -478,6 +479,15 @@ enum NotesPrivate {
         var out: [String: Any] = ["id": try noteID(args), "edits": [edit]]
         for key in ["expectedContentHash", "linkify", "dryRun"] where args[key] != nil { out[key] = args[key] }
         return out
+    }
+
+    private static func storedTranscript(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["id", "attachmentIdentifier"])
+        var out: [String: Any] = ["id": try noteID(args)]
+        if let attachment = try string(args, "attachmentIdentifier", limit: 200) {
+            out["attachmentIdentifier"] = attachment
+        }
+        return Request(action: "transcript.get", args: out)
     }
 
     private static func table(_ args: [String: Any]) throws -> Request {
@@ -700,7 +710,9 @@ enum NotesPrivate {
     /// Which tool calls change something. Reads (`get`, `list`, structure) do not.
     /// Anything else does, so a missing or unknown action counts as a change.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        if tool == "notes_structure" || tool == "notes_status" { return false }
+        if tool == "notes_structure" || tool == "notes_status" || tool == "notes_stored_transcript" {
+            return false
+        }
         // A dry run of notes_edit plans and previews the edit and writes nothing.
         if tool == NotesEdit.toolName
             || (tool == "notes_table"

@@ -118,7 +118,7 @@ enum NotesPrivateTools {
             statusTool(defaults: defaults),
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults, attachmentGuard: attachmentGuard),
-            link(defaults: defaults),
+            link(defaults: defaults), storedTranscript(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor, attachmentGuard: attachmentGuard),
             recover(defaults: defaults, attachmentGuard: attachmentGuard),
@@ -333,6 +333,24 @@ enum NotesPrivateTools {
                 "expectedContentHash": hashHelp,
             ],
             required: ["action", "id"],
+            defaults: defaults
+        )
+    }
+
+    static func storedTranscript(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_stored_transcript",
+            title: "Read Stored Transcripts",
+            description:
+                "Read the transcript Apple Notes already stored for a note's voice recordings, one entry per recording with its transcript (null, with needsTranscription, when Notes has not made one yet). This does not run speech recognition. Pass attachmentIdentifier to read one recording only. This is iMCP+'s own answer to the Notes engine's notes_transcribe tool in its stored form, which it replaces. Requires Private Notes features.",
+            properties: [
+                "id": .string(description: idHelp),
+                "attachmentIdentifier": .string(
+                    description: "The identifier of one audio attachment, as notes_attachments lists it"
+                ),
+            ],
+            required: ["id"],
+            readOnly: true,
             defaults: defaults
         )
     }

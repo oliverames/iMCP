@@ -417,7 +417,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_read",
             description:
-                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). Notes locked with a password can't be read.",
+                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). With format blocks, the result carries the note's paragraphs as typed blocks (style, text, runs with formatting and attachment identifiers, checklist items stamped with their index) beside its markdown, the way the Notes engine's notes_show answers. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -425,9 +425,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
                     ),
                     "format": .string(
-                        description: "Format of the returned text",
+                        description:
+                            "Format of the returned text, or blocks for the note's paragraphs as typed blocks instead of text",
                         default: .string("markdown"),
-                        enum: ["markdown", "plain"]
+                        enum: ["markdown", "plain", "blocks"]
                     ),
                 ],
                 required: ["id"],
@@ -441,11 +442,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             meta: AppWidget.view.toolMeta(kind: "note")
         ) { arguments in
             let id = try await self.noteID(from: arguments)
-            let isMarkdown: Bool
-            switch try self.argument("format", in: arguments, as: \.stringValue) ?? "markdown" {
-            case "markdown": isMarkdown = true
-            case "plain": isMarkdown = false
-            default: throw ArgumentError.invalid("format must be one of: markdown, plain")
+            let format = try self.argument("format", in: arguments, as: \.stringValue) ?? "markdown"
+            guard ["markdown", "plain", "blocks"].contains(format) else {
+                throw ArgumentError.invalid("format must be one of: markdown, plain, blocks")
             }
 
             try self.checkDatabaseAccess()
@@ -455,8 +454,26 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             var object = note.properties(in: context.folders)
             object["@context"] = "https://schema.org"
             object["@type"] = "NoteDigitalDocument"
-            object["encodingFormat"] = .string(isMarkdown ? "text/markdown" : "text/plain")
-            object["text"] = .string(isMarkdown ? content.markdown() : content.plainText())
+            object["encodingFormat"] = .string(
+                format == "blocks" ? "application/json" : format == "plain" ? "text/plain" : "text/markdown"
+            )
+            if format == "blocks" {
+                // The engine's notes_show answer, from the same decoded body: typed blocks
+                // beside the markdown, with checklist totals and the folder identifier.
+                object["blocks"] = .array(
+                    noteBlocks(in: content, identifier: id.description, folderIdentifier: note.folderID?.description)
+                )
+                object["markdown"] = .string(content.markdown())
+                object["identifier"] = .string(id.description)
+                if let folderID = note.folderID {
+                    object["folderIdentifier"] = .string(folderID.description)
+                }
+                let counts = checklistCounts(in: content)
+                object["checklistTotal"] = .int(counts.total)
+                object["checklistDone"] = .int(counts.done)
+            } else {
+                object["text"] = .string(format == "plain" ? content.plainText() : content.markdown())
+            }
             object.merge(context.inlineProperties) { current, _ in current }
             object.merge(NoteTraits(content: content).properties) { current, _ in current }
             let imageText = imageTextValues(in: content)
@@ -525,6 +542,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             return noteDeepLinkValue(identifier: id.description, title: title)
         }
+
+        tablesTool
+
+        linksTool
 
         Tool(
             name: "notes_recent_changes",
@@ -607,6 +628,96 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         ) { arguments in
             let sync = try self.argument("sync", in: arguments, as: \.boolValue) ?? false
             return try await self.statisticsResult(includingSync: sync)
+        }
+    }
+
+    /// The `notes_list_tables` tool, kept out of the `readTools` builder above.
+    private var tablesTool: Tool {
+        Tool(
+            name: "notes_list_tables",
+            description:
+                "Decode the native table attachments in one note as rows of cell text, in body order, each with its identifier and its row and column counts. A table whose cells can't be decoded is left out. This is iMCP+'s own answer to the Notes engine's notes_decode_tables tool, which it replaces.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_id": .string(
+                        description:
+                            "The note's id, under the spelling the Notes engine's notes_decode_tables took; the same values id takes"
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Note Tables",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            let id = try await self.noteID(from: arguments)
+            try self.checkDatabaseAccess()
+            let tables = try await self.withStore { store in
+                try await store.withSnapshot { snapshot in
+                    noteTableValues(in: try snapshot.content(for: id))
+                }
+            }
+            let result: [String: Value] = [
+                "@context": .string("https://schema.org"),
+                "@type": .string("ItemList"),
+                "name": .string("Note Tables"),
+                "url": .string(noteURL(for: id)),
+                "numberOfItems": .int(tables.count),
+                "itemListElement": .array(tables),
+            ]
+            return Value.object(result)
+        }
+    }
+
+    /// The `notes_list_links` tool, kept out of the `readTools` builder above.
+    private var linksTool: Tool {
+        Tool(
+            name: "notes_list_links",
+            description:
+                "List the links in notes: inline text links (kind inline), link cards (kind card, with their attachmentIdentifier), and native note and section links (kind note or section, with targetNote and, for a section, paragraphId). With id, the links in that one note, inline links included. With folder or account, or neither for every note, the links across those notes newest first; inline links are included only with includeInline, because scanning every body is slower. Each link names the note it was found in (noteIdentifier, noteTitle). This is iMCP+'s own answer to the Notes engine's notes_links tool, which it replaces.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier, to list only that note's links"
+                    ),
+                    "note_id": .string(
+                        description:
+                            "The note's id, under the spelling the Notes engine's notes_links took; the same values id takes"
+                    ),
+                    "folder": .string(
+                        description:
+                            "Only notes directly in this folder: its name, its path (Parent/Child), its @id as returned by notes_folders, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "account": .string(
+                        description:
+                            "Only notes in folders of this account, by the name or @id notes_accounts returns"
+                    ),
+                    "includeInline": .boolean(
+                        description:
+                            "Also scan note bodies for inline text links when listing a folder, an account, or every note",
+                        default: false
+                    ),
+                    "include_inline": .boolean(
+                        description: "The same switch, under the spelling the Notes engine took.",
+                        default: false
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Note Links",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.linkListResult(arguments)
         }
     }
 
@@ -1147,6 +1258,177 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         }
         return await self.withScriptIdentifiers(.object(list))
+    }
+
+    /// Gives a note-link chip the title of the note it points to when the chip itself carries
+    /// none (its label is still its address), as the engine resolves linked titles.
+    private func enrichNoteLinkTitles(
+        _ entries: [Value],
+        in snapshot: TopoText.Store.Snapshot
+    ) -> [Value] {
+        var titles: [String: String] = [:]
+        func title(forTarget target: String) -> String? {
+            if let cached = titles[target] {
+                return cached.isEmpty ? nil : cached
+            }
+            var found = ""
+            if let targetID = TopoText.Note.ID(target.uppercased()) {
+                found = (try? snapshot.note(for: targetID).title) ?? ""
+            }
+            titles[target] = found
+            return found.isEmpty ? nil : found
+        }
+        return entries.map { entry in
+            guard var object = entry.objectValue,
+                object["kind"]?.stringValue == "note",
+                let url = object["url"]?.stringValue,
+                object["title"]?.stringValue == url,
+                let target = object["targetNote"]?.stringValue,
+                let title = title(forTarget: target)
+            else { return entry }
+            object["title"] = .string(title)
+            return .object(object)
+        }
+    }
+
+    /// The `notes_list_links` result: one note's links, or the links across a folder, an
+    /// account, or every note (newest first), deduplicated as the engine deduplicates them.
+    private func linkListResult(_ arguments: [String: Value]) async throws -> Value {
+        let includeInlineArgument = try self.argument("includeInline", in: arguments, as: \.boolValue)
+        let includeInlineEngineArgument = try self.argument("include_inline", in: arguments, as: \.boolValue)
+        let includeInline = includeInlineArgument ?? includeInlineEngineArgument ?? false
+        let idArgument = try self.argument("id", in: arguments, as: \.stringValue)
+        let noteIDArgument = try self.argument("note_id", in: arguments, as: \.stringValue)
+
+        try self.checkDatabaseAccess()
+        if idArgument != nil || noteIDArgument != nil {
+            let id = try await self.noteID(from: arguments)
+            let (entries, title) = try await self.withStore { store in
+                try await store.withSnapshot { snapshot -> ([Value], String) in
+                    let note = try snapshot.note(for: id)
+                    let content = try snapshot.content(for: id)
+                    var entries = noteLinkEntries(
+                        in: content,
+                        noteIdentifier: id.description,
+                        includeInlineLinks: true
+                    )
+                    entries = self.enrichNoteLinkTitles(entries, in: snapshot)
+                    return (entries, note.title)
+                }
+            }
+            let titled = entries.map { entry -> Value in
+                guard var object = entry.objectValue else { return entry }
+                object["noteTitle"] = .string(title.isEmpty ? "New Note" : title)
+                return .object(object)
+            }
+            return .object([
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "name": "Note Links",
+                "numberOfItems": .int(titled.count),
+                "itemListElement": .array(titled),
+            ])
+        }
+
+        let givenFolder = try self.argument("folder", in: arguments, as: \.stringValue)
+        let folderArgument: String?
+        if let givenFolder {
+            folderArgument = try await self.resolvedFolderArgument(givenFolder)
+        } else {
+            folderArgument = nil
+        }
+        let accountArgument = try self.argument("account", in: arguments, as: \.stringValue)
+
+        let (entries, truncated, unreadableCount) = try await self.withStore { store in
+            try await store.withSnapshot { snapshot -> ([Value], Bool, Int) in
+                let folders = try snapshot.folders()
+                let scope = try Self.scopedFolderIDs(
+                    folderArgument: folderArgument,
+                    accountArgument: accountArgument,
+                    in: folders
+                )
+                var request = TopoText.Note.FetchRequest(
+                    folderIDs: scope,
+                    includesRecentlyDeleted: false,
+                    limit: TopoText.Note.FetchRequest.maximumLimit,
+                    scanLimit: TopoText.Note.FetchRequest.maximumScanLimit
+                )
+                var entries: [Value] = []
+                var seen: Set<String> = []
+                var unreadable: [TopoText.Note.ID] = []
+                var truncated = false
+                for pageIndex in 0 ..< NoteStatistics.pageLimit {
+                    let result = try snapshot.search(request)
+                    for note in result.notes {
+                        let content: TopoText.Note.Content
+                        do {
+                            content = try snapshot.content(for: note.id)
+                        } catch {
+                            if !unreadable.contains(note.id) {
+                                unreadable.append(note.id)
+                            }
+                            continue
+                        }
+                        let folder = note.folderID.flatMap { id in folders.first { $0.id == id } }
+                        var noteEntries = noteLinkEntries(
+                            in: content,
+                            noteIdentifier: note.id.description,
+                            includeInlineLinks: includeInline
+                        )
+                        noteEntries = self.enrichNoteLinkTitles(noteEntries, in: snapshot)
+                        for entry in noteEntries {
+                            guard var object = entry.objectValue else { continue }
+                            let key =
+                                "\(object["kind"]?.stringValue ?? "")|\(object["url"]?.stringValue ?? "")"
+                                + "|\(object["title"]?.stringValue ?? "")|\(note.id.description)"
+                            guard seen.insert(key).inserted else { continue }
+                            object["noteTitle"] = .string(note.title.isEmpty ? "New Note" : note.title)
+                            if let folderName = folder?.name {
+                                object["folder"] = .string(folderName)
+                            }
+                            if let account = folder?.account {
+                                object["account"] = .string(account.name ?? "iCloud")
+                                object["accountIdentifier"] = .string(account.id.description)
+                            } else {
+                                object["account"] = .string("iCloud")
+                            }
+                            if let creationDate = note.creationDate {
+                                object["created"] = .string(creationDate.formatted(.iso8601))
+                            }
+                            entries.append(.object(object))
+                        }
+                    }
+                    guard let next = result.nextCursor else { break }
+                    if pageIndex == NoteStatistics.pageLimit - 1 { truncated = true }
+                    request.cursor = next
+                }
+                return (entries, truncated, unreadable.count)
+            }
+        }
+
+        var list: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "name": "Note Links",
+            "numberOfItems": .int(entries.count),
+            "itemListElement": .array(entries),
+        ]
+        var caveats: [String] = []
+        if truncated {
+            caveats.append(
+                "The listing stopped after \(NoteStatistics.pageLimit * TopoText.Note.FetchRequest.maximumLimit) notes, "
+                    + "so a larger library has more links. Narrow it with folder or account."
+            )
+        }
+        if unreadableCount > 0 {
+            caveats.append(
+                "The contents of \(unreadableCount) notes could not be read, so their links are missing."
+            )
+        }
+        if !caveats.isEmpty {
+            list["description"] = .string(caveats.joined(separator: " "))
+        }
+        return .object(list)
     }
 
     /// The structured-query branch of `notes_fetch`: candidates newest first from one snapshot,
