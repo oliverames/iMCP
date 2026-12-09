@@ -518,7 +518,7 @@ final class MailIndexTests: XCTestCase {
             _ = try await call("mail_messages_search", ["view": "inbox", "limit": 0])
             XCTFail("A role view with limit 0 must fail as a plain search does.")
         } catch {
-            XCTAssertEqual(String(describing: error), "Invalid argument: limit must be 1 through 100")
+            XCTAssertEqual(String(describing: error), "Invalid argument: limit must be 1 through 500")
         }
     }
 
@@ -604,6 +604,323 @@ final class MailIndexTests: XCTestCase {
         }
     }
 
+    func testSearchListArgumentsSinceOffsetAndLimit() async throws {
+        let since = try await call("mail_messages_search", ["since": "2026-01-16"])
+        XCTAssertEqual(rowIDs(since), [3])
+
+        // The later of since and start is the bound.
+        let laterBound = try await call("mail_messages_search", ["since": "2026-01-01", "start": "2026-01-16"])
+        XCTAssertEqual(rowIDs(laterBound), [3])
+
+        let offset = try await call("mail_messages_search", ["limit": 2, "offset": 1])
+        XCTAssertEqual(rowIDs(offset), [2, 1])
+
+        let beyond = try await call("mail_messages_search", ["offset": 4])
+        XCTAssertEqual(rowIDs(beyond), [])
+
+        // Offset counts matching rows after the cursor position.
+        let first = try await call("mail_messages_search", ["limit": 2])
+        let cursor = try XCTUnwrap(first.objectValue?["nextCursor"]?.stringValue)
+        let afterCursor = try await call(
+            "mail_messages_search",
+            ["limit": 2, "offset": 1, "cursor": .string(cursor)]
+        )
+        XCTAssertEqual(rowIDs(afterCursor), [4])
+
+        // Limits past Envelope's 100 walk cursor pages.
+        let wide = try await call("mail_messages_search", ["limit": 500])
+        XCTAssertEqual(rowIDs(wide), [3, 2, 1, 4])
+        XCTAssertEqual(wide.objectValue?["nextCursor"], .null)
+
+        do {
+            _ = try await call("mail_messages_search", ["limit": 501])
+            XCTFail("limit 501 must fail.")
+        } catch {
+            XCTAssertEqual(String(describing: error), "Invalid argument: limit must be 1 through 500")
+        }
+
+        do {
+            _ = try await call("mail_messages_search", ["offset": -1])
+            XCTFail("A negative offset must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("offset must be"))
+        }
+
+        do {
+            _ = try await call("mail_messages_search", ["since": "not a date"])
+            XCTFail("An unparseable since must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("since must be"))
+        }
+    }
+
+    func testSearchAccountAndMailboxResolution() async throws {
+        // The fixture has one account owning both mailboxes.
+        for token in ["alice@example.com", MailFixture.accountID, "alice"] {
+            let byAccount = try await call("mail_messages_search", ["account": .string(token)])
+            XCTAssertEqual(rowIDs(byAccount), [3, 2, 1, 4], "account token \(token)")
+        }
+
+        do {
+            _ = try await call("mail_messages_search", ["account": "nobody@nowhere.test"])
+            XCTFail("An unknown account must fail, not widen to every account.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("unknown account"))
+        }
+
+        let byName = try await call("mail_messages_search", ["mailbox": "INBOX"])
+        XCTAssertEqual(rowIDs(byName), [3, 2, 1])
+        let byRole = try await call("mail_messages_search", ["mailbox": "archive"])
+        XCTAssertEqual(rowIDs(byRole), [4])
+        let byDigits = try await call("mail_messages_search", ["mailbox": "2"])
+        XCTAssertEqual(rowIDs(byDigits), [4])
+        let byID = try await call("mail_messages_search", ["mailbox": "V10:2"])
+        XCTAssertEqual(rowIDs(byID), [4])
+        let bySubstring = try await call("mail_messages_search", ["mailbox": "arch"])
+        XCTAssertEqual(rowIDs(bySubstring), [4])
+        // A url substring matches both mailboxes and searches across them.
+        let byURL = try await call("mail_messages_search", ["mailbox": "imap://"])
+        XCTAssertEqual(rowIDs(byURL), [3, 2, 1, 4])
+        // Account scope narrows the mailbox match.
+        let scoped = try await call(
+            "mail_messages_search",
+            ["account": "alice@example.com", "mailbox": "INBOX"]
+        )
+        XCTAssertEqual(rowIDs(scoped), [3, 2, 1])
+
+        do {
+            _ = try await call("mail_messages_search", ["mailbox": "NoSuchBox"])
+            XCTFail("An unknown mailbox must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("does not exist in the local index"))
+        }
+    }
+
+    func testSearchFieldsSortThreadsAndUnreadArguments() async throws {
+        let minimal = try await call("mail_messages_search", ["fields": "minimal"])
+        let minimalRows = try XCTUnwrap(minimal.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(minimalRows.count, 4)
+        XCTAssertNil(minimalRows.first?.objectValue?["mailbox"])
+        XCTAssertEqual(minimalRows.first?.objectValue?["isRead"], .bool(false))
+
+        let full = try await call("mail_messages_search", ["fields": "full"])
+        let fullRows = try XCTUnwrap(full.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(fullRows.first?.objectValue?["messageID"], "message-3@example.com")
+        XCTAssertTrue(fullRows.first?.objectValue?["mailboxURL"]?.stringValue?.contains("INBOX") ?? false)
+
+        let standard = try await call("mail_messages_search", ["fields": "standard"])
+        let standardRows = try XCTUnwrap(standard.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertNil(standardRows.first?.objectValue?["messageID"])
+
+        for (arguments, needle) in [
+            (["fields": "bogus"] as [String: Value], "fields must be"),
+            (["sort": "sent"], "sort sent is refused"),
+            (["sort": "display"], "sort display is refused"),
+            (["threads": true], "conversation_id"),
+        ] {
+            do {
+                _ = try await call("mail_messages_search", arguments)
+                XCTFail("Arguments \(arguments) must fail.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(error) lacks \(needle)")
+            }
+        }
+        let unthreaded = try await call("mail_messages_search", ["threads": false, "sort": "received"])
+        XCTAssertEqual(rowIDs(unthreaded), [3, 2, 1, 4])
+
+        let unread = try await call("mail_messages_search", ["view": "recent", "unread": true])
+        XCTAssertEqual(rowIDs(unread), [3, 1])
+
+        do {
+            _ = try await call("mail_messages_search", ["unread": true, "isRead": true])
+            XCTFail("unread with isRead true must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("unread cannot"))
+        }
+    }
+
+    func testSearchAllMailboxesWidensTheRoleView() async throws {
+        for spelling in ["all_mailboxes", "allMailboxes"] {
+            let widened = try await call("mail_messages_search", ["view": "inbox", spelling: true])
+            XCTAssertEqual(rowIDs(widened), [3, 2, 1, 4], spelling)
+        }
+        // Recent already searches every mailbox, so the flag changes nothing there.
+        let recent = try await call("mail_messages_search", ["view": "recent", "all_mailboxes": true])
+        XCTAssertEqual(rowIDs(recent), [3, 2, 1, 4])
+    }
+
+    func testRulesSignaturesAndSmartMailboxesTools() async throws {
+        try fixture.writePlist(
+            MailPlists.syncedRulesName,
+            [
+                [
+                    "RuleName": "Receipts", "RuleId": "r1", "Enabled": true,
+                    "Criteria": ["expression": "subject contains receipt"],
+                    "Actions": [["action": 1]],
+                ]
+            ]
+        )
+        try fixture.writePlist(
+            MailPlists.unsyncedRulesName,
+            [["RuleName": "Local only", "Enabled": true]]
+        )
+        try fixture.writePlist(
+            MailPlists.rulesActiveStateName,
+            ["data": ["r1": ["value": false]]]
+        )
+
+        let rules = try await call("mail_rules_list")
+        let ruleRows = try XCTUnwrap(rules.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(rules.objectValue?["count"], .int(2))
+        XCTAssertEqual(ruleRows.count, 2)
+        XCTAssertEqual(ruleRows[0].objectValue?["name"], "Receipts")
+        XCTAssertEqual(ruleRows[0].objectValue?["synced"], .bool(true))
+        // The active-state list wins over the rule's own Enabled value.
+        XCTAssertEqual(ruleRows[0].objectValue?["active"], .bool(false))
+        XCTAssertEqual(
+            ruleRows[0].objectValue?["criteria"]?.objectValue?["expression"],
+            "subject contains receipt"
+        )
+        XCTAssertEqual(ruleRows[1].objectValue?["name"], "Local only")
+        XCTAssertEqual(ruleRows[1].objectValue?["synced"], .bool(false))
+        XCTAssertEqual(ruleRows[1].objectValue?["active"], .bool(true))
+        XCTAssertEqual(ruleRows[1].objectValue?["id"], "Local only")
+
+        try fixture.writePlist(
+            "Signatures/AllSignatures.plist",
+            [
+                [
+                    "SignatureUniqueId": "s1", "SignatureName": "Work", "Accounts": ["acct-1"],
+                ]
+            ]
+        )
+        try fixture.writeSignature("s1.mailsignature", "Name: Work\n\n-- Oliver")
+        try fixture.writeSignature("s2.mailsignature", "Name: Personal\n\n-- O")
+
+        let signatures = try await call("mail_signatures_list")
+        let signatureRows = try XCTUnwrap(signatures.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(signatureRows.count, 2)
+        XCTAssertEqual(signatureRows[0].objectValue?["name"], "Work")
+        XCTAssertEqual(signatureRows[0].objectValue?["accounts"], .array([.string("acct-1")]))
+        XCTAssertEqual(signatureRows[0].objectValue?["file"], "s1.mailsignature")
+        XCTAssertNil(signatureRows[0].objectValue?["body"])
+        XCTAssertEqual(signatureRows[1].objectValue?["name"], "Personal")
+
+        let withBodies = try await call("mail_signatures_list", ["includeBody": true])
+        let bodyRows = try XCTUnwrap(withBodies.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(bodyRows[0].objectValue?["body"], "-- Oliver")
+        XCTAssertEqual(bodyRows[1].objectValue?["body"], "-- O")
+
+        try fixture.writePlist(
+            MailPlists.syncedSmartMailboxesName,
+            [
+                [
+                    "MailboxID": "sm1", "MailboxName": "Big receipts",
+                    "MailboxAllCriteriaMustBeSatisfied": true,
+                    "MailboxCriteria": ["size": 1000],
+                ]
+            ]
+        )
+        try fixture.writePlist(MailPlists.smartMailboxesLocalName, ["sm1": ["unreadCount": 3]])
+
+        let smart = try await call("mail_smart_mailboxes_list")
+        let smartRows = try XCTUnwrap(smart.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(smartRows.count, 1)
+        XCTAssertEqual(smartRows[0].objectValue?["name"], "Big receipts")
+        XCTAssertEqual(smartRows[0].objectValue?["allCriteriaMustBeSatisfied"], .bool(true))
+        XCTAssertEqual(smartRows[0].objectValue?["evaluated"], .bool(false))
+        XCTAssertEqual(smartRows[0].objectValue?["criteria"]?.objectValue?["size"], .int(1000))
+        XCTAssertEqual(smartRows[0].objectValue?["local"]?.objectValue?["unreadCount"], .int(3))
+    }
+
+    func testRemindMeListToolJoinsByMessageHash() async throws {
+        // 1767225600 is 2026-01-01T00:00:00Z.
+        try fixture.writePlist(
+            MailPlists.remindMeName,
+            [
+                "data": [
+                    "message-1@example.com": [
+                        "value": ["date": 1767225600, "message-id": "<message-1@example.com>"]
+                    ],
+                    "no-such-hash": ["value": ["date": 1767225600]],
+                ]
+            ]
+        )
+
+        let result = try await call("mail_remind_me_list")
+        XCTAssertEqual(result.objectValue?["count"], .int(2))
+        XCTAssertEqual(result.objectValue?["join"]?.objectValue?["joined"], .int(1))
+        XCTAssertTrue(
+            result.objectValue?["unavailable"]?.objectValue?["readLaterDate"]?.stringValue?
+                .contains("read_later_date") ?? false
+        )
+        let items = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[0].objectValue?["id"], "V10:1:1")
+        XCTAssertEqual(items[0].objectValue?["date"], "2026-01-01T00:00:00Z")
+        XCTAssertEqual(items[0].objectValue?["source"], "remindMe")
+        XCTAssertEqual(
+            items[0].objectValue?["message"]?.objectValue?["subject"],
+            "Quarterly budget"
+        )
+        XCTAssertEqual(items[1].objectValue?["id"], .null)
+        XCTAssertEqual(items[1].objectValue?["message"], .null)
+
+        let page = try await call("mail_remind_me_list", ["limit": 1, "offset": 1])
+        XCTAssertEqual(page.objectValue?["count"], .int(2))
+        XCTAssertEqual(page.objectValue?["itemListElement"]?.arrayValue?.count, 1)
+
+        // A mailbox scope keeps only joined matches, as the engine does.
+        let inboxOnly = try await call("mail_remind_me_list", ["mailbox": "INBOX"])
+        XCTAssertEqual(inboxOnly.objectValue?["count"], .int(1))
+        let archiveOnly = try await call("mail_remind_me_list", ["mailbox": "Archive"])
+        XCTAssertEqual(archiveOnly.objectValue?["count"], .int(0))
+    }
+
+    func testUnsubscribeInfoTool() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: List Bot <bot@example.com>
+                Subject: Quarterly budget
+                List-Id: <list.example.com>
+                List-Unsubscribe: <mailto:leave@example.com>, <https://example.com/unsub>
+                List-Unsubscribe-Post: List-Unsubscribe=One-Click
+                MIME-Version: 1.0
+                Content-Type: text/plain; charset=utf-8
+
+                Body
+                """
+        )
+        try fixture.writePlist(
+            MailPlists.listUnsubscribeInfoName,
+            [
+                "data": [
+                    "L:<list.example.com>": ["value": "accepted"],
+                    "S:List Bot <bot@example.com>": ["value": "ignored"],
+                ]
+            ]
+        )
+
+        let result = try await call("mail_messages_unsubscribe_info", ["id": "V10:1:1"])
+        XCTAssertEqual(
+            result.objectValue?["targets"]?.arrayValue,
+            [
+                ["type": .string("mailto"), "uri": .string("mailto:leave@example.com")],
+                ["type": .string("http"), "uri": .string("https://example.com/unsub")],
+            ]
+        )
+        XCTAssertEqual(result.objectValue?["oneClickHeader"], .bool(true))
+        // The list decision wins over the sender decision.
+        XCTAssertEqual(result.objectValue?["decision"], "accepted")
+        XCTAssertEqual(result.objectValue?["type"]?.objectValue?["present"], .bool(false))
+        XCTAssertTrue(
+            result.objectValue?["unavailable"]?.objectValue?["unsubscribeType"]?.stringValue?
+                .contains("unsubscribe_type") ?? false
+        )
+    }
+
     private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
         let result = try await service.call(tool: tool, with: arguments)
         return try XCTUnwrap(result, "No tool is named \(tool).")
@@ -614,6 +931,263 @@ final class MailIndexTests: XCTestCase {
         (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
             $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
         }
+    }
+}
+
+/// Pure Tier C decoding and resolution tests.
+final class MailTierCTests: XCTestCase {
+    func testPlistValueConversionPreservesTypes() {
+        let plist: [String: Any] = [
+            "on": NSNumber(value: true),
+            "count": NSNumber(value: 42),
+            "ratio": NSNumber(value: 1.5),
+            "name": "x",
+            "when": Date(timeIntervalSince1970: 1767225600),
+            "items": [NSNumber(value: 1), "two"],
+        ]
+        let value = MailPlists.value(from: plist).objectValue
+        XCTAssertEqual(value?["on"], .bool(true))
+        XCTAssertEqual(value?["count"], .int(42))
+        XCTAssertEqual(value?["ratio"], .double(1.5))
+        XCTAssertEqual(value?["name"], "x")
+        XCTAssertEqual(value?["when"], "2026-01-01T00:00:00Z")
+        XCTAssertEqual(value?["items"], .array([.int(1), .string("two")]))
+        XCTAssertEqual(MailPlists.value(from: nil), .null)
+    }
+
+    func testUnwrapUbiquitousShapes() {
+        let wrapped: [String: Any] = [
+            "data": [
+                "a": ["value": NSNumber(value: 1)],
+                "b": "plain",
+            ]
+        ]
+        let unwrapped = MailPlists.unwrapUbiquitous(wrapped)
+        XCTAssertEqual(unwrapped.count, 2)
+        XCTAssertEqual(unwrapped["a"] as? NSNumber, NSNumber(value: 1))
+        XCTAssertEqual(unwrapped["b"] as? String, "plain")
+        // Bare dictionaries pass through; non-dictionaries unwrap to empty.
+        XCTAssertEqual(MailPlists.unwrapUbiquitous(["x": NSNumber(value: 2)])["x"] as? NSNumber, NSNumber(value: 2))
+        XCTAssertTrue(MailPlists.unwrapUbiquitous([NSNumber(value: 1)]).isEmpty)
+        XCTAssertTrue(MailPlists.unwrapUbiquitous(nil).isEmpty)
+    }
+
+    func testDecodeRulesKeyedArchiver() throws {
+        let rules = NSArray(array: [
+            NSDictionary(dictionary: ["RuleName": "Archived", "RuleId": "k1", "Enabled": true])
+        ])
+        let data = try NSKeyedArchiver.archivedData(withRootObject: rules, requiringSecureCoding: false)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        let decoded = MailPlists.rules(synced: plist, unsynced: nil, active: nil)
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertEqual(decoded.first?.objectValue?["name"], "Archived")
+        XCTAssertEqual(decoded.first?.objectValue?["id"], "k1")
+        XCTAssertEqual(decoded.first?.objectValue?["active"], .bool(true))
+        XCTAssertEqual(decoded.first?.objectValue?["synced"], .bool(true))
+    }
+
+    func testParseMailSignatureVariants() {
+        let parsed = MailPlists.parseMailSignature("Name: Work\nX-Other: y\n\n-- Oliver")
+        XCTAssertEqual(parsed.name, "Work")
+        XCTAssertEqual(parsed.headers["X-Other"], "y")
+        XCTAssertEqual(parsed.body, "-- Oliver")
+
+        let bare = MailPlists.parseMailSignature("no headers here")
+        XCTAssertNil(bare.name)
+        XCTAssertEqual(bare.body, "no headers here")
+    }
+
+    func testSearchScopeResolution() throws {
+        let rows = [
+            MailSearchScope.Row(
+                idDescription: "V10:1",
+                rowID: 1,
+                name: "INBOX",
+                url: "imap://A/INBOX",
+                role: .inbox,
+                accountID: "A",
+                accountEmail: "a@example.com"
+            ),
+            MailSearchScope.Row(
+                idDescription: "V10:2",
+                rowID: 2,
+                name: "INBOX",
+                url: "imap://B/INBOX",
+                role: .inbox,
+                accountID: "B",
+                accountEmail: "b@example.com"
+            ),
+            MailSearchScope.Row(
+                idDescription: "V10:3",
+                rowID: 3,
+                name: "Archive",
+                url: "imap://A/Archive",
+                role: .archive,
+                accountID: "A",
+                accountEmail: "a@example.com"
+            ),
+        ]
+
+        // Account scope narrows the mailbox match to that account's INBOX.
+        let scoped = try MailSearchScope.resolve(account: "a@example.com", mailbox: "inbox", mailboxes: rows)
+        XCTAssertEqual(scoped.mailboxRowIDs, [1])
+        XCTAssertEqual(scoped.singleMailboxID?.description, "V10:1")
+
+        // A role matches across accounts.
+        let role = try MailSearchScope.resolve(account: nil, mailbox: "inbox", mailboxes: rows)
+        XCTAssertEqual(role.mailboxRowIDs, [1, 2])
+        XCTAssertNil(role.singleMailboxID)
+
+        // An account alone selects all of its mailboxes.
+        let accountOnly = try MailSearchScope.resolve(account: "A", mailbox: nil, mailboxes: rows)
+        XCTAssertEqual(accountOnly.mailboxRowIDs, [1, 3])
+
+        let byID = try MailSearchScope.resolve(account: nil, mailbox: "V10:3", mailboxes: rows)
+        XCTAssertEqual(byID.mailboxRowIDs, [3])
+        let byDigits = try MailSearchScope.resolve(account: nil, mailbox: "2", mailboxes: rows)
+        XCTAssertEqual(byDigits.mailboxRowIDs, [2])
+        let byURL = try MailSearchScope.resolve(account: nil, mailbox: "imap://B/INBOX", mailboxes: rows)
+        XCTAssertEqual(byURL.mailboxRowIDs, [2])
+
+        XCTAssertThrowsError(try MailSearchScope.resolve(account: "example", mailbox: nil, mailboxes: rows)) { error in
+            XCTAssertTrue(String(describing: error).contains("ambiguous"))
+        }
+        XCTAssertThrowsError(
+            try MailSearchScope.resolve(account: "nobody@nowhere.test", mailbox: nil, mailboxes: rows)
+        ) { error in
+            XCTAssertTrue(String(describing: error).contains("unknown account"))
+        }
+        XCTAssertThrowsError(try MailSearchScope.resolve(account: nil, mailbox: "NoSuchBox", mailboxes: rows)) {
+            error in
+            XCTAssertTrue(String(describing: error).contains("does not exist in the local index"))
+        }
+    }
+
+    func testRemindMeJoinAndHashAliases() {
+        XCTAssertEqual(MailRemindMe.normalizedHash("007"), .int(7))
+        XCTAssertEqual(MailRemindMe.normalizedHash(" message-1@example.com "), "message-1@example.com")
+        XCTAssertTrue(MailRemindMe.aliases(for: "007").contains("7"))
+        XCTAssertTrue(MailRemindMe.aliases(for: "-5").contains("-5"))
+
+        let entries = MailRemindMe.entries(
+            fromPlist: [
+                "data": [
+                    "42": ["value": ["date": 1767225600, "message-id": "<m42@example.com>"]],
+                    "missing": ["value": ["date": 1767312000]],
+                ]
+            ] as [String: Any]
+        )
+        XCTAssertEqual(entries.count, 2)
+
+        let messages = [
+            MailRemindMe.MessageRow(
+                id: "V10:1:9",
+                mailboxRowID: 1,
+                subject: "Hash me",
+                sender: "a@example.com",
+                date: MailFixture.date("2026-01-15T09:00:00Z"),
+                isRead: false,
+                messageID: "42",
+                mailboxURL: nil
+            )
+        ]
+        let joined = MailRemindMe.join(
+            entries: entries,
+            messages: messages,
+            fields: .standard,
+            mailboxRowIDs: nil,
+            unreadOnly: false,
+            since: nil
+        )
+        XCTAssertEqual(joined.joinedCount, 1)
+        XCTAssertEqual(joined.items.count, 2)
+        XCTAssertEqual(joined.items[0].objectValue?["id"], "V10:1:9")
+        XCTAssertEqual(joined.items[0].objectValue?["messageIdHash"], .int(42))
+        XCTAssertEqual(joined.items[0].objectValue?["messageId"], "<m42@example.com>")
+        XCTAssertEqual(joined.items[1].objectValue?["messageIdHash"], "missing")
+        XCTAssertEqual(joined.items[1].objectValue?["message"], .null)
+
+        // A scope filter drops both read matches and unjoined entries.
+        let readMessages = [
+            MailRemindMe.MessageRow(
+                id: "V10:1:9",
+                mailboxRowID: 1,
+                subject: "Hash me",
+                sender: "a@example.com",
+                date: MailFixture.date("2026-01-15T09:00:00Z"),
+                isRead: true,
+                messageID: "42",
+                mailboxURL: nil
+            )
+        ]
+        let scoped = MailRemindMe.join(
+            entries: entries,
+            messages: readMessages,
+            fields: .standard,
+            mailboxRowIDs: nil,
+            unreadOnly: true,
+            since: nil
+        )
+        XCTAssertEqual(scoped.items.count, 0)
+    }
+
+    func testUnsubscribeParsingAndDecisions() {
+        let angle = MailUnsubscribe.targets(
+            in: "<mailto:leave@example.com>, <https://example.com/unsub> <mailto:leave@example.com>"
+        )
+        XCTAssertEqual(angle.map(\.uri), ["mailto:leave@example.com", "https://example.com/unsub"])
+        XCTAssertEqual(angle.map(\.type), ["mailto", "http"])
+
+        let bare = MailUnsubscribe.targets(in: "mailto:a@example.com https://x.test/u,")
+        XCTAssertEqual(bare.map(\.uri), ["mailto:a@example.com", "https://x.test/u"])
+
+        XCTAssertTrue(MailUnsubscribe.targets(in: nil).isEmpty)
+        XCTAssertTrue(MailUnsubscribe.targets(in: "  ").isEmpty)
+        XCTAssertTrue(MailUnsubscribe.isOneClick(header: "List-Unsubscribe=One-Click"))
+        XCTAssertFalse(MailUnsubscribe.isOneClick(header: "List-Unsubscribe=Post"))
+
+        XCTAssertEqual(
+            MailUnsubscribe.decodeType(code: 3).objectValue?["flags"],
+            .array([.string("mailto"), .string("http")])
+        )
+        XCTAssertEqual(MailUnsubscribe.decodeType(code: 3).objectValue?["usable"], .bool(true))
+        XCTAssertEqual(MailUnsubscribe.decodeType(code: 0).objectValue?["present"], .bool(true))
+        XCTAssertEqual(MailUnsubscribe.decodeType(code: 0).objectValue?["usable"], .bool(false))
+        XCTAssertEqual(MailUnsubscribe.decodeType(code: nil).objectValue?["present"], .bool(false))
+
+        let decisions = MailUnsubscribe.decodeDecisions(
+            plist: [
+                "data": [
+                    "L:list-1": ["value": "accepted"],
+                    "S:bot@example.com": ["value": ["decision": "ignored"]],
+                    "other": "accepted",
+                ]
+            ] as [String: Any]
+        )
+        XCTAssertEqual(decisions.count, 3)
+        XCTAssertEqual(MailUnsubscribe.lookup(decisions, listID: "list-1", sender: "bot@example.com"), "accepted")
+        XCTAssertEqual(MailUnsubscribe.lookup(decisions, listID: nil, sender: "bot@example.com"), "ignored")
+        XCTAssertEqual(MailUnsubscribe.lookup(decisions, listID: nil, sender: nil), .null)
+    }
+}
+
+extension MailFixture {
+    /// The MailData folder plists live in.
+    var mailDataURL: URL { version.appendingPathComponent("MailData") }
+
+    /// Writes one property list under MailData.
+    func writePlist(_ name: String, _ object: Any) throws {
+        let url = mailDataURL.appendingPathComponent(name)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0).write(to: url)
+    }
+
+    /// Writes one `.mailsignature` file in the Signatures folder.
+    func writeSignature(_ name: String, _ text: String) throws {
+        try Data(text.utf8).write(to: mailDataURL.appendingPathComponent("Signatures/\(name)"))
     }
 }
 
