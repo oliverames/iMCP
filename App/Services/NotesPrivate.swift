@@ -302,21 +302,7 @@ enum NotesPrivate {
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
         case "notes_stored_transcript": return try storedTranscript(args)
-        case "notes_append_rich":
-            try reject(args, allowed: ["id", "content", "format", "expectedContentHash", "linkify"])
-            let format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
-            let id = try noteID(args)
-            let content = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
-            let expected = try expectedHash(args, for: id)
-            guard !expected.isEmpty else {
-                throw fail(
-                    "missing_expectedContentHash",
-                    "expectedContentHash is required: read the note with notes_get and pass its contentHash."
-                )
-            }
-            var out: [String: Any] = ["id": id, "content": content, "format": format]
-            if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
-            return Request(action: "append", args: out, expectedHashes: expected)
+        case "notes_append_rich": return try appendRich(args)
         case "notes_create_markdown":
             try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
             var markdown: String
@@ -352,6 +338,203 @@ enum NotesPrivate {
             return Request(action: "create_markdown", args: out)
         default:
             throw fail("unknown_tool", "Unknown private Notes tool \(tool).")
+        }
+    }
+
+    /// The rich append: `content`, or `blocks` rendered as Markdown (format forced to markdown), at
+    /// the end (`position` end, the default) or below the title (`position` start). The engine's
+    /// guarded two-step add-content maps onto it: `dryRun` previews and returns a revisionBefore
+    /// token, and `revisionBefore` (or the engine's spelling) derives the expected content hash
+    /// the write is held to. `folderIdentifier` is checked by the bridge in the call that writes.
+    private static func appendRich(_ args: [String: Any]) throws -> Request {
+        try reject(
+            args,
+            allowed: [
+                "id", "note_id", "note_uuid", "content", "blocks", "format", "position", "linkify",
+                "expectedContentHash", "folderIdentifier", "folder_identifier",
+                "dryRun", "dry_run", "revisionBefore", "revision_before",
+                "preserveAttachments", "preserve_attachments",
+            ]
+        )
+        let id = try appendNoteID(args)
+        let position = try appendPosition(args)
+        let dryRun = try appendFlag(args, "dryRun", "dry_run")
+        let preserve = try appendFlag(args, "preserveAttachments", "preserve_attachments")
+        let folder = try folderGuard(args)
+        let hasContent = args["content"] != nil && !(args["content"] is NSNull)
+        let hasBlocks = args["blocks"] != nil && !(args["blocks"] is NSNull)
+        guard !(hasContent && hasBlocks) else {
+            throw fail("invalid_arguments", "Pass content or blocks, not both.")
+        }
+        let format: String
+        let content: String
+        if hasBlocks {
+            if let given = try string(args, "format", limit: 20)?.lowercased(), given != "markdown" {
+                throw fail(
+                    "invalid_format",
+                    "blocks are added as Markdown, so format must be markdown or left out."
+                )
+            }
+            format = "markdown"
+            guard let blocks = args["blocks"] as? [Any] else {
+                throw fail("invalid_blocks", "blocks must be an array of blocks.")
+            }
+            if let first = blocks.first as? [String: Any], first["type"] as? String == "title" {
+                throw fail(
+                    "invalid_blocks",
+                    "\(position == "start" ? "prepend" : "append") does not accept a title block"
+                )
+            }
+            do {
+                content = try markdownFromNoteBlocks(blocks)
+            } catch let error as NoteBlocksError {
+                throw fail("invalid_blocks", error.message)
+            }
+            guard !content.isEmpty else {
+                throw fail("invalid_blocks", "blocks must contain at least one block.")
+            }
+            guard content.count <= maxContentLength else {
+                throw fail(
+                    "invalid_content",
+                    "content can be at most \(maxContentLength) characters."
+                )
+            }
+            if preserve { try validatePreservedAppendBlocks(blocks) }
+        } else {
+            format = try args["format"] == nil ? "plaintext" : oneOf(args, "format", ["plaintext", "markdown"])
+            content = try string(args, "content", required: true, limit: maxContentLength, trim: false)!
+        }
+        let expectedText = try string(args, "expectedContentHash", limit: 128)
+        let revisionText = try appendRevisionText(args)
+        let expected: [String: String]
+        if dryRun {
+            guard revisionText == nil else {
+                throw fail("invalid_arguments", "dryRun takes no revisionBefore.")
+            }
+            guard expectedText == nil else {
+                throw fail("invalid_arguments", "dryRun takes no expectedContentHash.")
+            }
+            expected = [:]
+        } else if let revisionText {
+            let revision: MoveRevision
+            do {
+                revision = try decodeMoveRevision(revisionText, what: "append")
+            } catch let error as MoveRevisionError {
+                throw fail("invalid_revisionBefore", error.message)
+            }
+            if let expectedText, expectedText != revision.hash {
+                throw fail(
+                    "invalid_arguments",
+                    "Pass revisionBefore or expectedContentHash, not both unless they agree."
+                )
+            }
+            expected = [id: revision.hash]
+        } else if let expectedText {
+            expected = [id: expectedText]
+        } else {
+            throw fail(
+                "missing_expectedContentHash",
+                "expectedContentHash is required: read the note with notes_get and pass its contentHash. "
+                    + "Or run with dryRun first and pass its revisionBefore."
+            )
+        }
+        var out: [String: Any] = ["id": id, "content": content, "format": format, "position": position]
+        if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
+        if let folder { out["folderIdentifier"] = folder }
+        if preserve { out["preserveAttachments"] = true }
+        if dryRun { out["dryRun"] = true }
+        return Request(action: "append", args: out, expectedHashes: expected)
+    }
+
+    /// The note `id`, under any of the spellings the engine's tools took (`note_id`, `note_uuid`).
+    private static func appendNoteID(_ args: [String: Any]) throws -> String {
+        var values: [String] = []
+        for key in ["id", "note_id", "note_uuid"] {
+            if let value = try string(args, key, limit: 600) {
+                values.append(try noteIdentifier(value))
+            }
+        }
+        guard let first = values.first else { throw fail("missing_id", "id is required.") }
+        guard values.allSatisfy({ $0.caseInsensitiveCompare(first) == .orderedSame }) else {
+            throw fail("invalid_arguments", "Pass id, note_id, or note_uuid, not conflicting values.")
+        }
+        return first
+    }
+
+    /// Where the added text goes: "end" (the engine's append) or "start" (its prepend, below the
+    /// title), under either spelling. The default is the end.
+    private static func appendPosition(_ args: [String: Any]) throws -> String {
+        guard let raw = try string(args, "position", limit: 20) else { return "end" }
+        switch raw.lowercased() {
+        case "end", "append": return "end"
+        case "start", "prepend": return "start"
+        default:
+            throw fail(
+                "invalid_position",
+                "position must be start or end (the engine's prepend and append also work)."
+            )
+        }
+    }
+
+    /// A boolean under its camelCase and engine spellings; both given and disagreeing refuses.
+    private static func appendFlag(_ args: [String: Any], _ camel: String, _ snake: String) throws -> Bool {
+        let camelValue = try bool(args, camel)
+        let snakeValue = try bool(args, snake)
+        if let camelValue, let snakeValue, camelValue != snakeValue {
+            throw fail("invalid_arguments", "Pass \(camel) or \(snake), not both.")
+        }
+        return camelValue ?? snakeValue ?? false
+    }
+
+    /// The revisionBefore token, under either spelling.
+    private static func appendRevisionText(_ args: [String: Any]) throws -> String? {
+        let camel = try string(args, "revisionBefore", limit: 1024)
+        let snake = try string(args, "revision_before", limit: 1024)
+        if let camel, let snake, camel != snake {
+            throw fail("invalid_arguments", "Pass revisionBefore or revision_before, not both.")
+        }
+        return camel ?? snake
+    }
+
+    /// The text-only incoming blocks an attachment-preserving append takes, as the engine's compose
+    /// validates them: no divider, table, attachment, rich link card, or note-link run, because any
+    /// of those would add an attachment the preservation could not account for.
+    private static func validatePreservedAppendBlocks(_ blocks: [Any]) throws {
+        for (index, raw) in blocks.enumerated() {
+            guard let block = raw as? [String: Any] else { continue }
+            let type = block["type"] as? String ?? ""
+            if ["divider", "attachment", "table"].contains(type) {
+                throw fail(
+                    "invalid_blocks",
+                    "block \(index) (\(type)): attachment-preserving append accepts text and inline hyperlinks only"
+                )
+            }
+            if type == "link" {
+                let mode = (block["linkMode"] as? String) ?? (block["mode"] as? String) ?? "rich"
+                if mode == "rich" {
+                    throw fail(
+                        "invalid_blocks",
+                        "block \(index) (link): attachment-preserving append rejects rich link cards; use raw or hyperlink mode"
+                    )
+                }
+            }
+            var runs: [[String: Any]] = []
+            if let blockRuns = block["runs"] as? [Any] {
+                runs += blockRuns.compactMap { $0 as? [String: Any] }
+            }
+            if let items = block["items"] as? [Any] {
+                for item in items {
+                    if let itemRuns = (item as? [String: Any])?["runs"] as? [Any] {
+                        runs += itemRuns.compactMap { $0 as? [String: Any] }
+                    }
+                }
+            }
+            if runs.contains(where: { $0["noteLink"] != nil && !($0["noteLink"] is NSNull) }) {
+                throw fail(
+                    "invalid_blocks",
+                    "block \(index): attachment-preserving append does not accept noteLink runs; use link --mode note"
+                )
+            }
         }
     }
 
@@ -777,6 +960,17 @@ enum NotesPrivate {
             guard let flag = args["dryRun"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
             return !flag.boolValue
         }
+        // A dry run of the rich append previews the add and writes nothing.
+        if tool == "notes_append_rich" {
+            for key in ["dryRun", "dry_run"] {
+                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                    flag.boolValue
+                {
+                    return false
+                }
+            }
+            return true
+        }
         // The action as validation reads it, so this check and the bridge act on the same value.
         guard let reads = readActions[tool],
             let action = (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -835,6 +1029,95 @@ enum NotesPrivate {
         return Request(action: request.action, args: args)
     }
 
+    /// A dry run of the rich append: writes nothing and returns the revisionBefore token for the
+    /// real append, binding the note, the folder it is in, and a hash of its text. The bridge
+    /// revision (the same read `holdingRevisions` takes) resolves the note to the Notes app's id
+    /// for the scripting read that gives the folder and the hash, and a folderIdentifier the
+    /// caller named is checked here as the bridge checks it in the writing call.
+    private static func appendPreview(
+        _ request: Request,
+        bridge: Bridge,
+        runner: any NotesScriptRunning
+    ) async throws -> [String: Any] {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The append preview lost the note's id.")
+        }
+        let read = try await bridge(Request(action: "revision", args: ["id": id]))
+        guard let scriptID = read["id"] as? String, read["revision"] as? String != nil else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
+        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        if current.isPasswordProtected {
+            throw fail(
+                "note_locked",
+                "That note is password protected, so its contents cannot be read."
+            )
+        }
+        if let folder = request.args["folderIdentifier"] as? String {
+            let known = [current.folderID, read["folderIdentifier"] as? String, read["folderId"] as? String]
+                .compactMap { $0 }
+            guard known.contains(where: { $0.caseInsensitiveCompare(folder) == .orderedSame }) else {
+                throw fail(
+                    "folder_changed",
+                    "The note is not in folder \(folder). Nothing was written."
+                )
+            }
+        }
+        var result: [String: Any] = [
+            "id": scriptID,
+            "name": current.title,
+            "title": current.title,
+            "dryRun": true,
+            "revisionBefore": encodeMoveRevision(
+                MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+            ),
+            "position": request.args["position"] ?? "end",
+        ]
+        if let folderUUID = read["folderIdentifier"] as? String, !folderUUID.isEmpty {
+            result["folderIdentifier"] = folderUUID
+        } else if !current.folderID.isEmpty {
+            result["folderIdentifier"] = current.folderID
+        }
+        if request.args["preserveAttachments"] as? Bool == true {
+            result["preserveAttachments"] = true
+        }
+        return shape(result, isWrite: false)
+    }
+
+    /// Refuses a rich append whose revisionBefore was issued for another note, or for this note in
+    /// another folder. The hash half of the token is checked by `holdingRevisions`, which holds the
+    /// write to the bridge revision taken after that check, as it holds an expectedContentHash.
+    private static func appendRevisionCheck(
+        _ request: Request,
+        _ token: String,
+        bridge: Bridge,
+        runner: any NotesScriptRunning
+    ) async throws {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The append lost the note's id.")
+        }
+        let revision: MoveRevision
+        do {
+            revision = try decodeMoveRevision(token, what: "append")
+        } catch let error as MoveRevisionError {
+            throw fail("invalid_revisionBefore", error.message)
+        }
+        let read = try await bridge(Request(action: "revision", args: ["id": id]))
+        guard let scriptID = read["id"] as? String else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the note.")
+        }
+        guard revision.note == scriptID else {
+            throw fail("invalid_arguments", "revisionBefore was issued for a different note")
+        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        guard revision.folder == current.folderID else {
+            throw fail(
+                "folder_changed",
+                "the note is no longer in the folder it was in for the dry run; run the append with dryRun again"
+            )
+        }
+    }
+
     /// Validates a tool call, runs it, and shapes the result. The settings are checked first.
     static func run(
         tool: String,
@@ -880,6 +1163,16 @@ enum NotesPrivate {
         let write = isWrite(tool: tool, arguments: arguments)
         if write, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", writesDisabledMessage)
+        }
+        if tool == "notes_append_rich" {
+            if request.args["dryRun"] as? Bool == true {
+                return try await appendPreview(request, bridge: bridge, runner: runner)
+            }
+            let revisionText =
+                (arguments["revisionBefore"] as? String) ?? (arguments["revision_before"] as? String)
+            if let revisionText {
+                try await appendRevisionCheck(request, revisionText, bridge: bridge, runner: runner)
+            }
         }
         var cardNote: String?
         if request.action == "link.url", request.args["card"] as? Bool == true {

@@ -756,13 +756,20 @@ static void requireUnchanged(id note, NSDictionary *args, NSManagedObjectContext
 
 #pragma mark - Actions: reads
 
-/// The note's Notes-app id and the revision of its saved state, for a guarded write.
+/// The note's Notes-app id and the revision of its saved state, for a guarded write. Its folder's
+/// identifier and id ride along, so a preview can check a folderIdentifier in either form.
 static NSDictionary *actionRevision(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireReadable(note);
-        return @{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note) };
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note) }];
+        id folder = safeValue(note, @"folder");
+        if (folder) {
+            out[@"folderIdentifier"] = nn(strVal(folder, @"identifier"));
+            out[@"folderId"] = nn(noteURI(folder));
+        }
+        return out;
     });
 }
 
@@ -1947,6 +1954,7 @@ static NSDictionary *actionAppend(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         requireUnchanged(note, args, m);
+        requireFolder(note, args[@"folderIdentifier"]);
         requireEditable(note);
         NSString *content = args[@"content"];
         NSUInteger linksAdded = 0;
@@ -1954,21 +1962,77 @@ static NSDictionary *actionAppend(NSDictionary *args) {
         NSAttributedString *before = bodyOf(note);
         NSString *beforeText = [before.string copy];
         NSUInteger objectsBefore = bodyObjects(note, m, NO).count;
-        NSMutableAttributedString *full = [NSMutableAttributedString new];
-        NSAttributedString *sep = separatorFor(before);
-        if (sep) [full appendAttributedString:sep];
-        [full appendAttributedString:add];
-        appendTo(note, full);
-        saveContext(m);
+        BOOL prepend = [args[@"position"] isEqualToString:@"start"];
         NSString *needle = cleanText(add.string);
-        NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
-            NSString *now = bodyOf(fn).string;
-            BOOL kept = [now hasPrefix:beforeText];
-            BOOL appended = needle.length == 0 || [[now substringFromIndex:MIN(beforeText.length, now.length)] containsString:needle];
-            BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
-            return @{ @"ok" : @(kept && appended && objects), @"length" : @(now.length) };
-        });
-        return writeResult(@{ @"id" : nn(noteURI(note)), @"title" : nn(strVal(note, @"title")), @"appendedCharacters" : @(add.length), @"linksAdded" : @(linksAdded), @"length" : res[@"length"] }, [res[@"ok"] boolValue], @"The existing text and objects, or the new text, did not read back as expected.");
+        NSDictionary *res;
+        if (!prepend) {
+            NSMutableAttributedString *full = [NSMutableAttributedString new];
+            NSAttributedString *sep = separatorFor(before);
+            if (sep) [full appendAttributedString:sep];
+            [full appendAttributedString:add];
+            appendTo(note, full);
+            saveContext(m);
+            res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+                NSString *now = bodyOf(fn).string;
+                BOOL kept = [now hasPrefix:beforeText];
+                BOOL appended = needle.length == 0 || [[now substringFromIndex:MIN(beforeText.length, now.length)] containsString:needle];
+                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
+                return @{ @"ok" : @(kept && appended && objects), @"length" : @(now.length) };
+            });
+        } else {
+            // Below the title, above the existing body, as the engine's compose prepend splices:
+            // at index zero the added text's first line would become the note's title. A title-only
+            // note has no line feed yet, so the insertion closes the title with its own style and
+            // the new text follows it; an empty note takes the text at zero.
+            NSRange titleBreak = [beforeText rangeOfString:@"\n"];
+            NSUInteger insertIndex;
+            NSMutableAttributedString *insertion = [NSMutableAttributedString new];
+            if (titleBreak.location != NSNotFound) {
+                insertIndex = NSMaxRange(titleBreak);
+                [insertion appendAttributedString:add];
+                if (insertIndex < beforeText.length && insertion.length && ![insertion.string hasSuffix:@"\n"]) {
+                    NSAttributedString *sep = separatorFor(add);
+                    [insertion appendAttributedString:sep ?: [[NSAttributedString alloc] initWithString:@"\n"]];
+                }
+            } else if (before.length) {
+                insertIndex = before.length;
+                NSAttributedString *sep = separatorFor(before);
+                if (sep) [insertion appendAttributedString:sep];
+                [insertion appendAttributedString:add];
+            } else {
+                insertIndex = 0;
+                [insertion appendAttributedString:add];
+            }
+            SEL sel = SEL_(replaceCharactersInRange:withAttributedString:options:error:);
+            need(note, sel);
+            NSError *e = nil;
+            if (!((BReplace)objc_msgSend)(note, sel, NSMakeRange(insertIndex, 0), insertion, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+            saveContext(m);
+            NSString *prefix = [beforeText substringToIndex:insertIndex];
+            NSString *suffix = [beforeText substringFromIndex:insertIndex];
+            res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+                NSString *now = bodyOf(fn).string;
+                BOOL keptPrefix = [now hasPrefix:prefix];
+                BOOL keptSuffix = suffix.length == 0 || [now hasSuffix:suffix];
+                NSString *middle = now.length > prefix.length + suffix.length ? [now substringWithRange:NSMakeRange(prefix.length, now.length - prefix.length - suffix.length)] : @"";
+                BOOL inserted = needle.length == 0 || [middle containsString:needle];
+                BOOL objects = bodyObjects(fn, f, NO).count >= objectsBefore;
+                return @{ @"ok" : @(keptPrefix && keptSuffix && inserted && objects), @"length" : @(now.length) };
+            });
+        }
+        NSMutableDictionary *result = [@{
+            @"id" : nn(noteURI(note)), @"title" : nn(strVal(note, @"title")),
+            @"appendedCharacters" : @(add.length), @"linksAdded" : @(linksAdded), @"length" : res[@"length"],
+            @"position" : prepend ? @"start" : @"end",
+        } mutableCopy];
+        if ([args[@"preserveAttachments"] boolValue]) {
+            // The append above never rewrites the existing body, so its attachment objects stay in
+            // place and the read-back counted them. Their payloads were not snapshotted or
+            // digested before or after, so nothing here vouches for their bytes.
+            result[@"preserveAttachments"] = @YES;
+            result[@"attachmentPayloadsVerified"] = @NO;
+        }
+        return writeResult(result, [res[@"ok"] boolValue], @"The existing text and objects, or the new text, did not read back as expected.");
     });
 }
 

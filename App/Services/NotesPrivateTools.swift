@@ -375,14 +375,31 @@ enum NotesPrivateTools {
             name: "notes_append_rich",
             title: "Append to Note Without Rewriting It",
             description:
-                "Append text to the end of a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). Web and mail addresses in the new text become tappable links unless linkify is false. format markdown uses Notes' native Markdown importer: headings, lists, checklists, bold and italic. It is refused unless expectedContentHash is the contentHash of the note's current text. Verified by reading back that the old text is intact and the new text is present. Needs Allow tools that make changes.",
+                "Append text to a note through Notes' own editor, so existing checklists, tags, tables, links, and attachments are kept (notes_append rewrites the whole body). Pass content (plaintext by default, or format markdown for Notes' native Markdown importer: headings, lists, checklists, bold and italic) or blocks, ordered compose blocks rendered to Markdown first (format is then forced to markdown; attachment blocks and a title block are refused). position end (default) adds after the existing body; position start adds below the title, above the existing body. Web and mail addresses in the new text become tappable links unless linkify is false. The write is refused unless expectedContentHash is the contentHash of the note's current text, or revisionBefore from a dryRun of this tool still matches: with dryRun nothing is written and the result carries that token, binding the note, its folder, and its text hash. folderIdentifier additionally refuses unless the note is still in that folder, checked in the same call that changes it. preserveAttachments says the note's existing attachments must be kept: the append goes through Notes' own editor, which keeps every existing attachment object in place and verifies the old text and objects read back, but it does not freeze or digest the attachments' payloads as the Notes engine's attachment snapshot did, and incoming blocks are then text and inline hyperlinks only. Verified by reading back that the old text is intact and the new text is present. This is iMCP+'s own answer to the Notes engine's notes_preview_add_content and notes_add_content tools, which it replaces. Needs Allow tools that make changes; a dry run writes nothing and works while they are off.",
             properties: [
                 "id": .string(description: idHelp),
-                "content": .string(description: "The text to append"),
+                "note_id": .string(
+                    description: "The same note id as id, under the spelling the Notes engine took."
+                ),
+                "note_uuid": .string(
+                    description: "The same note id as id, under the spelling the Notes engine took."
+                ),
+                "content": .string(description: "The text to append. Pass content or blocks, not both"),
+                "blocks": .array(
+                    description:
+                        "Ordered compose blocks instead of content: objects with a type (body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. Attachment blocks are refused, as are a title block",
+                    items: .object(properties: [:], additionalProperties: true)
+                ),
                 "format": .string(
-                    description: "plaintext (default) or markdown",
+                    description: "plaintext (default) or markdown. With blocks, markdown is forced",
                     default: .string("plaintext"),
                     enum: [.string("plaintext"), .string("markdown")]
+                ),
+                "position": .string(
+                    description:
+                        "end (default) adds after the existing body; start adds below the title, above the existing body. The engine's append and prepend spellings also work",
+                    default: .string("end"),
+                    enum: [.string("end"), .string("start"), .string("append"), .string("prepend")]
                 ),
                 "linkify": .boolean(
                     description:
@@ -390,8 +407,39 @@ enum NotesPrivateTools {
                     default: true
                 ),
                 "expectedContentHash": hashHelp,
+                "folderIdentifier": .string(description: folderGuardHelp),
+                "folder_identifier": .string(
+                    description:
+                        "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                ),
+                "dryRun": .boolean(
+                    description:
+                        "Preview the append without writing anything; the result carries revisionBefore for the real append",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "revisionBefore": .string(
+                    description:
+                        "The revisionBefore a dryRun of this append returned; the append is refused unless the note, its folder, and its text still match it"
+                ),
+                "revision_before": .string(
+                    description: "The same token, under the spelling the Notes engine took."
+                ),
+                "preserveAttachments": .boolean(
+                    description:
+                        "Keep the note's existing attachments: they stay in place through Notes' own editor and read back afterwards, but their payloads are not snapshotted or digested. With blocks, only text and inline hyperlinks are accepted then",
+                    default: false
+                ),
+                "preserve_attachments": .boolean(
+                    description:
+                        "The same switch as preserveAttachments, under the spelling the Notes engine took.",
+                    default: false
+                ),
             ],
-            required: ["id", "content", "expectedContentHash"],
+            required: [],
             defaults: defaults
         )
     }

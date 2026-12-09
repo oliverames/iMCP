@@ -2394,10 +2394,11 @@ func encodeMoveRevision(_ revision: MoveRevision) -> String {
     return data.base64EncodedString()
 }
 
-/// Reads a move revision token, or throws the refusal.
-func decodeMoveRevision(_ token: String) throws -> MoveRevision {
+/// Reads a move revision token, or throws the refusal. `what` names the dry run that issues the token
+/// ("move" for a move, "append" for a rich append), for the refusal's wording.
+func decodeMoveRevision(_ token: String, what: String = "move") throws -> MoveRevision {
     let refusal = MoveRevisionError(
-        message: "revisionBefore is not a token from a dry-run move; run the move with dryRun first"
+        message: "revisionBefore is not a token from a dry-run \(what); run it with dryRun first"
     )
     guard let data = Data(base64Encoded: token),
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

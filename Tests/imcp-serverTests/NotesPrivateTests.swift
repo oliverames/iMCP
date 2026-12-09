@@ -1014,6 +1014,362 @@ final class NotesPrivateTests: XCTestCase {
         )
     }
 
+    func testAppendFromBlocksRendersMarkdownAndRefusesConflicts() throws {
+        let blocks: [Any] = [
+            ["type": "heading", "text": "Next"],
+            ["type": "body", "runs": [["text": "Book", "bold": true]] as [Any]],
+        ]
+        let r = try request("notes_append_rich", ["id": id, "blocks": blocks, "expectedContentHash": "h"])
+        XCTAssertEqual(r.action, "append")
+        XCTAssertEqual(r.args["content"] as? String, "## Next\n**Book**")
+        XCTAssertEqual(r.args["format"] as? String, "markdown")
+        XCTAssertEqual(r.args["position"] as? String, "end")
+        XCTAssertEqual(r.expectedHashes, [id: "h"])
+        XCTAssertEqual(
+            try request(
+                "notes_append_rich",
+                ["id": id, "blocks": blocks, "format": "markdown", "expectedContentHash": "h"]
+            )
+            .args["format"] as? String,
+            "markdown"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                ["id": id, "blocks": blocks, "format": "plaintext", "expectedContentHash": "h"]
+            )?.code,
+            "invalid_format"
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "blocks": blocks, "content": "x", "expectedContentHash": "h"])?
+                .code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                [
+                    "id": id, "blocks": [["type": "attachment", "file": "/tmp/x.png"]] as [Any],
+                    "expectedContentHash": "h",
+                ]
+            )?.code,
+            "invalid_blocks"
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "blocks": [Any](), "expectedContentHash": "h"])?.code,
+            "invalid_blocks"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                ["id": id, "blocks": [["type": "title", "text": "T"]] as [Any], "expectedContentHash": "h"]
+            )?.code,
+            "invalid_blocks"
+        )
+        // The engine's note spellings name the same note.
+        XCTAssertEqual(
+            try request("notes_append_rich", ["note_uuid": id, "content": "x", "expectedContentHash": "h"])
+                .args["id"] as? String,
+            id
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "note_id": other, "content": "x", "expectedContentHash": "h"])?
+                .code,
+            "invalid_arguments"
+        )
+    }
+
+    func testAppendPositionSpellings() throws {
+        func position(_ value: String?) throws -> String? {
+            var arguments: [String: Any] = ["id": id, "content": "x", "expectedContentHash": "h"]
+            arguments["position"] = value
+            return try request("notes_append_rich", arguments).args["position"] as? String
+        }
+        XCTAssertEqual(try position(nil), "end")
+        XCTAssertEqual(try position("end"), "end")
+        XCTAssertEqual(try position("append"), "end")
+        XCTAssertEqual(try position("start"), "start")
+        XCTAssertEqual(try position("prepend"), "start")
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "position": "middle", "expectedContentHash": "h"])?
+                .code,
+            "invalid_position"
+        )
+    }
+
+    func testAppendPreserveAttachmentsTakesTextBlocksOnly() throws {
+        let folder = "F00DF00D-1111-2222-3333-444455556666"
+        let base: [String: Any] = [
+            "id": id, "expectedContentHash": "h", "folder_identifier": folder,
+            "blocks": [["type": "body", "text": "Note"]] as [Any],
+        ]
+        let r = try request("notes_append_rich", base.merging(["preserveAttachments": true]) { _, new in new })
+        XCTAssertEqual(r.args["preserveAttachments"] as? Bool, true)
+        XCTAssertEqual(r.args["folderIdentifier"] as? String, folder)
+        XCTAssertNil(r.args["preserve_attachments"])
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                base.merging(["preserveAttachments": true, "preserve_attachments": false]) { _, new in new }
+            )?.code,
+            "invalid_arguments"
+        )
+        func refusing(_ block: [String: Any]) -> String? {
+            failure(
+                "notes_append_rich",
+                ["id": id, "expectedContentHash": "h", "preserve_attachments": true, "blocks": [block] as [Any]]
+            )?.code
+        }
+        XCTAssertEqual(refusing(["type": "divider"]), "invalid_blocks")
+        XCTAssertEqual(refusing(["type": "table", "rows": [["a"]]]), "invalid_blocks")
+        XCTAssertEqual(refusing(["type": "link", "url": "https://example.com"]), "invalid_blocks")
+        XCTAssertEqual(
+            refusing(["type": "body", "runs": [["noteLink": "ABC12345-1234-1234-1234-1234567890AB"]] as [Any]]),
+            "invalid_blocks"
+        )
+        let hyperlink: [String: Any] = [
+            "type": "link", "url": "https://example.com", "mode": "hyperlink", "text": "Example",
+        ]
+        XCTAssertNotNil(
+            try request(
+                "notes_append_rich",
+                ["id": id, "expectedContentHash": "h", "preserve_attachments": true, "blocks": [hyperlink] as [Any]]
+            )
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                [
+                    "id": id, "content": "x", "expectedContentHash": "h", "folderIdentifier": folder,
+                    "folder_identifier": "other",
+                ]
+            )?.code,
+            "invalid_arguments"
+        )
+    }
+
+    func testAppendDryRunAndRevisionBeforeBuilders() throws {
+        let scriptID = "x-coredata://STORE/ICNote/p9"
+        let token = encodeMoveRevision(MoveRevision(note: scriptID, folder: "f", hash: "abc123"))
+        let preview = try request("notes_append_rich", ["id": id, "content": "x", "dryRun": true])
+        XCTAssertEqual(preview.args["dryRun"] as? Bool, true)
+        XCTAssertEqual(preview.expectedHashes, [:])
+        XCTAssertNil(preview.args["revisionBefore"])
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_append_rich", arguments: ["id": id, "dryRun": true]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_append_rich", arguments: ["id": id, "dry_run": true]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_append_rich", arguments: ["id": id, "content": "x"]))
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "dryRun": true, "expectedContentHash": "h"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "dryRun": true, "revisionBefore": token])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "dryRun": true, "dry_run": false])?.code,
+            "invalid_arguments"
+        )
+        for spelling in ["revisionBefore", "revision_before"] {
+            let applied = try request("notes_append_rich", ["id": id, "content": "x", spelling: token])
+            XCTAssertEqual(applied.expectedHashes, [id: "abc123"], spelling)
+            XCTAssertNil(applied.args["revisionBefore"], spelling)
+            XCTAssertNil(applied.args["expectedContentHash"], spelling)
+        }
+        XCTAssertEqual(
+            try request(
+                "notes_append_rich",
+                ["id": id, "content": "x", "revisionBefore": token, "expectedContentHash": "abc123"]
+            )
+            .expectedHashes,
+            [id: "abc123"]
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                ["id": id, "content": "x", "revisionBefore": token, "expectedContentHash": "no"]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_append_rich",
+                ["id": id, "content": "x", "revisionBefore": token, "revision_before": token + "x"]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "revisionBefore": "not-a-token"])?.code,
+            "invalid_revisionBefore"
+        )
+        // A token in the engine's combined attachment-preserving form is not one this dry run issued.
+        XCTAssertEqual(
+            failure("notes_append_rich", ["id": id, "content": "x", "revisionBefore": "attachments-v1:abc|def"])?.code,
+            "invalid_revisionBefore"
+        )
+        XCTAssertThrowsError(try decodeMoveRevision("not-a-token", what: "append")) { error in
+            XCTAssertTrue(
+                (error as? MoveRevisionError)?.message.contains("not a token from a dry-run append") ?? false
+            )
+        }
+    }
+
+    /// Records a bridge's calls and answers `revision` for the note the runner reads.
+    private final class AppendProbe: @unchecked Sendable {
+        var log: [String] = []
+        var writes: [NotesPrivate.Request] = []
+
+        func bridge(scriptID: String) -> NotesPrivate.Bridge {
+            { request in
+                self.log.append(request.action)
+                if request.action == "revision" {
+                    return [
+                        "id": scriptID, "revision": "r1",
+                        "folderIdentifier": "F00DF00D-1111-2222-3333-444455556666",
+                        "folderId": "x-coredata://STORE/ICFolder/p2",
+                    ]
+                }
+                self.writes.append(request)
+                return ["verified": true]
+            }
+        }
+    }
+
+    func testAppendDryRunMintsTheTokenAndWritesNothing() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(false, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        runner.log = { probe.log.append($0) }
+        let result = try await NotesPrivate.run(
+            tool: "notes_append_rich",
+            arguments: [
+                "note_uuid": id, "position": "prepend", "dry_run": true,
+                "blocks": [["type": "body", "text": "First"]] as [Any],
+            ],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(result["dryRun"] as? Bool, true)
+        XCTAssertNil(result["verified"])
+        XCTAssertEqual(result["position"] as? String, "start")
+        XCTAssertEqual(result["folderIdentifier"] as? String, "F00DF00D-1111-2222-3333-444455556666")
+        let token = try XCTUnwrap(result["revisionBefore"] as? String)
+        XCTAssertEqual(
+            try decodeMoveRevision(token, what: "append"),
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        XCTAssertEqual(probe.log, ["revision", "getNote"])
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testAppendDryRunRefusesANoteInAnotherFolder() async {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_append_rich",
+                arguments: ["id": id, "content": "x", "dryRun": true, "folder_identifier": "nope"],
+                defaults: defaults,
+                bridge: probe.bridge(scriptID: other),
+                runner: runner
+            )
+            XCTFail("expected a refusal")
+        } catch let error as NotesPrivate.Failure {
+            XCTAssertEqual(error.code, "folder_changed")
+        } catch { XCTFail("\(error)") }
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testAppendWithRevisionBeforeIsHeldToTheTokenHash() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        runner.log = { probe.log.append($0) }
+        let token = encodeMoveRevision(
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        let folder = "F00DF00D-1111-2222-3333-444455556666"
+        _ = try await NotesPrivate.run(
+            tool: "notes_append_rich",
+            arguments: [
+                "id": id, "position": "prepend", "revision_before": token, "folder_identifier": folder,
+                "blocks": [["type": "body", "text": "First"]] as [Any],
+            ],
+            defaults: defaults,
+            bridge: probe.bridge(scriptID: other),
+            runner: runner
+        )
+        XCTAssertEqual(probe.log, ["revision", "getNote", "revision", "getNote", "append"])
+        XCTAssertEqual(probe.writes.count, 1)
+        XCTAssertEqual(probe.writes.first?.args["position"] as? String, "start")
+        XCTAssertEqual(probe.writes.first?.args["folderIdentifier"] as? String, folder)
+        XCTAssertEqual(probe.writes.first?.args["format"] as? String, "markdown")
+        XCTAssertEqual(probe.writes.first?.args["content"] as? String, "First")
+        XCTAssertEqual(probe.writes.first?.args["expectedRevisions"] as? [String: String], [id: "r1"])
+    }
+
+    func testAppendRevisionBeforeRefusesAnotherNoteFolderOrText() async {
+        let tokenHash = NotesContentHash.hash(of: "Plan")
+        let cases: [(MoveRevision, String, String?)] = [
+            // A token issued for a different note.
+            (
+                MoveRevision(note: "x-coredata://STORE/ICNote/p999", folder: "f", hash: tokenHash),
+                "invalid_arguments", "different note"
+            ),
+            // A token issued while the note was in another folder.
+            (MoveRevision(note: other, folder: "elsewhere", hash: tokenHash), "folder_changed", nil),
+        ]
+        for (revision, code, message) in cases {
+            let defaults = suite()
+            defaults.set(true, forKey: NotesPrivate.settingKey)
+            NotesWriteTools.setWritesEnabled(true, in: defaults)
+            let probe = AppendProbe()
+            let runner = NoteRunner()
+            do {
+                _ = try await NotesPrivate.run(
+                    tool: "notes_append_rich",
+                    arguments: ["id": id, "content": "x", "revisionBefore": encodeMoveRevision(revision)],
+                    defaults: defaults,
+                    bridge: probe.bridge(scriptID: other),
+                    runner: runner
+                )
+                XCTFail("expected a refusal")
+            } catch let error as NotesPrivate.Failure {
+                XCTAssertEqual(error.code, code)
+                if let message { XCTAssertTrue(error.message.contains(message)) }
+            } catch { XCTFail("\(error)") }
+            XCTAssertTrue(probe.writes.isEmpty)
+        }
+        // The note's text changed since the preview: the hash check refuses before any write.
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let probe = AppendProbe()
+        let runner = NoteRunner()
+        runner.plain = "Changed"
+        let token = encodeMoveRevision(MoveRevision(note: other, folder: "f", hash: tokenHash))
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_append_rich",
+                arguments: ["id": id, "content": "x", "revisionBefore": token],
+                defaults: defaults,
+                bridge: probe.bridge(scriptID: other),
+                runner: runner
+            )
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? NotesWriteError, .stale)
+        }
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
     func testCreateMarkdownTitleBecomesAHeadingOnlyWhenNeeded() throws {
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "body"), "# T\n\nbody")
         XCTAssertEqual(NotesPrivate.createMarkdownBody(title: "T", markdown: "\n# Own\n\nbody"), "\n# Own\n\nbody")
