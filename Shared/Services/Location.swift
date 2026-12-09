@@ -437,6 +437,7 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
     /// A schema.org Place from a geocoded map item. The new MapKit requests expose fewer
     /// address components than CLPlacemark did, so the street and postal code come from
     /// the first lines of the full address representation when it has them.
+    @available(iOS 26.0, macOS 26.0, *)
     private static func placeResult(
         latitude: Double,
         longitude: Double,

@@ -929,6 +929,85 @@ body {
     return card;
   }
 
+  function renderMailDraft(raw) {
+    const data = unwrap(raw);
+    if (!data || data.__error) return renderAuto(raw);
+    const draft = data.draft && typeof data.draft === "object" ? data.draft : data;
+    const card = el("article", "card mac mailmsg");
+    const toText = Array.isArray(draft.to) ? draft.to.join(", ") : oneLine(draft.to || "", 200);
+    card.append(el("div", "mhead", el("div", "ava", "✎"),
+      el("div", "main",
+        el("div", "line", el("span", "who", "Draft"), el("span", "when", "not sent")),
+        el("div", "msubject", oneLine(draft.subject || "", 400) || "(no subject)"),
+        toText ? el("div", "mto", "To: " + toText) : null)));
+    const body = cleanMailBody(draft.body || draft.text || "");
+    const bodyNode = el("div", "mbody", body || "This draft has no text.");
+    card.append(bodyNode);
+    card.afterMount = () => {
+      if (bodyNode.scrollHeight > 340) { card.dataset.long = ""; card.append(moreButton(card)); }
+    };
+    return card;
+  }
+
+  function mailHumanize(key) {
+    const words = String(key).replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+
+  function renderMailChecks(raw) {
+    const data = unwrap(raw);
+    if (!data || data.__error) return renderAuto(raw);
+    const rows = [];
+    const pushRow = (title, ok, sub) => rows.push({
+      title: oneLine(title, 120),
+      mark: ok === true ? "✓" : ok === false ? "!" : "—",
+      sub: oneLine(sub || "", 200),
+    });
+    if (Array.isArray(data.checks)) {
+      for (const c of data.checks) {
+        if (!c || typeof c !== "object") continue;
+        pushRow(c.name || c.title || c.check || "Check", c.ok ?? c.passed ?? c.available, c.detail || c.message || c.reason);
+      }
+    } else if (data.features && typeof data.features === "object") {
+      for (const [name, v] of Object.entries(data.features)) {
+        if (!v || typeof v !== "object") continue;
+        pushRow(mailHumanize(name), v.available === true, v.reason || "");
+      }
+    } else {
+      for (const [name, v] of Object.entries(data)) {
+        if (v && typeof v === "object") continue;
+        pushRow(mailHumanize(name), v === true, typeof v === "string" ? v : "");
+      }
+    }
+    if (!rows.length) return renderAuto(raw);
+    const card = el("article", "card mac reminders");
+    card.append(header("Mail Setup", ""));
+    const list = el("div", "rrows");
+    for (const r of rows.slice(0, 50)) {
+      const row = el("div", "rrow",
+        el("div", "rmain", el("div", "rtitle", r.title || "Check")),
+        el("div", "rcount", r.mark === "✓" ? "✓" : (r.sub || r.mark)));
+      list.append(row);
+    }
+    card.append(list);
+    return card;
+  }
+
+  function renderMailOutput(raw) {
+    const data = unwrap(raw);
+    if (!data || data.__error) return renderAuto(raw);
+    const text = typeof data.stdout === "string" ? data.stdout
+      : typeof data.output === "string" ? data.output
+      : typeof data.text === "string" ? data.text : "";
+    if (!text) return renderAuto(raw);
+    const card = el("article", "card mac reminders transcript");
+    const code = data.exitCode ?? data.exit_code ?? data.code;
+    card.append(header("Command Output", code == null ? "" : "exit " + code));
+    card.append(el("div", "ttext", text.replace(/\s+$/, "")));
+    return card;
+  }
+
   /* ════════ Messages ════════ */
   function renderMessagesChats(data) {
     const chats = graph(data).filter((c) => c && typeof c === "object");
@@ -2478,6 +2557,9 @@ body {
     "weather-daily": renderWeatherDaily,
     "mail-list": renderMailList,
     "mail-message": renderMailMessage,
+    "mail-draft": renderMailDraft,
+    "mail-checks": renderMailChecks,
+    "mail-output": renderMailOutput,
     "messages-chats": renderMessagesChats,
     "messages-thread": renderMessagesThread,
     "messages-sent": renderMessageSent,

@@ -66,9 +66,21 @@ enum AppWidget: String, CaseIterable, Sendable {
             "notes_add_attachment":
             return "note"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
-            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up":
+            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up", "mail_summaries":
             return "mail-list"
-        case "mail_messages_read", "mail_show", "mail_body": return "mail-message"
+        case "mail_messages_read", "mail_show", "mail_body", "mail_info", "mail_headers", "mail_links",
+            "mail_unsubscribe_info":
+            return "mail-message"
+        case "mail_draft_create", "mail_reply_draft", "mail_forward_draft": return "mail-draft"
+        case "mail_doctor", "mail_capabilities": return "mail-checks"
+        case "mail_cli", "mail_run": return "mail-output"
+        case "mail_rules": return "collection:Rules"
+        case "mail_signatures": return "collection:Signatures"
+        case "mail_templates": return "collection:Templates"
+        case "mail_categories": return "collection:Categories"
+        case "mail_smart_mailboxes": return "collection:Smart Mailboxes"
+        case "mail_attachments": return "collection:Attachments"
+        case "mail_mailbox_create": return "done:Mailbox Created"
         case "maps_search", "maps_explore", "location_geocode": return "maps-places"
         case "maps_directions", "maps_eta": return "maps-trip"
         case "location_current": return "location"
@@ -96,7 +108,9 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_folders": return "notes-folders"
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
-        case "mail_archive", "mail_move", "mail_flag", "mail_mark_read": return "mail-change"
+        case "mail_archive", "mail_move", "mail_flag", "mail_mark_read", "mail_rule_set_enabled",
+            "mail_template_save":
+            return "mail-change"
         case "weather_minute": return "weather-minute"
         case "homes_list": return "home-homes"
         case "rooms_list": return "home-rooms"
