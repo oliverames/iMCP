@@ -31,6 +31,10 @@ extension NotesService {
             + NotesOrganizeTools.tools(
                 isEnabled: { NotesWriteTools.isEnabledInSettings },
                 runner: AppleNotesScriptRunner(),
+                downloadsGrant: NotesDownloadsGrant(),
+                attachmentLocator: { identifier in
+                    try await NotesService.shared.locateAttachment(identifier: identifier)
+                },
                 mapper: idMapper,
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
