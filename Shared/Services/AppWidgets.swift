@@ -83,7 +83,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "safari_history_search", "safari_reading_list", "safari_bookmarks_search": return "safari-pages"
         case "reminders_today", "reminders_overdue", "reminders_upcoming", "reminders_fetch", "reminders_search",
             "reminders_recently_deleted", "reminders_get", "reminders_subtasks", "reminders_create", "reminders_update",
-            "reminders_complete", "reminders_flag", "reminders_restore", "reminders_delete_batch":
+            "reminders_complete", "reminders_flag", "reminders_restore", "reminders_delete_batch",
+            "reminders_flagged", "reminders_urgent":
             return "reminders"
         case "reminders_lists", "reminders_lists_get": return "reminder-lists"
         case "calendars_list": return "calendars"
