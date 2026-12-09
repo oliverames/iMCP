@@ -950,10 +950,12 @@ static NSDictionary *actionSyncStatus(NSDictionary *args) {
     });
 }
 
-/// Of the notes named in `ids` (store URIs or UUIDs: the notes iMCP changed), the ones whose own change waits to
-/// upload, as store URIs that Notes' scripting accepts as note ids (read only, never forces a sync). With no `ids`,
-/// none. Notes that are password protected, have no folder, are marked for deletion, or are in Recently Deleted are
-/// left out: a scripting `move` of a note in Recently Deleted marks its attachments for deletion.
+/// Of the notes named in `ids` (store URIs or UUIDs: the notes iMCP changed), the ones whose upload waits
+/// (their own change or an attachment: uploadPending as `sync.status` counts it), as store URIs that Notes'
+/// scripting accepts as note ids (read only, never forces a sync). With `all` true and no `ids`, every such
+/// note in the library, which is what an explicit sync nudge asks for. With neither, none. Notes that are
+/// password protected, have no folder, are marked for deletion, or are in Recently Deleted are left out: a
+/// scripting `move` of a note in Recently Deleted marks its attachments for deletion.
 /// Stops after `syncPendingLimit` notes and says so.
 static const NSUInteger syncPendingLimit = 200;
 
@@ -964,26 +966,38 @@ static NSDictionary *actionSyncPending(NSDictionary *args) {
     if ([args[@"ids"] isKindOfClass:[NSArray class]]) {
         for (id item in args[@"ids"]) if ([item isKindOfClass:[NSString class]]) [wanted addObject:[item lowercaseString]];
     }
-    if (wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
+    BOOL all = [args[@"all"] boolValue];
+    if (!all && wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
         f.stalenessInterval = 0;
         NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
         r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
+        if (all) r.fetchLimit = syncStatusNoteLimit + 1;
         r.fetchBatchSize = 200;
         NSError *e = nil;
         NSArray *notes = [f executeFetchRequest:r error:&e];
         if (!notes) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+        BOOL truncated = all && notes.count > syncStatusNoteLimit;
+        NSUInteger seen = 0;
         NSMutableArray *ids = [NSMutableArray array];
-        BOOL truncated = NO;
         for (id note in notes) {
+            if (all && seen >= syncStatusNoteLimit) { truncated = YES; break; }
+            seen++;
             @autoreleasepool {
                 NSString *uri = noteURI(note);
                 NSString *uuid = strVal(note, @"identifier");
-                BOOL named = [wanted containsObject:uri.lowercaseString] || (uuid && [wanted containsObject:uuid.lowercaseString]);
-                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note) && [cloudSyncOf(note)[@"notePending"] isEqual:@YES]) {
-                    if (ids.count >= syncPendingLimit) { truncated = YES; break; }
-                    [ids addObject:uri];
+                BOOL named = all || [wanted containsObject:uri.lowercaseString]
+                    || (uuid && [wanted containsObject:uuid.lowercaseString]);
+                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note)) {
+                    NSDictionary *sync = cloudSyncOf(note);
+                    id attachments = sync[@"attachmentsPending"];
+                    BOOL pending = [sync[@"notePending"] isEqual:@YES]
+                        || ([attachments isKindOfClass:[NSNumber class]] && [attachments unsignedIntegerValue] > 0);
+                    if (pending) {
+                        if (ids.count >= syncPendingLimit) { truncated = YES; break; }
+                        [ids addObject:uri];
+                    }
                 }
                 [f refreshObject:note mergeChanges:NO];
             }
@@ -1063,6 +1077,8 @@ static NSDictionary *actionTableGet(NSDictionary *args) {
         return @{ @"id" : nn(noteURI(note)), @"tables" : tables };
     });
 }
+
+static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m);
 
 /// The audio model of an attachment, through its `audioModel` or a fresh `ICAttachmentAudioModel`, or nil.
 static id audioModelForAttachment(id attachment) {

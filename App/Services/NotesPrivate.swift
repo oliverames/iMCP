@@ -838,6 +838,61 @@ enum NotesPrivate {
         return Request(action: "transcript.get", args: out)
     }
 
+    // MARK: - Sync nudge and push
+
+    static let maxSyncTimeoutSeconds = 600
+
+    /// Whole seconds under `key`: the default when absent, refused when not a whole number in `range`.
+    private static func wholeSeconds(
+        _ args: [String: Any],
+        _ key: String,
+        default fallback: Int,
+        range: ClosedRange<Int>
+    ) throws -> Int {
+        guard let raw = args[key], !(raw is NSNull) else { return fallback }
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            let value = Int(exactly: number), range.contains(value)
+        else {
+            throw fail(
+                "invalid_\(key)",
+                "\(key) must be a whole number of seconds from \(range.lowerBound) to \(range.upperBound)."
+            )
+        }
+        return value
+    }
+
+    /// The explicit sync nudge's arguments: optional `ids` to scope it to, `timeout` (the whole wait for
+    /// uploads, default 120 seconds) and `wait` (the pause after touching before the first recheck, the
+    /// engine's `--wait`, default 3 seconds).
+    static func syncNudgeOptions(_ args: [String: Any]) throws -> NotesUploadNudge.SyncNudgeOptions {
+        try reject(args, allowed: ["ids", "timeout", "wait"])
+        var options = NotesUploadNudge.SyncNudgeOptions()
+        options.timeout = .seconds(
+            try wholeSeconds(args, "timeout", default: 120, range: 1 ... maxSyncTimeoutSeconds)
+        )
+        options.wait = .seconds(try wholeSeconds(args, "wait", default: 3, range: 0 ... 60))
+        if let raw = args["ids"], !(raw is NSNull) {
+            guard let list = raw as? [Any], !list.isEmpty, list.count <= 200 else {
+                throw fail("invalid_ids", "ids must be an array of 1 to 200 note ids.")
+            }
+            var seen = Set<String>()
+            var ids: [String] = []
+            for item in list {
+                guard let text = item as? String else { throw fail("invalid_ids", "Each id must be a string.") }
+                let id = try noteIdentifier(text)
+                if seen.insert(id.lowercased()).inserted { ids.append(id) }
+            }
+            options.ids = ids
+        }
+        return options
+    }
+
+    /// The sync push's `timeout`: how long each wait (for Notes to quit, then to relaunch) may take.
+    static func syncPushTimeout(_ args: [String: Any]) throws -> Duration {
+        try reject(args, allowed: ["timeout"])
+        return .seconds(try wholeSeconds(args, "timeout", default: 60, range: 1 ... maxSyncTimeoutSeconds))
+    }
+
     // MARK: - Smart folders
 
     static let maxSmartFolderQueryLength = 100_000
@@ -1753,7 +1808,9 @@ enum NotesPrivate {
         runner: any NotesScriptRunning = AppleNotesScriptRunner(),
         editor: any NotesEditing = NotesEditingUnavailable(),
         cards: any NotesLinkCardFetching = LiveNotesLinkCardFetcher(),
-        attachmentGuard: NotesAttachmentGuard = .unreadable
+        attachmentGuard: NotesAttachmentGuard = .unreadable,
+        syncNudgeEnvironment: NotesUploadNudge.Environment = .live,
+        syncPushEnvironment: NotesSyncPush.Environment = .live
     ) async throws -> [String: Any] {
         guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
         if tool == NotesRecover.toolName {
@@ -1774,6 +1831,38 @@ enum NotesPrivate {
                 editor: editor,
                 attachmentGuard: attachmentGuard
             )
+        }
+        // The sync tools change Notes or the Notes app (a touch is a save made by Notes; a push quits it),
+        // so both sit behind "Allow tools that make changes" like every other change, and neither goes
+        // through the bridge as a single request: the nudge loops over bridge reads and scripting touches,
+        // and the push drives the app itself.
+        if tool == "notes_sync_nudge" {
+            let options = try syncNudgeOptions(arguments)
+            guard NotesWriteTools.writesEnabled(in: defaults) else {
+                throw fail("writes_disabled", writesDisabledMessage)
+            }
+            let outcome = try await NotesUploadNudge.syncNudge(options, environment: syncNudgeEnvironment)
+            return shape(
+                [
+                    "status": outcome.status,
+                    "touched": outcome.touchedIDs,
+                    "pending": outcome.pendingIDs,
+                    "touchRounds": outcome.touchRounds,
+                    "verified": outcome.verified,
+                    "timeout": Int(options.timeout.components.seconds),
+                    "wait": Int(options.wait.components.seconds),
+                ],
+                isWrite: true
+            )
+        }
+        if tool == "notes_sync_push" {
+            let timeout = try syncPushTimeout(arguments)
+            guard NotesWriteTools.writesEnabled(in: defaults) else {
+                throw fail("writes_disabled", writesDisabledMessage)
+            }
+            var result = try await NotesSyncPush.run(timeout: timeout, environment: syncPushEnvironment)
+            result["timeout"] = Int(timeout.components.seconds)
+            return shape(result, isWrite: true)
         }
         var request = try request(tool: tool, arguments: arguments)
         if request.action == "table.edit" {

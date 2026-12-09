@@ -548,6 +548,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
         linksTool
 
+        transcribeAudioTool
+
         fetchImageTool
 
         attachmentBytesTool
@@ -723,6 +725,119 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.linkListResult(arguments)
+        }
+    }
+
+    /// The `notes_transcribe_audio` tool, kept out of the `readTools` builder above.
+    ///
+    /// A separate tool from `notes_stored_transcript`, not a mode of it: the stored read goes through the
+    /// NotesShared bridge and runs no recognition, while this one needs each recording's file (TopoText)
+    /// and the Speech Recognition grant, and refuses precisely — without prompting — when that grant is
+    /// missing. This is iMCP+'s own answer to the live form of the Notes engine's notes_transcribe tool,
+    /// which it replaces; the stored form it replaces is `notes_stored_transcript`.
+    private var transcribeAudioTool: Tool {
+        Tool(
+            name: "notes_transcribe_audio",
+            description:
+                "Transcribe a note's audio attachments (voice recordings and audio files) with speech recognition on this Mac, one result per recording in body order: transcript, locale, and duration in seconds when known. Pass attachmentIdentifier to transcribe one recording only. locale is a language tag such as en-US (default) or it-IT. Recognition runs offline with SpeechAnalyzer on macOS 26 or later (SFSpeechRecognizer before it), and may download that locale's speech model once. It needs the Speech Recognition grant for iMCP+: when it has not been granted, the call refuses with where to grant it and never prompts during the call. For the transcript Notes already stored for a recording, which needs no grant and runs no recognition, use notes_stored_transcript. A recording whose file is not on this Mac, or that cannot be transcribed, is reported per recording (status error with a code) beside the ones that succeed. Locked notes can't be read.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_id": .string(
+                        description:
+                            "The note's id, under the spelling the Notes engine's notes_transcribe took; the same values id takes"
+                    ),
+                    "attachmentIdentifier": .string(
+                        description:
+                            "The identifier of one audio attachment to transcribe, as notes_attachments lists it; left out, every audio attachment in the note is transcribed"
+                    ),
+                    "locale": .string(
+                        description: "Language to transcribe in, as a language tag such as en-US (default) or it-IT",
+                        default: .string(NotesTranscription.defaultLocale)
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Transcribe Note Audio",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            let id = try await self.noteID(from: arguments)
+            let localeArgument = try self.argument("locale", in: arguments, as: \.stringValue)
+            let locale: String
+            do {
+                locale = try NotesTranscription.validatedLocale(localeArgument)
+            } catch let failure as NotesTranscription.Failure {
+                throw ArgumentError.invalid(failure.message)
+            }
+            let attachmentText = try self.argument("attachmentIdentifier", in: arguments, as: \.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let wanted: String?
+            if let attachmentText, !attachmentText.isEmpty {
+                if let parsed = NotesScriptID(attachmentText), parsed.kind == .attachment,
+                    let uuid = try await self.idMapper.uuids(forScriptIDs: [attachmentText])[attachmentText]
+                {
+                    wanted = uuid
+                } else {
+                    wanted = attachmentText
+                }
+            } else {
+                wanted = nil
+            }
+            // The grant is read, never asked for: a tool call must not prompt modally.
+            if let refusal = NotesTranscription.authorizationFailure(NotesTranscription.liveAuthorization()) {
+                throw ArgumentError.invalid(refusal.message)
+            }
+            try self.checkDatabaseAccess()
+            // The snapshot closes before any recognition runs: files are gathered here, and transcribed
+            // afterwards, so no read transaction is held open for the length of a recording.
+            let inputs = try await self.withStore { store in
+                try await store.withSnapshot { snapshot -> [NotesTranscription.AttachmentInput] in
+                    let content = try snapshot.content(for: id)
+                    var seen: Set<TopoText.Note.Attachment.ID> = []
+                    var found: [NotesTranscription.AttachmentInput] = []
+                    for paragraph in content.paragraphs {
+                        for attachment in paragraph.runs.compactMap(\.attachment)
+                        where attachment.kind == .audio && seen.insert(attachment.id).inserted {
+                            if let wanted,
+                                attachment.id.description.caseInsensitiveCompare(wanted) != .orderedSame
+                            {
+                                continue
+                            }
+                            found.append(
+                                NotesTranscription.AttachmentInput(
+                                    identifier: attachment.id.description,
+                                    fileURL: try? snapshot.fileURL(for: attachment.id)
+                                )
+                            )
+                        }
+                    }
+                    return found
+                }
+            }
+            if inputs.isEmpty {
+                throw ArgumentError.invalid(
+                    wanted == nil
+                        ? "No voice recordings found in this note."
+                        : "No audio attachment has the id \(attachmentText ?? ""); use notes_attachments to list them"
+                )
+            }
+            let results = await NotesTranscription.transcribeAll(
+                inputs,
+                locale: locale,
+                transcriber: LiveNotesTranscriber()
+            )
+            return Value.object([
+                "identifier": .string(id.description),
+                "status": .string(NotesTranscription.overallStatus(results)),
+                "locale": .string(locale),
+                "transcripts": .array(results.map(\.value)),
+            ])
         }
     }
 
