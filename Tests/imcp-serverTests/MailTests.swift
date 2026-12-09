@@ -3575,6 +3575,425 @@ private final class MailTierBFixture {
     }
 }
 
+// MARK: - mail_run reads (Tier E, engines#10)
+
+/// Extra index tables and rows the Tier B fixture does not carry, added
+/// through a second connection to the same synthetic index.
+extension MailTierBFixture {
+    /// Runs SQL against the fixture index on its own connection.
+    func executeOnIndex(_ sql: String) throws {
+        var connection: OpaquePointer?
+        guard sqlite3_open(version.appendingPathComponent("MailData/Envelope Index").path, &connection) == SQLITE_OK
+        else {
+            throw Failure(message: "The fixture index could not be reopened.")
+        }
+        defer { sqlite3_close(connection) }
+        guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+        }
+    }
+
+    /// The businesses and senders tables (the Tier B fixture carries neither).
+    func createBusinessesAndSendersTables() throws {
+        try executeOnIndex(
+            """
+            CREATE TABLE businesses (address_comment TEXT, domain TEXT, localized_brand_name TEXT, name TEXT);
+            INSERT INTO businesses VALUES ('Acme HQ', 'acme.test', 'Acme', 'Acme Corp'), \
+            ('Globex', 'globex.test', 'Globex', 'Globex Inc'), ('Initech', 'initech.test', 'Initech', 'Initech LLC');
+            CREATE TABLE senders (bucket INTEGER, user_initiated INTEGER, contact_identifier TEXT);
+            INSERT INTO senders VALUES (1, 1, 'contact-one'), (2, 0, 'contact-two');
+            CREATE TABLE sender_addresses (sender INTEGER, address INTEGER);
+            INSERT INTO sender_addresses VALUES (1, 1);
+            """
+        )
+    }
+
+    /// The events table, with one extracted invitation for message 1.
+    func createEventsTable(populated: Bool = true) throws {
+        var sql =
+            "CREATE TABLE events (message_id INTEGER, start_date INTEGER, end_date INTEGER, location TEXT, is_all_day INTEGER, ical_uid TEXT, is_response_requested INTEGER);"
+        if populated {
+            let start = Int(MailFixture.date("2026-03-01T10:00:00Z").timeIntervalSince1970)
+            let end = Int(MailFixture.date("2026-03-01T11:00:00Z").timeIntervalSince1970)
+            sql += " INSERT INTO events VALUES (1, \(start), \(end), 'Corner office', 0, 'evt-1', 1);"
+        }
+        try executeOnIndex(sql)
+    }
+
+    /// Schedules one message with Send Later by its global row.
+    func setSendLaterDate(globalRowID: Int64, date: Date) throws {
+        try executeOnIndex(
+            "UPDATE message_global_data SET send_later_date = \(Int(date.timeIntervalSince1970)) WHERE ROWID = \(globalRowID);"
+        )
+    }
+}
+
+/// The native reads behind the mail_run audit (engines#10 Tier E): the
+/// run-only commands businesses, senders, events, flags, vips,
+/// high-impact, send-later and schema, plus one mailbox's messages.
+final class MailRunReadsTests: XCTestCase {
+    private var fixture: MailTierBFixture!
+    private var service: MailService!
+
+    override func setUpWithError() throws {
+        fixture = try MailTierBFixture()
+        service = MailService(mailDirectoryURL: fixture.root)
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    func testHighImpactList() async throws {
+        let result = try await call("mail_messages_high_impact")
+        XCTAssertEqual(rowIDs(result), [6])
+        XCTAssertEqual(result.objectValue?["count"], .int(1))
+        let row = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["highImpact"], .bool(true))
+    }
+
+    func testSchemaRefusalsOnMinimalFixture() async throws {
+        let minimal = try MailFixture()
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        for (tool, needle) in [
+            ("mail_messages_high_impact", "model_high_impact"),
+            ("mail_messages_send_later", "send_later_date"),
+        ] {
+            do {
+                _ = try await minimalService.call(tool: tool, with: [:])
+                XCTFail("\(tool) must refuse on a schema without the column.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(tool): \(error)")
+            }
+        }
+        withExtendedLifetime(minimal) {}
+    }
+
+    func testSendLaterListByDateAndScope() async throws {
+        let scheduled = MailFixture.date("2026-02-05T09:00:00Z")
+        try fixture.setSendLaterDate(globalRowID: 1005, date: scheduled)
+
+        let result = try await call("mail_messages_send_later")
+        XCTAssertEqual(rowIDs(result), [5])
+        let row = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["sendLaterDate"], "2026-02-05T09:00:00Z")
+
+        // The scheduled message is in INBOX, so the Archive scope keeps none.
+        let scoped = try await call("mail_messages_send_later", ["mailbox": "Archive"])
+        XCTAssertEqual(scoped.objectValue?["count"], .int(0))
+    }
+
+    func testSendLaterClauseShapes() throws {
+        let schema = MailIndexSchema(tables: [
+            "messages": ["global_message_id", "mailbox"],
+            "message_global_data": ["send_later_date"],
+            "mailboxes": ["url"],
+        ])
+        let byMailbox = try MailIndexQuery.sendLaterClause(schema: schema, sendLaterMailboxIDs: [7, 9])
+        XCTAssertTrue(byMailbox.sql.contains("mgd.send_later_date IS NOT NULL"))
+        XCTAssertTrue(byMailbox.sql.contains("m.mailbox IN (?, ?)"))
+        XCTAssertEqual(byMailbox.bindings, [.integer(7), .integer(9)])
+
+        let byURL = try MailIndexQuery.sendLaterClause(schema: schema, sendLaterMailboxIDs: [])
+        XCTAssertTrue(byURL.sql.contains("b.url LIKE '%SendLater%'"))
+        XCTAssertEqual(byURL.bindings, [])
+
+        let bare = MailIndexSchema(tables: ["messages": ["global_message_id"]])
+        XCTAssertThrowsError(try MailIndexQuery.sendLaterClause(schema: bare, sendLaterMailboxIDs: [])) { error in
+            XCTAssertTrue(String(describing: error).contains("send_later_date"))
+        }
+    }
+
+    func testEventsTableAndCalendarPart() async throws {
+        try fixture.createEventsTable()
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                See the attached invitation.
+                --b
+                Content-Type: text/calendar; charset=utf-8
+
+                BEGIN:VCALENDAR
+                BEGIN:VEVENT
+                UID:ics-9
+                SUMMARY:Planning ses
+                 sion
+                DTSTART:20260302T090000Z
+                DTEND:20260302T100000Z
+                LOCATION:Room 2
+                END:VEVENT
+                END:VCALENDAR
+                --b--
+                """
+        )
+
+        let result = try await call("mail_messages_events", ["id": "V10:1:1"])
+        let events = try XCTUnwrap(result.objectValue?["events"]?.arrayValue)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].objectValue?["source"], "table")
+        XCTAssertEqual(events[0].objectValue?["uid"], "evt-1")
+        XCTAssertEqual(events[0].objectValue?["location"], "Corner office")
+        XCTAssertEqual(events[0].objectValue?["start"], "2026-03-01T10:00:00Z")
+        XCTAssertEqual(events[0].objectValue?["responseRequested"], .bool(true))
+        XCTAssertEqual(events[1].objectValue?["source"], "text/calendar")
+        XCTAssertEqual(events[1].objectValue?["uid"], "ics-9")
+        XCTAssertEqual(events[1].objectValue?["summary"], "Planning session")
+        XCTAssertEqual(events[1].objectValue?["location"], "Room 2")
+        XCTAssertEqual(events[1].objectValue?["start"], "20260302T090000Z")
+
+        // A message with no file and no events is partial, never an ok empty list.
+        let missing = try await call("mail_messages_events", ["id": "V10:1:2"])
+        XCTAssertEqual(missing.objectValue?["events"], .array([]))
+        XCTAssertEqual(missing.objectValue?["status"], "partial")
+        XCTAssertEqual(missing.objectValue?["bodyAvailability"], "not_downloaded")
+    }
+
+    func testCalendarVEventParametersAndMissingFields() {
+        let events = MailCalendar.events(
+            inICS: """
+                BEGIN:VCALENDAR
+                BEGIN:VEVENT
+                UID:plain-1
+                DTSTART;TZID=Europe/Rome:20260302T090000
+                END:VEVENT
+                END:VCALENDAR
+                """
+        )
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.objectValue?["uid"], "plain-1")
+        XCTAssertEqual(events.first?.objectValue?["start"], "20260302T090000")
+        XCTAssertEqual(events.first?.objectValue?["summary"], .null)
+        XCTAssertEqual(events.first?.objectValue?["description"], .null)
+        XCTAssertTrue(MailCalendar.events(inICS: "BEGIN:VCALENDAR\nEND:VCALENDAR").isEmpty)
+    }
+
+    func testBusinessesListAndSearch() async throws {
+        let absent = try await call("mail_businesses_list")
+        XCTAssertEqual(absent.objectValue?["count"], .int(0))
+        XCTAssertTrue(
+            absent.objectValue?["unavailable"]?.objectValue?["businesses"]?.stringValue?
+                .contains("businesses table") ?? false
+        )
+
+        try fixture.createBusinessesAndSendersTables()
+
+        let all = try await call("mail_businesses_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(3))
+        let items = try XCTUnwrap(all.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2, 3])
+        XCTAssertEqual(items.first?.objectValue?["name"], "Acme Corp")
+        XCTAssertEqual(items.first?.objectValue?["domain"], "acme.test")
+
+        let searched = try await call("mail_businesses_list", ["search": "globex"])
+        XCTAssertEqual(searched.objectValue?["count"], .int(1))
+        XCTAssertEqual(searched.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["name"], "Globex Inc")
+
+        let page = try await call("mail_businesses_list", ["limit": 2, "offset": 2])
+        XCTAssertEqual(
+            page.objectValue?["itemListElement"]?.arrayValue?.compactMap { $0.objectValue?["id"]?.intValue },
+            [3]
+        )
+
+        do {
+            _ = try await call("mail_businesses_list", ["limit": 0])
+            XCTFail("A limit of 0 must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("limit must be"))
+        }
+    }
+
+    func testSendersListAndJoinSearch() async throws {
+        try fixture.createBusinessesAndSendersTables()
+
+        let all = try await call("mail_senders_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(2))
+        let items = try XCTUnwrap(all.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2])
+        XCTAssertEqual(items.first?.objectValue?["bucket"], .int(1))
+        XCTAssertEqual(items.first?.objectValue?["userInitiated"], .int(1))
+        XCTAssertEqual(items.last?.objectValue?["userInitiated"], .int(0))
+
+        // Alice matches only through the sender_addresses join (address row 1).
+        let byAddress = try await call("mail_senders_list", ["search": "alice@example.com"])
+        XCTAssertEqual(byAddress.objectValue?["count"], .int(1))
+        XCTAssertEqual(byAddress.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["id"], .int(1))
+
+        let byContact = try await call("mail_senders_list", ["search": "contact-two"])
+        XCTAssertEqual(byContact.objectValue?["count"], .int(1))
+        XCTAssertEqual(byContact.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["id"], .int(2))
+    }
+
+    func testStoreSchemaCensus() async throws {
+        let result = try await call("mail_store_schema")
+        XCTAssertEqual(result.objectValue?["status"], "ok")
+        let store = try XCTUnwrap(result.objectValue?["store"]?.objectValue)
+        XCTAssertEqual(store["version"], .string("V10"))
+        XCTAssertEqual(store["schema"], .string("4"))
+        XCTAssertEqual(store["uuid"], .string(MailTierBFixture.storeUUID))
+        XCTAssertEqual(store["writeGeneration"], .null)
+
+        let properties = try XCTUnwrap(result.objectValue?["properties"]?.objectValue)
+        XCTAssertEqual(properties["UUID"], .string(MailTierBFixture.storeUUID))
+
+        let tables = try XCTUnwrap(result.objectValue?["tables"]?.objectValue)
+        XCTAssertEqual(tables["messages"]?.objectValue?["count"], .int(6))
+        XCTAssertTrue(
+            tables["message_global_data"]?.objectValue?["columns"]?.arrayValue?
+                .contains(.string("model_high_impact")) ?? false
+        )
+        XCTAssertNil(tables["businesses"])
+
+        let optional = try XCTUnwrap(result.objectValue?["optionalColumns"]?.objectValue)
+        XCTAssertEqual(optional["messages.is_urgent"], .bool(true))
+        XCTAssertEqual(optional["message_global_data.send_later_date"], .bool(true))
+        XCTAssertEqual(optional["events.message_id"], .bool(false))
+
+        let features = try XCTUnwrap(result.objectValue?["features"]?.objectValue)
+        XCTAssertEqual(features["highImpact"], .bool(true))
+        XCTAssertEqual(features["events"], .bool(false))
+        XCTAssertEqual(features["bodyIndex"], .bool(false))
+        XCTAssertEqual(features["biome"], "absent")
+        XCTAssertEqual(result.objectValue?["warnings"], .array([]))
+
+        // An empty events table reports present-but-empty, as the engine does.
+        try fixture.createEventsTable(populated: false)
+        let withEvents = try await call("mail_store_schema")
+        XCTAssertEqual(withEvents.objectValue?["features"]?.objectValue?["events"], "table_present_empty")
+        XCTAssertEqual(withEvents.objectValue?["tables"]?.objectValue?["events"]?.objectValue?["count"], .int(0))
+    }
+
+    func testVipsAndFlagsLists() async throws {
+        try fixture.writePlist(
+            MailPlists.vipsName,
+            [
+                "data": [
+                    "alice@example.com": ["value": ["name": "Alice A"]],
+                    "bob@example.com": [
+                        "value": ["email": "bob@example.com", "name": "Bob B", "tier": NSNumber(value: 2)]
+                    ],
+                ]
+            ]
+        )
+        try fixture.writePlist(
+            MailPlists.vipMailboxesName,
+            ["data": ["vip-box": ["value": ["MailboxUnreadCount": NSNumber(value: 3)]]]]
+        )
+
+        let vips = try await call("mail_vips_list")
+        XCTAssertEqual(vips.objectValue?["count"], .int(2))
+        let entries = try XCTUnwrap(vips.objectValue?["itemListElement"]?.arrayValue)
+        let alice = try XCTUnwrap(
+            entries.first { $0.objectValue?["email"] == .string("alice@example.com") }?.objectValue
+        )
+        XCTAssertEqual(alice["name"], "Alice A")
+        let bob = try XCTUnwrap(entries.first { $0.objectValue?["email"] == .string("bob@example.com") }?.objectValue)
+        XCTAssertEqual(bob["raw"]?.objectValue?["tier"], .int(2))
+        let boxes = try XCTUnwrap(vips.objectValue?["vipMailboxes"]?.arrayValue)
+        XCTAssertEqual(boxes.first?.objectValue?["mailbox"], "vip-box")
+        XCTAssertEqual(boxes.first?.objectValue?["unreadCount"], .int(3))
+
+        try fixture.writePlist(
+            MailPlists.flagMailboxesName,
+            [
+                "data": [
+                    "flag-2": ["value": ["MailboxUnreadCount": NSNumber(value: 5)]],
+                    "flag-1": ["value": ["MailboxUnreadCount": NSNumber(value: 2)]],
+                ]
+            ]
+        )
+        let flags = try await call("mail_flags_list")
+        let flagItems = try XCTUnwrap(flags.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(flagItems.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2])
+        XCTAssertEqual(flagItems.map { $0.objectValue?["unreadCount"] }, [.int(2), .int(5)])
+        XCTAssertEqual(flagItems.first?.objectValue?["key"], "flag-1")
+    }
+
+    func testPlistDecodersForVipsAndFlags() {
+        let listed = MailPlists.vips(
+            in: [
+                ["email": "a@x.test", "name": "A"],
+                "b@x.test",
+            ] as [Any]
+        )
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertEqual(listed.first?.objectValue?["email"], "a@x.test")
+        XCTAssertEqual(listed.last?.objectValue?["email"], "b@x.test")
+
+        let boxes = MailPlists.vipMailboxes(in: ["box": NSNumber(value: 4)])
+        XCTAssertEqual(boxes.first?.objectValue?["unreadCount"], .int(4))
+
+        let flags = MailPlists.flagMailboxes(in: [
+            "mailboxes": [
+                "flag-2": ["MailboxUnreadCount": NSNumber(value: 5)],
+                "other": NSNumber(value: 1),
+            ]
+        ])
+        XCTAssertEqual(flags.map { $0.objectValue?["id"] }, [.int(2), .null])
+
+        let named = MailPlists.applyFlagNames(
+            flags: flags,
+            prefs: ["FlagNames": ["2": "Blue", "other": "Custom"]]
+        )
+        XCTAssertEqual(named.first?.objectValue?["name"], "Blue")
+        XCTAssertEqual(named.first?.objectValue?["nameSource"], "prefs")
+        XCTAssertEqual(named.last?.objectValue?["name"], "Custom")
+        XCTAssertEqual(
+            MailPlists.applyFlagNames(flags: flags, prefs: nil),
+            flags
+        )
+    }
+
+    func testInMailboxList() async throws {
+        let inbox = try await call("mail_messages_in_mailbox", ["mailbox": "INBOX"])
+        // Newest first; the deleted message 3 is not listed. Message 4 sits
+        // in Archive but carries an INBOX label, so the mailbox scope keeps
+        // it, as the engine's label membership does.
+        XCTAssertEqual(rowIDs(inbox), [6, 2, 1, 5, 4])
+
+        let threads = try await call(
+            "mail_messages_in_mailbox",
+            ["mailbox": "INBOX", "threads": true, "limit": 1]
+        )
+        XCTAssertEqual(threads.objectValue?["count"], .int(3))
+        let firstThread = try XCTUnwrap(threads.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(firstThread["conversationId"], .int(300))
+
+        do {
+            _ = try await call("mail_messages_in_mailbox", [:])
+            XCTFail("A missing mailbox must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("mailbox is required"))
+        }
+        do {
+            _ = try await call("mail_messages_in_mailbox", ["mailbox": "No Such Mailbox"])
+            XCTFail("An unknown mailbox must fail.")
+        } catch {
+            XCTAssertFalse(String(describing: error).isEmpty)
+        }
+    }
+
+    private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
+        let result = try await service.call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func rowIDs(_ result: Value) -> [Int64] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
+        }
+    }
+}
+
 // MARK: - Tier E: folder grant, rule writes, status permissions (engines#10)
 
 /// The read-write Mail folder grant and what it unlocks, over temporary

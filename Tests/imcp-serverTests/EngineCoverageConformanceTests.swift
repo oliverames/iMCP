@@ -44,15 +44,12 @@ final class EngineCoverageConformanceTests: XCTestCase {
                 "escape hatch, dropped last; sync-push --verify-folder and export --template fidelity have no native equivalent",
         ],
         "mail": [
-            // What no other Mail tool does: build/drop the body index, show a message
-            // in Mail, permissions, template delete. Tier E drops it last.
-            "mail_cli": "command-line escape hatch (index/open/permissions/template delete), dropped last",
             // A native mailbox list exists (`mail_mailboxes_list`); the engine rows
-            // (roles and counts) are not claimed under the coverage bar.
+            // (roles and counts) are not claimed under the coverage bar. Its parity
+            // slice lands separately; the escape hatches retired without it, since
+            // their mailboxes command maps to the same native list.
             "mail_mailboxes":
-                "native mail_mailboxes_list exists but carries no covered entry; engine mailbox parity unverified",
-            // The escape hatch, dropped last after `mail_cli` (Tier E).
-            "mail_run": "escape hatch, dropped last",
+                "native mail_mailboxes_list exists but carries no covered entry; engine mailbox parity unverified"
         ],
     ]
 

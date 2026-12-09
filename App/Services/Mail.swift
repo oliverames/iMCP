@@ -179,7 +179,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read, or read-write when the grant allows rule writes), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read, or read-write when the grant allows rule writes), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -300,6 +300,23 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
 
         Tool(
+            name: "mail_store_schema",
+            description:
+                "What this version of Mail's database supports, read directly from the Envelope Index: the store's properties (schema and categorization versions, UUID, write generation), every table with its columns and row count, which of the optional columns the native reads probe for this store actually records, and the feature presence map. A table whose count fails names itself under warnings as census_failed. Biome data is reported present-not-decoded or absent, never decoded. This is iMCP+'s own answer to the engine's schema command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail Store Schema",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ -> Value in
+            try await self.storeSchema()
+        }
+
+        Tool(
             name: "mail_rules_list",
             description:
                 "List Mail's rules from its SyncedRules, UnsyncedRules and RulesActiveState property lists in the scoped Mail folder: id, name, whether synced, whether active (from the active-state list, else the rule's Enabled value), and the criteria and actions as Mail stores them, decoded but not interpreted. This is iMCP+'s own answer to the engine's mail_rules tool, which it replaces; the name carries _list because mail_rules is the engine name. Rule criteria and actions are returned as stored; nothing is evaluated. Requires folder access.",
@@ -412,6 +429,135 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 "itemListElement": Value.array(mailboxes),
                 "count": .int(mailboxes.count),
             ]
+        }
+
+        Tool(
+            name: "mail_vips_list",
+            description:
+                "Mail's VIP senders from VIPs.plist in the scoped Mail folder — each entry's key, email, and display name as Mail records them — plus the VIP mailboxes and their unread counts from VIPMailboxes.plist. This is iMCP+'s own answer to the engine's vips command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail VIPs",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ -> Value in
+            let listing = try self.withMailData { mailData in
+                (
+                    vips: MailPlists.vips(
+                        in: self.readPlist(at: mailData.appendingPathComponent(MailPlists.vipsName))
+                    ),
+                    vipMailboxes: MailPlists.vipMailboxes(
+                        in: self.readPlist(at: mailData.appendingPathComponent(MailPlists.vipMailboxesName))
+                    ),
+                )
+            }
+            log.debug("Successfully listed \(listing.vips.count) VIPs")
+            return [
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": Value.array(listing.vips),
+                "count": .int(listing.vips.count),
+                "vipMailboxes": .array(listing.vipMailboxes),
+            ]
+        }
+
+        Tool(
+            name: "mail_flags_list",
+            description:
+                "Mail's flag mailboxes from FlagMailboxes.plist in the scoped Mail folder: each flag's id, key, and unread count, sorted by flag id. When Mail's preferences are readable, each flag also carries the name Mail gave that colour (nameSource prefs); the preferences live outside the Mail folder grant, so an unreadable preferences file loses the names, not the list. This is iMCP+'s own answer to the engine's flags command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [:],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Flags",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { _ -> Value in
+            let flags = try self.withMailData { mailData in
+                MailPlists.flagMailboxes(
+                    in: self.readPlist(at: mailData.appendingPathComponent(MailPlists.flagMailboxesName))
+                )
+            }
+            let named = MailPlists.applyFlagNames(flags: flags, prefs: self.mailPreferencesPlist())
+            log.debug("Successfully listed \(named.count) flag mailboxes")
+            return [
+                "@context": "https://schema.org",
+                "@type": "ItemList",
+                "itemListElement": Value.array(named),
+                "count": .int(named.count),
+            ]
+        }
+
+        Tool(
+            name: "mail_businesses_list",
+            description:
+                "The businesses and brands Mail recognizes, read directly from the index businesses table: every column Mail records, with the row id as id. search keeps only rows containing the text in a brand column (address comment, domain, localized brand name, name) or in the row id. limit (1-500, default 50) and offset page the list. A store whose index has no businesses table lists none and says so under unavailable. This is iMCP+'s own answer to the engine's businesses command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "search": .string(
+                        description: "Only rows that contain this text"
+                    ),
+                    "limit": .integer(
+                        description: "Maximum rows to return (1 to 500, default 50)",
+                        default: .int(50),
+                        minimum: 1,
+                        maximum: maximumToolLimit
+                    ),
+                    "offset": .integer(
+                        description: "Skip the first N matching rows (0 to 100000)",
+                        default: .int(0),
+                        minimum: 0,
+                        maximum: maximumOffset
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Businesses",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.businessesList(in: arguments)
+        }
+
+        Tool(
+            name: "mail_senders_list",
+            description:
+                "The senders Mail categorized, read directly from the index senders table: every column Mail records, with the row id as id, the categorization bucket, and userInitiated (whether the categorization was the person's own). search keeps only rows containing the text in the contact identifier or in a joined sender address or comment, when this store records those tables. limit (1-500, default 50) and offset page the list. A store whose index has no senders table lists none and says so under unavailable. This is iMCP+'s own answer to the engine's senders command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "search": .string(
+                        description: "Only rows that contain this text"
+                    ),
+                    "limit": .integer(
+                        description: "Maximum rows to return (1 to 500, default 50)",
+                        default: .int(50),
+                        minimum: 1,
+                        maximum: maximumToolLimit
+                    ),
+                    "offset": .integer(
+                        description: "Skip the first N matching rows (0 to 100000)",
+                        default: .int(0),
+                        minimum: 0,
+                        maximum: maximumOffset
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Mail Senders",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.sendersList(in: arguments)
         }
 
         Tool(
@@ -1008,6 +1154,28 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
 
         Tool(
+            name: "mail_messages_events",
+            description:
+                "The calendar invitations in one message: the events Mail extracted into the index events table (source table, with start, end, location, allDay, uid, and responseRequested), then the VEVENTs in its calendar parts (source text/calendar, with uid, summary, location, start, end, and description as the invitation wrote them). When this store's index has no events table that is named under unavailable and the calendar parts still answer. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. This is iMCP+'s own answer to the engine's events command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description: "Message identifier from mail_messages_search"
+                    )
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail Message Events",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.messageEvents(in: arguments)
+        }
+
+        Tool(
             name: "mail_messages_unsubscribe_info",
             description:
                 "The unsubscribe read side for one message: the index's unsubscribe_type bitmask decoded (code, mailto, http, oneClick, flags, present, usable) when this store's index records the column, the List-Unsubscribe targets parsed from its headers (mailto and http, in order, duplicates removed), whether List-Unsubscribe-Post asks for one-click unsubscribe, and the accept/ignore decision Mail recorded in listUnsubscribeInfo.plist for the message's List-Id or sender. When the index has no unsubscribe_type column, type reports code null with present false and says so under unavailable; targets still come from the headers themselves. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:. This is iMCP+'s own answer to the engine's mail_unsubscribe_info tool, which it replaces; the name follows mail_messages_* because mail_unsubscribe_info is the engine name. Requires folder access.",
@@ -1238,6 +1406,40 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
 
         Tool(
+            name: "mail_messages_high_impact",
+            description:
+                "High-impact messages from the Envelope Index, read directly (message_global_data.model_high_impact = 1): messages Mail's categorization marked high-impact. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; high-impact messages are already cross-mailbox), unread, threads, since, limit, offset, sort, and fields. Rows carry the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no model_high_impact column. This is iMCP+'s own answer to the engine's high-impact command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: self.inboxListProperties(includeCategory: false),
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "High-Impact Mail",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.indexList(arguments: arguments, predicate: .highImpact)
+        }
+
+        Tool(
+            name: "mail_messages_send_later",
+            description:
+                "Send Later messages from the Envelope Index, read directly: messages with a send_later_date, or filed in a send-later-role mailbox. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; send-later messages are already cross-mailbox), unread, threads, since, limit, offset, sort, and fields. Rows carry each message's sendLaterDate, the decorated category, primaryReason and any follow-up window. Refuses when the store's index has no send_later_date column. This is iMCP+'s own answer to the engine's send-later command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: self.inboxListProperties(includeCategory: false),
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Send Later Mail",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.sendLaterList(in: arguments)
+        }
+
+        Tool(
             name: "mail_thread",
             description:
                 "One conversation from the Envelope Index, read directly: every message sharing a conversation_id, newest first, with unread and flagged counts and the sender addresses seen across it. id accepts a row's threadRef (conv:<conversation_id>), a message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>; for mid: and gid: the result says how many rows the reference named under matches and describes the first. bodies adds each message's text, cut at maxChars (default 20000). This is iMCP+'s own answer to the engine's mail_thread tool. Requires folder access.",
@@ -1378,6 +1580,24 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
 
         Tool(
+            name: "mail_messages_in_mailbox",
+            description:
+                "The messages in one mailbox, read directly from the Envelope Index: mailbox names the mailbox (an @id from mail_mailboxes_list, a role, a name, or a url substring, required) and the other list arguments match mail_messages_flagged: account, all_mailboxes (accepted; the named mailbox governs), unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Deleted rows are kept only when every matched mailbox is a trash mailbox, as the engine keeps them. This is iMCP+'s own answer to the engine's mailbox command, reachable through mail_run, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: self.inboxListProperties(includeCategory: false),
+                required: ["mailbox"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail in Mailbox",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.inMailboxList(in: arguments)
+        }
+
+        Tool(
             name: "mail_show",
             description:
                 "One message in full, as the engine's mail_show reports it and iMCP+ shapes it: the full index row (flags decoded, category, labels, recipients), its body text (html returns the HTML source instead), bodyFormat, truncated, bodyAvailability (not_downloaded when Mail has no local file for it, never an empty body claimed as ok), the .emlx path and kind when the locator resolves one, and its merged attachment list. id accepts a mail_messages_search @id, a bare row number, mid:, or gid: (a mid:/gid: naming several rows describes the lowest and says so under matches). maxChars cuts the body (default 20000). Fields this store's index or files do not record are named under unavailable. This is iMCP+'s own answer to the engine's mail_show tool, which it replaces. Requires folder access.",
@@ -1440,7 +1660,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_attachment_fetch",
             description:
-                "One attachment's bytes, by the partId mail_messages_attachments lists: the MediaObject like messages_attachment_read, base64, with name, media type, size, sha256, and whether Mail fetched the part. Bytes come from the file Mail saved beside the message or from the fully downloaded MIME part inside the message file; a part Mail has not downloaded is reported not_downloaded, never fetched, and a part over maxBytes (default 256 KiB, at most 4 MiB, as the engine's mail_attachment_fetch) is reported too_large with no bytes. output content returns an image or audio file as MCP content instead; other files fall back to object. id accepts a message @id, a bare row number, mid:, or gid:. Requires folder access.",
+                "One attachment's bytes, by the partId mail_messages_attachments lists: the MediaObject like messages_attachment_read, base64, with name, media type, size, sha256, and whether Mail fetched the part. Bytes come from the file Mail saved beside the message or from the fully downloaded MIME part inside the message file; a part Mail has not downloaded is reported not_downloaded, never fetched, and a part over maxBytes (default 256 KiB, at most 4 MiB, as the engine's mail_attachment_fetch) is reported too_large with no bytes. output content returns an image or audio file as MCP content instead; other files fall back to object. Saving attachments into a caller-named directory (the engine's attachments --save, reachable through mail_run) is deliberately not offered: a directory a client names bypasses iMCP's read roots, so the bytes come back here instead. id accepts a message @id, a bare row number, mid:, or gid:. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -2456,7 +2676,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 var object = row.value(forFields: options.fields).objectValue ?? [:]
                 // The engine's urgent and follow-up lists add these two decorations
                 // to every row; its flagged list does not, so neither is added here.
-                if predicate == .urgent || predicate == .followUp {
+                if predicate == .urgent || predicate == .followUp || predicate == .highImpact {
                     if let reason = MailCategories.primaryReason(
                         modelCategory: row.modelCategory,
                         isUrgent: row.isUrgent
@@ -3016,6 +3236,273 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             unavailable: unavailable,
             scopeOverride: scope
         )
+    }
+
+    /// `mail_store_schema`: the census shaping over one index read.
+    private func storeSchema() async throws -> Value {
+        try withMailIndex { reader, _ -> Value in
+            let census = try reader.schemaCensus()
+            let candidates = [
+                reader.versionURL.appendingPathComponent("BiomeStream/mailIntelligence"),
+                reader.versionURL.appendingPathComponent("MailData/BiomeStream/mailIntelligence"),
+            ]
+            let biome =
+                candidates.contains { FileManager.default.fileExists(atPath: $0.path) }
+                ? "present, not_decoded" : "absent"
+            return MailStoreSchema.value(
+                schema: reader.schema,
+                census: census,
+                storeName: reader.storeName,
+                biome: biome
+            )
+        }
+    }
+
+    /// The `search`/`limit`/`offset` arguments of the businesses and
+    /// senders lists, validated as the other list tools validate theirs.
+    private func businessesSendersOptions(in arguments: [String: Value]) throws -> (
+        search: String?, limit: Int, offset: Int
+    ) {
+        let limit = try argument("limit", in: arguments, as: \.intValue) ?? 50
+        guard (1 ... maximumToolLimit).contains(limit) else {
+            throw MailError.invalidArgument("limit must be 1 through 500")
+        }
+        let offset = try argument("offset", in: arguments, as: \.intValue) ?? 0
+        guard (0 ... maximumOffset).contains(offset) else {
+            throw MailError.invalidArgument("offset must be 0 through 100000")
+        }
+        return (
+            search: try argument("search", in: arguments, as: \.stringValue),
+            limit: limit,
+            offset: offset
+        )
+    }
+
+    /// `mail_businesses_list`: the index businesses table, paged.
+    private func businessesList(in arguments: [String: Value]) async throws -> Value {
+        let options = try businessesSendersOptions(in: arguments)
+        let (items, hasTable) = try withMailIndex { reader, _ in
+            (
+                items: try reader.businesses(
+                    search: options.search,
+                    limit: options.limit,
+                    offset: options.offset
+                ),
+                hasTable: reader.schema.hasTable("businesses")
+            )
+        }
+        var result: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": .array(items.map(Value.object)),
+            "count": .int(items.count),
+            "offset": .int(options.offset),
+            "limit": .int(options.limit),
+        ]
+        if !hasTable {
+            result["unavailable"] = .object([
+                "businesses": .string(
+                    "This store's index has no businesses table, so no businesses can be listed."
+                )
+            ])
+        }
+        return .object(result)
+    }
+
+    /// `mail_senders_list`: the index senders table, paged.
+    private func sendersList(in arguments: [String: Value]) async throws -> Value {
+        let options = try businessesSendersOptions(in: arguments)
+        let (items, hasTable) = try withMailIndex { reader, _ in
+            (
+                items: try reader.senders(
+                    search: options.search,
+                    limit: options.limit,
+                    offset: options.offset
+                ),
+                hasTable: reader.schema.hasTable("senders")
+            )
+        }
+        var result: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": .array(items.map(Value.object)),
+            "count": .int(items.count),
+            "offset": .int(options.offset),
+            "limit": .int(options.limit),
+        ]
+        if !hasTable {
+            result["unavailable"] = .object([
+                "senders": .string(
+                    "This store's index has no senders table, so no senders can be listed."
+                )
+            ])
+        }
+        return .object(result)
+    }
+
+    /// `mail_messages_send_later`: scheduled rows and send-later mailbox
+    /// rows, as the engine's send-later command lists them.
+    private func sendLaterList(in arguments: [String: Value]) async throws -> Value {
+        let account = try argument("account", in: arguments, as: \.stringValue)
+        let mailbox = try argument("mailbox", in: arguments, as: \.stringValue)
+        let unreadOnly = try argument("unread", in: arguments, as: \.boolValue) ?? false
+        let since = try sinceDate(in: arguments)
+
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, _) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        let sendLaterRowIDs =
+            mailboxes
+            .filter { roles[$0.id.rowID]?.role == .sendLater }
+            .map(\.id.rowID)
+            .sorted()
+        let resolution = try resolveListScope(
+            account: account,
+            mailbox: mailbox,
+            mailboxes: mailboxes,
+            roles: roles,
+            directory: directory
+        )
+        let scope = MailIndexScope(
+            mailboxRowIDs: resolution.mailboxRowIDs?.sorted(),
+            unreadOnly: unreadOnly,
+            since: since,
+            excludeDeleted: true
+        )
+        let schema = try withMailIndex { reader, _ in reader.schema }
+        let clause = try MailIndexQuery.sendLaterClause(
+            schema: schema,
+            sendLaterMailboxIDs: sendLaterRowIDs
+        )
+        return try await indexList(
+            arguments: arguments,
+            predicate: nil,
+            additional: (clause.sql, clause.bindings),
+            scopeOverride: scope,
+            decorateRow: { row, object in
+                object["sendLaterDate"] =
+                    row.sendLaterDate.map { Value.string($0.formatted(.iso8601)) } ?? .null
+                if let reason = MailCategories.primaryReason(
+                    modelCategory: row.modelCategory,
+                    isUrgent: row.isUrgent
+                ) {
+                    object["primaryReason"] = .string(reason)
+                }
+                if let followUp = MailFollowUp.value(start: row.followUpStart, end: row.followUpEnd) {
+                    object["followUp"] = followUp
+                }
+            }
+        )
+    }
+
+    /// `mail_messages_in_mailbox`: one mailbox's messages, with the common
+    /// list arguments over the named mailbox.
+    private func inMailboxList(in arguments: [String: Value]) async throws -> Value {
+        guard let mailboxToken = try argument("mailbox", in: arguments, as: \.stringValue),
+            !mailboxToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            throw MailError.invalidArgument("mailbox is required: name the mailbox to list")
+        }
+        let account = try argument("account", in: arguments, as: \.stringValue)
+        let unreadOnly = try argument("unread", in: arguments, as: \.boolValue) ?? false
+        let since = try sinceDate(in: arguments)
+
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, _) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        let resolution = try resolveListScope(
+            account: account,
+            mailbox: mailboxToken,
+            mailboxes: mailboxes,
+            roles: roles,
+            directory: directory
+        )
+        let rowIDs = resolution.mailboxRowIDs?.sorted()
+        let trashOnly =
+            rowIDs.map { ids in
+                !ids.isEmpty && ids.allSatisfy { roles[$0]?.role == .trash }
+            } ?? false
+        let scope = MailIndexScope(
+            mailboxRowIDs: rowIDs,
+            unreadOnly: unreadOnly,
+            since: since,
+            excludeDeleted: !trashOnly
+        )
+        return try await indexList(
+            arguments: arguments,
+            predicate: nil,
+            scopeOverride: scope
+        )
+    }
+
+    /// `mail_messages_events`: index events, then calendar-part VEVENTs.
+    private func messageEvents(in arguments: [String: Value]) async throws -> Value {
+        let resolved = try await resolvedMessage(in: arguments)
+        let identifier = resolved.identifier
+        let result = try await withMailIndex { reader, store -> Value in
+            guard let row = try reader.row(forRowID: identifier.rowID),
+                row.mailboxRowID == identifier.mailboxID
+            else {
+                throw Envelope.MailError.messageNotFound
+            }
+            var events: [Value] = []
+            var unavailable: [String: String] = [:]
+            if reader.schema.hasTable("events") {
+                for event in try reader.eventRows(messageRowID: row.rowID) {
+                    events.append(
+                        .object([
+                            "source": .string("table"),
+                            "start": event.start.map { Value.string($0.formatted(.iso8601)) } ?? .null,
+                            "end": event.end.map { Value.string($0.formatted(.iso8601)) } ?? .null,
+                            "location": event.location.map(Value.string) ?? .null,
+                            "allDay": .bool(event.allDay),
+                            "uid": event.uid.map(Value.string) ?? .null,
+                            "responseRequested": .bool(event.responseRequested),
+                        ])
+                    )
+                }
+            } else {
+                unavailable["events"] =
+                    "This store's index has no events table, so calendar events Mail extracted into the index cannot be listed; calendar parts in the message still answer."
+            }
+            let loaded = await self.loadedMessageParts(of: identifier, using: store)
+            for payload in MailCalendar.payloads(in: loaded.parts) {
+                events.append(contentsOf: MailCalendar.events(inICS: payload))
+            }
+            var object: [String: Value] = [
+                "@id": .string(identifier.description),
+                "id": .int(Int(identifier.rowID)),
+                "events": .array(events),
+            ]
+            if !unavailable.isEmpty {
+                object["unavailable"] = .object(unavailable.mapValues(Value.string))
+            }
+            if loaded.data == nil, events.isEmpty {
+                object["status"] = .string("partial")
+                object["bodyAvailability"] = .string("not_downloaded")
+                object["warnings"] = .array([.string("emlx_missing")])
+            }
+            return .object(object)
+        }
+        return addingMatches(result, matches: resolved.matches)
+    }
+
+    /// Mail's own preferences plist, when this process may read it: the
+    /// container copy first, then the shared Preferences copy, as the
+    /// engine reads them. Unreadable preferences lose flag names only.
+    private func mailPreferencesPlist() -> Any? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        for url in [
+            home.appendingPathComponent(
+                "Library/Containers/com.apple.mail/Data/Library/Preferences/com.apple.mail.plist"
+            ),
+            home.appendingPathComponent("Library/Preferences/com.apple.mail.plist"),
+        ] {
+            if let plist = readPlist(at: url) {
+                return plist
+            }
+        }
+        return nil
     }
 
     /// `mail_messages_search` with a Boolean `query`: the compiled query
@@ -6143,6 +6630,74 @@ enum MailViews {
     }
 }
 
+/// Calendar invitations carried inside a message file.
+/// Ported from MailCTL's `calendar_payloads`, `parse_vevents`, and
+/// `_vevent_json` (mailctl/engine/emlx.py, Federico Viticci, MIT
+/// licensed): text/calendar and application/ics parts, and `.ics`
+/// attachments, decode to their VEVENTs, folded lines joined. Field
+/// values pass through as the invitation wrote them.
+enum MailCalendar {
+    /// The calendar payloads of one message's walked parts, as texts.
+    static func payloads(in parts: [MailMimePart]) -> [String] {
+        parts.compactMap { part in
+            let isCalendar = part.contentType == "text/calendar" || part.contentType == "application/ics"
+            let isICSFile = part.filename?.lowercased().hasSuffix(".ics") ?? false
+            guard isCalendar || isICSFile else { return nil }
+            return MailMimeParts.decodeText(part)
+        }
+    }
+
+    /// Every VEVENT one calendar payload declares, as tool values.
+    static func events(inICS icsText: String) -> [Value] {
+        var events: [Value] = []
+        var current: [String: String] = [:]
+        var key = ""
+        for rawLine in icsText.replacingOccurrences(of: "\r\n", with: "\n").split(
+            separator: "\n",
+            omittingEmptySubsequences: false
+        ) {
+            let line = String(rawLine)
+            if line.hasPrefix(" "), !key.isEmpty {
+                current[key] = (current[key] ?? "") + String(line.dropFirst())
+                continue
+            }
+            if line.uppercased() == "BEGIN:VEVENT" {
+                current = [:]
+                key = ""
+                continue
+            }
+            if line.uppercased() == "END:VEVENT" {
+                if !current.isEmpty {
+                    events.append(veventValue(current))
+                }
+                current = [:]
+                key = ""
+                continue
+            }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = String(line[..<colon])
+            key = String(name.split(separator: ";", maxSplits: 1).first ?? "").uppercased()
+            current[key] = String(line[line.index(after: colon)...])
+        }
+        return events
+    }
+
+    private static func veventValue(_ fields: [String: String]) -> Value {
+        func field(_ name: String) -> Value {
+            fields[name].map(Value.string) ?? .null
+        }
+        return .object([
+            "source": .string("text/calendar"),
+            "uid": field("UID"),
+            "summary": field("SUMMARY"),
+            "location": field("LOCATION"),
+            "start": field("DTSTART"),
+            "end": field("DTEND"),
+            "description": field("DESCRIPTION"),
+        ])
+    }
+}
+
 /// Web addresses in a decoded body.
 /// Ported from MailCTL's `extract_urls` and `_URL_RE` (mailctl/engine/emlx.py,
 /// Federico Viticci, MIT licensed): `https?://` runs to whitespace or a quote
@@ -6709,6 +7264,32 @@ enum MailStatus {
                         : readReason
                 ),
                 "biome": feature(false, "Biome data is not decoded."),
+                "vips": feature(
+                    readable,
+                    readable
+                        ? "VIPs and VIP mailboxes are read from VIPs.plist and VIPMailboxes.plist in the Mail folder."
+                        : readReason
+                ),
+                "flags": feature(
+                    readable,
+                    readable
+                        ? "Flag mailboxes are read from FlagMailboxes.plist; flag colour names come from Mail's preferences when they are readable."
+                        : readReason
+                ),
+                "businesses": indexFeature(indexFeatures?.businessesTable ?? false, "businesses table"),
+                "senders": indexFeature(indexFeatures?.sendersTable ?? false, "senders table"),
+                "storeSchema": feature(
+                    readable,
+                    readable
+                        ? "The store schema census (tables, columns, counts and properties) is read from the index."
+                        : readReason
+                ),
+                "attachmentSave": feature(
+                    readable,
+                    readable
+                        ? "Deliberate: attachments are returned as bytes by mail_attachment_fetch; saving them into a caller-named directory is not offered, because a directory a client names bypasses iMCP's read roots. The engine's attachments --save is dropped with the engine."
+                        : readReason
+                ),
             ],
             "checks": [
                 check(
@@ -6771,6 +7352,164 @@ enum MailSearchFields: String, Sendable {
     case minimal
     case standard
     case full
+}
+
+/// What this version of Mail's database supports, shaped as the engine's
+/// `schema` command reports it (`SchemaInfo.to_json` in engine/schema.py,
+/// Federico Viticci, MIT licensed): the store's properties, every table
+/// with its columns and row count, which of the optional columns this
+/// store records, and the feature presence map. Pure: the caller probes
+/// the index and the census, this only shapes.
+enum MailStoreSchema {
+    /// The optional columns the engine probes for, per table
+    /// (`OPTIONAL_COLUMNS` in engine/schema.py).
+    static let optionalColumns: [String: [String]] = [
+        "messages": [
+            "is_urgent", "display_date", "document_id", "unsubscribe_type",
+            "flag_color", "brand_indicator", "list_id_hash", "searchable_message",
+            "fuzzy_ancestor", "automated_conversation", "root_status", "type",
+            "color", "date_last_viewed", "global_message_id", "remote_id",
+            "date_sent", "size", "conversation_id", "read", "flagged",
+            "deleted", "flags", "summary", "sender", "subject",
+            "subject_prefix", "mailbox", "remote_mailbox", "message_id",
+        ],
+        "message_global_data": [
+            "model_category", "model_subcategory", "category_is_temporary",
+            "category_model_version", "model_high_impact", "model_analytics",
+            "generated_summary", "urgent", "message_id_header",
+            "follow_up_start_date", "follow_up_end_date", "read_later_date",
+            "send_later_date", "due_by", "message_id", "validation_state",
+        ],
+        "attachments": ["attachment_id", "name", "message"],
+        "mailboxes": [
+            "url", "total_count", "unread_count", "deleted_count",
+            "unseen_count", "unread_count_adjusted_for_duplicates", "source",
+        ],
+        "labels": ["message_id", "mailbox_id"],
+        "recipients": ["message", "address", "type", "position"],
+        "events": [
+            "message_id", "start_date", "end_date", "location", "is_all_day",
+            "ical_uid", "is_response_requested", "out_of_date", "processed",
+            "associated_id_string", "original_receiving_account",
+        ],
+        "rich_links": ["title", "url", "hash"],
+        "message_rich_links": ["global_message_id", "rich_link"],
+        "searchable_messages": ["message_body_indexed", "reindex_type", "message", "transaction_id"],
+        "server_messages": ["junk_level", "junk_level_set_by_user", "message", "draft", "forwarded", "redirected"],
+        "summaries": ["summary"],
+        "generated_summaries": ["summary", "status"],
+        "senders": ["bucket", "user_initiated", "contact_identifier"],
+    ]
+
+    /// The tables an Envelope Index must carry (`REQUIRED_TABLES` in
+    /// engine/schema.py).
+    static let requiredTables = ["messages", "mailboxes", "subjects", "addresses", "properties"]
+
+    static func value(
+        schema: MailIndexSchema,
+        census: MailIndexCensus,
+        storeName: String,
+        biome: String
+    ) -> Value {
+        func propertyInt(_ key: String) -> Int64? {
+            // The engine's `_as_int`: numbers pass, digit text parses.
+            if let number = census.properties[key]?.int64Value {
+                return number
+            }
+            return census.properties[key]?.textValue.flatMap(Int64.init)
+        }
+        func propertyString(_ key: String) -> String? {
+            if let text = census.properties[key]?.textValue {
+                return text.isEmpty ? nil : text
+            }
+            return census.properties[key]?.int64Value.map { "\($0)" }
+        }
+        let version = propertyInt("version")
+        let minorVersion = propertyInt("minor_version")
+        let schemaLabel: String =
+            if let version {
+                minorVersion.map { "\(version).\($0)" } ?? "\(version)"
+            } else {
+                "unknown"
+            }
+        var warnings: [String] = []
+        for table in requiredTables where !schema.hasTable(table) {
+            warnings.append("missing_table:\(table)")
+        }
+        if let version {
+            if version != 4 {
+                warnings.append("schema_version_unknown:\(version)")
+            }
+        } else {
+            warnings.append("schema_version_unknown")
+        }
+        for table in census.censusFailures {
+            warnings.append("census_failed:\(table)")
+        }
+        var tables: [String: Value] = [:]
+        for (name, columns) in schema.tables {
+            var entry: [String: Value] = ["columns": .array(columns.map(Value.string))]
+            if let count = census.counts[name] {
+                entry["count"] = .int(count)
+            }
+            tables[name] = .object(entry)
+        }
+        var optional: [String: Value] = [:]
+        for (table, columns) in optionalColumns {
+            for column in columns {
+                optional["\(table).\(column)"] = .bool(schema.hasColumn(table, column))
+            }
+        }
+        func tablePresence(_ name: String) -> Value {
+            guard schema.hasTable(name) else { return .bool(false) }
+            if census.counts[name] == 0 {
+                return .string("table_present_empty")
+            }
+            return .bool(true)
+        }
+        func globalColumn(_ column: String) -> Bool {
+            schema.hasColumn("message_global_data", column)
+        }
+        let features: [String: Value] = [
+            "categories": .bool(globalColumn("model_category")),
+            "subcategory": .bool(globalColumn("model_subcategory")),
+            "highImpact": .bool(globalColumn("model_high_impact")),
+            "temporary": .bool(globalColumn("category_is_temporary")),
+            "generatedSummaries": .bool(
+                schema.hasTable("generated_summaries") || globalColumn("generated_summary")
+            ),
+            "timeSensitive": .bool(schema.hasColumn("messages", "is_urgent")),
+            "followUp": .bool(globalColumn("follow_up_start_date")),
+            "remindMe": .bool(globalColumn("read_later_date")),
+            "sendLater": .bool(globalColumn("send_later_date")),
+            "events": tablePresence("events"),
+            "dataDetection": tablePresence("data_detection_results"),
+            "richLinks": .bool(schema.hasTable("rich_links")),
+            "labels": .bool(schema.hasTable("labels")),
+            "bodyIndex": .bool(false),
+            "biome": .string(biome),
+        ]
+        return .object([
+            "status": .string("ok"),
+            "store": .object([
+                "version": .string(storeName),
+                "schema": .string(schemaLabel),
+                "uuid": propertyString("UUID").map(Value.string) ?? .null,
+                "categorizationVersion": propertyInt("CategorizationVersion").map { Value.int(Int($0)) } ?? .null,
+                "feature2026Version": propertyInt("feature2026_version").map { Value.int(Int($0)) } ?? .null,
+                "lastWriteFrameworkVersion": propertyString("last_write_framework_version").map(Value.string) ?? .null,
+                "writeGeneration": propertyInt("WriteTransactionGeneration").map { Value.int(Int($0)) } ?? .null,
+            ]),
+            "properties": .object(
+                census.properties.mapValues(MailIndexReader.value(from:))
+            ),
+            "tables": .object(tables),
+            "optionalColumns": .object(optional),
+            "features": .object(features),
+            "warnings": .array(warnings.map(Value.string)),
+            "biome": .string(biome),
+        ])
+    }
 }
 
 /// The engine's common list arguments after mapping onto Envelope.
@@ -6910,8 +7649,10 @@ enum MailSearchScope {
 /// Mail property-list decoding and the plist-backed decoders.
 ///
 /// Ported from MailCTL by Federico Viticci (MIT licensed):
-/// `unwrap_ubiquitous`, `decode_rules`, `decode_signatures`, and
-/// `decode_smart_mailboxes` (engine/plists.py), plus the keyed-archiver
+/// `unwrap_ubiquitous`, `decode_rules`, `decode_signatures`,
+/// `decode_smart_mailboxes`, `decode_vips`, `decode_vip_mailboxes`,
+/// `decode_flag_mailboxes`, and `apply_flag_names` (engine/plists.py),
+/// plus the keyed-archiver
 /// walk they share (engine/intelligence.py `walk_keyed_archiver`).
 /// Criteria, actions, and local properties pass through as stored; nothing
 /// here evaluates a rule or a smart mailbox.
@@ -6926,6 +7667,8 @@ enum MailPlists {
     static let listUnsubscribeInfoName =
         "EMUbiquitouslyPersistedDictionary-com.apple.mail.listUnsubscribeInfo.plist"
     static let vipsName = "VIPs.plist"
+    static let vipMailboxesName = "VIPMailboxes.plist"
+    static let flagMailboxesName = "FlagMailboxes.plist"
 
     /// The sender addresses Mail keeps as VIPs, for `is:vip` query matches.
     ///
@@ -6969,6 +7712,146 @@ enum MailPlists {
             }
         }
         return addresses
+    }
+
+    /// The VIP entries `mail_vips_list` reports, as the engine's
+    /// `decode_vips` (engine/plists.py, Federico Viticci, MIT licensed)
+    /// reads them: a ubiquitous or plain dictionary, or a list, of entries
+    /// whose email, address, or key names the VIP. Extra fields a
+    /// dictionary entry carries ride along under `raw`.
+    static func vips(in plist: Any?) -> [Value] {
+        func entry(key: Any?, entryValue: Any?) -> Value {
+            var object: [String: Value] = ["key": valueFromKey(key)]
+            if let dict = entryValue as? [String: Any] {
+                let email = firstValue(["email", "address", "EmailAddress"], in: dict)
+                let name = firstValue(["name", "displayName", "Name"], in: dict)
+                object["email"] =
+                    email.map { value(from: $0) }
+                    ?? (key as? String).map(Value.string) ?? .null
+                object["name"] = name.map { value(from: $0) } ?? .null
+                var extra: [String: Value] = [:]
+                for field in dict.keys
+                where !["email", "address", "EmailAddress", "name", "displayName", "Name"]
+                    .contains(field)
+                {
+                    extra[field] = value(from: dict[field])
+                }
+                if !extra.isEmpty {
+                    object["raw"] = .object(extra)
+                }
+                return .object(object)
+            }
+            if let text = entryValue as? String {
+                let keyText = key as? String
+                let keyIsEmail = keyText?.contains("@") ?? false
+                let textIsEmail = text.contains("@")
+                object["email"] = .string(
+                    keyIsEmail ? (keyText ?? text) : (textIsEmail ? text : (keyText ?? text))
+                )
+                object["name"] =
+                    keyIsEmail || !textIsEmail ? .string(text) : .null
+                return .object(object)
+            }
+            object["email"] = (key as? String).map(Value.string) ?? .null
+            object["name"] = value(from: entryValue)
+            return .object(object)
+        }
+        guard let plist, !(plist is NSNull) else { return [] }
+        if let list = plist as? [Any] {
+            return list.map { item in
+                let key: Any? = (item as? [String: Any]).flatMap {
+                    firstValue(["email", "address"], in: $0)
+                }
+                return entry(key: key, entryValue: item)
+            }
+        }
+        return unwrapUbiquitous(plist).map { entry(key: $0.key, entryValue: $0.value) }
+    }
+
+    /// The VIP mailboxes and their unread counts, as the engine's
+    /// `decode_vip_mailboxes` reads VIPMailboxes.plist.
+    static func vipMailboxes(in plist: Any?) -> [Value] {
+        unwrapUbiquitous(plist).map { key, entryValue in
+            let payload = entryValue as? [String: Any]
+            let count =
+                payload.flatMap { firstValue(["MailboxUnreadCount", "unreadCount"], in: $0) }
+                ?? entryValue
+            return Value.object([
+                "mailbox": .string(key),
+                "unreadCount": value(from: count),
+            ])
+        }
+    }
+
+    /// The flag mailboxes and their unread counts, as the engine's
+    /// `decode_flag_mailboxes` reads FlagMailboxes.plist: the `mailboxes`
+    /// dictionary when the plist nests one, entries sorted by flag id.
+    static func flagMailboxes(in plist: Any?) -> [Value] {
+        var mapping = unwrapUbiquitous(plist)
+        if let nested = mapping["mailboxes"] as? [String: Any] {
+            mapping = nested
+        }
+        let entries: [(id: Int64?, key: String, value: Value)] = mapping.map { key, entryValue in
+            let flagID: Int64? =
+                key.hasPrefix("flag-") ? Int64(key.dropFirst("flag-".count)) : nil
+            let payload = entryValue as? [String: Any]
+            let count =
+                payload.flatMap { firstValue(["MailboxUnreadCount", "unreadCount"], in: $0) }
+                ?? entryValue
+            return (
+                id: flagID,
+                key: key,
+                value: Value.object([
+                    "id": flagID.map { Value.int(Int($0)) } ?? .null,
+                    "key": .string(key),
+                    "unreadCount": value(from: count),
+                ])
+            )
+        }
+        return
+            entries
+            .sorted { lhs, rhs in
+                if (lhs.id == nil) != (rhs.id == nil) {
+                    return lhs.id == nil ? false : true
+                }
+                if let left = lhs.id, let right = rhs.id, left != right {
+                    return left < right
+                }
+                return lhs.key < rhs.key
+            }
+            .map { $0.value }
+    }
+
+    /// Attaches the flag colour names Mail's preferences carry, as the
+    /// engine's `apply_flag_names` does: by flag id, then by key, then by
+    /// the id as text. A flag with no recorded name keeps no `name`.
+    static func applyFlagNames(flags: [Value], prefs: Any?) -> [Value] {
+        guard let prefsDict = prefs as? [String: Any],
+            let names = prefsDict["FlagNames"] as? [String: Any]
+        else { return flags }
+        return flags.map { flag in
+            guard var object = flag.objectValue else { return flag }
+            let flagID = object["id"]?.intValue
+            let key = object["key"]?.stringValue
+            var name: Any?
+            if let flagID, let byID = names["\(flagID)"] {
+                name = byID
+            } else if let key, let byKey = names[key] {
+                name = byKey
+            }
+            if let name {
+                object["name"] = value(from: name)
+                object["nameSource"] = .string("prefs")
+            }
+            return .object(object)
+        }
+    }
+
+    /// A dictionary key as a tool `Value` (a string stays a string).
+    private static func valueFromKey(_ key: Any?) -> Value {
+        guard let key, !(key is NSNull) else { return .null }
+        if let text = key as? String { return .string(text) }
+        return value(from: key)
     }
 
     /// A plist value as a tool `Value`. Data becomes its base64 text.
@@ -8616,6 +9499,14 @@ struct MailIndexSchema: Sendable, Equatable {
     }
 }
 
+/// The schema census one index read produced: its properties rows, a row
+/// count per table, and the tables that could not be counted.
+struct MailIndexCensus: Sendable, Equatable {
+    let properties: [String: MailIndexValue]
+    let counts: [String: Int]
+    let censusFailures: [String]
+}
+
 /// Which Tier B reads this store's schema supports, for `mail_status`.
 struct MailIndexFeatures: Sendable, Equatable {
     let flagged: Bool
@@ -8645,6 +9536,8 @@ struct MailIndexFeatures: Sendable, Equatable {
     let richLinksTables: Bool
     let serverMessagesTable: Bool
     let recipientsTable: Bool
+    let businessesTable: Bool
+    let sendersTable: Bool
 
     static func make(schema: MailIndexSchema) -> MailIndexFeatures {
         let globalData = schema.hasTable("message_global_data")
@@ -8678,7 +9571,9 @@ struct MailIndexFeatures: Sendable, Equatable {
             eventsTable: schema.hasTable("events"),
             richLinksTables: schema.hasTable("rich_links") && schema.hasTable("message_rich_links"),
             serverMessagesTable: schema.hasTable("server_messages"),
-            recipientsTable: schema.hasTable("recipients")
+            recipientsTable: schema.hasTable("recipients"),
+            businessesTable: schema.hasTable("businesses"),
+            sendersTable: schema.hasTable("senders")
         )
     }
 }
@@ -8697,6 +9592,7 @@ enum MailIndexListPredicate: Sendable, Equatable {
     case followUp
     case summaries
     case readLater
+    case highImpact
 }
 
 /// The scope a Tier B list query applies, after token resolution.
@@ -8894,7 +9790,44 @@ enum MailIndexQuery {
                 columns: ["read_later_date"],
                 feature: "read_later_date rows"
             )
+        case .highImpact:
+            guard schema.hasTable("message_global_data"),
+                schema.hasColumn("messages", "global_message_id"),
+                schema.hasColumn("message_global_data", "model_high_impact")
+            else {
+                throw unsupported("message_global_data.model_high_impact")
+            }
+            return ("mgd.model_high_impact = 1", [])
         }
+    }
+
+    /// The send-later predicate (`send_later_sql_predicate` in the engine's
+    /// intelligence.py): rows Mail scheduled, by its send_later_date, or
+    /// rows filed in a send-later-role mailbox. With no such mailbox this
+    /// store names, the mailbox side falls back to the SendLater mailboxes
+    /// Mail itself names in their URLs, as the engine does.
+    static func sendLaterClause(
+        schema: MailIndexSchema,
+        sendLaterMailboxIDs: [Int64]
+    ) throws -> Built {
+        guard schema.hasTable("message_global_data"),
+            schema.hasColumn("messages", "global_message_id"),
+            schema.hasColumn("message_global_data", "send_later_date")
+        else {
+            throw unsupported("message_global_data.send_later_date")
+        }
+        let scheduled = "(mgd.send_later_date IS NOT NULL AND mgd.send_later_date != 0)"
+        if sendLaterMailboxIDs.isEmpty {
+            return Built(
+                sql: "(\(scheduled) OR b.url LIKE '%SendLater%')",
+                bindings: []
+            )
+        }
+        let marks = sendLaterMailboxIDs.map { _ in "?" }.joined(separator: ", ")
+        return Built(
+            sql: "(\(scheduled) OR m.mailbox IN (\(marks)))",
+            bindings: sendLaterMailboxIDs.map(MailIndexBinding.integer)
+        )
     }
 
     private static func globalDateClause(
@@ -10509,6 +11442,125 @@ final class MailIndexReader {
             )
         }
         return counts
+    }
+
+    /// One index column value as a tool `Value`: integers and reals keep
+    /// their type, text stays text, blobs become their base64 text.
+    static func value(from stored: MailIndexValue) -> Value {
+        switch stored.kind {
+        case .null: .null
+        case .integer(let number): .int(Int(number))
+        case .double(let number): .double(number)
+        case .text(let text): .string(text)
+        case .blob(let data): .string(data.base64EncodedString())
+        }
+    }
+
+    /// The businesses Mail recognizes (`cmd_businesses` in the engine's
+    /// commands_intel.py), searched over the brand columns it searches and
+    /// paged as it pages. An absent table reads as no businesses.
+    func businesses(search: String?, limit: Int, offset: Int) throws -> [[String: Value]] {
+        guard schema.hasTable("businesses") else { return [] }
+        let columns = ["address_comment", "domain", "localized_brand_name", "name"]
+            .filter { schema.hasColumn("businesses", $0) }
+        var sql = "SELECT ROWID AS _rowid, * FROM businesses"
+        var bindings: [MailIndexBinding] = []
+        if let search, !search.isEmpty {
+            let needle = "%\(search)%"
+            var clauses = columns.map { "COALESCE(\($0), '') LIKE ?" }
+            clauses.append("CAST(ROWID AS TEXT) LIKE ?")
+            sql += " WHERE " + clauses.joined(separator: " OR ")
+            bindings = clauses.map { _ in MailIndexBinding.text(needle) }
+        }
+        sql += " ORDER BY ROWID LIMIT ? OFFSET ?"
+        bindings.append(.integer(Int64(limit)))
+        bindings.append(.integer(Int64(offset)))
+        return try query(sql, bindings).map { row in
+            var object: [String: Value] = row.mapValues(Self.value(from:))
+            let rowID = object.removeValue(forKey: "_rowid")
+            if object["id"] == nil || object["id"] == .null {
+                object["id"] = rowID ?? .null
+            }
+            return object
+        }
+    }
+
+    /// The senders Mail categorized (`cmd_senders` in the engine's
+    /// commands_intel.py): every senders row, with its bucket and whether
+    /// the categorization was the person's own. A search also matches the
+    /// sender addresses joined through sender_addresses, when this store
+    /// records them. An absent table reads as no senders.
+    func senders(search: String?, limit: Int, offset: Int) throws -> [[String: Value]] {
+        guard schema.hasTable("senders") else { return [] }
+        var sql = "SELECT senders.ROWID AS _rowid, senders.* FROM senders"
+        var bindings: [MailIndexBinding] = []
+        if let search, !search.isEmpty {
+            let needle = "%\(search)%"
+            var clauses: [String] = []
+            if schema.hasColumn("senders", "contact_identifier") {
+                clauses.append("COALESCE(senders.contact_identifier, '') LIKE ?")
+                bindings.append(.text(needle))
+            }
+            if schema.hasTable("sender_addresses"), schema.hasTable("addresses") {
+                sql +=
+                    " LEFT JOIN sender_addresses sa ON sa.sender = senders.ROWID"
+                    + " LEFT JOIN addresses a ON a.ROWID = sa.address"
+                clauses.append("COALESCE(a.address, '') LIKE ?")
+                clauses.append("COALESCE(a.comment, '') LIKE ?")
+                bindings.append(.text(needle))
+                bindings.append(.text(needle))
+            }
+            if !clauses.isEmpty {
+                sql =
+                    "SELECT DISTINCT senders.ROWID AS _rowid, senders.* FROM senders"
+                    + String(sql.dropFirst("SELECT senders.ROWID AS _rowid, senders.* FROM senders".count))
+                sql += " WHERE " + clauses.joined(separator: " OR ")
+            }
+        }
+        sql += " ORDER BY senders.ROWID LIMIT ? OFFSET ?"
+        bindings.append(.integer(Int64(limit)))
+        bindings.append(.integer(Int64(offset)))
+        return try query(sql, bindings).map { row in
+            var object: [String: Value] = row.mapValues(Self.value(from:))
+            let rowID = object.removeValue(forKey: "_rowid")
+            if object["id"] == nil || object["id"] == .null {
+                object["id"] = rowID ?? .null
+            }
+            object["bucket"] = object["bucket"] ?? .null
+            if object["userInitiated"] == nil {
+                object["userInitiated"] = object["user_initiated"] ?? .null
+            }
+            return object
+        }
+    }
+
+    /// The schema census the engine's `schema` command takes
+    /// (`SchemaInfo.inspect` with `census=True`): the properties table's
+    /// rows, and a row count per table. A table that cannot be counted
+    /// names itself in `censusFailures` instead of failing the census.
+    func schemaCensus() throws -> MailIndexCensus {
+        var properties: [String: MailIndexValue] = [:]
+        if schema.hasTable("properties"),
+            schema.hasColumn("properties", "key"),
+            schema.hasColumn("properties", "value")
+        {
+            for row in try query("SELECT key, value FROM properties", []) {
+                if let key = row["key"]?.textValue {
+                    properties[key] = row["value"] ?? MailIndexValue(kind: .null)
+                }
+            }
+        }
+        var counts: [String: Int] = [:]
+        var failures: [String] = []
+        for table in schema.tables.keys.sorted() {
+            let escaped = table.replacingOccurrences(of: "\"", with: "\"\"")
+            do {
+                counts[table] = try scalarCount("SELECT COUNT(*) AS n FROM \"\(escaped)\"")
+            } catch {
+                failures.append(table)
+            }
+        }
+        return MailIndexCensus(properties: properties, counts: counts, censusFailures: failures)
     }
 
     // MARK: - SQLite plumbing
