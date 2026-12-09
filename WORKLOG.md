@@ -1,3 +1,13 @@
+## 2026-12-08 - iOS Location and Maps on the current MapKit APIs (#32)
+
+**What changed**: `location_geocode` and `location_reverse-geocode` use `MKGeocodingRequest`/`MKReverseGeocodingRequest` on iOS 26 and macOS 26, with the CLGeocoder path kept for older macOS (the iOS target is 26-only and treats warnings as errors, so the legacy path is compiled out there). Address components come from `MKAddressRepresentations` (city, region, country, and street/postal code from the full address lines), since the new requests expose fewer fields than CLPlacemark did. Directions and coordinate map items use `MKMapItem(location:address:)` the same way. `Location.swift` and `Maps.swift` are back in the iOS target's Services exception removals, restoring iOS parity. Also fixed a latent iOS-only compile error in `RemindersJournal`'s replay equality (NSDictionary bridging), found by the first iOS build since M4.
+
+**Verified**: iMCP iOS scheme builds clean with warnings as errors (Location and Maps included); macOS test build clean; imcp-serverTests Journal and ClientCredentials classes pass (63 tests) after the equality change; changed files format-clean.
+
+**Not verified**: no live geocode or directions call was made from either platform (belongs in #13 if wanted); street/postal-code extraction from the full address is best-effort on the new API.
+
+---
+
 ## 2026-12-08 - Tool calls never raise a modal alert anymore (#44)
 
 **What changed**: `ToolCallContext.isClientCall` is set for every client tool call, and the access alerts and folder pickers in Voicemail, Phone, Messages, Notes, VoiceMemos, Mail, and Safari return their usual declined/no-access answers immediately during one instead of running a modal panel. On a headless Mac a tool call can no longer block the main thread (and with it hub sync and the tunnel) behind an alert nobody can dismiss. Activation and Settings keep their prompts, since those are the person at the Mac asking.

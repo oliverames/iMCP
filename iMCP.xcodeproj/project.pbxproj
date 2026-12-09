@@ -678,8 +678,6 @@
 				Services/AppKitExtensions.swift,
 				Services/Home.swift,
 				Services/HomeHelperLocator.swift,
-				Services/Location.swift,
-				Services/Maps.swift,
 				Services/Reminders.swift,
 				Services/Utilities.swift,
 				Terminal/TerminalModels.swift,

@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import MapKit
 import OSLog
 import Ontology
 
@@ -216,73 +217,14 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 )
             }
 
-            return try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Value, Error>) in
-                let geocoder = CLGeocoder()
-
-                geocoder.geocodeAddressString(address) { placemarks, error in
-                    if let error = error {
-                        continuation.resume(throwing: error)
-                        return
-                    }
-
-                    guard let placemark = placemarks?.first, let location = placemark.location
-                    else {
-                        continuation.resume(
-                            throwing: NSError(
-                                domain: "LocationServiceError",
-                                code: 4,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey: "No location found for address"
-                                ]
-                            )
-                        )
-                        return
-                    }
-
-                    var result: [String: Value] = [
-                        "@context": .string("https://schema.org"),
-                        "@type": .string("Place"),
-                        "geo": .object([
-                            "latitude": .double(location.coordinate.latitude),
-                            "longitude": .double(location.coordinate.longitude),
-                        ]),
-                    ]
-
-                    // Add address components if available
-                    if let name = placemark.name {
-                        result["name"] = .string(name)
-                    }
-
-                    var addressComponents: [String: Value] = [:]
-
-                    if let thoroughfare = placemark.thoroughfare {
-                        addressComponents["streetAddress"] = .string(thoroughfare)
-                    }
-
-                    if let locality = placemark.locality {
-                        addressComponents["addressLocality"] = .string(locality)
-                    }
-
-                    if let administrativeArea = placemark.administrativeArea {
-                        addressComponents["addressRegion"] = .string(administrativeArea)
-                    }
-
-                    if let postalCode = placemark.postalCode {
-                        addressComponents["postalCode"] = .string(postalCode)
-                    }
-
-                    if let country = placemark.country {
-                        addressComponents["addressCountry"] = .string(country)
-                    }
-
-                    if !addressComponents.isEmpty {
-                        result["address"] = .object(addressComponents)
-                    }
-
-                    continuation.resume(returning: .object(result))
+            #if os(iOS)
+                return try await Self.geocodeModern(address: address)
+            #else
+                if #available(macOS 26.0, *) {
+                    return try await Self.geocodeModern(address: address)
                 }
-            }
+                return try await Self.geocodeLegacy(address: address)
+            #endif
         }
 
         Tool(
@@ -312,74 +254,231 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 )
             }
 
-            return try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Value, Error>) in
-                let location = CLLocation(latitude: latitude, longitude: longitude)
-                let geocoder = CLGeocoder()
+            #if os(iOS)
+                return try await Self.reverseModern(latitude: latitude, longitude: longitude)
+            #else
+                if #available(macOS 26.0, *) {
+                    return try await Self.reverseModern(latitude: latitude, longitude: longitude)
+                }
+                return try await Self.reverseLegacy(latitude: latitude, longitude: longitude)
+            #endif
+        }
+    }
 
-                geocoder.reverseGeocodeLocation(location) { placemarks, error in
-                    if let error = error {
+    @available(iOS 26.0, macOS 26.0, *)
+    private static func geocodeModern(address: String) async throws -> Value {
+        guard let request = MKGeocodingRequest(addressString: address) else {
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 4,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No location found for address"
+                ]
+            )
+        }
+        let items = try await request.mapItems
+        guard let item = items.first else {
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 4,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No location found for address"
+                ]
+            )
+        }
+        return placeResult(
+            latitude: item.location.coordinate.latitude,
+            longitude: item.location.coordinate.longitude,
+            name: item.name,
+            representations: item.addressRepresentations
+        )
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    private static func reverseModern(latitude: Double, longitude: Double) async throws -> Value {
+        guard
+            let request = MKReverseGeocodingRequest(
+                location: CLLocation(latitude: latitude, longitude: longitude)
+            )
+        else {
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 6,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No address found for location"
+                ]
+            )
+        }
+        let items = try await request.mapItems
+        guard let item = items.first else {
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 6,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No address found for location"
+                ]
+            )
+        }
+        return placeResult(
+            latitude: latitude,
+            longitude: longitude,
+            name: item.name,
+            representations: item.addressRepresentations
+        )
+    }
+
+    #if !os(iOS)
+        /// CLGeocoder geocoding, for macOS before the MapKit requests (deprecated there, still needed).
+        private static func geocodeLegacy(address: String) async throws -> Value {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Value, Error>) in
+                CLGeocoder().geocodeAddressString(address) { placemarks, error in
+                    if let error {
                         continuation.resume(throwing: error)
                         return
                     }
-
-                    guard let placemark = placemarks?.first else {
+                    guard let placemark = placemarks?.first, let location = placemark.location else {
                         continuation.resume(
                             throwing: NSError(
                                 domain: "LocationServiceError",
-                                code: 6,
+                                code: 4,
                                 userInfo: [
-                                    NSLocalizedDescriptionKey: "No address found for location"
+                                    NSLocalizedDescriptionKey: "No location found for address"
                                 ]
                             )
                         )
                         return
                     }
-
-                    var result: [String: Value] = [
-                        "@context": .string("https://schema.org"),
-                        "@type": .string("Place"),
-                        "geo": .object([
-                            "latitude": .double(latitude),
-                            "longitude": .double(longitude),
-                        ]),
-                    ]
-
-                    // Add address components if available
-                    if let name = placemark.name {
-                        result["name"] = .string(name)
-                    }
-
-                    var addressComponents: [String: Value] = [:]
-
-                    if let thoroughfare = placemark.thoroughfare {
-                        addressComponents["streetAddress"] = .string(thoroughfare)
-                    }
-
-                    if let locality = placemark.locality {
-                        addressComponents["addressLocality"] = .string(locality)
-                    }
-
-                    if let administrativeArea = placemark.administrativeArea {
-                        addressComponents["addressRegion"] = .string(administrativeArea)
-                    }
-
-                    if let postalCode = placemark.postalCode {
-                        addressComponents["postalCode"] = .string(postalCode)
-                    }
-
-                    if let country = placemark.country {
-                        addressComponents["addressCountry"] = .string(country)
-                    }
-
-                    if !addressComponents.isEmpty {
-                        result["address"] = .object(addressComponents)
-                    }
-
-                    continuation.resume(returning: .object(result))
+                    continuation.resume(
+                        returning: placeResult(
+                            latitude: location.coordinate.latitude,
+                            longitude: location.coordinate.longitude,
+                            placemark: placemark
+                        )
+                    )
                 }
             }
         }
+
+        private static func reverseLegacy(latitude: Double, longitude: Double) async throws -> Value {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Value, Error>) in
+                CLGeocoder()
+                    .reverseGeocodeLocation(
+                        CLLocation(latitude: latitude, longitude: longitude)
+                    ) { placemarks, error in
+                        if let error {
+                            continuation.resume(throwing: error)
+                            return
+                        }
+                        guard let placemark = placemarks?.first else {
+                            continuation.resume(
+                                throwing: NSError(
+                                    domain: "LocationServiceError",
+                                    code: 6,
+                                    userInfo: [
+                                        NSLocalizedDescriptionKey: "No address found for location"
+                                    ]
+                                )
+                            )
+                            return
+                        }
+                        continuation.resume(
+                            returning: placeResult(
+                                latitude: latitude,
+                                longitude: longitude,
+                                placemark: placemark
+                            )
+                        )
+                    }
+            }
+        }
+    #endif
+
+    #if !os(iOS)
+        /// A schema.org Place from a CLPlacemark, for systems before the MapKit geocoding requests.
+        private static func placeResult(
+            latitude: Double,
+            longitude: Double,
+            placemark: CLPlacemark
+        ) -> Value {
+            var result: [String: Value] = [
+                "@context": .string("https://schema.org"),
+                "@type": .string("Place"),
+                "geo": .object([
+                    "latitude": .double(latitude),
+                    "longitude": .double(longitude),
+                ]),
+            ]
+            if let name = placemark.name { result["name"] = .string(name) }
+            var addressComponents: [String: Value] = [:]
+            if let thoroughfare = placemark.thoroughfare {
+                addressComponents["streetAddress"] = .string(thoroughfare)
+            }
+            if let locality = placemark.locality {
+                addressComponents["addressLocality"] = .string(locality)
+            }
+            if let administrativeArea = placemark.administrativeArea {
+                addressComponents["addressRegion"] = .string(administrativeArea)
+            }
+            if let postalCode = placemark.postalCode {
+                addressComponents["postalCode"] = .string(postalCode)
+            }
+            if let country = placemark.country {
+                addressComponents["addressCountry"] = .string(country)
+            }
+            if !addressComponents.isEmpty {
+                result["address"] = .object(addressComponents)
+            }
+            return .object(result)
+        }
+    #endif
+
+    /// A schema.org Place from a geocoded map item. The new MapKit requests expose fewer
+    /// address components than CLPlacemark did, so the street and postal code come from
+    /// the first lines of the full address representation when it has them.
+    private static func placeResult(
+        latitude: Double,
+        longitude: Double,
+        name: String?,
+        representations: MKAddressRepresentations?
+    ) -> Value {
+        var result: [String: Value] = [
+            "@context": .string("https://schema.org"),
+            "@type": .string("Place"),
+            "geo": .object([
+                "latitude": .double(latitude),
+                "longitude": .double(longitude),
+            ]),
+        ]
+        if let name { result["name"] = .string(name) }
+        var addressComponents: [String: Value] = [:]
+        if let representations {
+            if let city = representations.cityName {
+                addressComponents["addressLocality"] = .string(city)
+                if let withContext = representations.cityWithContext, withContext.hasPrefix(city + ",") {
+                    let region = String(withContext.dropFirst(city.count + 1))
+                        .trimmingCharacters(in: .whitespaces)
+                    if !region.isEmpty { addressComponents["addressRegion"] = .string(region) }
+                }
+            }
+            if let regionName = representations.regionName {
+                addressComponents["addressCountry"] = .string(regionName)
+            }
+            if let full = representations.fullAddress(includingRegion: true, singleLine: false) {
+                let lines = full.components(separatedBy: "\n")
+                if let first = lines.first, !first.isEmpty {
+                    addressComponents["streetAddress"] = .string(first)
+                }
+                if lines.count >= 2, let zip = lines[1].split(separator: " ").last, !zip.isEmpty {
+                    addressComponents["postalCode"] = .string(String(zip))
+                }
+            }
+        }
+        if !addressComponents.isEmpty {
+            result["address"] = .object(addressComponents)
+        }
+        return .object(result)
     }
 
     // MARK: - CLLocationManagerDelegate

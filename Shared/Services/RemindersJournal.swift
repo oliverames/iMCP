@@ -56,7 +56,9 @@ enum RemindersJournal {
             case (.miss, .miss), (.uncertain, .uncertain), (.conflict, .conflict):
                 return true
             case (.replay(let left), .replay(let right)):
-                return (left as NSDictionary).isEqual(to: right as NSDictionary)
+                let leftData = try? JSONSerialization.data(withJSONObject: left, options: [.sortedKeys])
+                let rightData = try? JSONSerialization.data(withJSONObject: right, options: [.sortedKeys])
+                return leftData != nil && leftData == rightData
             default:
                 return false
             }

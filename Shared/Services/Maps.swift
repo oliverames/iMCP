@@ -404,17 +404,8 @@ final class MapsService: NSObject, Service {
                 )
             }
 
-            // Create origin and destination placemarks
-            let originPlacemark = MKPlacemark(
-                coordinate: CLLocationCoordinate2D(latitude: originLat, longitude: originLng)
-            )
-            let destPlacemark = MKPlacemark(
-                coordinate: CLLocationCoordinate2D(latitude: destLat, longitude: destLng)
-            )
-
-            // Create map items from placemarks
-            let originItem = MKMapItem(placemark: originPlacemark)
-            let destinationItem = MKMapItem(placemark: destPlacemark)
+            let originItem = Self.mapItem(latitude: originLat, longitude: originLng)
+            let destinationItem = Self.mapItem(latitude: destLat, longitude: destLng)
 
             // Set up directions request
             let directionsRequest = MKDirections.Request()
@@ -663,6 +654,29 @@ final class MapsService: NSObject, Service {
 
     // MARK: - Helper methods
 
+    /// A map item at a coordinate, on the current MapKit API where available.
+    private static func mapItem(latitude: Double, longitude: Double) -> MKMapItem {
+        #if os(iOS)
+            MKMapItem(
+                location: CLLocation(latitude: latitude, longitude: longitude),
+                address: nil
+            )
+        #else
+            if #available(macOS 26.0, *) {
+                MKMapItem(
+                    location: CLLocation(latitude: latitude, longitude: longitude),
+                    address: nil
+                )
+            } else {
+                MKMapItem(
+                    placemark: MKPlacemark(
+                        coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+                    )
+                )
+            }
+        #endif
+    }
+
     private func getMapItem(address: String?, coordinates: [String: Value]?) async throws
         -> MKMapItem
     {
@@ -690,11 +704,7 @@ final class MapsService: NSObject, Service {
             let lng = coordinates["longitude"]?.doubleValue
         {
 
-            // Create placemark and map item from coordinates
-            let placemark = MKPlacemark(
-                coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng)
-            )
-            return MKMapItem(placemark: placemark)
+            return Self.mapItem(latitude: lat, longitude: lng)
         } else {
             throw NSError(
                 domain: "MapsServiceError",
