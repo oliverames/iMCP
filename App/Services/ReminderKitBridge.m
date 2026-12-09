@@ -78,6 +78,7 @@
     if ([action isEqualToString:@"reminder.fields"]) return rkActionReminderFields(args);
     if ([action isEqualToString:@"subtasks.create_many"]) return rkActionSubtasksCreateMany(args);
     if ([action isEqualToString:@"reminder.clone"]) return rkActionReminderClone(args);
+    if ([action isEqualToString:@"reminder.move_order"]) return rkActionReminderMoveOrder(args);
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);
     if ([action isEqualToString:@"lists.info"]) return rkActionListInfo(args);
     if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);

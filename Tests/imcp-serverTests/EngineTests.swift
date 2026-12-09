@@ -557,10 +557,23 @@ final class EngineGuardTests: XCTestCase {
                 ),
                 EngineCoverage(tool: "reminders_search_numbered", by: ["reminders_search"]),
                 EngineCoverage(tool: "reminders_show_list", by: ["reminders_fetch"]),
+                EngineCoverage(
+                    tool: "reminders_recently_deleted_numbered",
+                    by: ["reminders_recently_deleted"]
+                ),
+                EngineCoverage(tool: "reminders_restore_reminder", by: ["reminders_restore"]),
+                EngineCoverage(
+                    tool: "reminders_get_reminder",
+                    by: ["reminders_get", "reminders_get_private"]
+                ),
+                EngineCoverage(
+                    tool: "reminders_workspace_detail",
+                    by: ["reminders_get", "reminders_get_private"]
+                ),
             ]
         )
         XCTAssertFalse(spec.covered?.contains { $0.tool == "reminders_get_list" } ?? true)
-        XCTAssertEqual(spec.retired?.map(\.tool), ["reminders_run"])
+        XCTAssertEqual(spec.retired?.map(\.tool), ["reminders_run", "reminders_workspace_mutate"])
         let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
         let offered = Set(plugin.tools.map { $0.publicName ?? spec.publicName($0.name) })
         for rule in spec.offers?.resources ?? [] {
@@ -730,7 +743,8 @@ final class EngineGuardTests: XCTestCase {
                 "reminders_export_attachment", "reminders_workspace_attach_image",
                 "reminders_create_reminder", "reminders_update_reminder", "reminders_set_completion",
                 "reminders_set_flagged", "reminders_delete_reminder", "reminders_search_numbered",
-                "reminders_show_list",
+                "reminders_show_list", "reminders_recently_deleted_numbered", "reminders_restore_reminder",
+                "reminders_get_reminder", "reminders_workspace_detail",
             ]
         )
         // A covered tool is hidden, not removed: the call handler still answers it.
@@ -811,9 +825,11 @@ final class EngineGuardTests: XCTestCase {
         // The catalog knows it from the bundled description alone, without a saved surface.
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let catalog = EngineCatalog(bundled: ["reminders"], specs: [spec], defaults: defaults)
-        XCTAssertEqual(catalog.retiredTools(), ["reminders_run"])
+        XCTAssertEqual(catalog.retiredTools(), ["reminders_run", "reminders_workspace_mutate"])
         let refusal = try XCTUnwrap(catalog.retirementRefusal(for: "reminders_run"))
         XCTAssertTrue(refusal.hasPrefix("reminders_run was retired. Use reminders_read"), refusal)
+        let mutated = try XCTUnwrap(catalog.retirementRefusal(for: "reminders_workspace_mutate"))
+        XCTAssertTrue(mutated.hasPrefix("reminders_workspace_mutate was retired. Use reminders_create"), mutated)
         XCTAssertNil(catalog.retirementRefusal(for: "reminders_read"))
     }
 
@@ -1087,23 +1103,12 @@ final class EngineGuardTests: XCTestCase {
         XCTAssertNil(catalog.relayRefusal(of: [:], tool: "fake_create", offered: [], isRemote: true))
     }
 
-    func testEachRemindersChangeEqualsOneOfItsTools() throws {
+    func testTheWorkspaceMutationRelayRetiredWithItsTool() throws {
         let spec = try Self.reminders()
-        let relay = try XCTUnwrap(spec.relays?.first)
-        let plugin = try XCTUnwrap(spec.variants?.first { $0.id == "plugin" })
-        let added = Set(plugin.tools.map { spec.prefix + $0.name })
-        XCTAssertTrue(added.contains(relay.tool))
-        for (change, targets) in relay.changes {
-            XCTAssertFalse(change.hasPrefix("manage_"), change)
-            for target in targets {
-                XCTAssertNotEqual(target, relay.tool)
-                XCTAssertNotEqual(target, spec.prefix + "run")
-                XCTAssertTrue(target == spec.prefix + change || added.contains(target), target)
-            }
-        }
-        for change in ["run", "_reviewed_import", "manage_smart_list_create"] {
-            XCTAssertThrowsError(try relay.change(in: ["tool": .string(change), "arguments": [:]]), change)
-        }
+        // M5 retired the workspace mutation tool (stage B) and removed its relay with it:
+        // the operation journal covers its kinds natively now.
+        XCTAssertTrue(spec.relays?.isEmpty ?? true)
+        XCTAssertEqual(spec.retired?.last?.tool, "reminders_workspace_mutate")
     }
 
     // MARK: - Hidden reminder lists

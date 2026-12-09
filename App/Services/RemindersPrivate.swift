@@ -32,7 +32,7 @@ enum RemindersPrivate {
         "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
         "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
         "reminders_flagged", "reminders_urgent", "reminders_assign", "reminders_early_reminder",
-        "reminders_messaging_contact", "reminders_attachments", "reminders_attachment_add",
+        "reminders_messaging_contact", "reminders_attachments", "reminders_attachment_add", "reminders_move",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -215,6 +215,7 @@ enum RemindersPrivate {
             _ = try identifier(args, "id")
             _ = try identifier(args, "list_id")
             return Request(action: "reminder.clone", args: args)
+        case "reminders_move": return try moveOrder(args)
         case "reminders_assign": return try assign(args)
         case "reminders_early_reminder": return try earlyReminder(args)
         case "reminders_messaging_contact": return try messagingContact(args)
@@ -488,6 +489,60 @@ enum RemindersPrivate {
     }
 
     // MARK: - Assignment, early reminders, messaging contacts, attachments
+
+    private static func moveOrder(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["action", "id", "target_id", "smart_list", "smart_list_id"])
+        let action = try oneOf(args, "action", ["first", "last", "before", "after"])
+        var out: [String: Any] = ["mode": action, "id": try identifier(args, "id")!]
+        if action == "before" || action == "after" {
+            out["target_id"] = try identifier(args, "target_id")!
+        } else if args["target_id"] != nil {
+            throw fail("invalid_arguments", "target_id only applies to before and after.")
+        }
+        if let smartID = try string(args, "smart_list_id") {
+            guard args["smart_list"] == nil else {
+                throw fail("invalid_arguments", "Pass smart_list or smart_list_id, not both.")
+            }
+            _ = try identifier(args, "smart_list_id")
+            out["smart_list_id"] = smartID
+        } else if args["smart_list"] != nil {
+            // Names are resolved to identifiers in `run` before this builder sees the call.
+            throw fail(
+                "unresolved_smart_list",
+                "Pass smart_list_id from reminders_smart_lists."
+            )
+        }
+        return Request(action: "reminder.move_order", args: out)
+    }
+
+    /// Resolves a move's smart_list name to its identifier with a read-only bridge call.
+    private static func resolvedMoveArguments(
+        _ args: [String: Any],
+        performer: (Request) async throws -> [String: Any]
+    ) async throws -> [String: Any] {
+        guard let name = args["smart_list"] as? String else { return args }
+        let reply = try await performer(Request(action: "smart_lists", args: ["mode": "list"]))
+        let rows =
+            (reply["smartLists"] as? [[String: Any]])
+            ?? (reply["lists"] as? [[String: Any]])
+            ?? (reply["items"] as? [[String: Any]])
+            ?? []
+        let named = rows.filter {
+            (($0["name"] as? String) ?? "").caseInsensitiveCompare(name) == .orderedSame
+        }
+        guard let only = named.first, named.count == 1, let found = only["id"] as? String else {
+            throw fail(
+                named.isEmpty ? "not_found" : "ambiguous_smart_list",
+                named.isEmpty
+                    ? "No custom smart list named \"\(name)\". reminders_smart_lists lists them."
+                    : "More than one custom smart list is named \"\(name)\". Pass smart_list_id."
+            )
+        }
+        var out = args
+        out.removeValue(forKey: "smart_list")
+        out["smart_list_id"] = found
+        return out
+    }
 
     private static func assign(_ args: [String: Any]) throws -> Request {
         try reject(args, allowed: ["action", "id", "sharee_id", "address", "name"])
@@ -1330,7 +1385,7 @@ enum RemindersPrivate {
         let action = normalizedAction(args)
         switch tool {
         case "reminders_flag", "reminders_add_link", "reminders_assign", "reminders_early_reminder",
-            "reminders_messaging_contact", "reminders_attachment_add":
+            "reminders_messaging_contact", "reminders_attachment_add", "reminders_move":
             return "reminders_update"
         case "reminders_tags":
             return action == "list" ? nil : "reminders_update"
@@ -1414,9 +1469,12 @@ enum RemindersPrivate {
             journalArgs.removeValue(forKey: "operation_id")
         }
         // Names in a messaging contact are resolved to phone numbers and email addresses first.
-        let arguments =
+        var arguments =
             tool == "reminders_messaging_contact"
             ? try resolvedMessagingArguments(journalArgs, lookup: messagingLookup) : journalArgs
+        if tool == "reminders_move" {
+            arguments = try await resolvedMoveArguments(arguments, performer: performer)
+        }
         let request = try preflight(tool: tool, arguments: arguments, defaults: defaults)
         if tool == "reminders_add_link", let link = request.args["url"] as? String {
             try await verifyResolution(of: link, resolver: resolver)

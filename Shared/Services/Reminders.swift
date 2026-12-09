@@ -2135,6 +2135,7 @@ final class RemindersService: Service {
         RemindersPrivateTools.restore
         RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
         RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
+        RemindersPrivateTools.move
         RemindersPrivateTools.assign
         RemindersPrivateTools.earlyReminder
         RemindersPrivateTools.messagingContact

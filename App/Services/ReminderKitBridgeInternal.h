@@ -25,6 +25,7 @@
 - (id)updateList:(id)a;
 - (id)updateReminder:(id)a;
 - (id)updateSmartList:(id)a;
+- (void)updateManualOrdering:(id)manualOrdering;
 - (id)updateTemplate:(id)a;
 - (id)updateListSection:(id)a;
 - (id)addReminderWithTitle:(NSString *)t toListChangeItem:(id)l;
@@ -54,6 +55,7 @@
 - (NSArray *)fetchCustomSmartListsWithError:(NSError **)error;
 - (NSArray *)fetchTemplatesWithError:(NSError **)error;
 - (NSArray *)fetchRemindersWithError:(NSError **)error;
+- (id)reminderIDsOrdering;
 - (void)setParentOwnerID:(id)i;
 - (id)parentOwnerID;
 - (id)sectionsContextChangeItem;
@@ -79,6 +81,13 @@
 - (id)subtaskContext;
 - (void)addReminderChangeItem:(id)r;
 - (void)insertReminderChangeItem:(id)item afterReminderChangeItem:(id)sibling;
+- (void)insertReminderChangeItem:(id)item beforeReminderChangeItem:(id)sibling;
+- (id)manualOrdering;
+- (id)storage;
+- (NSArray *)topLevelElementIDs;
+- (NSDictionary *)secondaryLevelElementIDsByTopLevelElementID;
+- (void)setListID:(id)listID;
+- (instancetype)initWithObjectID:(id)objectID listType:(short)listType listID:(NSString *)listID topLevelElementIDs:(NSArray *)topLevelElementIDs secondaryLevelElementIDsByTopLevelElementID:(NSDictionary *)secondaryLevelElementIDsByTopLevelElementID uncommitedElementsAccountID:(id)accountID modifiedDate:(NSDate *)modifiedDate;
 - (void)removeFromParentReminder;
 - (id)attachmentContext;
 - (NSArray *)urlAttachments;
@@ -176,6 +185,7 @@ NSDictionary *rkActionProbe(NSDictionary *args);
 NSDictionary *rkActionReminderList(NSDictionary *args);
 NSDictionary *rkActionReminderClone(NSDictionary *args);
 NSDictionary *rkActionReminderFields(NSDictionary *args);
+NSDictionary *rkActionReminderMoveOrder(NSDictionary *args);
 NSDictionary *rkActionSubtasksCreateMany(NSDictionary *args);
 NSDictionary *rkActionRestore(NSDictionary *args);
 NSDictionary *rkActionSections(NSDictionary *args);

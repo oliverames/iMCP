@@ -628,6 +628,29 @@ NSDictionary *rkActionRecentlyDeleted(NSDictionary *args) {
     return @{ @"deleted" : walk.rows, @"accountsRead" : @(accountsRead), @"truncated" : @(walk.truncated) };
 }
 
+/// The subtask objects of a reminder, in the order ReminderKit returns them (see subtaskIDsOf in ReminderKitRecords.m).
+static NSArray *subtaskRemindersOf(id reminder) {
+    id store = rkTheStore();
+    if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return @[];
+    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id s in ([subs isKindOfClass:[NSDictionary class]] ? [subs allValues] : subs) ?: @[]) {
+        if ([s isKindOfClass:[NSArray class]]) { for (id x in s) [out addObject:x]; }
+        else [out addObject:s];
+    }
+    return out;
+}
+
+static void collectDescendantReminders(id parent, NSMutableArray *out, NSMutableSet *seen) {
+    for (id child in subtaskRemindersOf(parent)) {
+        NSString *childID = [[rkIdOf(child) lowercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""];
+        if (!childID.length || [seen containsObject:childID]) continue;
+        [seen addObject:childID];
+        [out addObject:child];
+        collectDescendantReminders(child, out, seen);
+    }
+}
+
 NSDictionary *rkActionRestore(NSDictionary *args) {
     id store = rkTheStore();
     NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
@@ -649,8 +672,29 @@ NSDictionary *rkActionRestore(NSDictionary *args) {
     id lc = [save updateList:list];
     NEED(lc, undeleteReminderWithID:usingUndo:);
     [lc undeleteReminderWithID:oid usingUndo:nil];
+    // RemCTL undeletes only the root in this save; the subtask subtree comes back with it.
+    // Its children can still point at the old list, including a deleted one, so each one that
+    // does is reparented to the destination list in the same save (its setListID: call).
+    NSMutableArray *descendants = [NSMutableArray array];
+    collectDescendantReminders(r, descendants, [NSMutableSet set]);
+    if (descendants.count) {
+        NSString *targetListID = rkIdOf(list);
+        for (id child in descendants) {
+            NSString *childListID = rkListIDOfReminder(child);
+            if (childListID && targetListID && [childListID caseInsensitiveCompare:targetListID] == NSOrderedSame) continue;
+            id childChange = [save updateReminder:child];
+            NEED(childChange, setListID:);
+            [childChange setListID:[list remObjectID]];
+        }
+    }
     rkCommit(save);
     NSError *e2 = nil;
     id after = [store fetchReminderWithObjectID:oid error:&e2];
-    return @{ @"id" : args[@"id"], @"deepLink" : rkReminderDeepLink(args[@"id"]) ?: [NSNull null], @"restored" : @(after != nil), @"verified" : @(after != nil), @"reminder" : after ? rkReminderSummary(after) : [NSNull null] };
+    NSMutableArray *subtasksRestored = [NSMutableArray array];
+    if (after) {
+        NSMutableArray *restoredDescendants = [NSMutableArray array];
+        collectDescendantReminders(after, restoredDescendants, [NSMutableSet set]);
+        for (id child in restoredDescendants) [subtasksRestored addObject:rkIdOf(child)];
+    }
+    return @{ @"id" : args[@"id"], @"deepLink" : rkReminderDeepLink(args[@"id"]) ?: [NSNull null], @"restored" : @(after != nil), @"verified" : @(after != nil), @"reminder" : after ? rkReminderSummary(after) : [NSNull null], @"subtasksRestored" : subtasksRestored };
 }

@@ -392,6 +392,10 @@ final class RemindersListsTests: XCTestCase {
             ("reminders_messaging_contact", ["action": "set", "id": id1, "phones": ["+1 555 0100"]]),
             ("reminders_messaging_contact", ["action": "clear", "id": id1]),
             ("reminders_attachment_add", ["id": id1, "mimeType": "image/png", "data": "aGVsbG8="]),
+            ("reminders_move", ["action": "first", "id": id1]),
+            ("reminders_move", ["action": "last", "id": id1]),
+            ("reminders_move", ["action": "before", "id": id1, "target_id": id1]),
+            ("reminders_move", ["action": "after", "id": id1, "target_id": id1]),
             ("reminders_lists_create", ["list_id": id1, "emoji": "🎯"]),
             ("reminders_lists_update", ["list_id": id1, "emoji": "🎯"]),
         ]
@@ -420,7 +424,7 @@ final class RemindersListsTests: XCTestCase {
             RemindersPrivateTools.templatesTool(defaults: defaults), RemindersPrivateTools.restore,
             RemindersPrivateTools.listSharing, RemindersPrivateTools.recentlyDeleted,
             RemindersPrivateTools.flagged { .null }, RemindersPrivateTools.urgent { .null },
-            RemindersPrivateTools.assign, RemindersPrivateTools.earlyReminder,
+            RemindersPrivateTools.move, RemindersPrivateTools.assign, RemindersPrivateTools.earlyReminder,
             RemindersPrivateTools.messagingContact, RemindersPrivateTools.attachments,
             RemindersPrivateTools.attachmentAdd,
         ]

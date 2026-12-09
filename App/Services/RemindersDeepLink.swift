@@ -49,6 +49,7 @@ enum RemindersDeepLink {
         "reminders_messaging_contact": ["id"],
         "reminders_attachments": ["id"],
         "reminders_attachment_add": ["id"],
+        "reminders_move": ["id", "target_id"],
     ]
 
     /// The arguments with each deep link in `keys` replaced by the reminder's identifier.

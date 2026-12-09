@@ -105,6 +105,7 @@ final class RemindersPrivateTests: XCTestCase {
                 "reminders_attachment_add",
                 ["id": id1, "mimeType": "image/png", "data": "aGVsbG8="], "reminders_update"
             ),
+            ("reminders_move", ["action": "first", "id": id1], "reminders_update"),
         ]
     }
 
@@ -761,6 +762,7 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.recentlyDeleted,
             RemindersPrivateTools.flagged { .null },
             RemindersPrivateTools.urgent { .null },
+            RemindersPrivateTools.move,
             RemindersPrivateTools.assign,
             RemindersPrivateTools.earlyReminder,
             RemindersPrivateTools.messagingContact,
@@ -971,6 +973,56 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertEqual(box.request?.args["phones"] as? [String], ["+1 555 0100"])
         XCTAssertEqual(box.request?.args["emails"] as? [String], ["ada@example.com"])
         XCTAssertNil(box.request?.args["messaging_contact"])
+    }
+
+    func testMoveRequests() throws {
+        let first = try request("reminders_move", ["action": "first", "id": id1])
+        XCTAssertEqual(first.action, "reminder.move_order")
+        XCTAssertEqual(first.args["mode"] as? String, "first")
+        let before = try request("reminders_move", ["action": "before", "id": id1, "target_id": id2])
+        XCTAssertEqual(before.args["target_id"] as? String, id2)
+        let smart = try request(
+            "reminders_move",
+            ["action": "last", "id": id1, "smart_list_id": id2]
+        )
+        XCTAssertEqual(smart.args["smart_list_id"] as? String, id2)
+        assertFails("reminders_move", ["action": "before", "id": id1], code: "missing_target_id")
+        assertFails(
+            "reminders_move",
+            ["action": "first", "id": id1, "target_id": id2],
+            code: "invalid_arguments"
+        )
+        assertFails(
+            "reminders_move",
+            ["action": "first", "id": id1, "smart_list": "Later", "smart_list_id": id2],
+            code: "invalid_arguments"
+        )
+        assertFails(
+            "reminders_move",
+            ["action": "first", "id": id1, "smart_list": "Later"],
+            code: "unresolved_smart_list"
+        )
+    }
+
+    func testRunResolvesMoveSmartListName() async throws {
+        let defaults = try defaults(disabling: [])
+        final class Box: @unchecked Sendable { var actions: [String] = [] }
+        let box = Box()
+        let reply = try await RemindersPrivate.run(
+            tool: "reminders_move",
+            arguments: ["action": "first", "id": id1, "smart_list": "Later"],
+            defaults: defaults,
+            confirmer: Confirmations(.approved),
+            performer: { request in
+                box.actions.append(request.action)
+                if request.action == "smart_lists" {
+                    return ["smartLists": [["id": id2, "name": "Later"]]]
+                }
+                return ["id": id1, "verified": true]
+            }
+        )
+        XCTAssertEqual(reply["verified"] as? Bool, true)
+        XCTAssertEqual(box.actions, ["smart_lists", "reminder.move_order"])
     }
 
     private func inputs(probe: RemindersStatus.Probe, privateEnabled: Bool = true) -> RemindersStatus.Inputs {

@@ -174,7 +174,10 @@ final class RemindersEngineRetirementTests: XCTestCase {
         let id = "0a1b2c3d-1111-4111-8111-aabbccddeeff"
         let expected = id.uppercased()
         XCTAssertEqual(RemindersDeepLink.identifier(from: "x-apple-reminderkit://REMCDReminder/\(id)"), expected)
-        XCTAssertEqual(RemindersDeepLink.identifier(from: " X-APPLE-REMINDERKIT://remcdreminder/\(expected) "), expected)
+        XCTAssertEqual(
+            RemindersDeepLink.identifier(from: " X-APPLE-REMINDERKIT://remcdreminder/\(expected) "),
+            expected
+        )
         XCTAssertNil(RemindersDeepLink.identifier(from: id))
         XCTAssertNil(RemindersDeepLink.identifier(from: "x-apple-reminderkit://REMCDList/\(id)"))
         XCTAssertNil(RemindersDeepLink.identifier(from: "x-apple-reminderkit://REMCDReminder/\(id)/extra"))
@@ -234,7 +237,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
             }
         }
         // A tool that names a reminder by a key that the table lacks would take no link.
-        let reminderKeys: Set<String> = ["identifier", "identifiers", "id", "parent_id"]
+        let reminderKeys: Set<String> = ["identifier", "identifiers", "id", "parent_id", "target_id"]
         for (name, tool) in tools where name.hasPrefix("reminders_") {
             let schema = (try? Value(tool.inputSchema))?.objectValue?["properties"]?.objectValue ?? [:]
             let named = Set(schema.keys).intersection(reminderKeys)

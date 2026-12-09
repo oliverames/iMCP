@@ -84,6 +84,16 @@ static NSArray *probeTable(void) {
         @[ @"REMSaveRequest", @"i", @[ @"_copyReminder:toListChangeItem:", @"_copyReminder:toReminderSubtaskContextChangeItem:", @"addReminderWithTitle:toReminderSubtaskContextChangeItem:", @"addSmartListSectionWithDisplayName:toSmartListSectionContextChangeItem:" ] ],
         @[ @"REMReminderChangeItem", @"i", @[ @"subtaskContext" ] ],
         @[ @"REMStore", @"i", @[ @"fetchSmartListSectionWithObjectID:error:", @"fetchRemindersWithParentReminderIDs:error:" ] ],
+        // Reordering reminders (M5).
+        @[ @"REMList", @"i", @[ @"reminderIDsOrdering" ] ],
+        @[ @"REMListChangeItem", @"i", @[ @"insertReminderChangeItem:beforeReminderChangeItem:", @"insertReminderChangeItem:afterReminderChangeItem:" ] ],
+        @[ @"REMReminderSubtaskContextChangeItem", @"i", @[ @"insertReminderChangeItem:beforeReminderChangeItem:" ] ],
+        @[ @"REMStore", @"i", @[ @"fetchCustomSmartListWithObjectID:error:" ] ],
+        @[ @"REMSmartList", @"i", @[ @"storage", @"account" ] ],
+        @[ @"REMSmartListStorage", @"i", @[ @"manualOrdering" ] ],
+        @[ @"REMManualOrdering", @"i", @[ @"initWithObjectID:listType:listID:topLevelElementIDs:secondaryLevelElementIDsByTopLevelElementID:uncommitedElementsAccountID:modifiedDate:", @"topLevelElementIDs", @"secondaryLevelElementIDsByTopLevelElementID", @"remObjectID" ] ],
+        @[ @"REMSmartListChangeItem", @"i", @[ @"updateManualOrdering:" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"setListID:" ] ],
     ];
 }
 

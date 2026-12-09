@@ -562,6 +562,32 @@
       "by": [
         "reminders_fetch"
       ]
+    },
+    {
+      "tool": "reminders_recently_deleted_numbered",
+      "by": [
+        "reminders_recently_deleted"
+      ]
+    },
+    {
+      "tool": "reminders_restore_reminder",
+      "by": [
+        "reminders_restore"
+      ]
+    },
+    {
+      "tool": "reminders_get_reminder",
+      "by": [
+        "reminders_get",
+        "reminders_get_private"
+      ]
+    },
+    {
+      "tool": "reminders_workspace_detail",
+      "by": [
+        "reminders_get",
+        "reminders_get_private"
+      ]
     }
   ],
   "retired": [
@@ -574,44 +600,24 @@
         "reminders_smart_lists",
         "reminders_templates"
       ]
-    }
-  ],
-  "relays": [
+    },
     {
       "tool": "reminders_workspace_mutate",
-      "selector": "tool",
-      "payload": "arguments",
-      "changes": {
-        "create_reminder": [
-          "reminders_create_reminder"
-        ],
-        "update_reminder": [
-          "reminders_update_reminder"
-        ],
-        "set_completion": [
-          "reminders_set_completion"
-        ],
-        "set_flagged": [
-          "reminders_set_flagged"
-        ],
-        "restore_reminder": [
-          "reminders_restore_reminder"
-        ],
-        "delete_reminder": [
-          "reminders_delete_reminder"
-        ],
-        "create_list": [
-          "reminders_create_list"
-        ],
-        "update_list": [
-          "reminders_update_list"
-        ],
-        "_attach_image": [
-          "reminders_workspace_attach_image"
-        ]
-      }
+      "replacement": [
+        "reminders_create",
+        "reminders_update",
+        "reminders_complete",
+        "reminders_flag",
+        "reminders_delete",
+        "reminders_restore",
+        "reminders_lists_create",
+        "reminders_lists_update",
+        "reminders_attachment_add",
+        "reminders_move"
+      ]
     }
   ],
+  "relays": [],
   "needsApp": {
     "reminders_today_numbered": false,
     "reminders_upcoming_numbered": false,

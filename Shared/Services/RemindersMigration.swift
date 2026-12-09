@@ -58,6 +58,11 @@ enum RemindersMigration {
             Step(engineTool: "remctl_workspace_mutate", replacements: ["reminders_attachment_add"]),
             Step(engineTool: "remctl_export_attachment", replacements: ["reminders_attachments"]),
         ],
+        // M5: manual order. The workspace mutation tool's move kind becomes reminders_move;
+        // its other kinds were covered by the M3 and M4 tools.
+        5: [
+            Step(engineTool: "remctl_workspace_mutate", replacements: ["reminders_move"])
+        ],
     ]
 
     /// The newest step.

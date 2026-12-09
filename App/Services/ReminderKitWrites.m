@@ -514,3 +514,273 @@ NSDictionary *rkActionReminderClone(NSDictionary *args) {
     NSString *deepLink = rkReminderDeepLink(newID);
     return @{ @"newId" : newID ?: [NSNull null], @"newDeepLink" : deepLink ?: [NSNull null], @"children" : clonedChildren };
 }
+
+#pragma mark - Reorder
+
+// The call order below follows RemCTL's move_reminder_in_list, move_reminder_in_hierarchy
+// (subtask reorder), and set_smart_list_manual_order in remctl-private.m.
+
+static NSString *uuidStringOfOID(id oid) {
+    if (!oid || ![oid respondsToSelector:@selector(uuid)]) return nil;
+    id u = [oid uuid];
+    return [u isKindOfClass:[NSUUID class]] ? [u UUIDString] : nil;
+}
+
+static NSInteger indexOfID(NSArray *ids, NSString *want) {
+    if (!want.length) return -1;
+    for (NSUInteger i = 0; i < ids.count; i++) {
+        id v = ids[i];
+        if ([v isKindOfClass:[NSString class]] && [v caseInsensitiveCompare:want] == NSOrderedSame) return (NSInteger)i;
+    }
+    return -1;
+}
+
+static NSString *sectionIDOfReminder(id reminder) {
+    id v = rkSectionOf(reminder)[@"id"];
+    return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
+}
+
+static BOOL sameSectionID(NSString *a, NSString *b) {
+    if (!a || !b) return a == nil && b == nil;
+    return [a caseInsensitiveCompare:b] == NSOrderedSame;
+}
+
+/// Whether `candidate` sits in the same sibling group as the moving reminder: the same parent
+/// for a subtask, otherwise the same list, top level, and section.
+static BOOL isSiblingReminder(id candidate, NSString *parentID, NSString *listID, NSString *sectionID) {
+    NSString *candidateParent = rkParentIDOf(candidate);
+    if (parentID) return candidateParent && [candidateParent caseInsensitiveCompare:parentID] == NSOrderedSame;
+    if (candidateParent) return NO;
+    NSString *candidateList = rkListIDOfReminder(candidate);
+    if (!candidateList || !listID || [candidateList caseInsensitiveCompare:listID] != NSOrderedSame) return NO;
+    return sameSectionID(sectionIDOfReminder(candidate), sectionID);
+}
+
+/// The list's current reminder order, as fetched object ids (RemCTL reads REMList.reminderIDsOrdering).
+static NSArray *listOrderedIDs(id list) {
+    NEED(list, reminderIDsOrdering);
+    id ordering = [list reminderIDsOrdering];
+    if (!ordering) return @[];
+    if ([ordering isKindOfClass:[NSArray class]]) return ordering;
+    NEED(ordering, array);
+    id ids = [ordering array];
+    return [ids isKindOfClass:[NSArray class]] ? ids : @[];
+}
+
+/// The sibling ids of a list in display order, read back from a fresh list fetch.
+static NSArray *siblingOrderIDs(id list, NSString *parentID, NSString *listID, NSString *sectionID) {
+    id store = rkTheStore();
+    NEED(store, fetchReminderWithObjectID:error:);
+    NSMutableArray *out = [NSMutableArray array];
+    for (id oid in listOrderedIDs(list)) {
+        NSString *candidateID = uuidStringOfOID(oid);
+        if (!candidateID.length) continue;
+        id candidate = [store fetchReminderWithObjectID:oid error:nil];
+        if (!candidate) continue;
+        if (isSiblingReminder(candidate, parentID, listID, sectionID)) [out addObject:candidateID];
+    }
+    return out;
+}
+
+static BOOL moveVerified(NSArray *order, NSString *selfID, NSString *mode, NSString *targetID) {
+    NSInteger idx = indexOfID(order, selfID);
+    if (idx < 0) return NO;
+    if ([mode isEqualToString:@"first"]) return idx == 0;
+    if ([mode isEqualToString:@"last"]) return idx == (NSInteger)order.count - 1;
+    NSInteger targetIdx = indexOfID(order, targetID);
+    if (targetIdx < 0) return NO;
+    return [mode isEqualToString:@"before"] ? idx == targetIdx - 1 : idx == targetIdx + 1;
+}
+
+static id fetchCustomSmartListOrNil(NSString *smartListIDText) {
+    Class cls = rkCls(@"REMObjectID");
+    NEED(cls, objectIDWithURL:);
+    NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDSmartList/" stringByAppendingString:smartListIDText]];
+    id oid = [cls objectIDWithURL:url];
+    if (!oid) rkFail(@"reminderkit_changed", @"Could not build a ReminderKit smart-list identifier.");
+    id store = rkTheStore();
+    NEED(store, fetchCustomSmartListWithObjectID:error:);
+    return [store fetchCustomSmartListWithObjectID:oid error:nil];
+}
+
+/// The manual ordering of a custom smart list, through its storage (RemCTL reads the same
+/// REMManualOrdering from the hint record; ReminderKit exposes it here).
+static id manualOrderingOfSmartList(id smartList) {
+    NEED(smartList, storage);
+    id storage = [smartList storage];
+    NEED(storage, manualOrdering);
+    return [storage manualOrdering];
+}
+
+static NSArray *topLevelIDStrings(id manualOrdering) {
+    NEED(manualOrdering, topLevelElementIDs);
+    NSMutableArray *out = [NSMutableArray array];
+    for (id oid in [manualOrdering topLevelElementIDs] ?: @[]) {
+        NSString *uuid = [oid isKindOfClass:[NSString class]] ? oid : uuidStringOfOID(oid);
+        if (uuid.length) [out addObject:uuid];
+    }
+    return out;
+}
+
+static id reminderOIDFromURLString(NSString *uuidText) {
+    Class cls = rkCls(@"REMObjectID");
+    NEED(cls, objectIDWithURL:);
+    NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDReminder/" stringByAppendingString:uuidText]];
+    id oid = [cls objectIDWithURL:url];
+    if (!oid) rkFail(@"reminderkit_changed", @"Could not build a ReminderKit reminder identifier.");
+    return oid;
+}
+
+static NSDictionary *moveOrderInSmartList(id reminder, NSString *idText, NSString *mode, NSString *targetIDText, NSString *smartListIDText) {
+    (void)reminder;
+    id smartList = fetchCustomSmartListOrNil(smartListIDText);
+    if (!smartList) rkFail(@"not_found", [NSString stringWithFormat:@"No custom smart list with id %@.", smartListIDText]);
+    id manualOrdering = manualOrderingOfSmartList(smartList);
+    if (!manualOrdering) rkFail(@"invalid_arguments", @"This smart list has no manual order yet. Reorder one reminder in Reminders.app once, then retry.");
+    NEED(manualOrdering, secondaryLevelElementIDsByTopLevelElementID);
+    NSArray *currentOrder = topLevelIDStrings(manualOrdering);
+    NSInteger selfIdx = indexOfID(currentOrder, idText);
+    if (selfIdx < 0) rkFail(@"invalid_arguments", [NSString stringWithFormat:@"%@ has no persisted position in that smart list.", idText]);
+    BOOL anchored = [mode isEqualToString:@"before"] || [mode isEqualToString:@"after"];
+    if (anchored && indexOfID(currentOrder, targetIDText) < 0) {
+        rkFail(@"invalid_arguments", [NSString stringWithFormat:@"%@ has no persisted position in that smart list to move relative to.", targetIDText]);
+    }
+    id listType = rkSafeValue(manualOrdering, @"listType");
+    if ([listType respondsToSelector:@selector(intValue)] && [listType intValue] != 2) {
+        rkFail(@"invalid_arguments", @"Only custom smart-list manual ordering is supported.");
+    }
+    NEED(smartList, account);
+    id account = [smartList account];
+    if (!account) account = rkPrimaryAccount();
+    NEED(account, remObjectID);
+
+    NSMutableArray *newOrder = [currentOrder mutableCopy];
+    NSString *selfID = newOrder[selfIdx];
+    [newOrder removeObjectAtIndex:(NSUInteger)selfIdx];
+    NSUInteger insertIdx;
+    if ([mode isEqualToString:@"first"]) insertIdx = 0;
+    else if ([mode isEqualToString:@"last"]) insertIdx = newOrder.count;
+    else {
+        NSInteger targetIdx = indexOfID(newOrder, targetIDText);
+        insertIdx = (NSUInteger)(targetIdx + ([mode isEqualToString:@"after"] ? 1 : 0));
+    }
+    [newOrder insertObject:selfID atIndex:insertIdx];
+
+    NSMutableArray *newOrderOIDs = [NSMutableArray array];
+    for (NSString *uuid in newOrder) [newOrderOIDs addObject:reminderOIDFromURLString(uuid)];
+    id secondary = [manualOrdering secondaryLevelElementIDsByTopLevelElementID];
+    if (![secondary isKindOfClass:[NSDictionary class]]) secondary = @{};
+
+    NEED(manualOrdering, remObjectID);
+    Class manualOrderingClass = rkCls(@"REMManualOrdering");
+    id manualOrderingAlloc = [manualOrderingClass alloc];
+    NEED(manualOrderingAlloc, initWithObjectID:listType:listID:topLevelElementIDs:secondaryLevelElementIDsByTopLevelElementID:uncommitedElementsAccountID:modifiedDate:);
+    id newManualOrdering = [manualOrderingAlloc initWithObjectID:[manualOrdering remObjectID]
+        listType:(short)2
+        listID:smartListIDText
+        topLevelElementIDs:newOrderOIDs
+        secondaryLevelElementIDsByTopLevelElementID:secondary
+        uncommitedElementsAccountID:[account remObjectID]
+        modifiedDate:[NSDate date]];
+    if (!newManualOrdering) rkFail(@"reminderkit_changed", @"Could not create ReminderKit manual ordering.");
+
+    id save = rkNewSave();
+    id change = [save updateSmartList:smartList];
+    if (!change) rkFail(@"reminderkit_changed", @"Could not create a ReminderKit smart-list change item.");
+    NEED(change, updateManualOrdering:);
+    [change updateManualOrdering:newManualOrdering];
+    rkCommit(save);
+
+    id smartAfter = fetchCustomSmartListOrNil(smartListIDText);
+    NSArray *order = smartAfter ? topLevelIDStrings(manualOrderingOfSmartList(smartAfter)) : @[];
+    return @{ @"id" : idText, @"verified" : @(moveVerified(order, idText, mode, targetIDText)), @"order" : order };
+}
+
+NSDictionary *rkActionReminderMoveOrder(NSDictionary *args) {
+    NSString *idText = stringArg(args, @"id");
+    NSString *mode = stringArg(args, @"mode");
+    NSString *targetIDText = stringArg(args, @"target_id");
+    NSString *smartListIDText = stringArg(args, @"smart_list_id") ?: stringArg(args, @"smartListID") ?: stringArg(args, @"smartListId");
+    if (!idText.length) rkFail(@"invalid_arguments", @"Pass id to reorder.");
+    if (![mode isEqualToString:@"first"] && ![mode isEqualToString:@"last"] && ![mode isEqualToString:@"before"] && ![mode isEqualToString:@"after"]) {
+        rkFail(@"invalid_arguments", @"mode must be first, last, before, or after.");
+    }
+    BOOL anchored = [mode isEqualToString:@"before"] || [mode isEqualToString:@"after"];
+    if (anchored) {
+        if (!targetIDText.length) rkFail(@"invalid_arguments", @"Pass target_id for before or after.");
+        if ([targetIDText caseInsensitiveCompare:idText] == NSOrderedSame) rkFail(@"invalid_arguments", @"A reminder cannot be positioned relative to itself.");
+    }
+    id reminder = rkFetchReminder(idText);
+    if (smartListIDText.length) return moveOrderInSmartList(reminder, idText, mode, targetIDText, smartListIDText);
+
+    NSString *parentID = rkParentIDOf(reminder);
+    NSString *listID = rkListIDOfReminder(reminder);
+    if (!listID) rkFail(@"read_failed", @"The reminder's list could not be determined.");
+    id store = rkTheStore();
+    NEED(store, fetchListWithObjectID:error:);
+    id list = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", listID) error:nil];
+    if (!list) rkFail(@"not_found", @"The reminder's list could not be fetched.");
+    NSString *sectionID = sectionIDOfReminder(reminder);
+    NSArray *orderedIDs = listOrderedIDs(list);
+    NEED(store, fetchReminderWithObjectID:error:);
+
+    id anchor = nil;
+    if (anchored) {
+        anchor = rkFetchReminder(targetIDText);
+        if (!isSiblingReminder(anchor, parentID, listID, sectionID)) {
+            rkFail(@"invalid_arguments", @"target_id must be a sibling: in the same list and section, or a subtask of the same parent.");
+        }
+    } else {
+        NSEnumerator *enumerator = [mode isEqualToString:@"first"] ? [orderedIDs objectEnumerator] : [orderedIDs reverseObjectEnumerator];
+        for (id oid in enumerator) {
+            NSString *candidateID = uuidStringOfOID(oid);
+            if (!candidateID.length || [candidateID caseInsensitiveCompare:idText] == NSOrderedSame) continue;
+            id candidate = [store fetchReminderWithObjectID:oid error:nil];
+            if (!candidate) continue;
+            if (!isSiblingReminder(candidate, parentID, listID, sectionID)) continue;
+            anchor = candidate;
+            break;
+        }
+    }
+
+    if (anchor) {
+        BOOL isAfter = [mode isEqualToString:@"after"] || [mode isEqualToString:@"last"];
+        id save = rkNewSave();
+        if (parentID) {
+            // A subtask reorders among its parent's subtasks, in its subtask context.
+            id movingChange = [save updateReminder:reminder];
+            id siblingChange = [save updateReminder:anchor];
+            id parent = rkFetchReminder(parentID);
+            id parentChange = [save updateReminder:parent];
+            if (!movingChange || !siblingChange || !parentChange) rkFail(@"reminderkit_changed", @"Could not create ReminderKit ordering change items.");
+            NEED(parentChange, subtaskContext);
+            id subtaskContext = [parentChange subtaskContext];
+            if (!subtaskContext) rkFail(@"reminderkit_changed", @"Could not create ReminderKit subtask ordering context.");
+            if (isAfter) {
+                NEED(subtaskContext, insertReminderChangeItem:afterReminderChangeItem:);
+                [subtaskContext insertReminderChangeItem:movingChange afterReminderChangeItem:siblingChange];
+            } else {
+                NEED(subtaskContext, insertReminderChangeItem:beforeReminderChangeItem:);
+                [subtaskContext insertReminderChangeItem:movingChange beforeReminderChangeItem:siblingChange];
+            }
+        } else {
+            id listChange = [save updateList:list];
+            id movingChange = [save updateReminder:reminder];
+            id siblingChange = [save updateReminder:anchor];
+            if (!listChange || !movingChange || !siblingChange) rkFail(@"reminderkit_changed", @"Could not create ReminderKit ordering change items.");
+            if (isAfter) {
+                NEED(listChange, insertReminderChangeItem:afterReminderChangeItem:);
+                [listChange insertReminderChangeItem:movingChange afterReminderChangeItem:siblingChange];
+            } else {
+                NEED(listChange, insertReminderChangeItem:beforeReminderChangeItem:);
+                [listChange insertReminderChangeItem:movingChange beforeReminderChangeItem:siblingChange];
+            }
+        }
+        rkCommit(save);
+    }
+
+    id after = rkFetchReminder(idText);
+    id freshList = [store fetchListWithObjectID:rkObjectIDFor(@"REMList", listID) error:nil] ?: list;
+    NSArray *order = siblingOrderIDs(freshList, rkParentIDOf(after), listID, sectionIDOfReminder(after));
+    return @{ @"id" : idText, @"verified" : @(moveVerified(order, idText, mode, targetIDText)), @"order" : order };
+}

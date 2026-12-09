@@ -376,6 +376,27 @@ enum RemindersPrivateTools {
         )
     }
 
+    static var move: Tool {
+        make(
+            name: "reminders_move",
+            title: "Move Reminder Order",
+            description:
+                "Change a reminder's manual order in its list (or in a custom smart list with smart_list or smart_list_id): first, last, before another reminder, or after another one. Pass id and action, plus target_id for before and after. Subtasks move among their siblings the same way. To nest a reminder under a parent or take it back to the top level, use reminders_subtasks. Verified by reading the order back. Needs Private Reminders features.",
+            properties: [
+                "action": actions(["first", "last", "before", "after"]),
+                "id": .string(description: idHelp),
+                "target_id": .string(
+                    description: "For before and after: the sibling to move next to, or its deepLink"
+                ),
+                "smart_list": .string(
+                    description: "Name of a custom smart list to reorder in, instead of the reminder's list"
+                ),
+                "smart_list_id": .string(description: "Identifier of a custom smart list, from reminders_smart_lists"),
+            ],
+            required: ["action", "id"]
+        )
+    }
+
     static var assign: Tool {
         make(
             name: "reminders_assign",

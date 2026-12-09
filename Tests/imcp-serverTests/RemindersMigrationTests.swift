@@ -65,9 +65,20 @@ final class RemindersMigrationTests: XCTestCase {
             ]
         )
         XCTAssertTrue(outcome.disabled.contains("reminders_attachment_add"))
-        // The workspace mutation tool also governs image attachments, once each.
+        // The workspace mutation tool also governs image attachments and, since M5, order moves.
         let mutated = RemindersMigration.apply(from: 2, to: ["remctl_workspace_mutate"])
-        XCTAssertEqual(mutated.moved, [.init(tool: "reminders_attachment_add", because: "remctl_workspace_mutate")])
+        XCTAssertEqual(
+            mutated.moved,
+            [
+                .init(tool: "reminders_attachment_add", because: "remctl_workspace_mutate"),
+                .init(tool: "reminders_move", because: "remctl_workspace_mutate"),
+            ]
+        )
+    }
+
+    func testMovesStartOffWhenTheWorkspaceMutationToolWasOff() throws {
+        let outcome = RemindersMigration.apply(from: 4, to: ["remctl_workspace_mutate"])
+        XCTAssertEqual(outcome.moved, [.init(tool: "reminders_move", because: "remctl_workspace_mutate")])
     }
 
     func testNothingMovesWhenTheEngineToolsWereOn() throws {

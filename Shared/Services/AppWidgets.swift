@@ -159,6 +159,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_paragraph_links": return "collection:Paragraph Links"
         case "notes_paragraph_link": return "collection:Paragraph Link"
         case "notes_list_attachments": return "notes-attachments"
+        case "reminders_move": return "done:Reminder Moved"
         case "reminders_assign": return "done:Assigned"
         case "reminders_early_reminder": return "done:Early Reminder Updated"
         case "reminders_messaging_contact": return "done:Messaging Contact Updated"
