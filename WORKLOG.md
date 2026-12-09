@@ -48,6 +48,16 @@
 
 ---
 
+## 2026-12-09 - Mail Tier B: direct Envelope Index reads (engines#10)
+
+**What changed**: Tier B does not wait on upstream Envelope. The index is a WAL-mode SQLite file under the Mail folder grant the app already holds, so a read-only reader (`MailIndexReader`, schema-probed like `NotesIDTable`) reads the columns Envelope's public API lacks — flagged and colour, urgent, follow-up windows, conversation ids, category rollups, summary blobs, the attachments table with its on-disk locator, and `mid:`/`gid:`/bare-ROWID resolution wired into the existing read tools — never `immutable=1`, so uncheckpointed WAL rows read. New native tools cover `mail_flagged` (colour filter, conversation paging), `mail_urgent`, `mail_follow_up`, `mail_thread`, `mail_categories` (counts; category list views stay engine-side), `mail_summaries` (blob decoded through the keyed-archiver walker), and `mail_attachment_fetch` (bytes from in-.emlx parts and separately-stored files under the engine's caps); `mail_messages_attachments` and `mail_store_stats` gained the table/disk merge and stored counts, Remind Me gained its `read_later_date` union, and unsubscribe info decodes `type.code` when the column exists. Account name/type/roles stay blocked: `Accounts4.sqlite` is outside the Mail grant. The manifest covers these eleven (28 of 41 Mail tools).
+
+**Verified**: targeted Mail suites pass on the integrated branch (104 tests including new Tier B pure and fixture suites over synthetic WAL databases); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here (conflicts in `Mail.swift`/`MailTests.swift` resolved by union).
+
+**Not verified**: no live call against a real Mail store was made; the reader is fixture-tested against the schema built from Envelope's migrations. Live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Mail Tier D writes (engines#10)
 
 **What changed**: Mail writes are native through Mail.app scripting. The crux is identity: Mail numbers messages with the same ROWID the Envelope index uses, so resolution scopes to the record's home mailbox, then verifies by ROWID against subject/sender/received-second and the Message-ID header, falling back to unique header or exact-triple matches — ambiguity and mismatch refuse before any changing script runs, the changing script re-verifies inside Mail, and results read back through scripting plus Envelope. Landed: archive and move (engine-shaped tallies, Gmail/Superhuman refusals), flag (no colour — the engine measured flag index reaches neither Gmail nor iCloud), mark-read with double read-back, mailbox creation, draft/reply/forward creation with staged attachments, request-id dedupe, and template application, plus a bounded `mail_template_save`/`mail_templates_list` own-storage surface. `mail_rule_set_enabled` is implemented but refuses precisely (`rule_not_writable`) until the Mail folder grant is read-write, so it stays uncovered. The manifest covers the ten write/list tools above (17 of 41 Mail tools).
