@@ -101,7 +101,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -324,21 +324,34 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
 
             log.debug("Successfully fetched \(result.notes.count) notes")
+            // A locked-only fetch with no folder/account scope also lists the locked notes
+            // that have no folder (abandoned drafts), from the database's rows: no listing
+            // reaches them, and finding them is the point of asking what is locked. A
+            // database that can't supply them still gives the page without them.
+            var folderlessRows: [[String: Value]] = []
+            if filter.isLocked == true, folderArgument == nil, accountArgument == nil, request.query == nil {
+                let known = Set(page.notes.map { $0.id.description.uppercased() })
+                let folderless = (try? await self.lockedFolderlessNotes()) ?? []
+                folderlessRows =
+                    folderless
+                    .filter { !known.contains($0.identifier.uppercased()) }
+                    .map(Self.folderlessLockedProperties)
+            }
+            let elements: [Value] =
+                page.notes.map { note in
+                    var object = note.properties(in: folders, tags: tags, links: links)
+                    object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
+                    if let fields = matches.fields[note.id] {
+                        object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
+                    }
+                    return Value.object(object)
+                } + folderlessRows.map { Value.object($0) }
             var list: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "ItemList",
                 "name": "Notes",
-                "numberOfItems": .int(result.notes.count),
-                "itemListElement": .array(
-                    page.notes.map { note in
-                        var object = note.properties(in: folders, tags: tags, links: links)
-                        object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
-                        if let fields = matches.fields[note.id] {
-                            object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
-                        }
-                        return .object(object)
-                    }
-                ),
+                "numberOfItems": .int(elements.count),
+                "itemListElement": .array(elements),
             ]
             if let nextCursor = result.nextCursor {
                 list["nextCursor"] = .string(nextCursor.description)
@@ -369,6 +382,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "The search scanned \(Self.metadataScanLimit) notes without filling the page, so more notes can match. Pass nextCursor as cursor to continue."
                     )
                 }
+            }
+            if !folderlessRows.isEmpty {
+                caveats.append(
+                    "\(folderlessRows.count) locked notes with no folder were listed from the database after the page; they have no folder to open."
+                )
             }
             if !caveats.isEmpty {
                 list["description"] = .string(caveats.joined(separator: " "))
@@ -1222,6 +1240,43 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
             )
         }
+    }
+
+    /// The locked notes with no folder, read from the database's own rows: no listing
+    /// reaches a folderless note, and the engine's `locked` command lists these rows
+    /// precisely because a missing folder is one reason to surface them.
+    func lockedFolderlessNotes() async throws -> [NotesLockedFolderlessNote] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.lockedFolderlessNotes(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// One folderless locked note as a fetch row, in the shape `notes_fetch` rows take
+    /// (no folder, so no `isPartOf`). Internal so tests can check the shape.
+    static func folderlessLockedProperties(_ note: NotesLockedFolderlessNote) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(note.identifier),
+            "name": .string(note.title.isEmpty ? "New Note" : note.title),
+            "isLocked": .bool(true),
+        ]
+        if let id = TopoText.Note.ID(note.identifier) {
+            object["url"] = .string(noteURL(for: id))
+        }
+        if let snippet = note.snippet {
+            object["abstract"] = .string(snippet)
+        }
+        if let created = note.created {
+            object["dateCreated"] = .string(created.formatted(.iso8601))
+        }
+        if let modified = note.modified {
+            object["dateModified"] = .string(modified.formatted(.iso8601))
+        }
+        if let passwordHint = note.passwordHint {
+            object["passwordHint"] = .string(passwordHint)
+        }
+        return object
     }
 
     // MARK: - Database Access

@@ -277,6 +277,111 @@ final class EngineCatalog: @unchecked Sendable {
         ],
     ]
 
+    /// The Notes engine's covered tools, each naming the native tools that replace it.
+    /// Regenerated from the Notes manifest's `covered` list (engines at df26b80, 53 tools).
+    /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
+    /// these tools is refused with its replacements, as the Reminders engine's tools have
+    /// been since M8. The escape hatches (`notes_read_command`, `notes_run`) are not here:
+    /// they stay uncovered (sync-push `--verify-folder` and templated-export fidelity have
+    /// no native equivalent yet; see the conformance pins), so they answer while the engine
+    /// is bundled and retire only when those land.
+    static let retiredNotesTools: [String: [String]] = [
+        "notes_account_identifiers": ["notes_accounts"],
+        "notes_doctor": ["notes_status"],
+        "notes_capabilities": ["notes_status"],
+        "notes_folder_identifiers": ["notes_folders", "notes_smart_folders"],
+        "notes_detected_tags": ["notes_tags"],
+        "notes_recent": ["notes_recent_changes"],
+        "notes_search": ["notes_fetch"],
+        "notes_attachment_identifiers": ["notes_attachments"],
+        "notes_open_link": ["notes_deep_link"],
+        "notes_links": ["notes_list_links"],
+        "notes_decode_tables": ["notes_list_tables"],
+        "notes_transcribe": ["notes_stored_transcript"],
+        "notes_create_from_blocks": ["notes_create_markdown"],
+        "notes_import_markdown": ["notes_create_markdown"],
+        "notes_move_reviewed": ["notes_move"],
+        "notes_mkfolder": ["notes_create_folder"],
+        "notes_add_tags": ["notes_native_tags"],
+        "notes_remove_tags": ["notes_native_tags"],
+        "notes_checklist_add": ["notes_checklist"],
+        "notes_check": ["notes_checklist"],
+        "notes_uncheck": ["notes_checklist"],
+        "notes_pin_by_uuid": ["notes_pin"],
+        "notes_unpin": ["notes_pin"],
+        "notes_preview_trash": ["notes_delete"],
+        "notes_trash": ["notes_delete"],
+        "notes_preview_batch": ["notes_batch_delete", "notes_batch_move"],
+        "notes_apply_batch": ["notes_batch_delete", "notes_batch_move"],
+        "notes_attach_file": ["notes_add_attachment"],
+        "notes_preview_attach_file": ["notes_add_attachment"],
+        "notes_create_with_attachment": ["notes_create"],
+        "notes_reveal": ["notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment"],
+        "notes_fetch_image": ["notes_attachment_image"],
+        "notes_read_blocks": ["notes_read"],
+        "notes_preview_add_content": ["notes_append_rich"],
+        "notes_add_content": ["notes_append_rich"],
+        "notes_saved_searches": ["notes_list_saved_searches"],
+        "notes_save_search": ["notes_save_saved_search"],
+        "notes_delete_search": ["notes_delete_saved_search"],
+        "notes_preview_edit": ["notes_edit"],
+        "notes_apply_edit": ["notes_edit"],
+        "notes_preview_delete_table_row": ["notes_edit"],
+        "notes_apply_delete_table_row": ["notes_edit"],
+        "notes_apply_change": [
+            "notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin",
+        ],
+        "notes_preview_change": [
+            "notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin",
+        ],
+        "notes_save_to_downloads": ["notes_save_attachment"],
+        "notes_cli": ["notes_delete_folder", "notes_create_smart_folder", "notes_delete_smart_folder"],
+        "notes_preview_drawing": ["notes_edit"],
+        "notes_apply_drawing": ["notes_edit"],
+        "notes_preview_prune_table": ["notes_edit"],
+        "notes_apply_prune_table": ["notes_edit"],
+        "notes_workspace_query": ["notes_query_workspace"],
+        "notes_export_notes": ["notes_export_to_downloads"],
+        "notes_workspace_mutate": ["notes_mutate_workspace"],
+    ]
+
+    /// The Mail engine's covered tools, each naming the native tools that replace it.
+    /// Regenerated from the Mail manifest's `covered` list (engines at df26b80, 29 tools).
+    /// Inert for now: the Mail engine stays bundled because `mail_run`/`mail_cli` and the
+    /// other pinned remainders are still uncovered, so this map is not wired into
+    /// `retirementRefusal(for:)` — activating it waits for Mail's escape hatches to retire.
+    static let retiredMailTools: [String: [String]] = [
+        "mail_doctor": ["mail_status"],
+        "mail_capabilities": ["mail_status"],
+        "mail_recent": ["mail_messages_search"],
+        "mail_unread": ["mail_messages_search"],
+        "mail_rules": ["mail_rules_list"],
+        "mail_signatures": ["mail_signatures_list"],
+        "mail_smart_mailboxes": ["mail_smart_mailboxes_list"],
+        "mail_archive": ["mail_messages_archive"],
+        "mail_move": ["mail_messages_move"],
+        "mail_flag": ["mail_messages_flag"],
+        "mail_mark_read": ["mail_messages_mark_read"],
+        "mail_mailbox_create": ["mail_mailboxes_create"],
+        "mail_draft_create": ["mail_draft_create"],
+        "mail_reply_draft": ["mail_reply_draft"],
+        "mail_forward_draft": ["mail_forward_draft"],
+        "mail_template_save": ["mail_template_save"],
+        "mail_templates": ["mail_templates_list"],
+        "mail_flagged": ["mail_messages_flagged"],
+        "mail_urgent": ["mail_messages_urgent"],
+        "mail_follow_up": ["mail_messages_follow_up"],
+        "mail_thread": ["mail_thread"],
+        "mail_categories": ["mail_categories"],
+        "mail_summaries": ["mail_summaries"],
+        "mail_attachment_fetch": ["mail_attachment_fetch"],
+        "mail_attachments": ["mail_messages_attachments"],
+        "mail_stats": ["mail_store_stats"],
+        "mail_remind_me": ["mail_remind_me_list"],
+        "mail_unsubscribe_info": ["mail_messages_unsubscribe_info"],
+        "mail_rule_set_enabled": ["mail_rule_set_enabled"],
+    ]
+
     private func retirements() -> [String: [String]] {
         lock.withLock {
             // The bundled descriptions count too, so a surface saved by an earlier build changes nothing.
@@ -338,9 +443,15 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
-    /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone.
+    /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
+    /// and the Notes engine's covered tools refuse from theirs ahead of it (the Notes-only
+    /// activation: Mail's map stays inert while its engine is bundled for the still-uncovered
+    /// `mail_run`/`mail_cli`, and the Notes escape hatches stay out of the map until their
+    /// remaining commands have native equivalents or recorded drop decisions).
     func retirementRefusal(for tool: String) -> String? {
-        if let replacement = retirements()[tool] ?? Self.retiredRemindersTools[tool] {
+        if let replacement = retirements()[tool] ?? Self.retiredNotesTools[tool]
+            ?? Self.retiredRemindersTools[tool]
+        {
             return EngineRetirement(tool: tool, replacement: replacement).refusal
         }
         return nil

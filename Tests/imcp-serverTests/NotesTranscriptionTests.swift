@@ -49,10 +49,14 @@ final class NotesTranscriptionTests: XCTestCase {
         XCTAssertEqual(try NotesTranscription.validatedLocale(" it-IT "), "it-IT")
         XCTAssertEqual(try NotesTranscription.validatedLocale("zh-Hans-CN"), "zh-Hans-CN")
         XCTAssertEqual(try NotesTranscription.validatedLocale("es-419"), "es-419")
+        // The engine's helper handed the tag to Locale(identifier:) unchecked, where an
+        // underscore names the same locale; the native reader normalizes it the same way.
+        XCTAssertEqual(try NotesTranscription.validatedLocale("en_US"), "en-US")
+        XCTAssertEqual(try NotesTranscription.validatedLocale("zh_Hans_CN"), "zh-Hans-CN")
     }
 
     func testMalformedLocalesAreRefused() {
-        for locale in ["e", "en_US", "not a locale", "en-", "-US", "123", "en1", "en--US"] {
+        for locale in ["e", "not a locale", "en-", "-US", "123", "en1", "en--US"] {
             XCTAssertThrowsError(try NotesTranscription.validatedLocale(locale)) { error in
                 XCTAssertEqual(
                     error as? NotesTranscription.Failure,

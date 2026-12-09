@@ -538,6 +538,20 @@ final class NotesPrivateTests: XCTestCase {
         )
     }
 
+    func testTheRichAppendUnguardedSkipsTheHashCheckAndRefusesGuardedMixes() throws {
+        // The engine's --unguarded, for its append/prepend commands: the write goes ahead
+        // with nothing holding it to the text as read, and the bridge gets no hash.
+        let unguarded = try request("notes_append_rich", ["id": id, "content": "a", "unguarded": true])
+        XCTAssertEqual(unguarded.expectedHashes, [:])
+        XCTAssertNil(unguarded.args["unguarded"])
+        for arguments in [
+            ["id": id, "content": "a", "unguarded": true, "expectedContentHash": "abc"] as [String: Any],
+            ["id": id, "content": "a", "unguarded": true, "dryRun": true] as [String: Any],
+        ] {
+            XCTAssertEqual(failure("notes_append_rich", arguments)?.code, "invalid_arguments")
+        }
+    }
+
     func testReadsTakeNoContentHash() {
         for (tool, actions) in NotesPrivate.readActions {
             for action in actions {

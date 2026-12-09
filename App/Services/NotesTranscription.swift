@@ -72,9 +72,11 @@ enum NotesTranscription {
     static let defaultLocale = "en-US"
 
     /// A BCP-47-ish language tag (the forms Speech locales take), or the default when none was given.
+    /// Underscores are read as hyphens, as the Notes engine's helper took the tag into
+    /// `Locale(identifier:)` unchecked, where `en_US` names the same locale as `en-US`.
     static func validatedLocale(_ raw: String?) throws -> String {
         guard let raw else { return defaultLocale }
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
         guard !text.isEmpty else { return defaultLocale }
         let parts = text.split(separator: "-", omittingEmptySubsequences: false)
         let valid =

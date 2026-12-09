@@ -218,6 +218,42 @@ final class NotesOrganizeTests: XCTestCase {
         )
     }
 
+    func testUnguardedIsAcceptedWhereTheWriteIsAlreadyUnguardedAndRefusedBesideAGuard() async throws {
+        // The Notes engine's --unguarded (its move/append commands): notes_move and
+        // notes_append write unchecked by default, so the flag says the same thing there
+        // and is refused only beside the guard it would skip.
+        let moveRunner = FakeRunner()
+        _ = try await tools(runner: moveRunner)["notes_move"]!([
+            "id": .string(noteUUID), "folder": .string(folderUUID), "unguarded": .bool(true),
+        ])
+        XCTAssertEqual(moveRunner.recorded.last?.name, "moveNote")
+        func expectUnguardedRefusal(_ body: () async throws -> Value) async {
+            do {
+                _ = try await body()
+                XCTFail("unguarded beside a guard must be refused")
+            } catch {
+                XCTAssertTrue("\(error)".contains("unguarded"), "\(error)")
+            }
+        }
+        await expectUnguardedRefusal {
+            try await tools(runner: FakeRunner())["notes_move"]!([
+                "id": .string(noteUUID), "folder": .string(folderUUID),
+                "unguarded": .bool(true), "dryRun": .bool(true),
+            ])
+        }
+        let appendRunner = FakeRunner()
+        _ = try await tools(runner: appendRunner)["notes_append"]!([
+            "id": .string(noteUUID), "text": .string("more"), "unguarded": .bool(true),
+        ])
+        XCTAssertEqual(appendRunner.recorded.last?.name, "appendToNote")
+        await expectUnguardedRefusal {
+            try await tools(runner: FakeRunner())["notes_append"]!([
+                "id": .string(noteUUID), "text": .string("more"),
+                "unguarded": .bool(true), "expectedContentHash": .string("abc"),
+            ])
+        }
+    }
+
     func testMovesFindNestedFoldersByPlainNameAndWithoutTheEmoji() async throws {
         for given in ["Tattoos", "Personal/Tattoos", "📒 Personal/Tattoos"] {
             let runner = FakeRunner()

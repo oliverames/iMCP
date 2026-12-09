@@ -25,16 +25,23 @@ final class EngineCoverageConformanceTests: XCTestCase {
     /// until it is pinned here with its blocker.
     private let remainingBlockersByEngine: [String: [String: String]] = [
         "notes": [
-            // The read-only variant of `notes_run`. The escape-hatch audit (engines#10,
-            // wave 2) left read/run commands with no native equivalent: drawing and
-            // paper `--svg` decode, `sync-nudge`/`sync-push`, export `--template`
-            // rendering, live speech transcription, `--unguarded` variants, and
-            // folderless locked drafts.
+            // The read-only variant of `notes_run`. Since the escape-hatch audit
+            // (engines#10, wave 2): drawing/paper `--svg` decode (`notes_list_drawings`),
+            // `sync-nudge`/`sync-push` base forms, the export template renderer, live
+            // transcription (`notes_transcribe_audio`, `--locale` underscores normalized),
+            // `--unguarded` acceptance (`notes_append_rich`, `notes_move`, `notes_append`),
+            // and folderless locked drafts (`notes_fetch` locked listing) all landed. Two
+            // read commands still block: `export --template` fidelity (templated exports
+            // are built from scripting records, so block/run/tag detail and decoded
+            // tables/drawings the engine renders from database records are lost) and,
+            // through `notes_run`, `sync-push --verify-folder` (no readout that the running
+            // Notes app adopted a folder). The read variant reaches the first only.
             "notes_read_command":
-                "escape hatch; read commands with no native equivalent remain (drawing/paper --svg, sync-nudge/sync-push, export --template rendering, live transcription, --unguarded variants, folderless locked drafts)",
+                "escape hatch; export --template fidelity remains (scripting records, no decoded tables/drawings); sync-push --verify-folder blocks notes_run",
             // The general escape hatch. Dropped last, when every read/run command has a
             // native tool or a recorded decision (engines#10).
-            "notes_run": "escape hatch, dropped last; read/run commands with no native equivalent remain",
+            "notes_run":
+                "escape hatch, dropped last; sync-push --verify-folder and export --template fidelity have no native equivalent",
         ],
         "mail": [
             // The Envelope index records no account name, type, or special-mailbox

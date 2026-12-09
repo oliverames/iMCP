@@ -185,6 +185,79 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertTrue(native.isSuperset(of: ["reminders_status", "reminders_resolve_location", "reminders_show"]))
     }
 
+    // MARK: - Notes and Mail retirement maps (Notes activated, Mail inert)
+
+    func testTheNotesMapNamesAReplacementForEveryCoveredToolItLists() {
+        let map = EngineCatalog.retiredNotesTools
+        XCTAssertEqual(map.count, 53)
+        XCTAssertEqual(map["notes_doctor"], ["notes_status"])
+        XCTAssertEqual(map["notes_folder_identifiers"], ["notes_folders", "notes_smart_folders"])
+        XCTAssertEqual(
+            map["notes_apply_change"],
+            ["notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin"]
+        )
+        XCTAssertEqual(map["notes_workspace_mutate"], ["notes_mutate_workspace"])
+        // Every listed tool names at least one replacement; the still-uncovered escape hatches
+        // are absent until sync-push --verify-folder and templated-export fidelity land or drop.
+        XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
+        XCTAssertNil(map["notes_run"])
+        XCTAssertNil(map["notes_read_command"])
+        XCTAssertNil(map["notes_show"])
+    }
+
+    func testTheMailMapNamesAReplacementForEveryCoveredToolItLists() {
+        let map = EngineCatalog.retiredMailTools
+        XCTAssertEqual(map.count, 29)
+        XCTAssertEqual(map["mail_doctor"], ["mail_status"])
+        XCTAssertEqual(map["mail_recent"], ["mail_messages_search"])
+        XCTAssertEqual(map["mail_attachment_fetch"], ["mail_attachment_fetch"])
+        XCTAssertEqual(map["mail_rule_set_enabled"], ["mail_rule_set_enabled"])
+        XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
+        XCTAssertNil(map["mail_run"])
+        XCTAssertNil(map["mail_cli"])
+        XCTAssertNil(map["mail_accounts"])
+    }
+
+    func testTheNotesMapRefusesWithItsReplacementsWhileTheMailMapRefusesNothing() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        // Notes-only activation: a covered Notes tool refuses from the built-in map even with
+        // no engine bundled, naming its replacements.
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "notes_doctor"),
+            "notes_doctor was retired. Use notes_status instead."
+        )
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "notes_folder_identifiers"),
+            "notes_folder_identifiers was retired. Use notes_folders and notes_smart_folders instead."
+        )
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "reminders_today_numbered"),
+            "reminders_today_numbered was retired. Use reminders_today instead."
+        )
+        // Mail's map is inert: its engine stays bundled for the uncovered remainder, so a
+        // covered Mail tool still answers until mail_run/mail_cli retire.
+        XCTAssertNil(catalog.retirementRefusal(for: "mail_doctor"))
+        XCTAssertNil(catalog.retirementRefusal(for: "mail_rule_set_enabled"))
+        XCTAssertNil(catalog.retirementRefusal(for: "mail_run"))
+        // The Notes escape hatches are still uncovered and answer while the engine is bundled.
+        XCTAssertNil(catalog.retirementRefusal(for: "notes_run"))
+        XCTAssertNil(catalog.retirementRefusal(for: "notes_read_command"))
+    }
+
+    func testACatalogWithNoBundledEnginesOffersNothingFromAnyEngine() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], specs: [], defaults: defaults)
+        XCTAssertFalse(catalog.isBundled(EngineCatalog.notesEngine))
+        XCTAssertFalse(catalog.isBundled(EngineCatalog.mailEngine))
+        XCTAssertEqual(catalog.tools(for: EngineCatalog.notesEngine).map(\.name), [])
+        XCTAssertEqual(catalog.tools(for: EngineCatalog.mailEngine).map(\.name), [])
+        XCTAssertEqual(catalog.coveredTools(by: ["notes_status", "mail_status"]), [])
+        XCTAssertEqual(catalog.withheldTools(listsHidden: false), [])
+        XCTAssertEqual(catalog.access(offered: [], listsHidden: false), [:])
+        XCTAssertEqual(EngineCatalog.bundledSpecs(in: URL(fileURLWithPath: "/nonexistent-iMCP-retire-test")), [])
+    }
+
     // MARK: - reminders_show is local only
 
     func testRemindersShowIsLocalOnlyAndTheRefusalIsNotAboutTheClipboard() throws {

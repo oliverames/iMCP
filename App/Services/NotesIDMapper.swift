@@ -311,6 +311,56 @@ enum NotesIDTable {
         }
     }
 
+    /// The locked (password-protected) notes that have no folder, newest first: abandoned
+    /// drafts no folder-scoped listing reaches, which the Notes engine's `locked` command
+    /// lists from these rows directly. A note in Recently Deleted keeps its folder, so it
+    /// is not one of these. Throws when the database has no such columns.
+    static func lockedFolderlessNotes(databaseAt url: URL) throws -> [NotesLockedFolderlessNote] {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: [NotesLockedFolderlessNote] = []
+            try run(
+                connection,
+                """
+                SELECT ZIDENTIFIER, ZTITLE1, ZFALLBACKTITLE, ZSNIPPET, ZCREATIONDATE3, ZMODIFICATIONDATE1,
+                    ZPASSWORDHINT
+                FROM ZICCLOUDSYNCINGOBJECT
+                WHERE Z_ENT = ? AND ZIDENTIFIER IS NOT NULL AND ZFOLDER IS NULL
+                    AND COALESCE(ZISPASSWORDPROTECTED, 0) = 1
+                ORDER BY ZMODIFICATIONDATE1 DESC
+                """,
+                [.integer(note)]
+            ) { statement in
+                guard let uuid = text(statement, 0) else { return }
+                let title = nonEmpty(text(statement, 1)) ?? nonEmpty(text(statement, 2)) ?? ""
+                found.append(
+                    NotesLockedFolderlessNote(
+                        identifier: uuid,
+                        title: title,
+                        snippet: nonEmpty(text(statement, 3)),
+                        created: date(statement, 4),
+                        modified: date(statement, 5),
+                        passwordHint: nonEmpty(text(statement, 6))
+                    )
+                )
+            }
+            return found
+        }
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// The Core Data timestamp in a column (seconds since 2001-01-01), or nil when unset.
+    private static func date(_ statement: OpaquePointer?, _ column: Int32) -> Date? {
+        guard let statement, sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        return Date(timeIntervalSinceReferenceDate: sqlite3_column_double(statement, column))
+    }
+
     /// The folder with this key and every folder inside it that isn't marked for deletion, the folder first and
     /// then by depth. Empty when no folder has the key.
     static func folderTree(databaseAt url: URL, primaryKey: Int64) throws -> [NotesFolderRecord] {
@@ -589,6 +639,18 @@ struct NoNotesIDMapper: NotesIDMapping {
 }
 
 // MARK: - Folder trees
+
+/// One locked note with no folder, as the Notes database records it.
+struct NotesLockedFolderlessNote: Equatable, Sendable {
+    /// The note's UUID as the database stores it (`ZIDENTIFIER`).
+    var identifier: String
+    /// Its stored title, or the fallback title when it has none; empty when neither.
+    var title: String
+    var snippet: String?
+    var created: Date?
+    var modified: Date?
+    var passwordHint: String?
+}
 
 /// One folder as the Notes database records it, for deleting it.
 struct NotesFolderRecord: Equatable, Sendable {
