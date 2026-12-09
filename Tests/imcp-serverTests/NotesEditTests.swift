@@ -2523,4 +2523,393 @@ final class NotesEditObjectTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("A1.jpg is missing"), error.localizedDescription)
         }
     }
+
+    // MARK: - Drawings and prune
+
+    private func parseDrawing(_ edit: [String: Any], dryRun: Bool) throws -> NotesEdit.Parsed {
+        var args: [String: Any] = ["id": id, "edits": [edit], "dryRun": dryRun]
+        if !dryRun { args["expectedContentHash"] = "abc" }
+        return try NotesEdit.parse(args)
+    }
+
+    private func drawingCode(_ edit: [String: Any], dryRun: Bool = true) -> String? {
+        do {
+            _ = try parseDrawing(edit, dryRun: dryRun)
+            return nil
+        } catch { return (error as? NotesPrivate.Failure)?.code }
+    }
+
+    private func strokeSpec(width: Double = 5, ink: String = "com.apple.ink.pencil") -> [String: Any] {
+        [
+            "inkType": ink,
+            "color": ["red": 0, "green": 0, "blue": 0, "alpha": 1],
+            "width": width,
+            "points": [["x": 0, "y": 0], ["x": 10, "y": 0]],
+        ]
+    }
+
+    private let safeLineSVG =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\">"
+        + "<path d=\"M10 10 L90 40\" stroke=\"#000\" stroke-width=\"2\" stroke-linecap=\"round\" "
+        + "stroke-linejoin=\"round\" fill=\"none\"/></svg>"
+
+    func testInsertDrawingParsesAStrokeObjectAndWidensThinOnes() throws {
+        let parsed = try parseDrawing(
+            ["op": "insert_drawing", "drawing": ["strokes": [strokeSpec(width: 1, ink: "com.apple.ink.pen")]]],
+            dryRun: true
+        )
+        XCTAssertEqual(
+            parsed.objectEdit,
+            .insertDrawing(
+                strokes: [
+                    NotesEdit.DrawingStroke(
+                        inkType: "com.apple.ink.pen",
+                        color: NotesEdit.DrawingColor(red: 0, green: 0, blue: 0, alpha: 1),
+                        width: 2.5,
+                        points: [NotesEdit.DrawingPoint(x: 0, y: 0), NotesEdit.DrawingPoint(x: 10, y: 0)]
+                    )
+                ],
+                shapeCount: 0,
+                widenedStrokes: 1,
+                svgAnalysis: nil
+            )
+        )
+        // A pencil stroke sized 1 paints at that size (only pen, monoline and
+        // fountain pen are raised), so nothing is widened.
+        let pencil = try parseDrawing(
+            ["op": "insert_drawing", "drawing": ["strokes": [strokeSpec(width: 1)]]],
+            dryRun: true
+        )
+        guard case .insertDrawing(_, _, let widened, _) = try XCTUnwrap(pencil.objectEdit) else {
+            return XCTFail("expected an insert_drawing edit")
+        }
+        XCTAssertEqual(widened, 0)
+    }
+
+    func testInsertDrawingConvertsShapesToStrokesAndRefusesBadDrawings() throws {
+        let parsed = try parseDrawing(
+            [
+                "op": "insert_drawing",
+                "drawing": [
+                    "shapes": [
+                        [
+                            "shape": "rectangle", "frame": [0, 0, 20, 10],
+                            "strokeColor": ["red": 255, "green": 0, "blue": 0, "alpha": 1],
+                        ]
+                    ]
+                ],
+            ],
+            dryRun: true
+        )
+        guard case .insertDrawing(let strokes, let shapeCount, _, _) = try XCTUnwrap(parsed.objectEdit) else {
+            return XCTFail("expected an insert_drawing edit")
+        }
+        XCTAssertEqual(shapeCount, 1)
+        XCTAssertEqual(strokes.count, 1)
+        XCTAssertEqual(strokes.first?.inkType, "com.apple.ink.monoline")
+        // The default shape line width (2, a painted width) sizes to 3.
+        XCTAssertEqual(strokes.first?.width, 3)
+        XCTAssertEqual(strokes.first?.color.red, 255)
+        XCTAssertGreaterThan(strokes.first?.points.count ?? 0, 4)
+
+        XCTAssertEqual(
+            drawingCode(["op": "insert_drawing", "svg": safeLineSVG, "drawing": ["strokes": [strokeSpec()]]]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(drawingCode(["op": "insert_drawing"]), "invalid_arguments")
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing", "drawing": ["strokes": [strokeSpec()]], "allow_svg_loss": ["drop-content"],
+            ]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(drawingCode(["op": "insert_drawing", "drawing": [String: Any]()]), "invalid_drawing")
+        var badInk = strokeSpec()
+        badInk["inkType"] = "com.apple.ink.chalk"
+        XCTAssertEqual(drawingCode(["op": "insert_drawing", "drawing": ["strokes": [badInk]]]), "invalid_drawing")
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing", "drawing": ["shapes": [["shape": "hexagon", "frame": [0, 0, 1, 1]]]],
+            ]),
+            "invalid_drawing"
+        )
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing",
+                "drawing": ["shapes": [["shape": "ellipse", "frame": [0, 0, 1, 1], "sides": 4]]],
+            ]),
+            "invalid_drawing"
+        )
+        XCTAssertEqual(drawingCode(["op": "insert_drawing", "svg": "  "]), "invalid_svg")
+    }
+
+    func testSVGLineArtIsSafeAndItsApplyNeedsThePreviewDigest() throws {
+        let preview = try parseDrawing(["op": "insert_drawing", "svg": safeLineSVG], dryRun: true)
+        guard case .insertDrawing(let strokes, let shapeCount, _, let analysis) = try XCTUnwrap(preview.objectEdit),
+            let analysis
+        else {
+            return XCTFail("expected an insert_drawing edit with an analysis")
+        }
+        XCTAssertEqual(shapeCount, 0)
+        XCTAssertEqual(analysis.classification, "safe")
+        XCTAssertEqual(analysis.requiredLosses, [String]())
+        XCTAssertTrue(analysis.importable)
+        XCTAssertTrue(analysis.digest.hasPrefix("sha256:"))
+        XCTAssertEqual(strokes.count, 1)
+        // The painted width 2 becomes the monoline size that paints it: 3.
+        XCTAssertEqual(strokes.first?.width, 3)
+        XCTAssertEqual(strokes.first?.points.map { [$0.x, $0.y] }, [[10, 10], [90, 40]])
+
+        let again = try parseDrawing(["op": "insert_drawing", "svg": safeLineSVG], dryRun: true)
+        guard case .insertDrawing(_, _, _, let againAnalysis) = try XCTUnwrap(again.objectEdit) else {
+            return XCTFail("expected an insert_drawing edit")
+        }
+        XCTAssertEqual(againAnalysis?.digest, analysis.digest)
+
+        XCTAssertEqual(
+            drawingCode(["op": "insert_drawing", "svg": safeLineSVG], dryRun: false),
+            "svg_analysis_required"
+        )
+        XCTAssertEqual(
+            drawingCode(
+                ["op": "insert_drawing", "svg": safeLineSVG, "svg_analysis_digest": "sha256:nope"],
+                dryRun: false
+            ),
+            "svg_analysis_conflict"
+        )
+        XCTAssertNil(
+            drawingCode(
+                ["op": "insert_drawing", "svg": safeLineSVG, "svg_analysis_digest": analysis.digest],
+                dryRun: false
+            )
+        )
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing", "svg": safeLineSVG, "allow_svg_loss": ["drop-content"],
+                "svg_analysis_digest": analysis.digest,
+            ]),
+            "svg_lossy_import_refused"
+        )
+    }
+
+    func testSVGFillsAndDroppedContentAreLossesThePreviewMustBind() throws {
+        let filled =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\">"
+            + "<rect x=\"0\" y=\"0\" width=\"40\" height=\"40\" fill=\"#f00\" stroke=\"none\"/></svg>"
+        let analyzed = try NotesEdit.analyzeSVG(filled)
+        XCTAssertEqual(analyzed.analysis.requiredLosses, ["paint-approximation"])
+        XCTAssertEqual(analyzed.analysis.classification, "lossy")
+        XCTAssertFalse(analyzed.strokes.isEmpty)
+        XCTAssertEqual(drawingCode(["op": "insert_drawing", "svg": filled]), "svg_lossy_import_refused")
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing", "svg": filled, "allow_svg_loss": ["geometry-approximation"],
+                "svg_analysis_digest": analyzed.analysis.digest,
+            ]),
+            "svg_lossy_import_refused"
+        )
+        let accepted = try parseDrawing(
+            [
+                "op": "insert_drawing", "svg": filled, "allow_svg_loss": ["paint-approximation"],
+                "svg_analysis_digest": analyzed.analysis.digest,
+            ],
+            dryRun: true
+        )
+        guard case .insertDrawing(_, _, _, let analysis) = try XCTUnwrap(accepted.objectEdit) else {
+            return XCTFail("expected an insert_drawing edit")
+        }
+        XCTAssertEqual(analysis?.acceptedLosses, ["paint-approximation"])
+
+        let withText =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\">"
+            + "<path d=\"M10 10 L20 20\" stroke=\"#000\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"/>"
+            + "<text x=\"1\" y=\"2\">Hi</text></svg>"
+        let dropped = try NotesEdit.analyzeSVG(withText)
+        XCTAssertEqual(dropped.analysis.requiredLosses, ["drop-content"])
+        XCTAssertEqual(dropped.analysis.classification, "unsupported")
+        XCTAssertTrue(dropped.analysis.importable)
+
+        let textOnly =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><text x=\"1\" y=\"2\">Hi</text></svg>"
+        XCTAssertEqual(drawingCode(["op": "insert_drawing", "svg": textOnly]), "svg_not_importable")
+    }
+
+    func testSVGCurvesFlattenAndUnsafeSVGIsRefused() throws {
+        let curve =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"60\">"
+            + "<path d=\"M10 30 C 30 50, 70 50, 90 30\" stroke=\"black\" stroke-width=\"2\" "
+            + "stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"/></svg>"
+        let analyzed = try NotesEdit.analyzeSVG(curve)
+        XCTAssertEqual(analyzed.analysis.classification, "safe")
+        XCTAssertEqual(analyzed.strokes.count, 1)
+        XCTAssertGreaterThan(analyzed.strokes.first?.points.count ?? 0, 2)
+        XCTAssertEqual(analyzed.strokes.first?.points.first?.x, 10)
+        XCTAssertEqual(analyzed.strokes.first?.points.last?.x, 90)
+
+        for (svg, expected) in [
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>", "unsafe_svg"),
+            ("<!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>", "unsafe_svg"),
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"x()\"/>", "unsafe_svg"),
+            ("<svg><path", "invalid_svg"),
+            ("<html></html>", "invalid_svg"),
+        ] {
+            XCTAssertThrowsError(try NotesEdit.analyzeSVG(svg)) { error in
+                XCTAssertEqual((error as? NotesPrivate.Failure)?.code, expected, svg)
+            }
+        }
+    }
+
+    func testPruneTableParsesBothSpellingsAndNeedsTwoDifferentTables() throws {
+        let visible = "0A1B2C3D-0000-4000-8000-00000000B2B2"
+        XCTAssertEqual(
+            try parseDrawing(
+                ["op": "prune_table", "orphan_attachment": attachment, "visible_table": visible],
+                dryRun: true
+            ).objectEdit,
+            .pruneTable(orphan: attachment, visible: visible)
+        )
+        XCTAssertEqual(
+            try parseDrawing(
+                ["op": "prune_table", "orphanAttachment": attachment, "visibleTable": visible],
+                dryRun: true
+            ).objectEdit,
+            .pruneTable(orphan: attachment, visible: visible)
+        )
+        XCTAssertEqual(
+            drawingCode(["op": "prune_table", "orphan_attachment": attachment, "visible_table": attachment]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(drawingCode(["op": "prune_table", "orphan_attachment": attachment]), "invalid_arguments")
+        XCTAssertEqual(
+            drawingCode(["op": "prune_table", "orphan_attachment": "nope", "visible_table": visible]),
+            "invalid_attachment"
+        )
+    }
+
+    func testEditRevisionRoundTripsPruneAndDrawingDigests() throws {
+        let prune = NotesEdit.PruneDigests(revision: "r", body: "b", snapshot: "s", visible: "v", orphan: "o")
+        let revision = NotesEdit.EditRevision(note: "n", folder: "f", hash: "h", prune: prune, drawing: "d")
+        XCTAssertEqual(try NotesEdit.decodeEditRevision(NotesEdit.encodeEditRevision(revision)), revision)
+        let plain = NotesEdit.EditRevision(note: "n", folder: "f", hash: "h", table: "t")
+        XCTAssertEqual(try NotesEdit.decodeEditRevision(NotesEdit.encodeEditRevision(plain)), plain)
+        XCTAssertThrowsError(try NotesEdit.decodeEditRevision("table-prune-v1:r|b|s|v|o"))
+    }
+
+    func testADrawingDryRunMintsARevisionBindingTheDrawing() async throws {
+        let ran = await run(
+            ["op": "insert_drawing", "drawing": ["strokes": [strokeSpec(width: 1, ink: "com.apple.ink.pen")]]],
+            dryRun: true,
+            states: [rows(row("A1"))],
+            plan: ["op": "insert_drawing", "strokeCount": 1]
+        )
+        XCTAssertNil(ran.error)
+        XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot", "edit_object"])
+        let request = try XCTUnwrap(ran.calls.requests.last)
+        XCTAssertEqual(request.args["dryRun"] as? Bool, true)
+        XCTAssertEqual(ran.result?["widenedStrokes"] as? Int, 1)
+        let token = try XCTUnwrap(ran.result?["revisionBefore"] as? String)
+        XCTAssertNotNil(try NotesEdit.decodeEditRevision(token).drawing)
+
+        let svgRan = await run(
+            ["op": "insert_drawing", "svg": safeLineSVG],
+            dryRun: true,
+            states: [rows(row("A1"))],
+            plan: ["op": "insert_drawing", "strokeCount": 1]
+        )
+        XCTAssertNil(svgRan.error)
+        let receipt = svgRan.result?["svgAnalysis"] as? [String: Any]
+        XCTAssertEqual(receipt?["classification"] as? String, "safe")
+        XCTAssertEqual((receipt?["analysisDigest"] as? String)?.hasPrefix("sha256:"), true)
+    }
+
+    private func runPrune(arguments: [String: Any], plan: [String: Any]) async -> Ran {
+        let defaults = TestDefaults.suite(named: "NotesEditPruneTests.\(UUID().uuidString)")!
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let backups = FileManager.default.temporaryDirectory.appendingPathComponent("prune-\(UUID().uuidString)")
+        let guarded = NotesAttachmentGuard(
+            reader: Reader([rows(row("A1"), row("B2")), rows(row("A1"), row("B2"))]),
+            backups: NotesAttachmentBackupStore(root: backups),
+            delays: [.zero, .zero],
+            watchDelays: [],
+            trashWatchDelays: []
+        )
+        let calls = Calls()
+        let noteID = id
+        let paragraphs: [[String: Any]] = [
+            ["text": "Trip", "key": "a", "style": "title", "links": 0, "uti": [String]()],
+            ["text": "\u{FFFC}", "key": "b", "style": "body", "links": 0, "uti": ["com.apple.notes.table"]],
+            ["text": "Pack", "key": "c", "style": "body", "links": 0, "uti": [String]()],
+        ]
+        do {
+            let result = try await NotesPrivate.run(
+                tool: "notes_edit",
+                arguments: arguments,
+                defaults: defaults,
+                bridge: { request in
+                    calls.requests.append(request)
+                    switch request.action {
+                    case "revision": return ["id": noteID, "revision": "r1"]
+                    case "edit_snapshot":
+                        return [
+                            "id": noteID, "identifier": "6B2B2A52-1111-2222-3333-444455556666", "revision": "r1",
+                            "dataBase64": "", "dataSHA256": "sha", "paragraphs": paragraphs, "replicas": 2,
+                        ]
+                    case "edit_object":
+                        return request.args["dryRun"] as? Bool == true ? plan : ["verified": true, "changed": true]
+                    default: return [:]
+                    }
+                },
+                runner: NoteRunner(),
+                attachmentGuard: guarded
+            )
+            return Ran(calls: calls, result: result, error: nil, backups: backups)
+        } catch { return Ran(calls: calls, result: nil, error: error, backups: backups) }
+    }
+
+    func testAPruneDryRunMintsTheFiveDigestsAndApplyRechecksThem() async throws {
+        let visible = "0A1B2C3D-0000-4000-8000-00000000B2B2"
+        let edit: [String: Any] = ["op": "prune_table", "orphan_attachment": attachment, "visible_table": visible]
+        let digests: [String: String] = [
+            "revisionBefore": "rev1", "bodyDigest": "body1", "attachmentSnapshotDigest": "snap1",
+            "visibleTableDigest": "vis1", "orphanTableDigest": "orp1",
+        ]
+        var plan: [String: Any] = digests
+        plan["op"] = "prune_table"
+        plan["attachment"] = ["identifier": attachment]
+        let hash = NotesContentHash.hash(of: "Plan")
+
+        let dry = await runPrune(
+            arguments: ["id": id, "expectedContentHash": hash, "dryRun": true, "edits": [edit]],
+            plan: plan
+        )
+        XCTAssertNil(dry.error)
+        XCTAssertEqual(dry.result?["bodyDigest"] as? String, "body1")
+        XCTAssertEqual(dry.result?["orphanTableDigest"] as? String, "orp1")
+        let token = try XCTUnwrap(dry.result?["revisionBefore"] as? String)
+        XCTAssertEqual(
+            try NotesEdit.decodeEditRevision(token).prune,
+            NotesEdit.PruneDigests(revision: "rev1", body: "body1", snapshot: "snap1", visible: "vis1", orphan: "orp1")
+        )
+
+        let applied = await runPrune(
+            arguments: ["id": id, "revisionBefore": token, "edits": [edit]],
+            plan: plan
+        )
+        XCTAssertNil(applied.error)
+        let write = try XCTUnwrap(
+            applied.calls.requests.last { $0.action == "edit_object" && $0.args["dryRun"] == nil }
+        )
+        XCTAssertEqual(write.args["pruneGuards"] as? [String: String], digests)
+        XCTAssertEqual(write.args["orphanAttachment"] as? String, attachment)
+
+        var changedPlan = plan
+        changedPlan["visibleTableDigest"] = "vis2"
+        let stale = await runPrune(
+            arguments: ["id": id, "revisionBefore": token, "edits": [edit]],
+            plan: changedPlan
+        )
+        XCTAssertEqual((stale.error as? NotesPrivate.Failure)?.code, "stale")
+        XCTAssertEqual(stale.calls.requests.filter { $0.action == "edit_object" }.count, 1)
+    }
 }

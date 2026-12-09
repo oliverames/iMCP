@@ -1941,8 +1941,10 @@ final class NotesParagraphLinkTests: XCTestCase {
         let features = on["features"] as? [String: [String: Any]]
         XCTAssertEqual(features?["coreDeepWrites"]?["available"] as? Bool, true)
         XCTAssertEqual(features?["smartFolders"]?["available"] as? Bool, true)
-        XCTAssertEqual(features?["paperAuthoring"]?["available"] as? Bool, false)
-        XCTAssertNotNil(features?["paperAuthoring"]?["reason"])
+        XCTAssertEqual(features?["paperAuthoring"]?["available"] as? Bool, true)
+        XCTAssertNil(features?["paperAuthoring"]?["reason"])
+        XCTAssertEqual(features?["paperSVGAnalysis"]?["available"] as? Bool, true)
+        XCTAssertEqual(features?["paperVectorDecode"]?["available"] as? Bool, false)
 
         let missing = NotesPrivate.statusReport(
             ["storeOpen": true, "missingSelectors": ["ICNote setIsPinned:"]],

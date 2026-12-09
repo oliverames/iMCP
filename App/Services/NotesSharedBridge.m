@@ -21,6 +21,7 @@
 // ICNoteContext has no stop call, so once the store is open the scope stays started until iMCP quits.
 #import <AppKit/AppKit.h>
 #import <CoreData/CoreData.h>
+#import <PencilKit/PencilKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -3389,8 +3390,716 @@ static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NS
     return writeResult(out, ok, @"The note did not read back with the new attachment in place and every other attachment kept.");
 }
 
-/// One of notes_edit's object edits (set_cell, delete_attachment, move_attachment, insert_attachment), held to the
-/// revision and text that it was planned against. With dryRun it checks and describes the edit and writes nothing.
+#pragma mark - Prune an orphan table (prune_table)
+
+/// A canonical-JSON digest, as the engine's editCanonicalJSONObjectDigest.
+static NSString *pruneCanonicalDigest(id object) {
+    if (!object || ![NSJSONSerialization isValidJSONObject:object]) return nil;
+    NSError *e = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:&e];
+    return data && !e ? sha256OfData(data) : nil;
+}
+
+/// One attachment's fingerprint, as the engine's editTrimAttachmentFingerprint
+/// builds it for a table: identity, UTI, deletion mark, parent, and digests of
+/// its stored payload (a table's payload is its mergeableData; it has no media
+/// file, so its asset digests are empty).
+static NSDictionary *pruneAttachmentFingerprint(id att) {
+    NSMutableDictionary *fp = [NSMutableDictionary dictionary];
+    NSString *ident = strVal(att, @"identifier");
+    if (ident.length) fp[@"identifier"] = ident;
+    NSString *uti = strVal(att, @"typeUTI");
+    if ([uti isKindOfClass:[NSString class]]) fp[@"typeUTI"] = uti;
+    fp[@"markedForDeletion"] = @(boolVal(att, @"markedForDeletion"));
+    id parent = safeValue(att, @"parentAttachment");
+    fp[@"parentIdentifier"] = parent && parent != [NSNull null] ? nn(strVal(parent, @"identifier")) : [NSNull null];
+    for (NSString *key in @[@"filename", @"fileSize", @"mergeableData"]) {
+        id value = safeValue(att, key);
+        if ([value isKindOfClass:[NSData class]]) {
+            fp[[key stringByAppendingString:@"Digest"]] = nn(sha256OfData(value));
+        } else if ([value isKindOfClass:[NSString class]] || [value isKindOfClass:[NSNumber class]]) {
+            fp[key] = value;
+        }
+    }
+    id media = safeValue(att, @"media");
+    fp[@"mediaIdentifier"] = media ? nn(strVal(media, @"identifier")) : [NSNull null];
+    fp[@"assetDigests"] = @[];
+    return fp;
+}
+
+/// A relationship's objects in a stable order, as the engine reads them.
+static NSArray *pruneStableObjects(id collection, BOOL preserveOrder, NSString **errorOut) {
+    NSArray *objects = nil;
+    if (!collection || collection == [NSNull null]) {
+        objects = @[];
+    } else if ([collection isKindOfClass:[NSArray class]]) {
+        objects = collection;
+    } else if ([collection isKindOfClass:[NSOrderedSet class]]) {
+        objects = [(NSOrderedSet *)collection array];
+    } else if ([collection respondsToSelector:SEL_(allObjects)]) {
+        objects = send0(collection, SEL_(allObjects));
+    }
+    if (![objects isKindOfClass:[NSArray class]]) {
+        if (errorOut) *errorOut = @"Could not inspect an attachment relationship";
+        return nil;
+    }
+    for (id object in objects) {
+        if (!strVal(object, @"identifier").length) {
+            if (errorOut) *errorOut = @"An attachment relationship contains an object without an identifier";
+            return nil;
+        }
+    }
+    if (preserveOrder) return objects;
+    return [objects sortedArrayUsingComparator:^NSComparisonResult(id left, id right) {
+        return [strVal(left, @"identifier") compare:strVal(right, @"identifier")];
+    }];
+}
+
+/// Every top-level relationship and fingerprint of the note, as the engine's
+/// orphanFullAttachmentSnapshot builds it.
+static NSDictionary *pruneFullSnapshot(id note, NSString **errorOut) {
+    NSMutableDictionary *relationships = [NSMutableDictionary dictionary];
+    NSMutableDictionary *unique = [NSMutableDictionary dictionary];
+    for (NSString *name in @[@"attachments", @"attachmentsInOrder", @"visibleAttachments"]) {
+        id collection = nil;
+        if ([name isEqualToString:@"attachments"]) {
+            collection = safeValue(note, @"attachments");
+        } else if ([note respondsToSelector:NSSelectorFromString(name)]) {
+            @try { collection = send0(note, NSSelectorFromString(name)); } @catch (NSException *ex) { collection = nil; }
+        }
+        if (!collection) {
+            if (errorOut) *errorOut = @"A required top-level attachment relationship is unavailable";
+            return nil;
+        }
+        NSArray *objects = pruneStableObjects(collection, [name isEqualToString:@"attachmentsInOrder"], errorOut);
+        if (!objects) return nil;
+        NSMutableArray *ids = [NSMutableArray array];
+        for (id att in objects) {
+            NSString *ident = strVal(att, @"identifier");
+            [ids addObject:ident];
+            unique[ident] = att;
+        }
+        relationships[name] = ids;
+    }
+    id inlineCollection = safeValue(note, @"inlineAttachments");
+    if (inlineCollection) {
+        NSArray *objects = pruneStableObjects(inlineCollection, NO, errorOut);
+        if (!objects) return nil;
+        NSMutableArray *ids = [NSMutableArray array];
+        for (id att in objects) {
+            NSString *ident = strVal(att, @"identifier");
+            [ids addObject:ident];
+            unique[ident] = att;
+        }
+        relationships[@"inlineAttachments"] = ids;
+    }
+    NSMutableArray *fingerprints = [NSMutableArray array];
+    for (NSString *ident in [[unique allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        [fingerprints addObject:pruneAttachmentFingerprint(unique[ident])];
+    }
+    return @{ @"relationships" : relationships, @"fingerprints" : fingerprints };
+}
+
+static NSDictionary *pruneSnapshotWithout(NSDictionary *snapshot, NSString *excluded) {
+    NSMutableDictionary *relationships = [NSMutableDictionary dictionary];
+    [snapshot[@"relationships"] enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSArray *values, __unused BOOL *stop) {
+        NSMutableArray *filtered = [NSMutableArray array];
+        for (id value in values) if (![value isEqual:excluded]) [filtered addObject:value];
+        relationships[key] = filtered;
+    }];
+    NSMutableArray *fingerprints = [NSMutableArray array];
+    for (NSDictionary *fp in snapshot[@"fingerprints"] ?: @[]) {
+        if (![fp[@"identifier"] isEqual:excluded]) [fingerprints addObject:fp];
+    }
+    return @{ @"relationships" : relationships, @"fingerprints" : fingerprints };
+}
+
+/// The body digest for a prune: canonical JSON of the body text and its
+/// attachment identifiers in order. The engine's bodyDigest also binds run
+/// attributes; here the dry run's revisionBefore (revisionOf, which binds
+/// styles and blocks) carries that half, and both are rechecked on apply.
+static NSString *pruneBodyDigest(NSAttributedString *body) {
+    return pruneCanonicalDigest(@{ @"text" : body.string ?: @"", @"attachmentIdentifiers" : attachmentIdentifiers(body) });
+}
+
+static BOOL pruneIsTable(id att) {
+    return [[strVal(att, @"typeUTI") lowercaseString] isEqualToString:kTableUTI];
+}
+
+static BOOL pruneSameRecord(id a, id b) {
+    if (!a || !b) return NO;
+    @try { return [noteURI(a) isEqualToString:noteURI(b)]; } @catch (NSException *ex) { return NO; }
+}
+
+/// The shape proof's state: active top-level attachments and tables, and the
+/// body's table glyphs, as orphanTableShape counts them.
+static NSDictionary *pruneTableShape(id note, NSAttributedString *body, NSString *orphanID, NSString *visibleID, NSString **errorOut) {
+    NSArray *objects = pruneStableObjects(safeValue(note, @"attachments"), NO, errorOut);
+    if (!objects) return nil;
+    NSMutableArray *activeIDs = [NSMutableArray array], *tableIDs = [NSMutableArray array];
+    for (id att in objects) {
+        id owner = safeValue(att, @"note");
+        id parent = safeValue(att, @"parentAttachment");
+        if (!boolVal(att, @"markedForDeletion") && pruneSameRecord(owner, note)
+            && (!parent || parent == [NSNull null])) {
+            NSString *ident = strVal(att, @"identifier");
+            [activeIDs addObject:ident];
+            if (pruneIsTable(att)) [tableIDs addObject:ident];
+        }
+    }
+    [activeIDs sortUsingSelector:@selector(compare:)];
+    [tableIDs sortUsingSelector:@selector(compare:)];
+    __block NSUInteger tableGlyphs = 0, visibleGlyphs = 0, visibleRuns = 0, orphanGlyphs = 0;
+    __block BOOL malformed = NO;
+    __block NSRange visibleRange = NSMakeRange(NSNotFound, 0);
+    if (body.length) {
+        [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id v, NSRange r, __unused BOOL *stop) {
+            NSString *ident = [v respondsToSelector:SEL_(attachmentIdentifier)] ? ((F0)objc_msgSend)(v, SEL_(attachmentIdentifier)) : nil;
+            NSString *uti = attachmentUTI(v);
+            if ([ident isEqualToString:orphanID]) orphanGlyphs += 1;
+            if ([ident isEqualToString:visibleID]) visibleRuns += 1;
+            if ([[uti lowercaseString] isEqualToString:kTableUTI]) {
+                tableGlyphs += 1;
+                if ([ident isEqualToString:visibleID]) {
+                    visibleGlyphs += 1;
+                    visibleRange = r;
+                }
+                if (r.length != 1 || r.location >= body.length || [body.string characterAtIndex:r.location] != 0xFFFC) malformed = YES;
+            }
+        }];
+    }
+    return @{
+        @"activeTopLevelAttachmentIdentifiers" : activeIDs,
+        @"activeTopLevelTableIdentifiers" : tableIDs,
+        @"activeTopLevelTableCount" : @(tableIDs.count),
+        @"tableGlyphCount" : @(tableGlyphs),
+        @"visibleTableGlyphCount" : @(visibleGlyphs),
+        @"visibleTableAttachmentRunCount" : @(visibleRuns),
+        @"orphanTableGlyphCount" : @(orphanGlyphs),
+        @"malformedTableGlyph" : YN(malformed),
+        @"visibleTableGlyphRange" : [NSValue valueWithRange:visibleRange],
+    };
+}
+
+static BOOL pruneIDsAreExactPair(NSArray *ids, NSString *left, NSString *right) {
+    return ids.count == 2 && [[NSSet setWithArray:ids] isEqual:[NSSet setWithObjects:left, right, nil]];
+}
+
+/// The prune proof (orphanTablePlanState): exactly the orphan and visible
+/// tables as the note's active top-level attachments, one valid glyph for the
+/// visible table and none for the orphan, both owned tables, neither the
+/// title source; then the five digests the dry run binds.
+static NSDictionary *pruneTablePlanState(id note, NSManagedObjectContext *m, NSAttributedString *body, NSString *orphanID, NSString *visibleID) {
+    NSString *shapeError = nil;
+    NSDictionary *shape = pruneTableShape(note, body, orphanID, visibleID, &shapeError);
+    if (!shape) fail(@"unsupported_note", shapeError ?: @"Cannot inspect native attachment relationships");
+    if (!pruneIDsAreExactPair(shape[@"activeTopLevelAttachmentIdentifiers"], orphanID, visibleID)) {
+        fail(@"selector_conflict", @"The note must have exactly the orphan and visible table as its active top-level attachments.");
+    }
+    if (!pruneIDsAreExactPair(shape[@"activeTopLevelTableIdentifiers"], orphanID, visibleID)) {
+        fail(@"selector_conflict", @"The note must have exactly two active top-level tables with the requested identifiers.");
+    }
+    if ([shape[@"malformedTableGlyph"] boolValue] || [shape[@"tableGlyphCount"] unsignedIntegerValue] != 1
+        || [shape[@"visibleTableGlyphCount"] unsignedIntegerValue] != 1
+        || [shape[@"visibleTableAttachmentRunCount"] unsignedIntegerValue] != 1
+        || [shape[@"orphanTableGlyphCount"] unsignedIntegerValue] != 0) {
+        fail(@"selector_conflict", @"The note must have one valid table glyph for the visible table and no orphan glyph.");
+    }
+    id orphan = nil, visible = nil;
+    @try {
+        orphan = noteAttachment(note, orphanID, m);
+        visible = noteAttachment(note, visibleID, m);
+    } @catch (NSException *ex) {
+        fail(@"selector_conflict", @"The requested attachments are not two active top-level tables owned by the note.");
+    }
+    if (!pruneIsTable(orphan) || !pruneIsTable(visible)) {
+        fail(@"selector_conflict", @"The requested attachments are not two active top-level tables owned by the note.");
+    }
+    if ([note respondsToSelector:SEL_(titleSourceAttachment)]) {
+        id titleSource = send0(note, SEL_(titleSourceAttachment));
+        if (pruneSameRecord(titleSource, orphan) || pruneSameRecord(titleSource, visible)) {
+            fail(@"protected_attachment", @"Cannot prune a title-source table attachment.");
+        }
+    }
+    if (![orphan respondsToSelector:SEL_(markForDeletion)]) {
+        fail(@"unsupported_attachment", @"The orphan table cannot be tombstoned safely.");
+    }
+    if ([note respondsToSelector:SEL_(rangeForAttachment:)]) {
+        NSRange orphanRange = ((NSRange (*)(id, SEL, id))objc_msgSend)(note, SEL_(rangeForAttachment:), orphan);
+        NSRange visibleRange = ((NSRange (*)(id, SEL, id))objc_msgSend)(note, SEL_(rangeForAttachment:), visible);
+        NSRange glyphRange = [shape[@"visibleTableGlyphRange"] rangeValue];
+        if (orphanRange.location != NSNotFound || orphanRange.length != 0 || visibleRange.location == NSNotFound
+            || visibleRange.length != 1 || !NSEqualRanges(visibleRange, glyphRange)) {
+            fail(@"selector_conflict", @"Native attachment ranges do not match the orphan and visible glyph proof.");
+        }
+    }
+    NSString *snapshotError = nil;
+    NSDictionary *snapshot = pruneFullSnapshot(note, &snapshotError);
+    NSDictionary *remaining = snapshot ? pruneSnapshotWithout(snapshot, orphanID) : nil;
+    NSString *bodyDigest = pruneBodyDigest(body);
+    NSString *snapshotDigest = pruneCanonicalDigest(snapshot);
+    NSString *remainingDigest = pruneCanonicalDigest(remaining);
+    NSString *orphanDigest = pruneCanonicalDigest(pruneAttachmentFingerprint(orphan));
+    NSString *visibleDigest = pruneCanonicalDigest(pruneAttachmentFingerprint(visible));
+    if (!bodyDigest.length || !snapshotDigest.length || !remainingDigest.length || !orphanDigest.length || !visibleDigest.length) {
+        fail(@"unsupported_note", snapshotError ?: @"Could not compute exact orphan-table plan digests");
+    }
+    return @{
+        @"shape" : shape, @"orphan" : orphan, @"visible" : visible,
+        @"bodyDigest" : bodyDigest, @"attachmentSnapshotDigest" : snapshotDigest,
+        @"remainingAttachmentSnapshotDigest" : remainingDigest,
+        @"orphanTableDigest" : orphanDigest, @"visibleTableDigest" : visibleDigest,
+    };
+}
+
+static NSSet *pruneDirtyAttachmentURIs(NSManagedObjectContext *m) {
+    NSMutableSet *uris = [NSMutableSet set];
+    for (id object in m.updatedObjects) {
+        if ([object isKindOfClass:[NSManagedObject class]]
+            && [[[(NSManagedObject *)object entity] name] isEqualToString:@"ICAttachment"]) {
+            NSString *uri = [[[(NSManagedObject *)object objectID] URIRepresentation] absoluteString];
+            if (uri.length) [uris addObject:uri];
+        }
+    }
+    return uris;
+}
+
+/// Re-assigning the visible table's payload to itself enlists it for the
+/// optimistic lock without changing its bytes, as the engine enlists it.
+static void pruneEnlistVisibleTable(id visible, NSManagedObjectContext *m) {
+    id payload = safeValue(visible, @"mergeableData");
+    if (![payload isKindOfClass:[NSData class]] || [(NSData *)payload length] == 0) {
+        fail(@"unsupported_attachment", @"Visible table has no stable mergeable payload for optimistic locking.");
+    }
+    @try {
+        [visible setValue:payload forKey:@"mergeableData"];
+        [m processPendingChanges];
+    } @catch (NSException *ex) {
+        fail(@"unsupported_attachment", [NSString stringWithFormat:@"Could not enlist the visible table for optimistic locking: %@", ex.reason ?: ex.name]);
+    }
+    if (![m.updatedObjects containsObject:visible]) {
+        fail(@"unsupported_attachment", @"Core Data did not enlist the visible table for optimistic locking.");
+    }
+}
+
+/// prune_table: tombstone the orphan table only while the dry run's five
+/// digests still hold. The body itself never changes.
+static NSDictionary *pruneOrphanTable(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
+    NSString *orphanID = [args[@"orphanAttachment"] isKindOfClass:[NSString class]] ? args[@"orphanAttachment"] : nil;
+    NSString *visibleID = [args[@"visibleTable"] isKindOfClass:[NSString class]] ? args[@"visibleTable"] : nil;
+    if (!orphanID.length || !visibleID.length) fail(@"invalid_request", @"prune_table needs orphanAttachment and visibleTable.");
+    if ([orphanID isEqualToString:visibleID]) fail(@"invalid_request", @"orphanAttachment and visibleTable must differ.");
+    NSDictionary *state = pruneTablePlanState(note, m, before, orphanID, visibleID);
+    NSDictionary *shape = state[@"shape"];
+    NSString *revision = revisionOf(note);
+    if (!revision.length) fail(@"internal_error", @"Could not compute native note revision");
+    id orphan = state[@"orphan"], visible = state[@"visible"];
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"prune_table",
+        @"orphanAttachmentIdentifier" : orphanID, @"visibleTableIdentifier" : visibleID,
+        @"revisionBefore" : revision,
+        @"bodyDigest" : state[@"bodyDigest"], @"attachmentSnapshotDigest" : state[@"attachmentSnapshotDigest"],
+        @"visibleTableDigest" : state[@"visibleTableDigest"], @"orphanTableDigest" : state[@"orphanTableDigest"],
+        @"activeTopLevelTableIdentifiers" : shape[@"activeTopLevelTableIdentifiers"],
+        @"activeTopLevelTableCount" : shape[@"activeTopLevelTableCount"],
+        @"tableGlyphCount" : shape[@"tableGlyphCount"],
+        @"visibleTableGlyphCount" : shape[@"visibleTableGlyphCount"],
+        @"orphanTableGlyphCount" : shape[@"orphanTableGlyphCount"],
+        @"attachment" : describeAttachment(orphan, before.string, NSMakeRange(NSNotFound, 0)),
+        @"visibleAttachment" : describeAttachment(visible, before.string, [shape[@"visibleTableGlyphRange"] rangeValue]),
+    } mutableCopy];
+    if (dry) return out;
+
+    NSDictionary *guards = [args[@"pruneGuards"] isKindOfClass:[NSDictionary class]] ? args[@"pruneGuards"] : nil;
+    if (guards) {
+        if (![guards[@"revisionBefore"] isEqualToString:revision]) fail(@"revision_conflict", @"Note revision changed after dry-run");
+        for (NSArray *binding in @[
+            @[@"bodyDigest", @"bodyDigest"], @[@"attachmentSnapshotDigest", @"attachmentSnapshotDigest"],
+            @[@"visibleTableDigest", @"visibleTableDigest"], @[@"orphanTableDigest", @"orphanTableDigest"],
+        ]) {
+            if (![guards[binding[0]] isEqualToString:state[binding[1]]]) {
+                fail(@"attachment_conflict", [NSString stringWithFormat:@"%@ no longer matches the dry-run plan", binding[0]]);
+            }
+        }
+    }
+    if ([pruneDirtyAttachmentURIs(m) count] != 0) {
+        fail(@"attachment_conflict", @"Attachment objects were already dirty before orphan-table mutation");
+    }
+    pruneEnlistVisibleTable(visible, m);
+    if ([orphan respondsToSelector:SEL_(updateMarkedForDeletionStateAttachmentIsInUse:)]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(orphan, SEL_(updateMarkedForDeletionStateAttachmentIsInUse:), NO);
+    }
+    sendV0(orphan, SEL_(markForDeletion));
+    if (!boolVal(orphan, @"markedForDeletion")) {
+        rollbackSharedContext();
+        fail(@"attachment_cleanup_failed", @"Orphan table did not enter the tombstoned state");
+    }
+    [m processPendingChanges];
+    NSString *bodyDigestBeforeSave = pruneBodyDigest(bodyOf(note));
+    NSString *visibleDigestBeforeSave = pruneCanonicalDigest(pruneAttachmentFingerprint(visible));
+    NSSet *expectedDirty = [NSSet setWithObjects:nn(noteURI(orphan)), nn(noteURI(visible)), nil];
+    if (![bodyDigestBeforeSave isEqualToString:state[@"bodyDigest"]]
+        || ![visibleDigestBeforeSave isEqualToString:state[@"visibleTableDigest"]]
+        || ![pruneDirtyAttachmentURIs(m) isEqual:expectedDirty]) {
+        rollbackSharedContext();
+        fail(@"attachment_conflict", @"Orphan tombstoning changed body, visible-table payload, or unexpected attachment objects");
+    }
+    markChanged(note, @"Pruned orphan table");
+    saveContext(m);
+
+    NSDictionary *saved = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
+        NSAttributedString *body = bodyOf(fn);
+        NSString *err = nil;
+        NSDictionary *postShape = pruneTableShape(fn, body, orphanID, visibleID, &err);
+        NSDictionary *postRemaining = pruneSnapshotWithout(pruneFullSnapshot(fn, &err), orphanID);
+        id verifiedOrphan = nil;
+        NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICAttachment"];
+        r.predicate = [NSPredicate predicateWithFormat:@"identifier ==[c] %@", orphanID];
+        r.fetchLimit = 1;
+        verifiedOrphan = [[f executeFetchRequest:r error:nil] firstObject];
+        id verifiedVisible = nil;
+        NSFetchRequest *r2 = [NSFetchRequest fetchRequestWithEntityName:@"ICAttachment"];
+        r2.predicate = [NSPredicate predicateWithFormat:@"identifier ==[c] %@", visibleID];
+        r2.fetchLimit = 1;
+        verifiedVisible = [[f executeFetchRequest:r2 error:nil] firstObject];
+        return @{
+            @"bodyDigest" : nn(pruneBodyDigest(body)),
+            @"remainingDigest" : nn(pruneCanonicalDigest(postRemaining)),
+            @"visibleDigest" : nn(pruneCanonicalDigest(verifiedVisible ? pruneAttachmentFingerprint(verifiedVisible) : nil)),
+            @"orphanMarked" : YN(verifiedOrphan && boolVal(verifiedOrphan, @"markedForDeletion")),
+            @"shape" : nn(postShape),
+            @"revisionAfter" : nn(revisionOf(fn)),
+            @"replicasAfter" : replicaCountOf(fn), @"cloudSync" : cloudSyncOf(fn),
+        };
+    });
+    NSDictionary *postShape = [saved[@"shape"] isKindOfClass:[NSDictionary class]] ? saved[@"shape"] : nil;
+    BOOL verified = [saved[@"bodyDigest"] isEqualToString:state[@"bodyDigest"]]
+        && [saved[@"remainingDigest"] isEqualToString:state[@"remainingAttachmentSnapshotDigest"]]
+        && [saved[@"visibleDigest"] isEqualToString:state[@"visibleTableDigest"]]
+        && postShape
+        && [postShape[@"activeTopLevelTableCount"] unsignedIntegerValue] == 1
+        && [postShape[@"activeTopLevelTableIdentifiers"] isEqual:@[visibleID]]
+        && [postShape[@"tableGlyphCount"] unsignedIntegerValue] == 1
+        && [postShape[@"visibleTableGlyphCount"] unsignedIntegerValue] == 1
+        && [postShape[@"orphanTableGlyphCount"] unsignedIntegerValue] == 0
+        && [saved[@"orphanMarked"] boolValue];
+    out[@"changed"] = @YES;
+    out[@"removedAttachmentIdentifier"] = orphanID;
+    out[@"revisionAfter"] = saved[@"revisionAfter"];
+    out[@"bodyDigestAfter"] = saved[@"bodyDigest"];
+    out[@"attachmentSnapshotDigestAfter"] = saved[@"remainingDigest"];
+    out[@"visibleTableDigestAfter"] = saved[@"visibleDigest"];
+    if (postShape) {
+        out[@"activeTopLevelTableIdentifiers"] = postShape[@"activeTopLevelTableIdentifiers"];
+        out[@"activeTopLevelTableCount"] = postShape[@"activeTopLevelTableCount"];
+        out[@"tableGlyphCount"] = postShape[@"tableGlyphCount"];
+        out[@"visibleTableGlyphCount"] = postShape[@"visibleTableGlyphCount"];
+        out[@"orphanTableGlyphCount"] = postShape[@"orphanTableGlyphCount"];
+    }
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, verified, @"The orphan table did not read back tombstoned with the visible table and body unchanged.");
+}
+
+#pragma mark - Drawings (insert_drawing)
+
+/// The color a stroke spec carries, clamped as the engine's fallback clamps it.
+static NSColor *drawingColorFromDict(NSDictionary *color) {
+    double red = [color[@"red"] doubleValue] / 255.0;
+    double green = [color[@"green"] doubleValue] / 255.0;
+    double blue = [color[@"blue"] doubleValue] / 255.0;
+    double rawAlpha = color[@"alpha"] ? [color[@"alpha"] doubleValue] : 1.0;
+    CGFloat r = isfinite(red) ? fmin(1.0, fmax(0.0, red)) : 0.0;
+    CGFloat g = isfinite(green) ? fmin(1.0, fmax(0.0, green)) : 0.0;
+    CGFloat b = isfinite(blue) ? fmin(1.0, fmax(0.0, blue)) : 0.0;
+    CGFloat alpha = isfinite(rawAlpha) ? fmin(1.0, fmax(0.0, rawAlpha)) : 1.0;
+    return [NSColor colorWithSRGBRed:r green:g blue:b alpha:alpha];
+}
+
+static PKInkType drawingInkTypeFromName(NSString *inkName) {
+    if ([inkName isEqualToString:@"com.apple.ink.marker"]) return PKInkTypeMarker;
+    if ([inkName isEqualToString:@"com.apple.ink.pencil"]) return PKInkTypePencil;
+    if ([inkName isEqualToString:@"com.apple.ink.monoline"]) return PKInkTypeMonoline;
+    if ([inkName isEqualToString:@"com.apple.ink.fountainPen"]) return PKInkTypeFountainPen;
+    if ([inkName isEqualToString:@"com.apple.ink.watercolor"]) return PKInkTypeWatercolor;
+    if ([inkName isEqualToString:@"com.apple.ink.crayon"]) return PKInkTypeCrayon;
+    if ([inkName isEqualToString:@"com.apple.ink.reed"]) {
+        if (@available(macOS 26.0, *)) return PKInkTypeReed;
+    }
+    return PKInkTypePen;
+}
+
+/// Builds a PKDrawing from normalized strokes, as the engine's
+/// pkDrawingFromStrokes does: bounded counts, clamped colors and opacities,
+/// a default width of 2 where a stroke carries none it can use.
+static PKDrawing *pkDrawingFromBridgeStrokes(NSArray *strokes, NSUInteger *pointCountOut) {
+    if (![strokes isKindOfClass:[NSArray class]] || strokes.count == 0 || strokes.count > 4096) {
+        fail(@"invalid_drawing", @"drawing exceeds the 4096-stroke safety limit");
+    }
+    NSMutableArray<PKStroke *> *pkStrokes = [NSMutableArray array];
+    NSUInteger totalPoints = 0;
+    NSDate *now = [NSDate date];
+    for (id strokeValue in strokes) {
+        if (![strokeValue isKindOfClass:[NSDictionary class]]) fail(@"invalid_drawing", @"drawing strokes must be objects");
+        NSDictionary *stroke = strokeValue;
+        NSArray *points = stroke[@"points"];
+        if (![points isKindOfClass:[NSArray class]] || points.count < 1) fail(@"invalid_drawing", @"drawing strokes need points");
+        if (points.count > 100000 - totalPoints) fail(@"invalid_drawing", @"drawing exceeds the 100000-point safety limit");
+        totalPoints += points.count;
+        double width = [stroke[@"width"] isKindOfClass:[NSNumber class]] ? [stroke[@"width"] doubleValue] : 2.0;
+        if (!isfinite(width) || width <= 0 || width > 10000) width = 2.0;
+        NSDictionary *colorValue = [stroke[@"color"] isKindOfClass:[NSDictionary class]] ? stroke[@"color"] : @{};
+        NSColor *color = drawingColorFromDict(colorValue);
+        PKInk *ink = [[PKInk alloc] initWithInkType:drawingInkTypeFromName(stroke[@"inkType"]) color:color];
+        double strokeOpacity = [stroke[@"opacity"] isKindOfClass:[NSNumber class]] ? [stroke[@"opacity"] doubleValue] : color.alphaComponent;
+        if (!isfinite(strokeOpacity)) strokeOpacity = color.alphaComponent;
+        strokeOpacity = fmin(1.0, fmax(0.0, strokeOpacity));
+        NSMutableArray<PKStrokePoint *> *controlPoints = [NSMutableArray array];
+        NSUInteger count = points.count;
+        for (NSUInteger i = 0; i < count; i++) {
+            if (![points[i] isKindOfClass:[NSDictionary class]]) fail(@"invalid_drawing", @"drawing points must be objects");
+            NSDictionary *pt = points[i];
+            double x = [pt[@"x"] doubleValue], y = [pt[@"y"] doubleValue];
+            if (!isfinite(x) || !isfinite(y) || fabs(x) > 1000000 || fabs(y) > 1000000) {
+                fail(@"invalid_drawing", @"drawing coordinates are outside the supported range");
+            }
+            double t = count > 1 ? (double)i / (double)(count - 1) : 0.0;
+            double pointWidth = [pt[@"width"] isKindOfClass:[NSNumber class]] ? [pt[@"width"] doubleValue] : width;
+            double pointOpacity = [pt[@"opacity"] isKindOfClass:[NSNumber class]] ? [pt[@"opacity"] doubleValue] : strokeOpacity;
+            if (!isfinite(pointWidth) || pointWidth <= 0 || pointWidth > 10000) pointWidth = width;
+            if (!isfinite(pointOpacity)) pointOpacity = strokeOpacity;
+            pointOpacity = fmin(1.0, fmax(0.0, pointOpacity));
+            [controlPoints addObject:[[PKStrokePoint alloc] initWithLocation:CGPointMake(x, y)
+                                                                 timeOffset:t
+                                                                     size:CGSizeMake(pointWidth, pointWidth)
+                                                                  opacity:pointOpacity
+                                                                    force:1.0
+                                                                  azimuth:0.0
+                                                                  altitude:M_PI_2]];
+        }
+        if (controlPoints.count == 1) [controlPoints addObject:controlPoints[0]];
+        PKStrokePath *path = [[PKStrokePath alloc] initWithControlPoints:controlPoints creationDate:now];
+        [pkStrokes addObject:[[PKStroke alloc] initWithInk:ink strokePath:path transform:CGAffineTransformIdentity mask:nil]];
+    }
+    if (!pkStrokes.count) fail(@"invalid_drawing", @"drawing contained no strokes");
+    if (pointCountOut) *pointCountOut = totalPoints;
+    return [[PKDrawing alloc] initWithStrokes:pkStrokes];
+}
+
+static BOOL drawingPreviewDimensions(CGRect bounds, NSUInteger *widthOut, NSUInteger *heightOut) {
+    double rawWidth = ceil(CGRectGetWidth(bounds) * 2.0);
+    double rawHeight = ceil(CGRectGetHeight(bounds) * 2.0);
+    if (!isfinite(rawWidth) || !isfinite(rawHeight) || rawWidth <= 0 || rawHeight <= 0
+        || rawWidth > 8192 || rawHeight > 8192) return NO;
+    NSUInteger width = MAX((NSUInteger)rawWidth, 64);
+    NSUInteger height = MAX((NSUInteger)rawHeight, 64);
+    if (height == 0 || width > 16777216 / height) return NO;
+    if (widthOut) *widthOut = width;
+    if (heightOut) *heightOut = height;
+    return YES;
+}
+
+static BOOL drawingFallbackBounds(PKDrawing *drawing, CGRect *boundsOut) {
+    if (!drawing || CGRectIsEmpty(drawing.bounds)) return NO;
+    CGRect bounds = CGRectInset(drawing.bounds, -8, -8);
+    if (CGRectGetWidth(bounds) < 32) {
+        bounds = CGRectInset(bounds, -(32 - CGRectGetWidth(bounds)) / 2.0, 0);
+    }
+    if (CGRectGetHeight(bounds) < 32) {
+        bounds = CGRectInset(bounds, 0, -(32 - CGRectGetHeight(bounds)) / 2.0);
+    }
+    if (!drawingPreviewDimensions(bounds, NULL, NULL)) return NO;
+    if (boundsOut) *boundsOut = bounds;
+    return YES;
+}
+
+static NSData *drawingPreviewPNG(PKDrawing *drawing, CGRect *boundsOut) {
+    CGRect bounds = CGRectZero;
+    if (!drawingFallbackBounds(drawing, &bounds)) return nil;
+    NSUInteger expectedWidth = 0, expectedHeight = 0;
+    if (!drawingPreviewDimensions(bounds, &expectedWidth, &expectedHeight)) return nil;
+    NSImage *image = [drawing imageFromRect:bounds scale:2.0];
+    if (!image) return nil;
+    NSBitmapImageRep *rep = nil;
+    for (NSImageRep *candidate in image.representations) {
+        if ([candidate isKindOfClass:[NSBitmapImageRep class]]) { rep = (NSBitmapImageRep *)candidate; break; }
+    }
+    if (!rep) {
+        NSData *tiff = image.TIFFRepresentation;
+        rep = tiff.length ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+    }
+    if (!rep) return nil;
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png.length || png.length > 16777216 || rep.pixelsWide != (NSInteger)expectedWidth
+        || rep.pixelsHigh != (NSInteger)expectedHeight) {
+        // The engine's helper draws on white and checks the same dimensions;
+        // a mismatch here means the preview cannot be trusted for Notes.
+        return nil;
+    }
+    if (boundsOut) *boundsOut = bounds;
+    return png;
+}
+
+static void setDrawingInkFlags(id attachment, NSArray *strokes) {
+    id model = nil;
+    if ([attachment respondsToSelector:SEL_(paperBundleModel)]) {
+        @try { model = send0(attachment, SEL_(paperBundleModel)); } @catch (NSException *ex) { model = nil; }
+    }
+    if (!model && [attachment respondsToSelector:SEL_(attachmentModel)]) {
+        @try { model = send0(attachment, SEL_(attachmentModel)); } @catch (NSException *ex) { model = nil; }
+    }
+    if (!model) return;
+    BOOL needs2022 = NO, needs2023 = NO, needsSpring2024 = NO, needs2025 = NO;
+    for (NSDictionary *stroke in strokes) {
+        NSString *ink = stroke[@"inkType"];
+        if ([ink isEqualToString:@"com.apple.ink.monoline"] || [ink isEqualToString:@"com.apple.ink.fountainPen"]) needs2022 = YES;
+        if ([ink isEqualToString:@"com.apple.ink.watercolor"] || [ink isEqualToString:@"com.apple.ink.crayon"]) needs2023 = YES;
+        if ([ink isEqualToString:@"com.apple.ink.reed"]) { needsSpring2024 = YES; needs2025 = YES; }
+    }
+    if (needs2022 && [model respondsToSelector:SEL_(setPaperHasNewInks2022:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, SEL_(setPaperHasNewInks2022:), YES);
+    if (needs2023 && [model respondsToSelector:SEL_(setPaperHasNewInks2023:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, SEL_(setPaperHasNewInks2023:), YES);
+    if (needsSpring2024 && [model respondsToSelector:SEL_(setPaperHasNewInksSpring2024:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, SEL_(setPaperHasNewInksSpring2024:), YES);
+    if (needs2025 && [model respondsToSelector:SEL_(setPaperHasNewInks2025:)]) ((void (*)(id, SEL, BOOL))objc_msgSend)(model, SEL_(setPaperHasNewInks2025:), YES);
+}
+
+/// The drawing attachment, as handleAddPaper makes it: the system Paper
+/// attachment when Notes offers it, else a classic inline drawing carrying
+/// the PKDrawing.
+static id createDrawingAttachment(id note, PKDrawing *drawing, NSString **formatOut) {
+    Class helperClass = NSClassFromString(@"ICPaperAttachmentCreationHelper");
+    if (helperClass && [helperClass respondsToSelector:SEL_(createSystemPaperAttachmentWithPKDrawing:inNote:)]) {
+        id att = ((F2)objc_msgSend)(helperClass, SEL_(createSystemPaperAttachmentWithPKDrawing:inNote:), drawing, note);
+        if (att) { *formatOut = @"paper"; return att; }
+    }
+    if (![note respondsToSelector:SEL_(addInlineDrawingAttachmentWithAnalytics:)]) return nil;
+    id att = ((id (*)(id, SEL, BOOL))objc_msgSend)(note, SEL_(addInlineDrawingAttachmentWithAnalytics:), NO);
+    if (!att) return nil;
+    id inlineModel = [att respondsToSelector:SEL_(inlineDrawingModel)] ? send0(att, SEL_(inlineDrawingModel)) : nil;
+    if (inlineModel && [inlineModel respondsToSelector:SEL_(setHandwritingRecognitionDrawing:)]) {
+        sendV1(inlineModel, SEL_(setHandwritingRecognitionDrawing:), drawing);
+    } else {
+        NSData *pkData = drawing.dataRepresentation;
+        if (pkData.length && [att respondsToSelector:SEL_(setMergeableData:)]) {
+            sendV1(att, SEL_(setMergeableData:), pkData);
+        } else if (pkData.length && [att respondsToSelector:SEL_(setValue:forKey:)]) {
+            @try { [att setValue:pkData forKey:@"mergeableData"]; } @catch (NSException *ex) {}
+        }
+    }
+    *formatOut = @"drawing.2";
+    return att;
+}
+
+/// insert_drawing: a Paper/PencilKit drawing at the end of the note.
+static NSDictionary *insertDrawing(id note, NSManagedObjectContext *m, NSDictionary *args, NSAttributedString *before, BOOL dry) {
+    NSDictionary *spec = [args[@"drawing"] isKindOfClass:[NSDictionary class]] ? args[@"drawing"] : nil;
+    NSArray *strokes = [spec[@"strokes"] isKindOfClass:[NSArray class]] ? spec[@"strokes"] : nil;
+    NSUInteger shapeCount = [spec[@"shapeCount"] isKindOfClass:[NSNumber class]] ? [spec[@"shapeCount"] unsignedIntegerValue] : 0;
+    if (!strokes.count) fail(@"invalid_drawing", @"A drawing needs strokes.");
+    NSUInteger pointCount = 0;
+    PKDrawing *drawing = pkDrawingFromBridgeStrokes(strokes, &pointCount);
+    NSData *pkData = drawing.dataRepresentation;
+    if (!drawing || !pkData.length || pkData.length > 8388608) fail(@"paperkit_render_failed", @"PencilKit could not encode the drawing");
+    CGRect previewBounds = CGRectZero;
+    NSData *previewPNG = drawingPreviewPNG(drawing, &previewBounds);
+    if (!previewPNG.length) fail(@"paperkit_render_failed", @"PencilKit could not render the drawing preview");
+    NSMutableDictionary *out = [@{
+        @"id" : nn(noteURI(note)), @"op" : @"insert_drawing",
+        @"strokeCount" : @(drawing.strokes.count), @"pointCount" : @(pointCount),
+        @"shapeCount" : @(shapeCount),
+        @"shapePersistence" : shapeCount ? @"stroke-fallback" : @"n/a",
+        @"bounds" : @{
+            @"x" : @(previewBounds.origin.x), @"y" : @(previewBounds.origin.y),
+            @"width" : @(previewBounds.size.width), @"height" : @(previewBounds.size.height),
+        },
+    } mutableCopy];
+    if (dry) return out;
+
+    if ([note respondsToSelector:SEL_(canAddAttachment)] && !sendB0(note, SEL_(canAddAttachment))) {
+        fail(@"attachment_limit", @"Notes won't add another attachment to this note.");
+    }
+    useEditReplica(note, args);
+    BOOL editing = [note respondsToSelector:SEL_(beginEditing)];
+    if (editing) @try { sendV0(note, SEL_(beginEditing)); } @catch (NSException *ex) { editing = NO; }
+    id att = nil;
+    NSString *formatUsed = nil;
+    BOOL alreadyPlaced = NO;
+    NSMutableAttributedString *plan = [before mutableCopy];
+    @try {
+        att = createDrawingAttachment(note, drawing, &formatUsed);
+        if (!att) fail(@"internal_error", @"Could not create a drawing attachment");
+        setDrawingInkFlags(att, strokes);
+        NSString *ident = strVal(att, @"identifier"), *uti = strVal(att, @"typeUTI");
+        if (!ident.length) fail(@"notes_private_changed", @"Notes gave the new drawing attachment no identifier.");
+        if ([note respondsToSelector:SEL_(rangeForAttachment:)]) {
+            NSRange existing = ((NSRange (*)(id, SEL, id))objc_msgSend)(note, SEL_(rangeForAttachment:), att);
+            if (existing.location != NSNotFound && existing.length > 0) alreadyPlaced = YES;
+        }
+        if (alreadyPlaced) {
+            plan = [bodyOf(note) mutableCopy];
+        } else {
+            // Without its glyph the attachment is saved but never shown: it
+            // goes on its own line at the end, as insert_attachment places one.
+            id marker = send0(send0(cls(@"ICTTAttachment"), SEL_(alloc)), SEL_(init));
+            need(marker, SEL_(setAttachmentIdentifier:));
+            need(marker, SEL_(setAttachmentUTI:));
+            ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
+            ((V1)objc_msgSend)(marker, SEL_(setAttachmentUTI:), uti.length ? uti : @"public.data");
+            NSString *s = before.string;
+            BOOL leading = NO;
+            NSUInteger point = placeFor(s, -1, YES, &leading);
+            id leadingStyle = paragraphStyleAt(before, s.length ? s.length - 1 : 0);
+            NSAttributedString *put = attachmentParagraph(@{ NSAttachmentAttributeName : marker }, leading, leadingStyle, 1);
+            if (!leading) put = [[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }];
+            [plan replaceCharactersInRange:NSMakeRange(point, 0) withAttributedString:put];
+            replaceInNote(note, NSMakeRange(point, 0), put);
+        }
+        SEL previewSel = SEL_(updateAttachmentPreviewImageWithImageData:size:scale:appearanceType:scaleWhenDrawing:metadata:sendNotification:);
+        if ([att respondsToSelector:previewSel]) {
+            @try {
+                id previewImage = ((id (*)(id, SEL, id, CGSize, double, unsigned long long, BOOL, id, BOOL))objc_msgSend)(
+                    att, previewSel, previewPNG,
+                    CGSizeMake(CGRectGetWidth(previewBounds), CGRectGetHeight(previewBounds)), 2.0, 0ULL, YES, nil, NO);
+                if (previewImage) markChanged(previewImage, @"Added drawing preview");
+            } @catch (NSException *ex) {}
+        }
+        if ([note respondsToSelector:SEL_(didChangeNoteText)]) sendV0(note, SEL_(didChangeNoteText));
+    } @catch (NSException *ex) {
+        if (editing) @try { sendV0(note, SEL_(endEditing)); } @catch (NSException *ex2) {}
+        @throw;
+    }
+    if (editing) @try { sendV0(note, SEL_(endEditing)); } @catch (NSException *ex) {}
+    if ([note respondsToSelector:SEL_(regenerateTitle:snippet:isNewNote:)]) {
+        @try { ((void (*)(id, SEL, BOOL, BOOL, BOOL))objc_msgSend)(note, SEL_(regenerateTitle:snippet:isNewNote:), YES, YES, NO); } @catch (NSException *ex) {}
+    }
+    markChanged(att, @"Added drawing");
+    markChanged(note, @"Added drawing");
+    if (!bodyIs(bodyOf(note), plan.string, attachmentIdentifiers(plan))) {
+        rollbackSharedContext();
+        fail(@"verify_failed", @"The note, as the drawing insert left it in memory, did not have the drawing where planned with every other attachment in place, so nothing was saved.");
+    }
+    saveContext(m);
+    NSDictionary *saved = savedState(note, [att objectID]);
+    BOOL ok = savedTextIs(saved, plan.string) && [saved[@"ids"] isEqualToArray:attachmentIdentifiers(plan)]
+        && [saved[@"exists"] boolValue] && ![saved[@"marked"] boolValue];
+    NSString *ident = strVal(att, @"identifier") ?: @"";
+    NSRange landed = attachmentRangeIn(plan, ident);
+    out[@"changed"] = @YES;
+    out[@"attachment"] = describeAttachment(att, plan.string, landed);
+    if (formatUsed) out[@"format"] = formatUsed;
+    if (shapeCount) out[@"warnings"] = @[@"Shapes were converted to PencilKit strokes for persistence."];
+    out[@"replicasAfter"] = saved[@"replicasAfter"];
+    out[@"cloudSync"] = saved[@"cloudSync"];
+    return writeResult(out, ok, @"The note did not read back with the drawing in place and every other attachment kept.");
+}
+
+// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci:
+// the add_paper attachment dance (ICPaperAttachmentCreationHelper, the classic
+// drawing fallback, ink flags, preview update) and the orphan-table prune proof
+// and tombstone in notesctl-private.m. See THIRD-PARTY-NOTICES.md.
+
+/// One of notes_edit's object edits (set_cell, insert_rows, delete_row, delete_attachment, move_attachment,
+/// insert_attachment, insert_drawing, prune_table), held to the revision and text that it was planned against.
+/// With dryRun it checks and describes the edit and writes nothing.
 static NSDictionary *actionEditObject(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
@@ -3409,6 +4118,8 @@ static NSDictionary *actionEditObject(NSDictionary *args) {
         if ([op isEqualToString:@"delete_attachment"]) return deleteNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"move_attachment"]) return moveNoteAttachment(note, m, args, before, dry);
         if ([op isEqualToString:@"insert_attachment"]) return insertNoteAttachment(note, m, args, before, dry);
+        if ([op isEqualToString:@"insert_drawing"]) return insertDrawing(note, m, args, before, dry);
+        if ([op isEqualToString:@"prune_table"]) return pruneOrphanTable(note, m, args, before, dry);
         fail(@"invalid_request", @"Unknown object edit.");
     });
 }
