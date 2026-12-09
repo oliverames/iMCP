@@ -44,45 +44,15 @@ final class EngineCoverageConformanceTests: XCTestCase {
                 "escape hatch, dropped last; sync-push --verify-folder and export --template fidelity have no native equivalent",
         ],
         "mail": [
-            // The Envelope index records no account name, type, or special-mailbox
-            // settings, so the native list (derived from mailboxes) cannot match the
-            // engine's accounts.
-            "mail_accounts":
-                "Envelope index has no account name/type/roles for exact parity with the engine account rows",
-            // A native body reader exists (`mail_messages_body`); the engine body
-            // result and guards have not been claimed under the coverage bar.
-            "mail_body": "native mail_messages_body exists but carries no covered entry; engine body parity unverified",
             // What no other Mail tool does: build/drop the body index, show a message
             // in Mail, permissions, template delete. Tier E drops it last.
             "mail_cli": "command-line escape hatch (index/open/permissions/template delete), dropped last",
-            // The native drafts view is a mailbox-role heuristic, not the engine's
-            // drafts listing.
-            "mail_drafts": "native drafts view is a mailbox-role heuristic; exact engine parity pending",
-            // A native headers reader exists (`mail_messages_headers`); no covered
-            // entry claims it yet.
-            "mail_headers":
-                "native mail_messages_headers exists but carries no covered entry; engine header parity unverified",
-            // The native inbox view is a mailbox-role heuristic (Tier A), not the
-            // engine's inbox listing.
-            "mail_inbox": "native inbox view is a mailbox-role heuristic; exact engine parity pending",
-            // No covered entry maps the engine's message-info result onto a native tool.
-            "mail_info": "no covered entry yet; engine message-info shape unverified against native reads",
-            // A native links reader exists (`mail_messages_links`); no covered entry
-            // claims it yet.
-            "mail_links":
-                "native mail_messages_links exists but carries no covered entry; engine link parity unverified",
             // A native mailbox list exists (`mail_mailboxes_list`); the engine rows
             // (roles and counts) are not claimed under the coverage bar.
             "mail_mailboxes":
                 "native mail_mailboxes_list exists but carries no covered entry; engine mailbox parity unverified",
             // The escape hatch, dropped last after `mail_cli` (Tier E).
             "mail_run": "escape hatch, dropped last",
-            // The native search views map recent/unread exactly and inbox/drafts by
-            // heuristic; the engine's fields and facets are not mapped.
-            "mail_search": "engine search fields/facets unmapped; native views are exact only for recent/unread",
-            // A native message reader exists (`mail_messages_read`); the engine show
-            // shape has not been claimed under the coverage bar.
-            "mail_show": "native mail_messages_read exists but carries no covered entry; engine show parity unverified",
         ],
     ]
 
