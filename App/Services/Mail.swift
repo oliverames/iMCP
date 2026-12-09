@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import Envelope
 import JSONSchema
 import OSLog
+import OrderedCollections
 
 // Parts of this file are ported from MailCTL by Federico Viticci (MIT licensed):
 // the mailbox-role heuristic table (engine/accounts.py), the body URL
@@ -14,8 +15,11 @@ import OSLog
 // (engine/unsubscribe.py). Tier B adds ports of the category decoration
 // (engine/categories.py), the flag/flag-color decoders (engine/rows.py),
 // the summary and follow-up decoding (engine/intelligence.py), and the
-// .emlx locator (engine/locator.py). Each port says so again where it
-// lands.
+// .emlx locator (engine/locator.py). The read-parity slice adds ports of
+// the search query grammar (engine/query.py, engine/dates.py), the
+// Accounts4.sqlite account records and mailbox roles (engine/accounts.py),
+// and the body/headers/links text extraction (engine/emlx.py). Each port
+// says so again where it lands.
 
 private let log = Logger.service("mail")
 private let defaultMailDirectoryURL = FileManager.userHomeDirectoryURL.appendingPathComponent("Library/Mail")
@@ -52,20 +56,31 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// Application Support folder. Mail reads the staged files by path.
     let stagingDirectory: URL
 
+    /// The read-only grant of `~/Library/Accounts`, behind the Accounts4
+    /// account records (names, types, special-mailbox roles). It is a
+    /// separate bookmark from the Mail folder grant, which never covers
+    /// `~/Library/Accounts`; without it those reads refuse precisely and
+    /// the Envelope-derived answers stand.
+    let accountsGrant: MailAccountsGrant
+
     /// Creates a service for a Mail folder.
     /// - Parameter mailDirectoryURL: The Mail folder to read when no folder is bookmarked.
     ///   The default is `~/Library/Mail`.
     /// - Parameter scriptRunner: The Mail scripting runner for Tier D writes.
     ///   The live runner drives Mail.app; tests pass a fake.
+    /// - Parameter accountsGrant: The Accounts folder grant; tests pass one
+    ///   over a temporary folder and defaults.
     init(
         mailDirectoryURL: URL? = nil,
-        scriptRunner: any MailScriptRunning = AppleMailScriptRunner()
+        scriptRunner: any MailScriptRunning = AppleMailScriptRunner(),
+        accountsGrant: MailAccountsGrant = MailAccountsGrant()
     ) {
         self.mailDirectoryURL = mailDirectoryURL ?? defaultMailDirectoryURL
         self.scriptRunner = scriptRunner
         self.draftRequestStore = MailDraftRequestStore()
         self.templateStore = MailTemplateStore()
         self.stagingDirectory = MailWritePaths.stagingDirectory
+        self.accountsGrant = accountsGrant
     }
 
     var isActivated: Bool {
@@ -125,9 +140,18 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. When the index records per-mailbox counts (total, unread, deleted, unseen), each mailbox carries them under counts; a count the index does not record is null. Requires folder access.",
+                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. When the index records per-mailbox counts (total, unread, deleted, unseen), each mailbox carries them under counts; a count the index does not record is null. account keeps only one account's mailboxes (its @id, email, or — with the Accounts grant — its name). tree nests mailboxes under their parents by path segment and adds each mailbox's Info.plist record when Mail left one. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Requires folder access.",
             inputSchema: .object(
-                properties: [:],
+                properties: [
+                    "account": .string(
+                        description:
+                            "Only this account: its @id or email from mail_accounts_list, or its name when the Accounts grant is on"
+                    ),
+                    "tree": .boolean(
+                        description:
+                            "Nest mailboxes under their parents by path, with each mailbox's Info.plist record when present"
+                    ),
+                ],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -135,36 +159,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 readOnlyHint: true,
                 openWorldHint: false
             )
-        ) { _ -> Value in
-            let mailboxes = try await self.withStore { store in try await store.mailboxes() }
-            // Per-mailbox counts Mail maintains in the index itself. A reader
-            // failure omits counts rather than failing the Tier A listing.
-            let storedCounts: [Int64: MailboxStoredCounts]? = try? self.withMailIndex {
-                reader,
-                _ -> [Int64: MailboxStoredCounts] in
-                try reader.mailboxStoredCounts()
-            }
-
-            log.debug("Successfully listed \(mailboxes.count) mailboxes")
-            return [
-                "@context": "https://schema.org",
-                "@type": "ItemList",
-                "itemListElement": Value.array(
-                    mailboxes.map { mailbox in
-                        var object = mailbox.value.objectValue ?? [:]
-                        if let counts = storedCounts?[mailbox.id.rowID] {
-                            object["counts"] = counts.value
-                        }
-                        return Value.object(object)
-                    }
-                ),
-            ]
+        ) { arguments -> Value in
+            try await self.mailboxesList(in: arguments)
         }
 
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, and which native features (mailbox list, search views, message read, headers, body, links, attachment list, accounts, stats, rules, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -199,14 +201,15 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 indexPresent: indexPresent,
                 storeName: storeName,
                 mailboxCount: mailboxCount,
-                indexFeatures: indexFeatures
+                indexFeatures: indexFeatures,
+                accountsGrantAvailable: self.accountsGrant.hasGrant
             )
         }
 
         Tool(
             name: "mail_accounts_list",
             description:
-                "List the Mail accounts the local index names, derived from mail_mailboxes_list: each account's @id and email address when the index records one, and how many mailboxes it owns. Account names, types and special-mailbox settings are not in the Envelope index. Requires folder access.",
+                "List Mail accounts. With the read-only Accounts grant (Settings > Mail > Accounts folder), each account carries its Accounts4.sqlite record as the engine reports it: id, name, type, addresses, specialMailboxes (the role-to-name settings Mail keeps), roleSource, gmailLabelStores, diskRoot, and parent when the account is a child of another, beside the native @id, email, mailboxCount and mailboxes. Without that grant — ~/Library/Accounts is outside the Mail folder grant — only the Envelope-derived answer stands (each account's @id, email and mailbox count) and the missing records are named under unavailable; nothing is guessed. Requires folder access.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -217,22 +220,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { _ -> Value in
-            let mailboxes = try await self.withStore { store in try await store.mailboxes() }
-            let accounts = MailAccountList.list(
-                from: mailboxes.map {
-                    MailAccountList.Row(
-                        accountID: $0.account?.id,
-                        email: $0.account?.email,
-                        mailboxID: $0.id.description
-                    )
-                }
-            )
-            log.debug("Successfully listed \(accounts.count) accounts")
-            return [
-                "@context": "https://schema.org",
-                "@type": "ItemList",
-                "itemListElement": Value.array(accounts.map(\.value)),
-            ]
+            try await self.accountsList()
         }
 
         Tool(
@@ -572,13 +560,21 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_search",
             description:
-                "Search local sender and subject metadata. Filters combine with AND; newest first by received date. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan to fill the page and report no scope count. The engine's recent and unread list arguments are accepted here: account (an @id or email from mail_accounts_list; account names are not in the Envelope index), mailbox (an @id, a role, a name, or a url substring, resolved over mail_mailboxes_list), all_mailboxes (with inbox or drafts, searches every mailbox instead of the guessed role; recent and unread are already cross-mailbox), unread, since (received at or after YYYY-MM-DD local time or an ISO 8601 date), offset (skips matching rows by walking cursor pages), limit up to 500, and fields (minimal drops the mailbox field; standard is the usual row; full adds messageID and mailboxURL). sort accepts received only: sent and display are refused because the Envelope index exposes only the received date, and threads=true is refused on this Envelope-backed search (use mail_thread, or threads=true on mail_messages_flagged, mail_messages_urgent, and mail_messages_follow_up, which read conversation_id directly). When mailbox or account matches several mailboxes, the search filters on each message's home mailbox; label-only membership in a matched mailbox is not matched in that case. Rows tie-break by row identifier descending; the engine ties-break ascending.",
+                "Search local sender and subject metadata. Filters combine with AND; newest first by received date. To get the next page, pass nextCursor as cursor with the same filters. Does not search bodies or download messages. Sync status is unknown; empty results do not prove the server mailbox is empty. view picks a named list: recent (every mailbox, the default), unread, inbox (mailboxes guessed to be the inbox), or drafts (mailboxes guessed to be drafts). The inbox and drafts guesses use the mailbox name, so a custom-named inbox or drafts mailbox is missed; those views scan to fill the page and report no scope count. The engine's recent and unread list arguments are accepted here: account (an @id or email from mail_accounts_list; account names are not in the Envelope index), mailbox (an @id, a role, a name, or a url substring, resolved over mail_mailboxes_list), all_mailboxes (with inbox or drafts, searches every mailbox instead of the guessed role; recent and unread are already cross-mailbox), unread, since (received at or after YYYY-MM-DD local time or an ISO 8601 date), offset (skips matching rows by walking cursor pages), limit up to 500, and fields (minimal drops the mailbox field; standard is the usual row; full adds messageID and mailboxURL). sort accepts received only on the Envelope path: sent and display are refused there because Envelope exposes only the received date, and threads=true is refused there (use mail_thread, or threads=true on mail_messages_flagged, mail_messages_urgent, and mail_messages_follow_up, which read conversation_id directly). With query, the search reads the index directly like those lists: sort may be received, sent or display (refused when the index lacks that date), threads groups by conversation, and the engine's Boolean query language applies over index columns; body=true scans up to 500 candidates' text for the query's words beside the filters. When mailbox or account matches several mailboxes, the search filters on each message's home mailbox; label-only membership in a matched mailbox is not matched in that case. Rows tie-break by row identifier descending; the engine ties-break ascending.",
             inputSchema: .object(
                 properties: [
                     "view": .string(
                         description:
                             "Named list: recent (default), unread, inbox, or drafts. unread refuses an isRead of true; inbox and drafts match mailboxes by their guessed role",
                         enum: ["recent", "unread", "inbox", "drafts"]
+                    ),
+                    "query": .string(
+                        description:
+                            "Boolean search query over index columns: from: to: cc: subject: category: subcategory: mailbox: in: label: account: is: has: filename: larger: smaller: before: after: on: newer-than: older-than:, with - to exclude and \"quoted phrases\". Words match subjects. Unknown tokens are refused as invalid_query. When query is given, the search reads the index directly, so threads, sent/display sort and fields full are answered from index columns; sender, subject, start, end, isRead and cursor are refused beside it (use offset)."
+                    ),
+                    "body": .boolean(
+                        description:
+                            "With query: look for its words in message text instead of subjects, reading at most 500 candidates in sort order (bodySearch in the result says how far the scan got). Filters in the query still narrow candidates first."
                     ),
                     "sender": .string(
                         description: "Sender address substring"
@@ -607,7 +603,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     ),
                     "threads": .boolean(
                         description:
-                            "Refused when true on this search: Envelope exposes no conversation_id to group by. Use mail_thread instead. Omit it or pass false."
+                            "Group by conversation, paging by conversation. Refused without query (Envelope exposes no conversation_id to group by; use mail_thread, or threads on the flagged/urgent/follow-up lists). With query the index grouping is used and counts matching conversations."
                     ),
                     "since": .string(
                         description:
@@ -662,6 +658,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             )
         ) { arguments -> Value in
             log.debug("Starting mail search with arguments: \(arguments)")
+
+            // A Boolean query reads the Envelope Index directly (columns
+            // Envelope does not expose included), like the Tier B lists.
+            if let query = try self.argument("query", in: arguments, as: \.stringValue),
+                !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return try await self.querySearch(query: query, in: arguments)
+            }
 
             var request = Envelope.Message.FetchRequest()
             request.sender = try self.argument("sender", in: arguments, as: \.stringValue)
@@ -821,12 +825,15 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_headers",
             description:
-                "The decoded headers of one message, in source order, duplicates kept. Values have RFC 2047 encoded words decoded and folded lines joined. The raw header block is not available from the Envelope index. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded headers of one message, in source order, duplicates kept. Values have RFC 2047 encoded words decoded and folded lines joined. raw returns the header block exactly as received (folding kept, no decoding) from the message file. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description: "Message identifier from mail_messages_search"
-                    )
+                    ),
+                    "raw": .boolean(
+                        description: "Return the raw header block as text instead of decoded headers"
+                    ),
                 ],
                 required: ["id"],
                 additionalProperties: false
@@ -839,6 +846,19 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         ) { arguments -> Value in
             let resolved = try await self.resolvedMessage(in: arguments)
             let identifier = resolved.identifier
+            if try self.argument("raw", in: arguments, as: \.boolValue) ?? false {
+                let data = try await self.emlxData(of: identifier)
+                guard let raw = MailMimeParts.rawHeaderBlock(in: data) else {
+                    throw MailError.invalidArgument("message \(identifier.description) has no readable header block")
+                }
+                return self.addingMatches(
+                    [
+                        "@id": .string(identifier.description),
+                        "raw": .string(raw),
+                    ],
+                    matches: resolved.matches
+                )
+            }
             let content = try await self.content(of: identifier)
             return self.addingMatches(
                 [
@@ -852,14 +872,28 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_body",
             description:
-                "The decoded body text of one message: the plain-text body when Mail has one, else the HTML source. There is no way to ask for the HTML body when a plain-text body exists. maxChars cuts the text after that many characters. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars (also max_chars) cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes (the engine's field) and emlx the whole .emlx file, both base64, and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description: "Message identifier from mail_messages_search"
                     ),
+                    "html": .boolean(
+                        description: "Return the HTML source instead of plain text when Mail kept an HTML part"
+                    ),
+                    "raw": .boolean(
+                        description: "Return the whole message as received, base64 (rfc822 and the whole .emlx file)"
+                    ),
+                    "part": .string(
+                        description: "One MIME part, by the partId mail_messages_attachments lists"
+                    ),
                     "maxChars": .integer(
-                        description: "Cut the text after this many characters (1 to 200000)",
+                        description: "Cut the text after this many characters (1 to 200000, default 20000)",
+                        minimum: 1,
+                        maximum: 200_000
+                    ),
+                    "max_chars": .integer(
+                        description: "The engine's spelling of maxChars",
                         minimum: 1,
                         maximum: 200_000
                     ),
@@ -873,26 +907,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { arguments -> Value in
-            let resolved = try await self.resolvedMessage(in: arguments)
-            let identifier = resolved.identifier
-            let maxChars = try self.maxChars(in: arguments)
-            let content = try await self.content(of: identifier)
-            let body = MailTextTruncation.truncated(content.body, maxChars: maxChars)
-            return self.addingMatches(
-                [
-                    "@id": .string(identifier.description),
-                    "text": .string(body.text),
-                    "encodingFormat": .string(content.mediaType),
-                    "truncated": .bool(body.truncated),
-                ],
-                matches: resolved.matches
-            )
+            try await self.messageBody(in: arguments)
         }
 
         Tool(
             name: "mail_messages_links",
             description:
-                "The web addresses found in one message's decoded body, in order, duplicates removed, at most 100. For an HTML-only message the addresses are read from the HTML source. Rich links Mail keeps in its index are not in the Envelope index. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "Mail's rich links for one message first (source rich_links, title and url, from the index), then the HTML part's link targets (source html), then web addresses found in the decoded body text (source body), duplicates by url removed keeping the first source, at most 100 body-derived links. When this store's index has no rich-link tables that is named under unavailable and the other sources still answer. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -908,18 +929,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { arguments -> Value in
-            let resolved = try await self.resolvedMessage(in: arguments)
-            let identifier = resolved.identifier
-            let content = try await self.content(of: identifier)
-            return self.addingMatches(
-                [
-                    "@id": .string(identifier.description),
-                    "links": .array(
-                        MailLinks.urls(in: content.body).map { ["source": .string("body"), "url": .string($0)] }
-                    ),
-                ],
-                matches: resolved.matches
-            )
+            try await self.messageLinks(in: arguments)
         }
 
         Tool(
@@ -1309,6 +1319,100 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             )
         ) { arguments -> Value in
             try await self.summaries(in: arguments)
+        }
+
+        Tool(
+            name: "mail_inbox",
+            description:
+                "Inbox messages from the Envelope Index, read directly: inbox-role mailboxes by default (roles corrected by the account's special-mailbox settings when the Accounts grant is on), narrowed by account or mailbox, widened by all_mailboxes. category picks the engine's inbox categories: primary (category primary or time-sensitive), transactions, updates, promotions, uncategorized, or all (default). The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes, unread, threads (group by conversation), since, limit (1-500, default 50), offset, sort (received, sent, display when the index records them), and fields. Rows carry the decorated category, primaryReason for primary/all, and any follow-up window. Refuses a category this store's index cannot name. This is iMCP+'s own answer to the engine's mail_inbox tool, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: self.inboxListProperties(),
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Inbox Mail",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.inboxList(in: arguments)
+        }
+
+        Tool(
+            name: "mail_drafts",
+            description:
+                "Draft messages from the Envelope Index, read directly: drafts-role mailboxes plus every message carrying the draft flag (messages.flags & 64), wherever Mail filed it, as the engine's mail_drafts lists them. The list arguments match mail_messages_flagged: account, mailbox, all_mailboxes (accepted; drafts are already cross-mailbox), unread, threads, since, limit (1-500, default 50), offset, sort, and fields. When this store's index has no flags column, only drafts-role mailboxes can be named and that is said under unavailable. This is iMCP+'s own answer to the engine's mail_drafts tool, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: self.inboxListProperties(includeCategory: false),
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Draft Mail",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.draftsList(in: arguments)
+        }
+
+        Tool(
+            name: "mail_show",
+            description:
+                "One message in full, as the engine's mail_show reports it and iMCP+ shapes it: the full index row (flags decoded, category, labels, recipients), its body text (html returns the HTML source instead), bodyFormat, truncated, bodyAvailability (not_downloaded when Mail has no local file for it, never an empty body claimed as ok), the .emlx path and kind when the locator resolves one, and its merged attachment list. id accepts a mail_messages_search @id, a bare row number, mid:, or gid: (a mid:/gid: naming several rows describes the lowest and says so under matches). maxChars cuts the body (default 20000). Fields this store's index or files do not record are named under unavailable. This is iMCP+'s own answer to the engine's mail_show tool, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<id>"
+                    ),
+                    "html": .boolean(
+                        description: "Return the HTML source instead of plain text when Mail kept an HTML part"
+                    ),
+                    "maxChars": .integer(
+                        description: "Cut the body after this many characters (1 to 200000, default 20000)",
+                        minimum: 1,
+                        maximum: 200_000
+                    ),
+                    "max_chars": .integer(
+                        description: "The engine's spelling of maxChars",
+                        minimum: 1,
+                        maximum: 200_000
+                    ),
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Show Mail Message",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.messageShow(in: arguments)
+        }
+
+        Tool(
+            name: "mail_info",
+            description:
+                "The full record for one message, as the engine's mail_info reports it and iMCP+ shapes it: the full index row (flags, category, labels, recipients), the .emlx path, kind and trailer when resolvable, the server_messages state (junk level, draft/forwarded/redirected, remote id), rich links, calendar events from the index events table, the decoded generated summary, headers, and attachments. Fields this store's index does not record (no server_messages, events, rich-link or summary tables) are null and named under unavailable, never estimated. all lists every row a mid:/gid: id names, in every mailbox, with where each is filed and no content. A message with no local file is partial with bodyAvailability not_downloaded. This is iMCP+'s own answer to the engine's mail_info tool, which it replaces. Requires folder access.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "Message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<id>"
+                    ),
+                    "all": .boolean(description: "List every row the id names instead of describing one"),
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Mail Message Info",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try await self.messageInfo(in: arguments)
         }
 
         Tool(
@@ -2182,59 +2286,88 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         return code
     }
 
-    /// Runs one direct-index list (flagged, urgent, follow-up) with the engine's
-    /// common list arguments: scope, unread, since, sort, fields, threads paging
-    /// by conversation, and an exact matching count.
+    /// Runs one direct-index list (flagged, urgent, follow-up, inbox
+    /// categories, drafts, query matches) with the engine's common list
+    /// arguments: scope, unread, since, sort, fields, threads paging by
+    /// conversation, and an exact matching count. `additional` is one
+    /// extra AND clause (a category view, the drafts predicate, a
+    /// compiled query); `scopeOverride` replaces the token-resolved scope
+    /// for the inbox-category scoping the engine applies.
     private func indexList(
         arguments: [String: Value],
-        predicate: MailIndexListPredicate
+        predicate: MailIndexListPredicate? = nil,
+        additional: (String, [MailIndexBinding])? = nil,
+        unavailable: [String: String] = [:],
+        scopeOverride: MailIndexScope? = nil,
+        decorateRow: ((MailIndexMessageRow, inout [String: Value]) -> Void)? = nil
     ) async throws -> Value {
         let options = try tierBListOptions(in: arguments)
-        let scopeResolution = try await scopeMailboxRowIDs(
-            account: options.account,
-            mailbox: options.mailbox
-        )
-        let scope = MailIndexScope(
-            mailboxRowIDs: scopeResolution.rowIDs,
-            unreadOnly: options.unreadOnly,
-            since: options.since,
-            excludeDeleted: !scopeResolution.trashOnly
-        )
+        let scope: MailIndexScope
+        if let scopeOverride {
+            scope = scopeOverride
+        } else {
+            let scopeResolution = try await scopeMailboxRowIDs(
+                account: options.account,
+                mailbox: options.mailbox
+            )
+            scope = MailIndexScope(
+                mailboxRowIDs: scopeResolution.rowIDs,
+                unreadOnly: options.unreadOnly,
+                since: options.since,
+                excludeDeleted: !scopeResolution.trashOnly
+            )
+        }
         return try withMailIndex { reader, _ -> Value in
-            try reader.requireListSupport(predicate: predicate, sort: options.sort)
+            if let predicate {
+                try reader.requireListSupport(predicate: predicate, sort: options.sort)
+            }
+            func finish(_ items: [Value], count: Int) -> Value {
+                var result: [String: Value] = [
+                    "@context": "https://schema.org",
+                    "@type": "ItemList",
+                    "itemListElement": .array(items),
+                    "count": .int(count),
+                    "offset": .int(options.offset),
+                    "limit": .int(options.limit),
+                ]
+                if !unavailable.isEmpty {
+                    result["unavailable"] = .object(unavailable.mapValues(Value.string))
+                }
+                return .object(result)
+            }
             if options.threads {
                 let conversations = try reader.conversationPage(
                     predicate: predicate,
                     scope: scope,
                     sort: options.sort,
                     limit: options.limit,
-                    offset: options.offset
+                    offset: options.offset,
+                    additional: additional
                 )
                 let rows = try reader.rowsInConversations(
                     conversations,
                     predicate: predicate,
                     scope: scope,
-                    sort: options.sort
+                    sort: options.sort,
+                    additional: additional
                 )
                 let threads = MailThreads.threadValues(conversations: conversations, rows: rows)
-                let count = try reader.conversationCount(predicate: predicate, scope: scope)
-                return [
-                    "@context": "https://schema.org",
-                    "@type": "ItemList",
-                    "itemListElement": .array(threads),
-                    "count": .int(count),
-                    "offset": .int(options.offset),
-                    "limit": .int(options.limit),
-                ]
+                let count = try reader.conversationCount(
+                    predicate: predicate,
+                    scope: scope,
+                    additional: additional
+                )
+                return finish(threads, count: count)
             }
             let rows = try reader.listRows(
                 predicate: predicate,
                 scope: scope,
                 sort: options.sort,
                 limit: options.limit,
-                offset: options.offset
+                offset: options.offset,
+                additional: additional
             )
-            let count = try reader.listCount(predicate: predicate, scope: scope)
+            let count = try reader.listCount(predicate: predicate, scope: scope, additional: additional)
             let items: [Value] = rows.map { row in
                 var object = row.value(forFields: options.fields).objectValue ?? [:]
                 // The engine's urgent and follow-up lists add these two decorations
@@ -2250,17 +2383,1437 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                         object["followUp"] = followUp
                     }
                 }
+                decorateRow?(row, &object)
                 return .object(object)
             }
-            return [
+            return finish(items, count: count)
+        }
+    }
+
+    /// The engine's common list properties, shared by the inbox and drafts
+    /// lists (catalog `_list_schema`).
+    private func inboxListProperties(includeCategory: Bool = true) -> OrderedDictionary<String, JSONSchema> {
+        var properties: OrderedDictionary<String, JSONSchema> = [
+            "account": .string(
+                description: "Only this account: its @id, email, or name (name needs the Accounts grant)"
+            ),
+            "mailbox": .string(
+                description: "Matching mailboxes: an @id from mail_mailboxes_list, a role, a name, or a url substring"
+            ),
+            "all_mailboxes": .boolean(description: "Search every mailbox, not just the role-scoped ones"),
+            "allMailboxes": .boolean(description: "Search every mailbox, not just the role-scoped ones"),
+            "unread": .boolean(description: "Only unread messages"),
+            "threads": .boolean(description: "Group by conversation_id, paging by conversation"),
+            "since": .string(description: "Received at or after this day (YYYY-MM-DD, local) or ISO 8601 date"),
+            "limit": .integer(
+                description: "Maximum rows to return (1 to 500, default 50)",
+                default: .int(50),
+                minimum: 1,
+                maximum: maximumToolLimit
+            ),
+            "offset": .integer(
+                description: "Skip the first N matching rows (0 to 100000)",
+                default: .int(0),
+                minimum: 0,
+                maximum: maximumOffset
+            ),
+            "sort": .string(
+                description:
+                    "received (default), sent, or display. sent and display refuse when the index does not record those dates.",
+                enum: ["received", "sent", "display"]
+            ),
+            "fields": .string(
+                description: "Row detail: minimal, standard (default), or full",
+                enum: ["minimal", "standard", "full"]
+            ),
+        ]
+        if includeCategory {
+            properties["category"] = .string(
+                description:
+                    "Inbox category: primary, transactions, updates, promotions, uncategorized, or all (default)",
+                enum: ["primary", "transactions", "updates", "promotions", "uncategorized", "all"]
+            )
+        }
+        return properties
+    }
+
+    /// The mailboxes behind one account token, refusing unknown or ambiguous
+    /// tokens as `mail_messages_search` does, with the account-directory
+    /// name match (Accounts grant) as the fallback the Envelope tiers lack.
+    private func accountScopedMailboxes(
+        token: String,
+        mailboxes: [Envelope.Mailbox],
+        roles: [Int64: (role: MailMailboxRole?, source: String)],
+        directory: MailAccountDirectory?
+    ) throws -> [Envelope.Mailbox] {
+        do {
+            let resolution = try MailSearchScope.resolve(
+                account: token,
+                mailbox: nil,
+                mailboxes: searchScopeRows(mailboxes: mailboxes, roles: roles)
+            )
+            if let accountID = resolution.accountID {
+                return mailboxes.filter { $0.account?.id.lowercased() == accountID.lowercased() }
+            }
+            return mailboxes
+        } catch {
+            if let directory, let account = directory.firstMatch(token: token) {
+                return mailboxes.filter { $0.account?.id.lowercased() == account.id.lowercased() }
+            }
+            throw error
+        }
+    }
+
+    /// Scope rows for token resolution, with roles upgraded by the account
+    /// directory when it is available.
+    private func searchScopeRows(
+        mailboxes: [Envelope.Mailbox],
+        roles: [Int64: (role: MailMailboxRole?, source: String)]
+    ) -> [MailSearchScope.Row] {
+        mailboxes.map { mailbox in
+            MailSearchScope.Row(
+                idDescription: mailbox.id.description,
+                rowID: mailbox.id.rowID,
+                name: mailbox.name,
+                url: mailbox.url,
+                role: roles[mailbox.id.rowID]?.role ?? mailbox.role,
+                accountID: mailbox.account?.id,
+                accountEmail: mailbox.account?.email
+            )
+        }
+    }
+
+    /// Account and mailbox tokens resolved to mailbox row identifiers, with
+    /// the directory name fallback. Returns nil row identifiers when neither
+    /// token scopes the list.
+    private func resolveListScope(
+        account: String?,
+        mailbox: String?,
+        mailboxes: [Envelope.Mailbox],
+        roles: [Int64: (role: MailMailboxRole?, source: String)],
+        directory: MailAccountDirectory?
+    ) throws -> (accountID: String?, mailboxRowIDs: [Int64]?) {
+        do {
+            let resolution = try MailSearchScope.resolve(
+                account: account,
+                mailbox: mailbox,
+                mailboxes: searchScopeRows(mailboxes: mailboxes, roles: roles)
+            )
+            return (resolution.accountID, resolution.mailboxRowIDs.map { Array($0) })
+        } catch {
+            guard let account, !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let directory, let matched = directory.firstMatch(token: account)
+            else { throw error }
+            let scoped = mailboxes.filter { $0.account?.id.lowercased() == matched.id.lowercased() }
+            if let mailbox, !mailbox.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let resolution = try MailSearchScope.resolve(
+                    account: nil,
+                    mailbox: mailbox,
+                    mailboxes: searchScopeRows(mailboxes: scoped, roles: roles)
+                )
+                return (matched.id, resolution.mailboxRowIDs.map { Array($0) })
+            }
+            return (matched.id, scoped.map(\.id.rowID))
+        }
+    }
+
+    /// The mailbox roles after account correction: an account's own
+    /// special-mailbox settings (Accounts grant) win over the name
+    /// heuristic, and the source says which answered.
+    private func resolvedMailboxRoles(
+        mailboxes: [Envelope.Mailbox],
+        directory: MailAccountDirectory?
+    ) -> [Int64: (role: MailMailboxRole?, source: String)] {
+        var resolved: [Int64: (role: MailMailboxRole?, source: String)] = [:]
+        for mailbox in mailboxes {
+            var role = mailbox.role
+            var source = "heuristic"
+            if let directory, let accountID = mailbox.account?.id,
+                let account = directory.account(id: accountID)
+            {
+                let path = MailAccountsDirectory.path(ofURL: mailbox.url)
+                let name = path.split(separator: "/").last.map(String.init) ?? mailbox.name
+                if let mapped = account.role(forPath: path, name: name) {
+                    role = mapped
+                    source = account.roleSource
+                }
+            }
+            resolved[mailbox.id.rowID] = (role, source)
+        }
+        return resolved
+    }
+
+    /// Loads the Accounts4 account directory inside the Accounts grant, or
+    /// says why it cannot. A missing grant is the ordinary case until the
+    /// person grants the folder in Settings; callers degrade to the
+    /// Envelope-derived answers and name the gap.
+    private func accountDirectory(
+        mailboxes: [Envelope.Mailbox]
+    ) -> (directory: MailAccountDirectory?, unavailable: String?) {
+        do {
+            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let versionURL = try withSecurityScopedAccess(root) { root in
+                try store(for: root).location().versionURL
+            }
+            let descriptors = mailboxes.map {
+                MailMailboxDescriptor(accountID: $0.account?.id, url: $0.url, name: $0.name, role: $0.role)
+            }
+            let loaded = try accountsGrant.withAccess { folder in
+                MailAccountsDirectory.load(
+                    dbURL: folder.appendingPathComponent("Accounts4.sqlite"),
+                    mailboxDescriptors: descriptors,
+                    mailRoot: versionURL
+                )
+            }
+            return (MailAccountDirectory(accounts: loaded.accounts, warnings: loaded.warnings), nil)
+        } catch let failure as MailAccountsGrant.Failure {
+            return (nil, failure.errorDescription)
+        } catch {
+            return (
+                nil,
+                "The Accounts folder grant could not be used (\(error.localizedDescription)), so account names, types and special-mailbox settings in ~/Library/Accounts/Accounts4.sqlite are not read."
+            )
+        }
+    }
+
+    /// `mail_mailboxes_list`: account filter, tree nesting, stored counts,
+    /// and account-corrected roles.
+    private func mailboxesList(in arguments: [String: Value]) async throws -> Value {
+        let accountToken = try argument("account", in: arguments, as: \.stringValue)
+        let tree = try argument("tree", in: arguments, as: \.boolValue) ?? false
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, directoryUnavailable) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        var scoped = mailboxes
+        if let accountToken, !accountToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            scoped = try accountScopedMailboxes(
+                token: accountToken,
+                mailboxes: mailboxes,
+                roles: roles,
+                directory: directory
+            )
+        }
+        // Per-mailbox counts Mail maintains in the index itself, and the
+        // store directory the Info.plist lookup needs. A reader failure
+        // omits counts rather than failing the listing.
+        let indexInfo: (counts: [Int64: MailboxStoredCounts], versionURL: URL)? =
+            try? withMailIndex { reader, _ in
+                (counts: try reader.mailboxStoredCounts(), versionURL: reader.versionURL)
+            }
+        func mailboxObject(_ mailbox: Envelope.Mailbox) -> [String: Value] {
+            var object = mailbox.value.objectValue ?? [:]
+            object["path"] = .string(MailAccountsDirectory.path(ofURL: mailbox.url))
+            if let resolved = roles[mailbox.id.rowID] {
+                object["role"] = resolved.role.map { Value.string($0.rawValue) } ?? .null
+                object["roleSource"] = .string(resolved.source)
+            }
+            if let counts = indexInfo?.counts[mailbox.id.rowID] {
+                object["counts"] = counts.value
+            }
+            return object
+        }
+        var unavailable: [String: String] = [:]
+        if directory == nil, let directoryUnavailable {
+            unavailable["accountsDatabase"] = directoryUnavailable
+        }
+        if tree {
+            let objectsByRowID = Dictionary(
+                scoped.map { ($0.id.rowID, mailboxObject($0)) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let roots = mailboxTreeRoots(
+                mailboxes: scoped,
+                objectsByRowID: objectsByRowID,
+                versionURL: indexInfo?.versionURL
+            )
+            var result: [String: Value] = [
+                "count": .int(scoped.count),
+                "tree": .array(roots),
+            ]
+            if !unavailable.isEmpty {
+                result["unavailable"] = .object(unavailable.mapValues(Value.string))
+            }
+            return .object(result)
+        }
+        var result: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": .array(scoped.map { Value.object(mailboxObject($0)) }),
+        ]
+        if !unavailable.isEmpty {
+            result["unavailable"] = .object(unavailable.mapValues(Value.string))
+        }
+        log.debug("Successfully listed \(scoped.count) mailboxes")
+        return .object(result)
+    }
+
+    /// The engine's mailbox tree (`mailbox_tree`, engine/accounts.py):
+    /// nodes per (account, path), parents created on the way down, taken
+    /// from the mailboxes' URL paths.
+    private func mailboxTreeRoots(
+        mailboxes: [Envelope.Mailbox],
+        objectsByRowID: [Int64: [String: Value]],
+        versionURL: URL?
+    ) -> [Value] {
+        final class Node {
+            let account: String
+            let path: String
+            var name: String
+            var mailbox: [String: Value]?
+            var children: [Node] = []
+            init(account: String, path: String, name: String) {
+                self.account = account
+                self.path = path
+                self.name = name
+            }
+        }
+        var nodes: [String: Node] = [:]
+        var roots: [Node] = []
+        func ensure(_ account: String, _ path: String) -> Node {
+            let key = "\(account)\u{1F}\(path)"
+            if let existing = nodes[key] { return existing }
+            let fallback = path.split(separator: "/").last.map(String.init) ?? (path.isEmpty ? account : path)
+            let node = Node(account: account, path: path, name: fallback)
+            nodes[key] = node
+            if path.isEmpty {
+                roots.append(node)
+            } else {
+                let parentPath = path.split(separator: "/", omittingEmptySubsequences: false)
+                    .dropLast().joined(separator: "/")
+                ensure(account, parentPath).children.append(node)
+            }
+            return node
+        }
+        let sorted = mailboxes.sorted {
+            (($0.account?.id ?? ""), MailAccountsDirectory.path(ofURL: $0.url))
+                < (($1.account?.id ?? ""), MailAccountsDirectory.path(ofURL: $1.url))
+        }
+        for mailbox in sorted {
+            let account = mailbox.account?.id ?? ""
+            let path = MailAccountsDirectory.path(ofURL: mailbox.url)
+            let node = ensure(account, path)
+            if let name = mailbox.name { node.name = name }
+            if var object = objectsByRowID[mailbox.id.rowID] {
+                if let versionURL, let url = mailbox.url,
+                    let info = mailboxInfoValue(versionURL: versionURL, mailboxURL: url)
+                {
+                    object["info"] = .object(info)
+                }
+                node.mailbox = object
+            }
+        }
+        func value(_ node: Node) -> Value {
+            .object([
+                "account": .string(node.account),
+                "path": .string(node.path),
+                "name": .string(node.name),
+                "mailbox": node.mailbox.map(Value.object) ?? .null,
+                "children": .array(node.children.map(value)),
+            ])
+        }
+        return roots.map(value)
+    }
+
+    /// One mailbox's Info.plist record (MailboxID, MailboxName), as the
+    /// engine's tree rows carry it.
+    private func mailboxInfoValue(versionURL: URL, mailboxURL: String) -> [String: Value]? {
+        let url = MailLocator.mboxPath(versionURL: versionURL, mailboxURL: mailboxURL)
+            .appendingPathComponent("Info.plist")
+        guard let plist = readPlist(at: url) as? [String: Any] else { return nil }
+        var out: [String: Value] = [:]
+        for key in ["MailboxID", "MailboxName"] {
+            if let value = plist[key] {
+                out[key] = MailPlists.value(from: value)
+            }
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// `mail_accounts_list`: Accounts4 records behind the Accounts grant,
+    /// Envelope-derived accounts without it.
+    private func accountsList() async throws -> Value {
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, directoryUnavailable) = accountDirectory(mailboxes: mailboxes)
+        guard let directory else {
+            let accounts = MailAccountList.list(
+                from: mailboxes.map {
+                    MailAccountList.Row(
+                        accountID: $0.account?.id,
+                        email: $0.account?.email,
+                        mailboxID: $0.id.description
+                    )
+                }
+            )
+            log.debug("Successfully listed \(accounts.count) accounts")
+            var result: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "ItemList",
-                "itemListElement": .array(items),
-                "count": .int(count),
-                "offset": .int(options.offset),
-                "limit": .int(options.limit),
+                "itemListElement": Value.array(accounts.map(\.value)),
             ]
+            if let directoryUnavailable {
+                result["unavailable"] = .object(["accountsDatabase": .string(directoryUnavailable)])
+            }
+            return .object(result)
         }
+        let items: [Value] = directory.accounts.map { account in
+            var object = account.value.objectValue ?? [:]
+            let owned = mailboxes.filter { $0.account?.id.lowercased() == account.id.lowercased() }
+            if object["email"] == nil || object["email"] == .null,
+                let email = account.addresses.first ?? owned.first?.account?.email
+            {
+                object["email"] = .string(email)
+            }
+            object["mailboxCount"] = .int(owned.count)
+            object["mailboxes"] = .array(owned.map { Value.string($0.id.description) })
+            return .object(object)
+        }
+        log.debug("Successfully listed \(items.count) accounts")
+        var result: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "itemListElement": .array(items),
+            "count": .int(items.count),
+        ]
+        if directory.warnings.contains("accounts_unreadable") {
+            result["unavailable"] = .object([
+                "accountsDatabase": .string(
+                    "Accounts4.sqlite inside the granted Accounts folder could not be read, so the accounts below are the stubs the discovered account identifiers name (type unknown, no addresses or special-mailbox settings)."
+                )
+            ])
+        }
+        if !directory.warnings.isEmpty {
+            result["warnings"] = .array(directory.warnings.map(Value.string))
+        }
+        return .object(result)
+    }
+
+    /// The inbox-scoped mailbox rows for a category list, as the engine's
+    /// `_resolve_scope` and the native category counts scope them: a
+    /// mailbox token wins, then all_mailboxes within the account, else the
+    /// account's (or every account's) inbox mailboxes.
+    private func inboxScopedRowIDs(
+        account: String?,
+        mailbox: String?,
+        allMailboxes: Bool,
+        mailboxes: [Envelope.Mailbox],
+        roles: [Int64: (role: MailMailboxRole?, source: String)],
+        directory: MailAccountDirectory?
+    ) throws -> [Int64]? {
+        if mailbox != nil {
+            let resolution = try resolveListScope(
+                account: account,
+                mailbox: mailbox,
+                mailboxes: mailboxes,
+                roles: roles,
+                directory: directory
+            )
+            return resolution.mailboxRowIDs?.sorted()
+        }
+        if account != nil {
+            let resolution = try resolveListScope(
+                account: account,
+                mailbox: nil,
+                mailboxes: mailboxes,
+                roles: roles,
+                directory: directory
+            )
+            guard let accountRowIDs = resolution.mailboxRowIDs else { return nil }
+            if allMailboxes { return accountRowIDs.sorted() }
+            return
+                mailboxes
+                .filter { accountRowIDs.contains($0.id.rowID) && roles[$0.id.rowID]?.role == .inbox }
+                .map(\.id.rowID)
+                .sorted()
+        }
+        if allMailboxes { return nil }
+        return mailboxes.filter { roles[$0.id.rowID]?.role == .inbox }.map(\.id.rowID).sorted()
+    }
+
+    /// `mail_inbox`: one inbox category view from the index.
+    private func inboxList(in arguments: [String: Value]) async throws -> Value {
+        let categoryRaw = try argument("category", in: arguments, as: \.stringValue) ?? "all"
+        guard let category = MailInboxCategory(rawValue: categoryRaw) else {
+            throw MailError.invalidArgument(
+                "category must be primary, transactions, updates, promotions, uncategorized, or all"
+            )
+        }
+        let account = try argument("account", in: arguments, as: \.stringValue)
+        let mailbox = try argument("mailbox", in: arguments, as: \.stringValue)
+        let allMailboxes =
+            try argument("allMailboxes", in: arguments, as: \.boolValue)
+            ?? argument("all_mailboxes", in: arguments, as: \.boolValue) ?? false
+        let unreadOnly = try argument("unread", in: arguments, as: \.boolValue) ?? false
+        let since = try sinceDate(in: arguments)
+
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, _) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        let rowIDs = try inboxScopedRowIDs(
+            account: account,
+            mailbox: mailbox,
+            allMailboxes: allMailboxes,
+            mailboxes: mailboxes,
+            roles: roles,
+            directory: directory
+        )
+        let scope = MailIndexScope(
+            mailboxRowIDs: rowIDs,
+            unreadOnly: unreadOnly,
+            since: since,
+            excludeDeleted: true
+        )
+        let schema = try withMailIndex { reader, _ in reader.schema }
+        let clause = try MailIndexQuery.categoryViewClause(schema: schema, category: category)
+        var unavailable: [String: String] = [:]
+        if let note = clause.unavailable {
+            unavailable["category"] = note
+        }
+        return try await indexList(
+            arguments: arguments,
+            predicate: nil,
+            additional: (clause.sql, clause.bindings),
+            unavailable: unavailable,
+            scopeOverride: scope,
+            decorateRow: { row, object in
+                if category == .primary || category == .all,
+                    let reason = MailCategories.primaryReason(
+                        modelCategory: row.modelCategory,
+                        isUrgent: row.isUrgent
+                    )
+                {
+                    object["primaryReason"] = .string(reason)
+                }
+                if let followUp = MailFollowUp.value(start: row.followUpStart, end: row.followUpEnd) {
+                    object["followUp"] = followUp
+                }
+            }
+        )
+    }
+
+    /// `mail_drafts`: drafts-role mailboxes plus draft-flagged rows anywhere.
+    private func draftsList(in arguments: [String: Value]) async throws -> Value {
+        let account = try argument("account", in: arguments, as: \.stringValue)
+        let mailbox = try argument("mailbox", in: arguments, as: \.stringValue)
+        let unreadOnly = try argument("unread", in: arguments, as: \.boolValue) ?? false
+        let since = try sinceDate(in: arguments)
+
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, _) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        let draftRowIDs = mailboxes.filter { roles[$0.id.rowID]?.role == .drafts }.map(\.id.rowID).sorted()
+        let resolution = try resolveListScope(
+            account: account,
+            mailbox: mailbox,
+            mailboxes: mailboxes,
+            roles: roles,
+            directory: directory
+        )
+        let rowIDs = resolution.mailboxRowIDs?.sorted()
+        let trashOnly =
+            rowIDs.map { ids in
+                !ids.isEmpty && ids.allSatisfy { roles[$0]?.role == .trash }
+            } ?? false
+        let scope = MailIndexScope(
+            mailboxRowIDs: rowIDs,
+            unreadOnly: unreadOnly,
+            since: since,
+            excludeDeleted: !trashOnly
+        )
+        let schema = try withMailIndex { reader, _ in reader.schema }
+        let clause = MailIndexQuery.draftsClause(schema: schema, draftMailboxIDs: draftRowIDs)
+        var unavailable: [String: String] = [:]
+        if let note = clause.unavailable {
+            unavailable["draftFlag"] = note
+        }
+        return try await indexList(
+            arguments: arguments,
+            predicate: nil,
+            additional: (clause.sql, clause.bindings),
+            unavailable: unavailable,
+            scopeOverride: scope
+        )
+    }
+
+    /// `mail_messages_search` with a Boolean `query`: the compiled query
+    /// over index columns, the common list arguments applied as scope,
+    /// threads grouping by conversation, and the bounded body scan when
+    /// `body` is set and the query carries words.
+    private func querySearch(query: String, in arguments: [String: Value]) async throws -> Value {
+        for name in ["sender", "subject", "start", "end"] {
+            if try argument(name, in: arguments, as: \.stringValue) != nil {
+                throw MailError.invalidArgument(
+                    "\(name) cannot be combined with query: the Boolean query language replaces the Envelope filters. Drop \(name) or drop query."
+                )
+            }
+        }
+        if try argument("isRead", in: arguments, as: \.boolValue) != nil {
+            throw MailError.invalidArgument(
+                "isRead cannot be combined with query: use is:read or is:unread in the query. Drop isRead or drop query."
+            )
+        }
+        if try argument("cursor", in: arguments, as: \.stringValue) != nil {
+            throw MailError.invalidArgument(
+                "cursor belongs to the Envelope search; a query search pages with offset. Drop cursor and pass offset instead."
+            )
+        }
+        let bodyFlag = try argument("body", in: arguments, as: \.boolValue) ?? false
+        let options = try tierBListOptions(in: arguments)
+        let view = try mailView(in: arguments)
+
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let (directory, _) = accountDirectory(mailboxes: mailboxes)
+        let roles = resolvedMailboxRoles(mailboxes: mailboxes, directory: directory)
+        let resolution = try resolveListScope(
+            account: options.account,
+            mailbox: options.mailbox,
+            mailboxes: mailboxes,
+            roles: roles,
+            directory: directory
+        )
+        var rowIDs = resolution.mailboxRowIDs
+        if let role = view.role, !options.allMailboxes {
+            let roleIDs = Set(mailboxes.filter { roles[$0.id.rowID]?.role == role }.map(\.id.rowID))
+            rowIDs = rowIDs.map { Array(Set($0).intersection(roleIDs)) } ?? Array(roleIDs)
+        }
+        let trashOnly =
+            rowIDs.map { ids in
+                !ids.isEmpty && ids.allSatisfy { roles[$0]?.role == .trash }
+            } ?? false
+        let scope = MailIndexScope(
+            mailboxRowIDs: rowIDs?.sorted(),
+            unreadOnly: options.unreadOnly || view == .unread,
+            since: options.since,
+            excludeDeleted: !trashOnly
+        )
+        let vipPlist = try? withMailData { mailData in
+            readPlist(at: mailData.appendingPathComponent(MailPlists.vipsName))
+        }
+        let vipAddresses = vipPlist.flatMap { MailPlists.vipAddresses(in: $0) }
+        let junkRowIDs = mailboxes.filter { roles[$0.id.rowID]?.role == .junk }.map(\.id.rowID)
+        let draftRowIDs = mailboxes.filter { roles[$0.id.rowID]?.role == .drafts }.map(\.id.rowID)
+        let mailboxResolver: (String) throws -> [Int64] = { token in
+            ((try? self.resolveListScope(
+                account: nil,
+                mailbox: token,
+                mailboxes: mailboxes,
+                roles: roles,
+                directory: directory
+            ))?.mailboxRowIDs) ?? []
+        }
+        let accountResolver: (String) throws -> [Int64] = { token in
+            if let resolved = try? self.resolveListScope(
+                account: token,
+                mailbox: nil,
+                mailboxes: mailboxes,
+                roles: roles,
+                directory: directory
+            ), let ids = resolved.mailboxRowIDs {
+                return ids
+            }
+            if let directory, let account = directory.firstMatch(token: token) {
+                return
+                    mailboxes
+                    .filter { $0.account?.id.lowercased() == account.id.lowercased() }
+                    .map(\.id.rowID)
+            }
+            throw MailError.invalidArgument(
+                "unknown account: \(token). Use an account @id, email, or name from mail_accounts_list."
+            )
+        }
+
+        return try await withMailIndex { reader, _ -> Value in
+            let context = MailQueryContext(
+                schema: reader.schema,
+                resolveMailbox: mailboxResolver,
+                resolveAccount: accountResolver,
+                resolveLabel: mailboxResolver,
+                vipAddresses: vipAddresses,
+                junkMailboxIDs: junkRowIDs,
+                draftMailboxIDs: draftRowIDs
+            )
+            let compiled = try MailQuery.compile(query, context: context, body: bodyFlag)
+            var unavailable: [String: String] = [:]
+            for warning in compiled.warnings where warning.hasPrefix("predicate_disabled:") {
+                let name = String(warning.dropFirst("predicate_disabled:".count))
+                unavailable[name] =
+                    "Query predicate \(name) was not applied because this store's Envelope Index lacks the column or table it needs; results may include messages that predicate would have excluded."
+            }
+            var additional: (String, [MailIndexBinding]) = (compiled.clause, compiled.bindings)
+            var bodyResult: (scanned: Int, truncated: Bool)?
+            var snippets: [Int64: String] = [:]
+            if bodyFlag, !compiled.freeText.isEmpty || !compiled.excludedText.isEmpty {
+                let candidateLimit = 500
+                let candidates = try reader.listRows(
+                    predicate: nil,
+                    scope: scope,
+                    sort: options.sort,
+                    limit: candidateLimit + 1,
+                    offset: 0,
+                    additional: additional
+                )
+                let truncated = candidates.count > candidateLimit
+                let scanned = Array(candidates.prefix(candidateLimit))
+                var matched: [Int64] = []
+                for row in scanned {
+                    guard let identifier = Envelope.Message.Identifier(row.idText),
+                        let content = try? await self.content(of: identifier)
+                    else { continue }
+                    let haystack = content.body.lowercased()
+                    let included = compiled.freeText.allSatisfy {
+                        haystack.contains($0.lowercased())
+                    }
+                    let excluded = compiled.excludedText.contains {
+                        haystack.contains($0.lowercased())
+                    }
+                    if included, !excluded {
+                        matched.append(row.rowID)
+                        snippets[row.rowID] = MailSnippet.make(text: content.body, terms: compiled.freeText)
+                    }
+                }
+                bodyResult = (scanned.count, truncated)
+                additional =
+                    matched.isEmpty
+                    ? ("0 = 1", [])
+                    : (
+                        "m.ROWID IN (\(matched.map { _ in "?" }.joined(separator: ", ")))",
+                        matched.map(MailIndexBinding.integer)
+                    )
+                if truncated {
+                    unavailable["bodyScan"] =
+                        "Body search read only the first \(candidateLimit) candidates in sort order; later matches are not included. Narrow the query or filters."
+                }
+            }
+            func finish(_ items: [Value], count: Int) -> Value {
+                var result: [String: Value] = [
+                    "@context": "https://schema.org",
+                    "@type": "ItemList",
+                    "itemListElement": .array(items),
+                    "count": .int(count),
+                    "offset": .int(options.offset),
+                    "limit": .int(options.limit),
+                    "query": .string(query),
+                    "body": .bool(bodyFlag),
+                ]
+                if !compiled.warnings.isEmpty {
+                    result["warnings"] = .array(compiled.warnings.map(Value.string))
+                }
+                if !unavailable.isEmpty {
+                    result["unavailable"] = .object(unavailable.mapValues(Value.string))
+                }
+                if let bodyResult {
+                    result["bodySearch"] = .object([
+                        "scanned": .int(bodyResult.scanned),
+                        "limit": .int(500),
+                        "truncated": .bool(bodyResult.truncated),
+                        "index": .string("scan"),
+                    ])
+                }
+                return .object(result)
+            }
+            if options.threads {
+                let conversations = try reader.conversationPage(
+                    predicate: nil,
+                    scope: scope,
+                    sort: options.sort,
+                    limit: options.limit,
+                    offset: options.offset,
+                    additional: additional
+                )
+                let rows = try reader.rowsInConversations(
+                    conversations,
+                    predicate: nil,
+                    scope: scope,
+                    sort: options.sort,
+                    additional: additional
+                )
+                return finish(
+                    MailThreads.threadValues(conversations: conversations, rows: rows),
+                    count: try reader.conversationCount(predicate: nil, scope: scope, additional: additional)
+                )
+            }
+            let rows = try reader.listRows(
+                predicate: nil,
+                scope: scope,
+                sort: options.sort,
+                limit: options.limit,
+                offset: options.offset,
+                additional: additional
+            )
+            let items: [Value] = rows.map { row in
+                var object = row.value(forFields: options.fields).objectValue ?? [:]
+                if let snippet = snippets[row.rowID] {
+                    object["snippet"] = .string(snippet)
+                }
+                return .object(object)
+            }
+            return finish(items, count: try reader.listCount(predicate: nil, scope: scope, additional: additional))
+        }
+    }
+
+    /// The raw `.emlx` bytes of one message, as the store reads its file.
+    private func emlxData(of identifier: Envelope.Message.Identifier) async throws -> Data {
+        try await withStore { store in
+            try await store.readMessage(identifier) { file in file.data }
+        }
+    }
+
+    /// `mail_messages_body`: text, HTML, one part, or the raw message.
+    private func messageBody(in arguments: [String: Value]) async throws -> Value {
+        let resolved = try await resolvedMessage(in: arguments)
+        let identifier = resolved.identifier
+        let htmlFlag = try argument("html", in: arguments, as: \.boolValue) ?? false
+        let rawFlag = try argument("raw", in: arguments, as: \.boolValue) ?? false
+        let partID = try argument("part", in: arguments, as: \.stringValue)
+        let maxChars =
+            (try argument("maxChars", in: arguments, as: \.intValue)
+                ?? argument("max_chars", in: arguments, as: \.intValue)) ?? 20_000
+        guard (1 ... 200_000).contains(maxChars) else {
+            throw MailError.invalidArgument("maxChars must be 1 through 200000")
+        }
+        let result = try await withMailIndex { reader, store -> Value in
+            guard let row = try reader.row(forRowID: identifier.rowID),
+                row.mailboxRowID == identifier.mailboxID
+            else {
+                throw Envelope.MailError.messageNotFound
+            }
+            let loaded = await self.loadedMessageParts(of: identifier, using: store)
+            guard let data = loaded.data else {
+                return .object([
+                    "@id": .string(identifier.description),
+                    "id": .int(Int(identifier.rowID)),
+                    "status": .string("partial"),
+                    "bodyAvailability": .string("not_downloaded"),
+                    "warnings": .array([.string("emlx_missing")]),
+                    "unavailable": .object([
+                        "body": .string(
+                            "Mail has no readable local file for this message, so its body cannot be read; nothing was fetched from the server."
+                        )
+                    ]),
+                ])
+            }
+            let location = self.emlxLocation(reader: reader, row: row)
+            if rawFlag {
+                let rfc822 = MailMimeParts.rfc822Payload(in: data) ?? data
+                var object: [String: Value] = [
+                    "@id": .string(identifier.description),
+                    "id": .int(Int(identifier.rowID)),
+                    "status": .string("ok"),
+                    "encoding": .string("base64"),
+                    "rfc822": .string(rfc822.base64EncodedString()),
+                    "size": .int(rfc822.count),
+                    "emlxBase64": .string(data.base64EncodedString()),
+                    "emlxSize": .int(data.count),
+                ]
+                object["emlx"] = .object([
+                    "path": location.map { Value.string($0.path.path) } ?? .null,
+                    "kind": location.map { Value.string($0.kind) } ?? .null,
+                ])
+                return .object(object)
+            }
+            if let partID {
+                return try self.bodyPartValue(
+                    partID: partID,
+                    identifier: identifier,
+                    reader: reader,
+                    row: row,
+                    loaded: loaded,
+                    maxChars: maxChars
+                )
+            }
+            let (text, format) = MailMimeParts.bodyText(
+                parts: loaded.parts,
+                html: htmlFlag,
+                fallback: loaded.content
+            )
+            let cut = MailTextTruncation.truncated(text, maxChars: maxChars)
+            var object: [String: Value] = [
+                "@id": .string(identifier.description),
+                "id": .int(Int(identifier.rowID)),
+                "status": .string("ok"),
+                "text": .string(cut.text),
+                "body": .string(cut.text),
+                "bodyFormat": .string(format),
+                "encodingFormat": .string(format == "html" ? "text/html" : "text/plain"),
+                "truncated": .bool(cut.truncated),
+                "bodyAvailability": .string("available"),
+            ]
+            object["emlx"] = .object([
+                "path": location.map { Value.string($0.path.path) } ?? .null,
+                "kind": location.map { Value.string($0.kind) } ?? .null,
+            ])
+            return .object(object)
+        }
+        return addingMatches(result, matches: resolved.matches)
+    }
+
+    /// `mail_messages_body --part`: a downloaded text part as text, anything
+    /// else as base64 bytes, or the reason there are none.
+    private func bodyPartValue(
+        partID: String,
+        identifier: Envelope.Message.Identifier,
+        reader: MailIndexReader,
+        row: MailIndexMessageRow,
+        loaded: (content: Envelope.Content?, parts: [MailMimePart], data: Data?),
+        maxChars: Int
+    ) throws -> Value {
+        var object: [String: Value] = [
+            "@id": .string(identifier.description),
+            "id": .int(Int(identifier.rowID)),
+            "part": .string(partID),
+        ]
+        if let part = loaded.parts.first(where: { $0.partID == partID }),
+            part.contentType.hasPrefix("text/"), part.downloaded, !part.isStub
+        {
+            let text = MailMimeParts.decodeText(part)
+            let cut = MailTextTruncation.truncated(text, maxChars: maxChars)
+            object["status"] = .string("ok")
+            object["contentType"] = .string(part.contentType)
+            object["body"] = .string(cut.text)
+            object["text"] = .string(cut.text)
+            object["truncated"] = .bool(cut.truncated)
+            object["bodyFormat"] = .string(part.contentType == "text/html" ? "html" : "text")
+            object["bodyAvailability"] = .string("available")
+            return .object(object)
+        }
+        let maximumBytes = 4 * 1024 * 1024
+        let entries = try attachmentEntries(reader: reader, row: row, parts: loaded.parts)
+        guard let entry = entries.first(where: { $0.partID == partID }) else {
+            object["status"] = .string("partial")
+            object["bodyAvailability"] = .string("not_found")
+            object["warnings"] = .array([.string("part_not_found")])
+            return .object(object)
+        }
+        let contentType = entry.contentType ?? MailAttachments.guessedMimeType(name: entry.name)
+        if let contentType {
+            object["contentType"] = .string(contentType)
+        }
+        var data: Data?
+        var tooLargeSize: Int?
+        if let path = entry.path {
+            if let fileSize = MailAttachments.fileSize(path), fileSize > maximumBytes {
+                tooLargeSize = fileSize
+            } else {
+                data = try? Data(contentsOf: path)
+            }
+        }
+        if data == nil, tooLargeSize == nil, let part = entry.part, part.downloaded, !part.isStub {
+            if part.payload.count > maximumBytes {
+                tooLargeSize = part.payload.count
+            } else {
+                data = part.payload
+            }
+        }
+        guard let data else {
+            object["status"] = .string("partial")
+            if let tooLargeSize {
+                object["bodyAvailability"] = .string("too_large")
+                object["size"] = .int(tooLargeSize)
+                object["maxBytes"] = .int(maximumBytes)
+                object["warnings"] = .array([.string("part_too_large")])
+            } else {
+                object["bodyAvailability"] = .string("not_downloaded")
+                object["size"] = entry.size.map { Value.int($0) } ?? .null
+                object["warnings"] = .array([.string("part_not_downloaded")])
+            }
+            return .object(object)
+        }
+        object["status"] = .string("ok")
+        object["encoding"] = .string("base64")
+        object["bytes"] = .string(data.base64EncodedString())
+        object["size"] = .int(data.count)
+        return .object(object)
+    }
+
+    /// `mail_messages_links`: rich links, HTML targets, body URLs.
+    private func messageLinks(in arguments: [String: Value]) async throws -> Value {
+        let resolved = try await resolvedMessage(in: arguments)
+        let identifier = resolved.identifier
+        let result = try await withMailIndex { reader, store -> Value in
+            guard let row = try reader.row(forRowID: identifier.rowID),
+                row.mailboxRowID == identifier.mailboxID
+            else {
+                throw Envelope.MailError.messageNotFound
+            }
+            var links: [Value] = []
+            var seen = Set<String>()
+            let hasRichTables =
+                reader.schema.hasTable("rich_links") && reader.schema.hasTable("message_rich_links")
+            if hasRichTables {
+                for rich in try reader.richLinks(globalMessageID: row.globalMessageID) {
+                    var object: [String: Value] = ["source": .string("rich_links")]
+                    object["title"] = rich.title.map(Value.string) ?? .null
+                    object["url"] = rich.url.map(Value.string) ?? .null
+                    if let url = rich.url {
+                        seen.insert(url)
+                    }
+                    links.append(.object(object))
+                }
+            }
+            let loaded = await self.loadedMessageParts(of: identifier, using: store)
+            var derived = 0
+            if let htmlPart = loaded.parts.first(where: {
+                $0.contentType == "text/html" && !$0.isAttachment && $0.downloaded && !$0.isStub
+            }) {
+                for href in MailHTMLText.hrefs(in: MailMimeParts.decodeText(htmlPart)) where derived < 100 {
+                    guard seen.insert(href).inserted else { continue }
+                    links.append(.object(["source": .string("html"), "url": .string(href)]))
+                    derived += 1
+                }
+            }
+            let bodyText =
+                loaded.content?.body
+                ?? MailMimeParts.bodyText(parts: loaded.parts, html: false, fallback: nil).text
+            for url in MailLinks.urls(in: bodyText) where derived < 100 {
+                guard seen.insert(url).inserted else { continue }
+                links.append(.object(["source": .string("body"), "url": .string(url)]))
+                derived += 1
+            }
+            var object: [String: Value] = [
+                "@id": .string(identifier.description),
+                "id": .int(Int(identifier.rowID)),
+                "links": .array(links),
+            ]
+            if !hasRichTables {
+                object["unavailable"] = .object([
+                    "richLinks": .string(
+                        "This store's index has no rich_links/message_rich_links tables, so no rich links can be listed; HTML targets and body URLs still answer."
+                    )
+                ])
+            }
+            if loaded.data == nil, links.isEmpty {
+                object["status"] = .string("partial")
+                object["bodyAvailability"] = .string("not_downloaded")
+                object["warnings"] = .array([.string("emlx_missing")])
+            }
+            return .object(object)
+        }
+        return addingMatches(result, matches: resolved.matches)
+    }
+
+    /// The `.emlx` location the engine's locator resolves for one row, when
+    /// the store UUID and mailbox URL are known.
+    private func emlxLocation(reader: MailIndexReader, row: MailIndexMessageRow) -> MailLocator.EmlxLocation? {
+        guard let mailboxURL = row.mailboxURL else { return nil }
+        return MailLocator.locateEmlx(
+            versionURL: reader.versionURL,
+            mailboxURL: mailboxURL,
+            storeUUID: reader.storeUUID(),
+            rowID: row.rowID
+        )
+    }
+
+    /// Attachment rows in the shape `mail_messages_attachments` reports.
+    private func attachmentValues(_ entries: [MailAttachmentEntry]) -> [Value] {
+        entries.enumerated().map { index, entry in
+            [
+                "index": .int(index),
+                "partId": .string(entry.partID),
+                "name": entry.name.map(Value.string) ?? .null,
+                "encodingFormat": entry.contentType.map(Value.string) ?? .null,
+                "isStoredSeparately": .bool(entry.isStoredSeparately),
+                "size": entry.size.map { Value.int($0) } ?? .null,
+                "downloaded": .bool(entry.downloaded),
+                "stub": .bool(entry.stub),
+                "path": entry.path.flatMap { Value.string($0.path) } ?? .null,
+            ] as [String: Value]
+        }
+        .map(Value.object)
+    }
+
+    /// Recipients and labels for a full row: the index tables when this
+    /// store records them, recipients from the To/Cc/Bcc headers when it
+    /// has no recipients table, and a named gap in `unavailable` either way.
+    private func fullRowAugment(
+        row: MailIndexMessageRow,
+        reader: MailIndexReader,
+        mailboxesByRowID: [Int64: Envelope.Mailbox],
+        content: Envelope.Content?
+    ) throws -> (recipients: Value, labels: Value, unavailable: [String: String]) {
+        var unavailable: [String: String] = [:]
+        var labels: [Value] = []
+        if reader.schema.hasTable("labels"),
+            reader.schema.hasColumn("labels", "message_id"),
+            reader.schema.hasColumn("labels", "mailbox_id")
+        {
+            let byMessage = try reader.labels(forRowIDs: [row.rowID])
+            for mailboxRowID in byMessage[row.rowID] ?? [] {
+                if let mailbox = mailboxesByRowID[mailboxRowID] {
+                    labels.append(mailbox.value)
+                } else {
+                    labels.append(.object(["@id": .string("\(row.storeName):\(mailboxRowID)")]))
+                }
+            }
+        } else {
+            unavailable["labels"] =
+                "This store's index has no labels table, so label-only mailbox membership cannot be listed."
+        }
+        var recipients: [Value] = []
+        if reader.schema.hasTable("recipients") {
+            for recipient in try reader.recipients(messageRowID: row.rowID) {
+                var typeObject: [String: Value] = ["name": .null]
+                if let code = recipient.typeCode {
+                    typeObject["code"] = .int(Int(code))
+                    typeObject["name"] = MailRecipientType.name(code: code).map(Value.string) ?? .null
+                }
+                recipients.append(
+                    .object([
+                        "address": recipient.address.map(Value.string) ?? .null,
+                        "name": recipient.comment.map(Value.string) ?? .null,
+                        "email": recipient.address.map(Value.string) ?? .null,
+                        "type": .object(typeObject),
+                        "position": recipient.position.map { Value.int(Int($0)) } ?? .null,
+                    ])
+                )
+            }
+        } else if let content {
+            recipients = Self.recipientsFromHeaders(content.headers)
+            unavailable["recipients"] =
+                "This store's index has no recipients table, so recipients are read from the To, Cc and Bcc headers instead of the index."
+        } else {
+            unavailable["recipients"] =
+                "This store's index has no recipients table and the message file could not be read, so recipients cannot be listed."
+        }
+        return (.array(recipients), .array(labels), unavailable)
+    }
+
+    /// To/Cc/Bcc recipients parsed from decoded headers.
+    private static func recipientsFromHeaders(_ headers: [Envelope.Content.Header]) -> [Value] {
+        let fields: [(String, Int64)] = [("to", 0), ("cc", 1), ("bcc", 2)]
+        var recipients: [Value] = []
+        var position: Int64 = 0
+        for (field, code) in fields {
+            for header in headers where header.name.lowercased() == field {
+                for piece in header.value.split(separator: ",") {
+                    let raw = piece.trimmingCharacters(in: .whitespaces)
+                    guard !raw.isEmpty else { continue }
+                    var name: String?
+                    var address = raw
+                    if let open = raw.firstIndex(of: "<"), let close = raw.lastIndex(of: ">"),
+                        open < close
+                    {
+                        address = String(raw[raw.index(after: open) ..< close])
+                        let display = String(raw[..<open]).trimmingCharacters(in: .whitespaces)
+                        if !display.isEmpty {
+                            name = display.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                        }
+                    }
+                    recipients.append(
+                        .object([
+                            "address": .string(address),
+                            "name": name.map(Value.string) ?? .null,
+                            "email": .string(address),
+                            "type": .object([
+                                "code": .int(Int(code)),
+                                "name": .string(MailRecipientType.name(code: code) ?? ""),
+                            ]),
+                            "position": .int(Int(position)),
+                        ])
+                    )
+                    position += 1
+                }
+            }
+        }
+        return recipients
+    }
+
+    /// `mail_show`: the full row plus body, location, and attachments.
+    private func messageShow(in arguments: [String: Value]) async throws -> Value {
+        guard try argument("id", in: arguments, as: \.stringValue) != nil else {
+            throw MailError.invalidArgument("id is required")
+        }
+        let htmlFlag = try argument("html", in: arguments, as: \.boolValue) ?? false
+        let maxChars =
+            (try argument("maxChars", in: arguments, as: \.intValue)
+                ?? argument("max_chars", in: arguments, as: \.intValue)) ?? 20_000
+        guard (1 ... 200_000).contains(maxChars) else {
+            throw MailError.invalidArgument("maxChars must be 1 through 200000")
+        }
+        let resolved = try await resolvedMessage(in: arguments)
+        let identifier = resolved.identifier
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let mailboxesByRowID = Dictionary(
+            mailboxes.map { ($0.id.rowID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return try await withMailIndex { reader, store -> Value in
+            guard let row = try reader.row(forRowID: identifier.rowID),
+                row.mailboxRowID == identifier.mailboxID
+            else {
+                throw Envelope.MailError.messageNotFound
+            }
+            let loaded = await self.loadedMessageParts(of: identifier, using: store)
+            var object = row.value(forFields: .full).objectValue ?? [:]
+            var unavailable: [String: String] = [:]
+            let augment = try self.fullRowAugment(
+                row: row,
+                reader: reader,
+                mailboxesByRowID: mailboxesByRowID,
+                content: loaded.content
+            )
+            object["recipients"] = augment.recipients
+            object["labels"] = augment.labels
+            for (key, value) in augment.unavailable { unavailable[key] = value }
+            let entries = try self.attachmentEntries(reader: reader, row: row, parts: loaded.parts)
+            object["attachments"] = .array(self.attachmentValues(entries))
+            let location = self.emlxLocation(reader: reader, row: row)
+            object["emlx"] = .object([
+                "path": location.map { Value.string($0.path.path) } ?? .null,
+                "kind": location.map { Value.string($0.kind) } ?? .null,
+            ])
+            if loaded.data == nil {
+                object["status"] = .string("partial")
+                object["bodyAvailability"] = .string("not_downloaded")
+                object["warnings"] = .array([.string("emlx_missing")])
+                unavailable["body"] =
+                    "Mail has no readable local file for this message, so its body cannot be read; nothing was fetched from the server."
+                if location == nil {
+                    unavailable["emlx"] =
+                        "The .emlx path could not be resolved through the locator (this store's index records no store UUID in properties, or the mailbox URL is unknown), so no local path can be named."
+                }
+            } else {
+                let (text, format) = MailMimeParts.bodyText(
+                    parts: loaded.parts,
+                    html: htmlFlag,
+                    fallback: loaded.content
+                )
+                let cut = MailTextTruncation.truncated(text, maxChars: maxChars)
+                object["status"] = .string("ok")
+                object["body"] = .string(cut.text)
+                object["bodyFormat"] = .string(format)
+                object["truncated"] = .bool(cut.truncated)
+                object["bodyAvailability"] = .string("available")
+            }
+            if let matches = resolved.matches {
+                object["matches"] = .int(matches)
+            }
+            if !unavailable.isEmpty {
+                object["unavailable"] = .object(unavailable.mapValues(Value.string))
+            }
+            return .object(object)
+        }
+    }
+
+    /// `mail_info`: the full record, or every row a reference names (`all`).
+    private func messageInfo(in arguments: [String: Value]) async throws -> Value {
+        guard let idText = try argument("id", in: arguments, as: \.stringValue),
+            let reference = MailMessageRef.parse(idText)
+        else {
+            throw MailError.invalidArgument(
+                "id must be a message @id from mail_messages_search, a bare row number, mid:<Message-ID>, or gid:<global_message_id>"
+            )
+        }
+        if case .conv = reference {
+            throw MailError.invalidArgument("conv: is only valid for mail_thread")
+        }
+        let all = try argument("all", in: arguments, as: \.boolValue) ?? false
+        let mailboxes = try await withStore { store in try await store.mailboxes() }
+        let mailboxesByRowID = Dictionary(
+            mailboxes.map { ($0.id.rowID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return try await withMailIndex { reader, store -> Value in
+            let found = try reader.rows(for: reference)
+            guard let row = found.first else {
+                throw MailError.invalidArgument("message not found: \(idText)")
+            }
+            var unavailable: [String: String] = [:]
+            let hasLabels =
+                reader.schema.hasTable("labels")
+                && reader.schema.hasColumn("labels", "message_id")
+                && reader.schema.hasColumn("labels", "mailbox_id")
+            if all {
+                var rows: [Value] = []
+                let labelsByMessage =
+                    hasLabels
+                    ? try reader.labels(forRowIDs: found.map(\.rowID)) : [:]
+                for entry in found {
+                    var object: [String: Value] = [
+                        "@id": .string(entry.idText),
+                        "id": .int(Int(entry.rowID)),
+                        "globalMessageId": entry.globalMessageID.map { Value.int(Int($0)) } ?? .null,
+                        "conversationId": entry.conversationID.map { Value.int(Int($0)) } ?? .null,
+                        "threadRef": entry.conversationID.map { Value.string("conv:\($0)") } ?? .null,
+                        "deleted": .bool(entry.deletedFlag ?? false),
+                    ]
+                    object["mailbox"] =
+                        entry.mailboxRowID.flatMap { mailboxRowID in
+                            mailboxesByRowID[mailboxRowID]
+                        }.map(\.value) ?? .null
+                    object["labels"] = .array(
+                        (labelsByMessage[entry.rowID] ?? []).map { mailboxRowID in
+                            mailboxesByRowID[mailboxRowID].map(\.value)
+                                ?? .object(["@id": .string("\(entry.storeName):\(mailboxRowID)")])
+                        }
+                    )
+                    rows.append(.object(object))
+                }
+                if !hasLabels {
+                    unavailable["labels"] =
+                        "This store's index has no labels table, so label-only mailbox membership cannot be listed."
+                }
+                var result: [String: Value] = [
+                    "status": .string("ok"),
+                    "reference": .string(idText),
+                    "matches": .int(found.count),
+                    "rows": .array(rows),
+                ]
+                if !unavailable.isEmpty {
+                    result["unavailable"] = .object(unavailable.mapValues(Value.string))
+                }
+                return .object(result)
+            }
+
+            let identifier = Envelope.Message.Identifier(row.idText)
+            let loaded: (content: Envelope.Content?, parts: [MailMimePart], data: Data?)
+            if let identifier, row.mailboxRowID != nil {
+                loaded = await self.loadedMessageParts(of: identifier, using: store)
+            } else {
+                loaded = (nil, [], nil)
+            }
+            var object = row.value(forFields: .full).objectValue ?? [:]
+            let augment = try self.fullRowAugment(
+                row: row,
+                reader: reader,
+                mailboxesByRowID: mailboxesByRowID,
+                content: loaded.content
+            )
+            object["recipients"] = augment.recipients
+            object["labels"] = augment.labels
+            for (key, value) in augment.unavailable { unavailable[key] = value }
+
+            let location = self.emlxLocation(reader: reader, row: row)
+            let trailer = loaded.data.flatMap { MailMimeParts.trailer(in: $0) }
+            object["emlx"] = .object([
+                "path": location.map { Value.string($0.path.path) } ?? .null,
+                "kind": location.map { Value.string($0.kind) } ?? .null,
+                "trailer": trailer.map { MailPlists.value(from: $0) } ?? .null,
+            ])
+
+            if reader.schema.hasTable("server_messages") {
+                if let server = try reader.serverState(messageRowID: row.rowID) {
+                    object["server"] = .object([
+                        "junkLevel": Self.junkLevelValue(code: server.junkLevel),
+                        "draft": server.draft.map(Value.bool) ?? .null,
+                        "forwarded": server.forwarded.map(Value.bool) ?? .null,
+                        "redirected": server.redirected.map(Value.bool) ?? .null,
+                        "remoteId": server.remoteID.map(Value.string) ?? .null,
+                    ])
+                } else {
+                    object["server"] = .null
+                }
+            } else {
+                object["server"] = .null
+                unavailable["serverMessages"] =
+                    "This store's index has no server_messages table, so the server-side state (junk level, draft/forwarded/redirected, remote id) cannot be read."
+            }
+
+            let hasRichTables =
+                reader.schema.hasTable("rich_links") && reader.schema.hasTable("message_rich_links")
+            if hasRichTables {
+                object["richLinks"] = .array(
+                    try reader.richLinks(globalMessageID: row.globalMessageID).map { rich in
+                        .object([
+                            "source": .string("rich_links"),
+                            "title": rich.title.map(Value.string) ?? .null,
+                            "url": rich.url.map(Value.string) ?? .null,
+                        ])
+                    }
+                )
+            } else {
+                object["richLinks"] = .array([])
+                unavailable["richLinks"] =
+                    "This store's index has no rich_links/message_rich_links tables, so no rich links can be listed."
+            }
+
+            if reader.schema.hasTable("events") {
+                object["events"] = .array(
+                    try reader.eventRows(messageRowID: row.rowID).map { event in
+                        .object([
+                            "source": .string("table"),
+                            "start": event.start.map { Value.string($0.formatted(.iso8601)) } ?? .null,
+                            "end": event.end.map { Value.string($0.formatted(.iso8601)) } ?? .null,
+                            "location": event.location.map(Value.string) ?? .null,
+                            "allDay": .bool(event.allDay),
+                            "uid": event.uid.map(Value.string) ?? .null,
+                            "responseRequested": .bool(event.responseRequested),
+                        ])
+                    }
+                )
+            } else {
+                object["events"] = .array([])
+                unavailable["events"] =
+                    "This store's index has no events table, so calendar events Mail extracted into the index cannot be listed."
+            }
+
+            if reader.schema.hasGeneratedSummaries {
+                let blob = try reader.summaryBlob(for: row)
+                let decoded = MailSummaries.decode(blob)
+                if decoded.topLine != nil || decoded.synopsis != nil {
+                    object["generatedSummary"] = .object([
+                        "topLine": decoded.topLine.map(Value.string) ?? .null,
+                        "synopsis": decoded.synopsis.map(Value.string) ?? .null,
+                    ])
+                } else if blob != nil {
+                    object["generatedSummary"] = .object(["present": .bool(true)])
+                } else {
+                    object["generatedSummary"] = .null
+                }
+            } else {
+                object["generatedSummary"] = .null
+                unavailable["generatedSummary"] =
+                    "This store's index has no generated_summary column or generated_summaries table, so no generated summary can be read."
+            }
+
+            if loaded.data != nil {
+                object["status"] = .string("ok")
+                object["bodyAvailability"] = .string("available")
+                var headerMap: [String: Value] = [:]
+                var headerOrder: [String] = []
+                let headerPairs: [(String, String)] =
+                    loaded.content.map { $0.headers.map { ($0.name, $0.value) } }
+                    ?? loaded.data.flatMap { MailMimeParts.topLevelHeaders(in: $0) } ?? []
+                for (name, value) in headerPairs {
+                    if let existing = headerMap[name]?.stringValue {
+                        headerMap[name] = .string(existing + "\n" + value)
+                    } else {
+                        headerMap[name] = .string(value)
+                        headerOrder.append(name)
+                    }
+                }
+                _ = headerOrder
+                object["headers"] = .object(headerMap)
+                let entries = try self.attachmentEntries(reader: reader, row: row, parts: loaded.parts)
+                object["attachments"] = .array(self.attachmentValues(entries))
+            } else {
+                object["status"] = .string("partial")
+                object["bodyAvailability"] = .string("not_downloaded")
+                object["warnings"] = .array([.string("emlx_missing")])
+                unavailable["body"] =
+                    "Mail has no readable local file for this message, so its headers and attachments cannot be read; nothing was fetched from the server."
+                if location == nil {
+                    unavailable["emlx"] =
+                        "The .emlx path could not be resolved through the locator (this store's index records no store UUID in properties, or the mailbox URL is unknown), so no local path can be named."
+                }
+            }
+            if reference.isMultiMatch {
+                object["matches"] = .int(found.count)
+            }
+            if !unavailable.isEmpty {
+                object["unavailable"] = .object(unavailable.mapValues(Value.string))
+            }
+            return .object(object)
+        }
+    }
+
+    /// The server junk level as the engine decodes it (engine/rows.py).
+    private static func junkLevelValue(code: Int64?) -> Value {
+        guard let code else { return .null }
+        let names: [Int64: String] = [0: "none", 1: "low", 2: "junk"]
+        return .object([
+            "code": .int(Int(code)),
+            "name": names[code].map(Value.string) ?? .null,
+            "inferred": .bool(true),
+        ])
     }
 
     /// `mail_thread`: one conversation by threadRef, message @id, row number, mid:, or gid:.
@@ -2486,21 +4039,23 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
     }
 
-    /// One message's MIME parts and Envelope content, read in one store pass.
-    /// A message whose file cannot be parsed still lists its index and on-disk parts.
+    /// One message's MIME parts, Envelope content, and raw file bytes, read
+    /// in one store pass. A message whose file cannot be parsed still lists
+    /// its index and on-disk parts, and carries no bytes.
     private func loadedMessageParts(
         of identifier: Envelope.Message.Identifier,
         using store: Envelope.Store
-    ) async -> (content: Envelope.Content?, parts: [MailMimePart]) {
+    ) async -> (content: Envelope.Content?, parts: [MailMimePart], data: Data?) {
         do {
             return try await store.readMessage(identifier) { file in
                 (
                     try? Envelope.Content(emlx: file.data, expectedMessageID: file.message.messageID),
-                    MailMimeParts.parts(in: file.data)
+                    MailMimeParts.parts(in: file.data),
+                    file.data
                 )
             }
         } catch {
-            return (nil, [])
+            return (nil, [], nil)
         }
     }
 
@@ -3355,6 +4910,850 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     }
 }
 
+// MARK: - Accounts folder grant and account directory (read-parity slice)
+
+/// The person's read-only grant of `~/Library/Accounts`, kept as a
+/// security-scoped bookmark like the Notes Downloads grant
+/// (`NotesDownloadsGrant` in NotesExport.swift) it mirrors.
+///
+/// The Mail folder grant covers `~/Library/Mail` only; Accounts4.sqlite
+/// sits outside it, so the account names, types and special-mailbox
+/// settings Mail records there need their own grant. The grant is
+/// read-only, resolved per read, renewed when stale, and refuses unless
+/// the bookmark resolves to the real Accounts folder. Without a grant
+/// the account reads refuse precisely (`notGranted`) and the
+/// Envelope-derived answers stand; nothing falls back to a guessed path
+/// inside the sandbox container.
+///
+/// `expectedFolder` is the deliverable the tools name and the only folder
+/// a stored bookmark may resolve to. Production leaves it nil for the
+/// account's real Accounts folder; tests inject a temporary one.
+final class MailAccountsGrant: @unchecked Sendable {
+    static let defaultsKey = "me.mattt.iMCP.mailAccountsBookmark"
+
+    /// The account's real Accounts folder, found through the account
+    /// record because the sandbox gives this process a container home.
+    static var realAccountsURL: URL {
+        let home = getpwuid(getuid()).flatMap { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Accounts", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    /// Why an Accounts read did not run, worded for the client and Settings.
+    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+        var description: String { errorDescription ?? "Accounts access was refused" }
+        case notGranted
+        case unusable
+        case wrongFolder
+
+        var errorDescription: String? {
+            switch self {
+            case .notGranted:
+                return
+                    "iMCP+ has no access to your Accounts folder yet, so account names, types and special-mailbox settings in ~/Library/Accounts/Accounts4.sqlite were not read. Open iMCP+ Settings, choose Mail, and use \"Grant Accounts Access\" to grant your Accounts folder (~/Library/Accounts), then try again."
+            case .unusable:
+                return
+                    "The saved access to your Accounts folder no longer works, so account records were not read. Open iMCP+ Settings, choose Mail, and grant the Accounts folder again."
+            case .wrongFolder:
+                return "Choose your Accounts folder (~/Library/Accounts)."
+            }
+        }
+    }
+
+    let expectedFolder: URL
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard, expectedFolder: URL? = nil) {
+        self.defaults = defaults
+        self.expectedFolder = (expectedFolder ?? Self.realAccountsURL).standardizedFileURL
+    }
+
+    var hasGrant: Bool {
+        defaults.data(forKey: Self.defaultsKey) != nil
+    }
+
+    /// Stores a read-only bookmark for the folder the person chose.
+    /// Throws `wrongFolder` unless it is the expected Accounts folder.
+    func storeGrant(for url: URL) throws {
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.wrongFolder }
+        let bookmark = try url.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        defaults.set(bookmark, forKey: Self.defaultsKey)
+    }
+
+    func removeGrant() {
+        defaults.removeObject(forKey: Self.defaultsKey)
+    }
+
+    /// Runs `operation` on the real Accounts folder inside the grant.
+    func withAccess<T>(_ operation: (URL) throws -> T) throws -> T {
+        let (url, isStale) = try resolvedFolder()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try operation(url.standardizedFileURL)
+    }
+
+    func withAccess<T>(_ operation: (URL) async throws -> T) async throws -> T {
+        let (url, isStale) = try resolvedFolder()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try await operation(url.standardizedFileURL)
+    }
+
+    private func resolvedFolder() throws -> (url: URL, isStale: Bool) {
+        guard let bookmarkData = defaults.data(forKey: Self.defaultsKey) else { throw Failure.notGranted }
+        var isStale = false
+        let url: URL
+        do {
+            url = try URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+        } catch {
+            throw Failure.unusable
+        }
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.unusable }
+        return (url, isStale)
+    }
+
+    private func renewIfStale(_ url: URL, isStale: Bool) {
+        guard isStale,
+            let renewed = try? url.bookmarkData(
+                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        else { return }
+        defaults.set(renewed, forKey: Self.defaultsKey)
+    }
+
+    private static func canonical(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+}
+
+/// One mailbox as the account directory reads it.
+struct MailMailboxDescriptor: Sendable, Equatable {
+    let accountID: String?
+    let url: String?
+    let name: String?
+    let role: MailMailboxRole?
+}
+
+/// One account record from Accounts4.sqlite, as the engine reports it
+/// (engine/accounts.py `Account.to_json`), plus the native `@id`.
+struct MailAccountRecord: Sendable, Equatable {
+    let id: String
+    let name: String
+    let type: String
+    var addresses: [String] = []
+    var roles: [String: String] = [:]
+    var roleSource: String = "heuristic"
+    var diskRoot: String?
+    var gmailLabelStores: Bool = false
+    var parentID: String?
+    var parentName: String?
+    var parentType: String?
+
+    var value: Value {
+        var object: [String: Value] = [
+            "@id": .string(id),
+            "id": .string(id),
+            "name": .string(name),
+            "type": .string(type),
+            "addresses": .array(addresses.map(Value.string)),
+            "specialMailboxes": .object(roles.mapValues(Value.string)),
+            "diskRoot": diskRoot.map(Value.string) ?? .null,
+            "roleSource": .string(roleSource),
+            "gmailLabelStores": .bool(gmailLabelStores),
+        ]
+        if let parentID {
+            object["parent"] = .object([
+                "id": .string(parentID),
+                "name": .string(parentName ?? ""),
+                "type": .string(parentType ?? ""),
+            ])
+        }
+        return .object(object)
+    }
+
+    /// The role this account's special-mailbox settings name for one
+    /// mailbox path and name, as the engine's `_role_from_account` does.
+    func role(forPath path: String, name: String?) -> MailMailboxRole? {
+        func norm(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespaces).lowercased()
+                .replacingOccurrences(of: "\\", with: "/")
+        }
+        let pathNormalized = norm(path)
+        let nameNormalized = norm(name ?? "")
+        for key in ["drafts", "sent", "junk", "trash", "archive", "outbox", "all-mail"] {
+            guard let mapped = roles[key] else { continue }
+            let mappedNormalized = norm(mapped)
+            if pathNormalized == mappedNormalized || nameNormalized == mappedNormalized
+                || pathNormalized.hasSuffix("/" + mappedNormalized)
+            {
+                return MailMailboxRole(rawValue: key)
+            }
+        }
+        return nil
+    }
+}
+
+/// The loaded account directory: account records plus load warnings
+/// (`accounts_unreadable`, `accounts_properties_unreadable`).
+struct MailAccountDirectory: Sendable, Equatable {
+    let accounts: [MailAccountRecord]
+    let warnings: [String]
+
+    func account(id: String) -> MailAccountRecord? {
+        accounts.first { $0.id.lowercased() == id.lowercased() }
+    }
+
+    /// The engine's `match_account`: exact id/name/address first, then a
+    /// unique-ish partial, ties broken toward a real mail-store account.
+    func firstMatch(token: String) -> MailAccountRecord? {
+        let needle = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        func rank(_ account: MailAccountRecord) -> Int {
+            MailAccountsDirectory.storeTypes.contains(account.type) ? 1 : 0
+        }
+        func best(_ pool: [MailAccountRecord]) -> MailAccountRecord? {
+            var winner: MailAccountRecord?
+            for account in pool where winner == nil || rank(account) > rank(winner!) {
+                winner = account
+            }
+            return winner
+        }
+        let exact = accounts.filter {
+            $0.id.lowercased() == needle || $0.name.lowercased() == needle
+                || $0.addresses.contains { $0.lowercased() == needle }
+        }
+        if let winner = best(exact) { return winner }
+        let partial = accounts.filter {
+            $0.name.lowercased().contains(needle) || $0.id.lowercased().contains(needle)
+                || $0.addresses.contains { $0.lowercased().contains(needle) }
+        }
+        return best(partial)
+    }
+}
+
+/// Accounts4.sqlite records, mailbox roles, and the directory assembly.
+///
+/// Ported from MailCTL's `accounts.py` (Federico Viticci, MIT licensed):
+/// the ZACCOUNT/ZACCOUNTTYPE/ZACCOUNTPROPERTY read, NSKeyedArchiver
+/// decoding of dataclass properties and property values, parent-chain
+/// address and name inheritance, the dataclass special-mailbox roles
+/// (`roleSource: "accounts"`), the Gmail-label detection, and the
+/// heuristic role fill the engine applies when an account names none.
+enum MailAccountsDirectory {
+    static let storeTypes: Set<String> = [
+        "com.apple.account.IMAP",
+        "com.apple.account.IMAPMail",
+        "com.apple.account.Exchange",
+        "com.apple.account.OnMyDevice",
+        "com.apple.account.POP",
+    ]
+
+    /// Dataclass keys Mail uses for the special mailboxes, role names in
+    /// the order the engine tries them.
+    static let roleKeys: [(key: String, role: String)] = [
+        ("DraftsMailboxName", "drafts"),
+        ("SentMessagesMailboxName", "sent"),
+        ("JunkMailboxName", "junk"),
+        ("TrashMailboxName", "trash"),
+        ("ArchiveMailboxName", "archive"),
+        ("OutboxMailboxName", "outbox"),
+    ]
+
+    private static let childAddressKeys = ["IdentityEmailAddress", "EmailAliases", "email-address"]
+    private static let parentAddressKeys = ["primaryEmail", "appleIDAliases", "EmailAliases"]
+
+    /// The mailbox path a mailbox URL names: percent-decoded segments
+    /// joined with `/`, as the engine's `parse_mailbox_url` splits them.
+    static func path(ofURL url: String?) -> String {
+        guard let url, let components = URLComponents(string: url) else { return "" }
+        return components.percentEncodedPath
+            .split(separator: "/")
+            .compactMap { String($0).removingPercentEncoding }
+            .joined(separator: "/")
+    }
+
+    /// The account identifier a mailbox URL names (its host, unquoted).
+    static func accountID(ofURL url: String?) -> String? {
+        guard let url, let components = URLComponents(string: url) else { return nil }
+        let raw = components.host ?? components.user ?? ""
+        let decoded = raw.removingPercentEncoding ?? raw
+        return decoded.isEmpty ? nil : decoded
+    }
+
+    /// The heuristic role of a path/name pair (engine `heuristic_role`).
+    static func heuristicRole(path: String, name: String) -> MailMailboxRole? {
+        let last = name.lowercased()
+        let pathLower = path.lowercased()
+        let candidates: Set<String> = [pathLower.trimmingCharacters(in: CharacterSet(charactersIn: "/")), last]
+        for (role, aliases) in MailMailboxRole.heuristicTableForDirectory {
+            if aliases.contains(last) || aliases.contains(pathLower) || !candidates.intersection(aliases).isEmpty {
+                return role
+            }
+        }
+        return nil
+    }
+
+    /// One ZACCOUNT row before parent-chain resolution.
+    private struct RawAccount {
+        let pk: Int64
+        let identifier: String
+        let description: String?
+        let username: String?
+        let dataclass: MailIndexValue?
+        let typeID: String
+        let parentPK: Int64?
+        let props: [String: Any]
+    }
+
+    /// Loads account records from one Accounts4.sqlite, filtered to the
+    /// wanted identifiers when given (case-insensitive). A missing or
+    /// unreadable database answers no accounts with the
+    /// `accounts_unreadable` warning, as the engine's loader does.
+    static func loadAccountsDB(
+        dbURL: URL,
+        wantedIDs: Set<String>? = nil
+    ) -> (accounts: [MailAccountRecord], warnings: [String]) {
+        guard FileManager.default.fileExists(atPath: dbURL.path) else {
+            return ([], ["accounts_unreadable"])
+        }
+        var warnings: [String] = []
+        let database: MailAccountsDatabase
+        do {
+            database = try MailAccountsDatabase(url: dbURL)
+        } catch {
+            return ([], ["accounts_unreadable"])
+        }
+        defer { database.close() }
+        do {
+            let columns = database.tableColumns("ZACCOUNT")
+            let parentSQL =
+                columns.contains("ZPARENTACCOUNT") ? "a.ZPARENTACCOUNT AS parent_pk" : "NULL AS parent_pk"
+            let rows = try database.query(
+                """
+                SELECT a.Z_PK AS pk, a.ZIDENTIFIER AS identifier, a.ZACCOUNTDESCRIPTION AS description, \
+                a.ZUSERNAME AS username, a.ZDATACLASSPROPERTIES AS dataclass, \(parentSQL), \
+                t.ZIDENTIFIER AS type_id FROM ZACCOUNT a \
+                LEFT JOIN ZACCOUNTTYPE t ON t.Z_PK = a.ZACCOUNTTYPE
+                """,
+                []
+            )
+            var propsByOwner: [Int64: [String: Any]] = [:]
+            do {
+                let propRows = try database.query("SELECT ZOWNER, ZKEY, ZVALUE FROM ZACCOUNTPROPERTY", [])
+                for row in propRows {
+                    guard let owner = row["ZOWNER"]?.int64Value, let key = row["ZKEY"]?.textValue else { continue }
+                    propsByOwner[owner, default: [:]][key] = unarchive(row["ZVALUE"]) ?? NSNull()
+                }
+            } catch {
+                warnings.append("accounts_properties_unreadable")
+            }
+            var rawByPK: [Int64: RawAccount] = [:]
+            var rawRows: [RawAccount] = []
+            for row in rows {
+                guard let identifier = row["identifier"]?.textValue, !identifier.isEmpty,
+                    let pk = row["pk"]?.int64Value
+                else { continue }
+                let raw = RawAccount(
+                    pk: pk,
+                    identifier: identifier,
+                    description: row["description"]?.textValue,
+                    username: row["username"]?.textValue,
+                    dataclass: row["dataclass"],
+                    typeID: row["type_id"]?.textValue ?? "unknown",
+                    parentPK: row["parent_pk"]?.int64Value,
+                    props: propsByOwner[pk] ?? [:]
+                )
+                rawByPK[pk] = raw
+                rawRows.append(raw)
+            }
+            var accounts: [MailAccountRecord] = []
+            for raw in rawRows {
+                let parents = parentChain(from: raw.parentPK, byPK: rawByPK)
+                var addresses: [String] = []
+                collectNamedAddresses(raw.props, keys: childAddressKeys, into: &addresses)
+                appendUsername(raw.username, into: &addresses)
+                if addresses.isEmpty {
+                    for parent in parents {
+                        appendUsername(parent.username, into: &addresses)
+                        collectNamedAddresses(parent.props, keys: parentAddressKeys, into: &addresses)
+                        if !addresses.isEmpty { break }
+                    }
+                }
+                let name = accountName(
+                    description: raw.description,
+                    identifier: raw.identifier,
+                    addresses: addresses,
+                    props: raw.props,
+                    parents: parents
+                )
+                let (roles, gmail, source) = rolesFromDataclass(raw.dataclass)
+                let parent = parents.first
+                accounts.append(
+                    MailAccountRecord(
+                        id: raw.identifier,
+                        name: name,
+                        type: raw.typeID,
+                        addresses: addresses,
+                        roles: roles,
+                        roleSource: source,
+                        gmailLabelStores: gmail,
+                        parentID: parent?.identifier,
+                        parentName: parent.map(parentDisplayName),
+                        parentType: parent?.typeID
+                    )
+                )
+            }
+            if let wantedIDs {
+                let wantedUpper = Set(wantedIDs.map { $0.uppercased() })
+                accounts = accounts.filter { wantedUpper.contains($0.id.uppercased()) }
+            }
+            return (accounts, warnings)
+        } catch {
+            warnings.append("accounts_unreadable")
+            return ([], warnings)
+        }
+    }
+
+    /// The full directory over one mail root: wanted identifiers from the
+    /// mailbox URLs and the on-disk account folders, stub accounts for the
+    /// wanted identifiers the database does not name, heuristic role fill,
+    /// and Gmail-label detection, as the engine's `load_directory` does.
+    static func load(
+        dbURL: URL,
+        mailboxDescriptors: [MailMailboxDescriptor],
+        mailRoot: URL
+    ) -> (accounts: [MailAccountRecord], warnings: [String]) {
+        var wanted: Set<String> = []
+        for descriptor in mailboxDescriptors {
+            if let accountID = descriptor.accountID ?? accountID(ofURL: descriptor.url) {
+                wanted.insert(accountID)
+            }
+        }
+        if let children = try? FileManager.default.contentsOfDirectory(atPath: mailRoot.path) {
+            for child in children where child != "MailData" && child.count >= 8 {
+                var isDirectory = ObjCBool(false)
+                let path = mailRoot.appendingPathComponent(child).path
+                if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+                    wanted.insert(child)
+                }
+            }
+        }
+        var (accounts, warnings) = loadAccountsDB(
+            dbURL: dbURL,
+            wantedIDs: wanted.isEmpty ? nil : wanted
+        )
+        if accounts.isEmpty, !wanted.isEmpty {
+            warnings.append(warnings.contains("accounts_unreadable") ? "roleSource:heuristic" : "accounts_unreadable")
+            accounts = wanted.sorted().map {
+                MailAccountRecord(id: $0, name: $0, type: "unknown")
+            }
+        }
+        for index in accounts.indices where accounts[index].diskRoot == nil {
+            let disk = mailRoot.appendingPathComponent(accounts[index].id)
+            var isDirectory = ObjCBool(false)
+            if FileManager.default.fileExists(atPath: disk.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                accounts[index].diskRoot = disk.path
+            }
+        }
+        let have = Set(accounts.map { $0.id.uppercased() })
+        for ident in wanted.sorted() where !have.contains(ident.uppercased()) {
+            let disk = mailRoot.appendingPathComponent(ident)
+            var isDirectory = ObjCBool(false)
+            let exists =
+                FileManager.default.fileExists(atPath: disk.path, isDirectory: &isDirectory) && isDirectory.boolValue
+            accounts.append(
+                MailAccountRecord(
+                    id: ident,
+                    name: ident,
+                    type: "unknown",
+                    diskRoot: exists ? disk.path : nil
+                )
+            )
+        }
+
+        // Mailbox views for the heuristic fill and Gmail detection: the
+        // account-corrected role where the account names one, else the
+        // guessed role.
+        struct BoxInfo {
+            let accountID: String
+            let path: String
+            let name: String
+            let role: MailMailboxRole?
+            let url: String?
+        }
+        var boxes: [BoxInfo] = []
+        let byID = Dictionary(
+            accounts.map { ($0.id.uppercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for descriptor in mailboxDescriptors {
+            let path = path(ofURL: descriptor.url)
+            let name = descriptor.name ?? path.split(separator: "/").last.map(String.init) ?? ""
+            let accountID = descriptor.accountID ?? accountID(ofURL: descriptor.url) ?? ""
+            var role: MailMailboxRole?
+            if let account = byID[accountID.uppercased()] {
+                role = account.role(forPath: path, name: name)
+            }
+            if role == nil {
+                role = descriptor.role ?? heuristicRole(path: path, name: name)
+            }
+            boxes.append(BoxInfo(accountID: accountID, path: path, name: name, role: role, url: descriptor.url))
+        }
+
+        // Fill empty special-mailbox maps from mailbox and on-disk folder
+        // names, as `apply_heuristic_account_roles` does.
+        for index in accounts.indices where accounts[index].roles.isEmpty {
+            var filled: [String: String] = [:]
+            for box in boxes where box.accountID.lowercased() == accounts[index].id.lowercased() {
+                if let role = box.role ?? heuristicRole(path: box.path, name: box.name) {
+                    if filled[role.rawValue] == nil {
+                        filled[role.rawValue] = box.path.isEmpty ? box.name : box.path
+                    }
+                }
+            }
+            if let diskRoot = accounts[index].diskRoot,
+                let children = try? FileManager.default.contentsOfDirectory(atPath: diskRoot)
+            {
+                for child in children {
+                    let name = child.hasSuffix(".mbox") ? String(child.dropLast(5)) : child
+                    if let role = heuristicRole(path: name, name: name), filled[role.rawValue] == nil {
+                        filled[role.rawValue] = name
+                    }
+                }
+            }
+            if !filled.isEmpty {
+                accounts[index].roles = filled
+                accounts[index].roleSource = "heuristic"
+            }
+        }
+
+        // An account with a `[Gmail]` mailbox keeps its mailboxes as Gmail
+        // labels even when Accounts4 does not say so. The URL stores it
+        // percent-encoded, so decode before looking.
+        for box in boxes {
+            guard let url = box.url, let decoded = url.removingPercentEncoding else { continue }
+            if !decoded.lowercased().contains("/[gmail]") { continue }
+            guard let accountID = accountID(ofURL: decoded) ?? (box.accountID.isEmpty ? nil : box.accountID),
+                let accountIndex = accounts.firstIndex(where: { $0.id.lowercased() == accountID.lowercased() })
+            else { continue }
+            accounts[accountIndex].gmailLabelStores = true
+        }
+
+        if boxes.contains(where: { $0.role != nil }),
+            !accounts.contains(where: { $0.roleSource == "accounts" }),
+            !warnings.contains("accounts_unreadable"),
+            !FileManager.default.fileExists(atPath: dbURL.path)
+        {
+            warnings.append("roleSource:heuristic")
+        }
+        return (accounts, warnings)
+    }
+
+    // MARK: Decoding helpers
+
+    /// Decodes one stored property value: an NSKeyedArchiver blob through
+    /// the keyed-archiver walk, a plain plist value as itself, text as text.
+    static func unarchive(_ value: MailIndexValue?) -> Any? {
+        guard let value else { return nil }
+        switch value.kind {
+        case .blob(let data):
+            guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) else {
+                return String(data: data, encoding: .utf8)
+            }
+            if let dict = plist as? [String: Any] {
+                if dict["$objects"] != nil || dict["$top"] != nil {
+                    return MailPlists.walkKeyedArchiver(dict)
+                }
+                return dict
+            }
+            return plist
+        case .text(let text):
+            return text
+        case .integer(let number):
+            return Int(number)
+        case .double(let number):
+            return number
+        case .null:
+            return nil
+        }
+    }
+
+    private static func looksLikeEmail(_ value: Any?) -> Bool {
+        guard let text = value as? String else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed.contains("@") && !trimmed.contains(" ")
+    }
+
+    private static func collectAddresses(_ decoded: Any?, into addresses: inout [String]) {
+        guard let decoded else { return }
+        if looksLikeEmail(decoded), let text = decoded as? String {
+            if !addresses.contains(text) { addresses.append(text) }
+            return
+        }
+        if let array = decoded as? [Any] {
+            for item in array { collectAddresses(item, into: &addresses) }
+            return
+        }
+        if let dict = decoded as? [String: Any] {
+            for item in dict.values { collectAddresses(item, into: &addresses) }
+        }
+    }
+
+    private static func appendUsername(_ username: String?, into addresses: inout [String]) {
+        if looksLikeEmail(username), let username, !addresses.contains(username) {
+            addresses.append(username)
+        }
+    }
+
+    private static func collectNamedAddresses(_ props: [String: Any], keys: [String], into addresses: inout [String]) {
+        for key in keys {
+            collectAddresses(props[key], into: &addresses)
+        }
+    }
+
+    private static func parentChain(from startPK: Int64?, byPK: [Int64: RawAccount]) -> [RawAccount] {
+        var chain: [RawAccount] = []
+        var seen: Set<Int64> = []
+        var pk = startPK
+        while let current = pk, !seen.contains(current) {
+            seen.insert(current)
+            guard let row = byPK[current] else { break }
+            chain.append(row)
+            pk = row.parentPK
+        }
+        return chain
+    }
+
+    private static func accountName(
+        description: String?,
+        identifier: String,
+        addresses: [String],
+        props: [String: Any],
+        parents: [RawAccount]
+    ) -> String {
+        func nonEmpty(_ value: String?) -> String? {
+            guard let value else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let text = nonEmpty(description) { return text }
+        for parent in parents {
+            if let text = nonEmpty(parent.description) { return text }
+        }
+        for parent in parents {
+            if let text = nonEmpty(parent.username) { return text }
+        }
+        var propMaps = [props]
+        for parent in parents { propMaps.append(parent.props) }
+        for map in propMaps {
+            if let full = nonEmpty(map["ACPropertyFullName"] as? String) { return full }
+        }
+        if let first = addresses.first { return first }
+        return identifier
+    }
+
+    private static func parentDisplayName(_ parent: RawAccount) -> String {
+        func nonEmpty(_ value: String?) -> String? {
+            guard let value else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nonEmpty(parent.description) ?? nonEmpty(parent.username) ?? parent.identifier
+    }
+
+    private static func truthy(_ value: Any?) -> Bool {
+        guard let value, !(value is NSNull) else { return false }
+        if let number = value as? NSNumber { return number.boolValue }
+        if let text = value as? String { return !text.isEmpty }
+        if let flag = value as? Bool { return flag }
+        return false
+    }
+
+    /// The dataclass special-mailbox roles and Gmail-label flag for one
+    /// account (engine `_roles_from_dataclass`).
+    private static func rolesFromDataclass(
+        _ raw: MailIndexValue?
+    ) -> (roles: [String: String], gmailLabelStores: Bool, source: String) {
+        var roles: [String: String] = [:]
+        guard let decoded = unarchive(raw), let dict = decoded as? [String: Any] else {
+            return (roles, false, "heuristic")
+        }
+        let mailProps: [String: Any]
+        if let mail = dict["com.apple.Dataclass.Mail"] as? [String: Any] {
+            mailProps = mail
+        } else if roleKeys.contains(where: { dict[$0.key] != nil }) {
+            mailProps = dict
+        } else {
+            mailProps = [:]
+        }
+        guard !mailProps.isEmpty else { return (roles, false, "heuristic") }
+        for (key, role) in roleKeys {
+            if let value = mailProps[key] as? String, !value.isEmpty {
+                roles[role] = value
+            }
+        }
+        let allMailDefined = truthy(mailProps["HasServerDefinedAllMailMailbox"])
+        let gmailLabels = truthy(mailProps["ShouldUseGmailLabelStores"])
+        if allMailDefined || gmailLabels {
+            let joined = mailProps.values.map { "\($0)" }.joined(separator: " ")
+            if !joined.contains("All Mail") {
+                if roles["all-mail"] == nil { roles["all-mail"] = "[Gmail]/All Mail" }
+            } else {
+                for value in mailProps.values {
+                    if let text = value as? String, text.lowercased().hasSuffix("all mail") {
+                        roles["all-mail"] = text
+                    }
+                }
+            }
+        }
+        if allMailDefined, roles["all-mail"] == nil {
+            roles["all-mail"] = "[Gmail]/All Mail"
+        }
+        return (roles, gmailLabels, roles.isEmpty ? "heuristic" : "accounts")
+    }
+}
+
+extension MailMailboxRole {
+    /// The engine's `HEURISTIC_ROLES` table, shared with the directory's
+    /// path/name heuristic (the name-based guess above uses the same table).
+    fileprivate static var heuristicTableForDirectory: [(MailMailboxRole, [String])] {
+        [
+            (.inbox, ["inbox"]),
+            (.drafts, ["drafts"]),
+            (.sent, ["sent messages", "sent mail", "sent"]),
+            (.junk, ["junk", "spam"]),
+            (.trash, ["deleted messages", "trash"]),
+            (.archive, ["archive"]),
+            (.allMail, ["all mail", "[gmail]/all mail"]),
+            (.outbox, ["outbox"]),
+            (.sendLater, ["sendlater", "send later"]),
+        ]
+    }
+}
+
+/// A read-only connection to Accounts4.sqlite, opened directly under the
+/// Accounts grant. No journal-mode demands: that rule is Envelope's, and
+/// this database answers the same read-only either way.
+private final class MailAccountsDatabase {
+    private var connection: OpaquePointer?
+
+    init(url: URL) throws {
+        let uri = url.absoluteString + "?mode=ro"
+        var connection: OpaquePointer?
+        let flags = Int32(SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_URI)
+        guard sqlite3_open_v2(uri, &connection, flags, nil) == SQLITE_OK, let connection else {
+            let message = connection.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            sqlite3_close(connection)
+            throw MailIndexError.indexNotReadable(message)
+        }
+        sqlite3_busy_timeout(connection, 0)
+        self.connection = connection
+    }
+
+    func close() {
+        if let connection {
+            sqlite3_close(connection)
+            self.connection = nil
+        }
+    }
+
+    deinit { close() }
+
+    func tableColumns(_ table: String) -> Set<String> {
+        guard let connection else { return [] }
+        let escaped = table.replacingOccurrences(of: "\"", with: "\"\"")
+        guard let rows = try? Self.rows(connection: connection, sql: "PRAGMA table_info(\"\(escaped)\")", bindings: [])
+        else {
+            return []
+        }
+        return Set(rows.compactMap { $0["name"]?.textValue })
+    }
+
+    func query(_ sql: String, _ bindings: [MailIndexBinding]) throws -> [[String: MailIndexValue]] {
+        guard let connection else {
+            throw MailIndexError.queryFailed("the Accounts database connection is closed")
+        }
+        return try Self.rows(connection: connection, sql: sql, bindings: bindings)
+    }
+
+    private static func rows(
+        connection: OpaquePointer,
+        sql: String,
+        bindings: [MailIndexBinding]
+    ) throws -> [[String: MailIndexValue]] {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw MailIndexError.queryFailed(String(cString: sqlite3_errmsg(connection)))
+        }
+        for (offset, binding) in bindings.enumerated() {
+            let index = Int32(offset + 1)
+            let result: Int32
+            switch binding {
+            case .text(let text):
+                result = sqlite3_bind_text(statement, index, text, -1, mailIndexSQLiteTransient)
+            case .integer(let value):
+                result = sqlite3_bind_int64(statement, index, value)
+            case .double(let value):
+                result = sqlite3_bind_double(statement, index, value)
+            }
+            guard result == SQLITE_OK else {
+                throw MailIndexError.queryFailed(String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        var results: [[String: MailIndexValue]] = []
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            var row: [String: MailIndexValue] = [:]
+            for column in 0 ..< sqlite3_column_count(statement) {
+                guard let name = sqlite3_column_name(statement, column) else { continue }
+                row[String(cString: name)] = value(statement: statement, column: column)
+            }
+            results.append(row)
+            step = sqlite3_step(statement)
+        }
+        guard step == SQLITE_DONE else {
+            throw MailIndexError.queryFailed(String(cString: sqlite3_errmsg(connection)))
+        }
+        return results
+    }
+
+    private static func value(statement: OpaquePointer?, column: Int32) -> MailIndexValue {
+        switch sqlite3_column_type(statement, column) {
+        case SQLITE_INTEGER:
+            return MailIndexValue(kind: .integer(sqlite3_column_int64(statement, column)))
+        case SQLITE_FLOAT:
+            return MailIndexValue(kind: .double(sqlite3_column_double(statement, column)))
+        case SQLITE_TEXT:
+            let text = sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""
+            return MailIndexValue(kind: .text(text))
+        case SQLITE_BLOB:
+            let count = Int(sqlite3_column_bytes(statement, column))
+            guard count > 0, let pointer = sqlite3_column_blob(statement, column) else {
+                return MailIndexValue(kind: .blob(Data()))
+            }
+            return MailIndexValue(kind: .blob(Data(bytes: pointer, count: count)))
+        default:
+            return MailIndexValue(kind: .null)
+        }
+    }
+}
+
 /// A mailbox's special role, guessed from its name.
 ///
 /// The Envelope index records a mailbox's URL and nothing about its role.
@@ -3502,6 +5901,180 @@ enum MailLinks {
     }
 }
 
+/// HTML source to text, and its `href` targets in order.
+///
+/// Ported from MailCTL's `_HTMLText` parser (engine/emlx.py, Federico
+/// Viticci, MIT licensed), reduced to the tag walk the engine makes:
+/// script and style bodies are skipped, block tags break lines, common
+/// character references decode, and `<a href>` values are collected
+/// separately from addresses that merely appear in the text.
+enum MailHTMLText {
+    /// The visible text of an HTML document, whitespace collapsed the way
+    /// the engine collapses it.
+    static func text(in html: String) -> String {
+        let (text, _) = parse(html)
+        return text
+    }
+
+    /// The `href` targets of an HTML document, in order, duplicates kept
+    /// (the links reader deduplicates by URL across sources).
+    static func hrefs(in html: String) -> [String] {
+        parse(html).hrefs
+    }
+
+    private static func parse(_ html: String) -> (text: String, hrefs: [String]) {
+        let blockTags: Set<String> = ["p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"]
+        let blockEndTags: Set<String> = ["p", "div", "tr", "li", "table"]
+        var text = ""
+        var hrefs: [String] = []
+        var skipDepth = 0
+        var index = html.startIndex
+        while index < html.endIndex {
+            if html[index] == "<" {
+                guard let close = html[index...].firstIndex(of: ">") else { break }
+                let inside = String(html[html.index(after: index) ..< close])
+                let tag = inside.trimmingCharacters(in: .whitespaces)
+                let closing = tag.hasPrefix("/")
+                let name = tag.drop(while: { $0 == "/" })
+                    .prefix { $0.isLetter || $0.isNumber }
+                    .lowercased()
+                if name == "script" || name == "style" {
+                    skipDepth = closing ? max(skipDepth - 1, 0) : skipDepth + 1
+                } else if skipDepth == 0 {
+                    if blockTags.contains(name) && !closing {
+                        text.append("\n")
+                    }
+                    if closing && blockEndTags.contains(name) {
+                        text.append("\n")
+                    }
+                    if name == "a", !closing, let href = attribute("href", in: tag) {
+                        hrefs.append(href)
+                    }
+                }
+                index = html.index(after: close)
+                continue
+            }
+            let next = html[index...].firstIndex(of: "<") ?? html.endIndex
+            if skipDepth == 0 {
+                text += decodeEntities(String(html[index ..< next]))
+            }
+            index = next
+        }
+        var collapsed = text.replacingOccurrences(
+            of: "[ \\t\\f\\r]+",
+            with: " ",
+            options: .regularExpression
+        )
+        collapsed = collapsed.replacingOccurrences(
+            of: " *\\n *",
+            with: "\n",
+            options: .regularExpression
+        )
+        collapsed = collapsed.replacingOccurrences(
+            of: "\\n{3,}",
+            with: "\n\n",
+            options: .regularExpression
+        )
+        return (collapsed.trimmingCharacters(in: .whitespacesAndNewlines), hrefs)
+    }
+
+    /// One HTML attribute value from inside a tag, quoted or bare.
+    private static func attribute(_ name: String, in tag: String) -> String? {
+        let lowered = tag.lowercased()
+        guard let nameRange = lowered.range(of: name) else { return nil }
+        var rest = tag[nameRange.upperBound...]
+        rest = rest.drop(while: { $0.isWhitespace })
+        guard rest.first == "=" else { return nil }
+        rest = rest.dropFirst().drop(while: { $0.isWhitespace })
+        guard let first = rest.first else { return nil }
+        if first == "\"" || first == "'" {
+            rest = rest.dropFirst()
+            guard let end = rest.firstIndex(of: first) else { return nil }
+            return decodeEntities(String(rest[..<end]))
+        }
+        let value = rest.prefix { !$0.isWhitespace && $0 != ">" && $0 != "/" }
+        return value.isEmpty ? nil : decodeEntities(String(value))
+    }
+
+    /// The character references HTML text commonly carries.
+    private static func decodeEntities(_ text: String) -> String {
+        var result = text
+        let named: [(String, String)] = [
+            ("&nbsp;", " "),
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&#39;", "'"),
+            ("&apos;", "'"),
+        ]
+        for (entity, replacement) in named {
+            result = result.replacingOccurrences(of: entity, with: replacement)
+        }
+        // Numeric references (&#123; and &#x1F600;) decode when they name a
+        // scalar; anything else stays as written.
+        var decoded = ""
+        var rest = result[...]
+        while let start = rest.firstIndex(of: "&"), rest[start...].hasPrefix("&#") {
+            decoded += rest[..<start]
+            let afterMarker = rest.index(start, offsetBy: 2)
+            let hex = rest[afterMarker...].hasPrefix("x") || rest[afterMarker...].hasPrefix("X")
+            let digitsStart = hex ? rest.index(after: afterMarker) : afterMarker
+            guard let semi = rest[digitsStart...].firstIndex(of: ";") else {
+                decoded += rest[start...]
+                rest = ""
+                break
+            }
+            let digits = String(rest[digitsStart ..< semi])
+            let value = Int(digits, radix: hex ? 16 : 10).flatMap { UInt32($0) }
+                .flatMap { UnicodeScalar($0) }
+            if let value, digits.allSatisfy({ $0.isHexDigit || !hex }) {
+                decoded.append(Character(value))
+            } else {
+                decoded += rest[start ... semi]
+            }
+            rest = rest[rest.index(after: semi)...]
+        }
+        decoded += rest
+        return decoded
+    }
+}
+
+/// A short excerpt of body text around the first query term it holds.
+///
+/// Ported from MailCTL's `snippet` (engine/emlx.py, Federico Viticci, MIT
+/// licensed): 80 characters either side, ellipses where the cut falls.
+enum MailSnippet {
+    static func make(text: String, terms: [String], radius: Int = 80) -> String {
+        let lowered = text.lowercased()
+        var found: Range<String.Index>?
+        for term in terms where !term.isEmpty {
+            if let range = lowered.range(of: term.lowercased()) {
+                found = range
+                break
+            }
+        }
+        // Ranges are into the lowercased copy; lengths match for the ASCII
+        // terms body search carries, and the offsets clamp to the text.
+        var start = text.startIndex
+        var end = text.endIndex
+        if let found {
+            let lowerOffset = lowered.distance(from: lowered.startIndex, to: found.lowerBound)
+            let startOffset = max(lowerOffset - radius, 0)
+            let endOffset = min(lowerOffset + radius, text.count)
+            start = text.index(text.startIndex, offsetBy: startOffset, limitedBy: text.endIndex) ?? text.startIndex
+            end = text.index(text.startIndex, offsetBy: endOffset, limitedBy: text.endIndex) ?? text.endIndex
+        } else {
+            let count = min(text.count, radius * 2)
+            end = text.index(text.startIndex, offsetBy: count, limitedBy: text.endIndex) ?? text.endIndex
+        }
+        var piece = String(text[start ..< end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if start > text.startIndex { piece = "…" + piece }
+        if end < text.endIndex { piece += "…" }
+        return piece
+    }
+}
+
 /// Cuts body text the way the engine's `max_chars` does.
 enum MailTextTruncation {
     static func truncated(_ text: String, maxChars: Int?) -> (text: String, truncated: Bool) {
@@ -3637,7 +6210,8 @@ enum MailStatus {
         indexPresent: Bool,
         storeName: String?,
         mailboxCount: Int?,
-        indexFeatures: MailIndexFeatures? = nil
+        indexFeatures: MailIndexFeatures? = nil,
+        accountsGrantAvailable: Bool? = nil
     ) -> Value {
         func feature(_ available: Bool, _ reason: String? = nil) -> Value {
             var entry: [String: Value] = ["available": .bool(available)]
@@ -3755,9 +6329,42 @@ enum MailStatus {
                     indexFeatures?.sendLaterDate ?? false,
                     "message_global_data.send_later_date column"
                 ),
-                "events": feature(false, "Events in the index are not decoded by the native tools yet."),
+                "events": indexFeature(indexFeatures?.eventsTable ?? false, "events table"),
+                "querySearch": feature(
+                    readable,
+                    readable
+                        ? "The Boolean query language compiles to the index directly; body search scans at most 500 candidates."
+                        : readReason
+                ),
+                "inboxCategories": feature(readable, readReason),
+                "drafts": feature(readable, readReason),
+                "messageShow": feature(readable, readReason),
+                "messageInfo": feature(readable, readReason),
+                "accountsDatabase": accountsGrantAvailable.map {
+                    feature(
+                        $0,
+                        $0
+                            ? "Accounts4.sqlite account records are read inside the Accounts folder grant."
+                            : "No Accounts folder grant is saved. Grant ~/Library/Accounts in Settings > Mail to read account names, types and special-mailbox settings; until then accounts come from the Envelope index only."
+                    )
+                }
+                    ?? feature(
+                        false,
+                        "Account records in ~/Library/Accounts/Accounts4.sqlite need a separate read-only grant (Settings > Mail); until then accounts come from the Envelope index only."
+                    ),
+                "richLinks": indexFeature(indexFeatures?.richLinksTables ?? false, "rich_links tables"),
+                "serverMessages": indexFeature(
+                    indexFeatures?.serverMessagesTable ?? false,
+                    "server_messages table"
+                ),
+                "recipientsTable": indexFeature(indexFeatures?.recipientsTable ?? false, "recipients table"),
                 "dataDetection": feature(false, "Data detection is not decoded by the native tools yet."),
-                "bodyIndex": feature(false, "There is no native body search index; body search is not available."),
+                "bodyIndex": feature(
+                    readable,
+                    readable
+                        ? "There is no native body search index; body search scans at most 500 candidates per query."
+                        : readReason
+                ),
                 "biome": feature(false, "Biome data is not decoded."),
             ],
             "checks": [
@@ -3953,6 +6560,51 @@ enum MailPlists {
     static let remindMeName = "EMUbiquitouslyPersistedDictionary-com.apple.mail.remindMe.plist"
     static let listUnsubscribeInfoName =
         "EMUbiquitouslyPersistedDictionary-com.apple.mail.listUnsubscribeInfo.plist"
+    static let vipsName = "VIPs.plist"
+
+    /// The sender addresses Mail keeps as VIPs, for `is:vip` query matches.
+    ///
+    /// Ported from MailCTL's `decode_vips` and `vip_addresses`
+    /// (engine/plists.py, Federico Viticci, MIT licensed): the plist is a
+    /// ubiquitous dictionary (or a plain one, or a list) of entries whose
+    /// email, address, or key names the VIP.
+    static func vipAddresses(in plist: Any?) -> [String]? {
+        guard let plist, !(plist is NSNull) else { return nil }
+        func email(key: Any?, value: Any?) -> String? {
+            if let dict = value as? [String: Any] {
+                for field in ["email", "address", "EmailAddress"] {
+                    if let text = dict[field] as? String, text.contains("@") { return text }
+                }
+                if let keyText = key as? String, keyText.contains("@") { return keyText }
+                return nil
+            }
+            if let text = value as? String {
+                if text.contains("@") { return text }
+                if let keyText = key as? String, keyText.contains("@") { return keyText }
+                return nil
+            }
+            if let keyText = key as? String, keyText.contains("@") { return keyText }
+            return nil
+        }
+        var addresses: [String] = []
+        if let list = plist as? [Any] {
+            for item in list {
+                let key = (item as? [String: Any])?["email"] ?? (item as? [String: Any])?["address"]
+                if let address = email(key: key, value: item) {
+                    addresses.append(address)
+                }
+            }
+            return addresses
+        }
+        let mapping = unwrapUbiquitous(plist)
+        if mapping.isEmpty, !(plist is [String: Any]) { return nil }
+        for (key, value) in mapping {
+            if let address = email(key: key, value: value) {
+                addresses.append(address)
+            }
+        }
+        return addresses
+    }
 
     /// A plist value as a tool `Value`. Data becomes its base64 text.
     static func value(from plist: Any?) -> Value {
@@ -4727,6 +7379,785 @@ enum MailUnsubscribe {
     }
 }
 
+// MARK: - Boolean search query (read-parity slice)
+
+/// The search query grammar and its compilation to parameterized SQL over
+/// the Envelope Index.
+///
+/// Ported from MailCTL's `query.py` and `dates.py` (Federico Viticci, MIT
+/// licensed): the tokenizer (quotes, `-` negation, `key:value` filters,
+/// unknown tokens refused as invalid_query), every filter's SQL over the
+/// messages/subjects/addresses/recipients/attachments/labels and
+/// message_global_data tables, `is:`/`has:` values, category codes, and
+/// the size/age/day parsers. Where the engine emits SQL naming a column a
+/// store does not record and lets the query fail, the native compiler
+/// disables that one predicate with a `predicate_disabled:<name>`
+/// warning instead, so one missing column cannot fail a whole search;
+/// the caller names disabled predicates under `unavailable`. Free words
+/// match subjects here; in body mode they are handed back as
+/// free/excluded text for the bounded content scan.
+enum MailQuery {
+    struct Token: Equatable, Sendable {
+        enum Kind: Sendable, Equatable {
+            case text
+            case filter(String)
+        }
+
+        let kind: Kind
+        let value: String
+        let negated: Bool
+    }
+
+    struct Compiled: Sendable {
+        var clauses: [String] = []
+        var bindings: [MailIndexBinding] = []
+        var warnings: [String] = []
+        var freeText: [String] = []
+        var excludedText: [String] = []
+
+        /// The clauses as one AND string, `1 = 1` when nothing narrows.
+        var clause: String {
+            clauses.isEmpty ? "1 = 1" : clauses.map { "(\($0))" }.joined(separator: " AND ")
+        }
+    }
+
+    static let prefixes: Set<String> = [
+        "from", "sender", "to", "cc", "subject", "category", "subcategory",
+        "mailbox", "in", "label", "account", "is", "has", "filename",
+        "larger", "smaller", "before", "after", "on", "newer-than", "older-than",
+    ]
+
+    static let isValues: Set<String> = [
+        "unread", "read", "flagged", "vip", "urgent", "time-sensitive",
+        "high-impact", "temporary", "uncategorized", "draft", "answered",
+        "forwarded", "junk",
+    ]
+
+    static let hasValues: Set<String> = ["attachment", "link", "summary", "ics", "unsubscribe"]
+
+    static let categoryCodes: [String: Int64?] = [
+        "primary": 0,
+        "transactions": 1,
+        "updates": 2,
+        "promotions": 3,
+        "uncategorized": nil,
+    ]
+
+    static let subcategoryCodes: [String: Int64] = [
+        "unknown": 0,
+        "personal": 1,
+        "promotions": 2,
+        "social": 3,
+        "transaction": 4,
+        "news": 5,
+        "others": 6,
+        "unsupported_language": 7,
+        "system_account": 8,
+    ]
+
+    static func invalidQuery(_ message: String, token: String? = nil) -> MailError {
+        if let token {
+            return .invalidArgument("invalid_query: \(message) (token: \(token))")
+        }
+        return .invalidArgument("invalid_query: \(message)")
+    }
+
+    /// Splits a query into words and filters, as the engine's `tokenize`:
+    /// whitespace separates, `"..."` quotes a phrase (backslash escapes
+    /// the next character), a leading `-` negates, and a word whose key
+    /// before the first colon is not a known prefix is refused.
+    static func tokenize(_ query: String) throws -> [Token] {
+        let chars = Array(query)
+        var tokens: [Token] = []
+        var index = 0
+        func readQuoted() throws -> String {
+            // chars[index] is the opening quote.
+            index += 1
+            var value = ""
+            while index < chars.count {
+                let character = chars[index]
+                if character == "\\" {
+                    if index + 1 < chars.count {
+                        value.append(chars[index + 1])
+                        index += 2
+                    } else {
+                        value.append("\\")
+                        index += 1
+                    }
+                    continue
+                }
+                if character == "\"" {
+                    index += 1
+                    return value
+                }
+                value.append(character)
+                index += 1
+            }
+            throw invalidQuery("unterminated quote")
+        }
+        func readWord() throws -> String {
+            var value = ""
+            while index < chars.count, !chars[index].isWhitespace {
+                if chars[index] == "\"", let last = value.last, last != ":" {
+                    break
+                }
+                if chars[index] == "\"" {
+                    value += try readQuoted()
+                    break
+                }
+                value.append(chars[index])
+                index += 1
+            }
+            return value
+        }
+        while index < chars.count {
+            while index < chars.count, chars[index].isWhitespace {
+                index += 1
+            }
+            if index >= chars.count { break }
+            var negated = false
+            if chars[index] == "-" {
+                negated = true
+                index += 1
+                if index >= chars.count || chars[index].isWhitespace {
+                    throw invalidQuery("dangling negation", token: "-")
+                }
+            }
+            if chars[index] == "\"" {
+                let phrase = try readQuoted()
+                tokens.append(Token(kind: .text, value: phrase, negated: negated))
+                continue
+            }
+            let word = try readWord()
+            if word.isEmpty { continue }
+            if let colon = word.firstIndex(of: ":") {
+                let key = String(word[..<colon]).lowercased()
+                var rest = String(word[word.index(after: colon)...])
+                guard prefixes.contains(key) else {
+                    throw invalidQuery("unknown token: \(key)", token: word)
+                }
+                if rest.isEmpty, index < chars.count, chars[index] == "\"" {
+                    rest = try readQuoted()
+                } else if rest.count >= 2, rest.hasPrefix("\""), rest.hasSuffix("\"") {
+                    rest = String(rest.dropFirst().dropLast())
+                }
+                if rest.isEmpty {
+                    throw invalidQuery("empty value for \(key)", token: word)
+                }
+                tokens.append(Token(kind: .filter(key), value: rest, negated: negated))
+            } else {
+                tokens.append(Token(kind: .text, value: word, negated: negated))
+            }
+        }
+        return tokens
+    }
+
+    /// Compiles a query against one store's schema. `body` sends free
+    /// words to the text lists instead of subject clauses, for the
+    /// bounded body scan; filters compile the same either way.
+    static func compile(_ query: String, context: MailQueryContext, body: Bool = false) throws -> Compiled {
+        var compiled = Compiled()
+        // Warnings collect apart from `compiled` itself: the is:/has:
+        // helpers take `compiled` inout, and a closure over it would
+        // conflict with that access at runtime.
+        var disabledWarnings: [String] = []
+        let schema = context.schema
+        func negate(_ sql: String, _ negated: Bool) -> String {
+            negated ? "NOT (\(sql))" : sql
+        }
+        func disabled(_ name: String) {
+            disabledWarnings.append("predicate_disabled:\(name)")
+        }
+        func like(_ value: String) -> String {
+            let escaped =
+                value
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            return "%\(escaped)%"
+        }
+        func mgdExists(_ predicate: String) -> String {
+            "EXISTS (SELECT 1 FROM message_global_data mgd2 WHERE mgd2.ROWID = m.global_message_id AND \(predicate))"
+        }
+        func membership(ids: [Int64], labelsToo: Bool) -> (String, [MailIndexBinding]) {
+            if ids.isEmpty { return ("0 = 1", []) }
+            let marks = ids.map { _ in "?" }.joined(separator: ", ")
+            let physical = "m.mailbox IN (\(marks))"
+            let hasLabels =
+                schema.hasTable("labels")
+                && schema.hasColumn("labels", "message_id")
+                && schema.hasColumn("labels", "mailbox_id")
+            if labelsToo, hasLabels {
+                let labeled =
+                    "EXISTS (SELECT 1 FROM labels l WHERE l.message_id = m.ROWID AND l.mailbox_id IN (\(marks)))"
+                return (
+                    "\(physical) OR \(labeled)", ids.map(MailIndexBinding.integer) + ids.map(MailIndexBinding.integer)
+                )
+            }
+            return (physical, ids.map(MailIndexBinding.integer))
+        }
+        func hasMessageColumn(_ column: String) -> Bool {
+            schema.hasColumn("messages", column)
+        }
+
+        for token in try tokenize(query) {
+            switch token.kind {
+            case .text:
+                if body {
+                    if token.negated {
+                        compiled.excludedText.append(token.value)
+                    } else {
+                        compiled.freeText.append(token.value)
+                    }
+                } else {
+                    compiled.freeText.append(token.value)
+                    if !schema.hasTable("subjects") || !hasMessageColumn("subject") {
+                        disabled("text")
+                    } else {
+                        let sql =
+                            "EXISTS (SELECT 1 FROM subjects subj WHERE subj.ROWID = m.subject AND subj.subject LIKE ? ESCAPE '\\')"
+                        compiled.clauses.append(negate(sql, token.negated))
+                        compiled.bindings.append(.text(like(token.value)))
+                    }
+                }
+            case .filter(let key):
+                let value = token.value
+                let negated = token.negated
+                switch key {
+                case "from", "sender":
+                    if !schema.hasTable("addresses") || !hasMessageColumn("sender")
+                        || !schema.hasColumn("addresses", "address")
+                    {
+                        disabled(key)
+                    } else {
+                        let comment =
+                            schema.hasColumn("addresses", "comment")
+                            ? "addr.comment LIKE ? ESCAPE '\\'" : "0 = 1"
+                        let sql =
+                            "EXISTS (SELECT 1 FROM addresses addr WHERE addr.ROWID = m.sender AND (addr.address LIKE ? ESCAPE '\\' OR \(comment)))"
+                        compiled.clauses.append(negate(sql, negated))
+                        let needle = like(value)
+                        compiled.bindings.append(.text(needle))
+                        if schema.hasColumn("addresses", "comment") {
+                            compiled.bindings.append(.text(needle))
+                        }
+                    }
+                case "to", "cc":
+                    if !schema.hasTable("recipients") || !schema.hasTable("addresses")
+                        || !schema.hasColumn("recipients", "message")
+                        || !schema.hasColumn("recipients", "address")
+                    {
+                        disabled(key)
+                    } else {
+                        let comment =
+                            schema.hasColumn("addresses", "comment")
+                            ? "addr.comment LIKE ? ESCAPE '\\'" : "0 = 1"
+                        let sql =
+                            "EXISTS (SELECT 1 FROM recipients rcp JOIN addresses addr ON addr.ROWID = rcp.address WHERE rcp.message = m.ROWID AND rcp.type = ? AND (addr.address LIKE ? ESCAPE '\\' OR \(comment)))"
+                        compiled.clauses.append(negate(sql, negated))
+                        compiled.bindings.append(.integer(key == "to" ? 0 : 1))
+                        let needle = like(value)
+                        compiled.bindings.append(.text(needle))
+                        if schema.hasColumn("addresses", "comment") {
+                            compiled.bindings.append(.text(needle))
+                        }
+                    }
+                case "subject":
+                    if !schema.hasTable("subjects") || !hasMessageColumn("subject") {
+                        disabled(key)
+                    } else {
+                        let sql =
+                            "EXISTS (SELECT 1 FROM subjects subj WHERE subj.ROWID = m.subject AND subj.subject LIKE ? ESCAPE '\\')"
+                        compiled.clauses.append(negate(sql, negated))
+                        compiled.bindings.append(.text(like(value)))
+                    }
+                case "category":
+                    let name = value.lowercased()
+                    guard let code = categoryCodes[name] else {
+                        throw invalidQuery("unknown category: \(value)", token: "category:\(value)")
+                    }
+                    if !schema.hasColumn("message_global_data", "model_category")
+                        || !hasMessageColumn("global_message_id")
+                    {
+                        disabled("category")
+                    } else if let code {
+                        compiled.clauses.append(negate(mgdExists("mgd2.model_category = ?"), negated))
+                        compiled.bindings.append(.integer(code))
+                    } else {
+                        let sql =
+                            "NOT EXISTS (SELECT 1 FROM message_global_data mgd2 WHERE mgd2.ROWID = m.global_message_id AND mgd2.model_category IS NOT NULL)"
+                        compiled.clauses.append(negate(sql, negated))
+                    }
+                case "subcategory":
+                    let name = value.lowercased()
+                    guard let code = subcategoryCodes[name] else {
+                        throw invalidQuery("unknown subcategory: \(value)", token: "subcategory:\(value)")
+                    }
+                    if !schema.hasColumn("message_global_data", "model_subcategory")
+                        || !hasMessageColumn("global_message_id")
+                    {
+                        disabled("subcategory")
+                    } else {
+                        compiled.clauses.append(negate(mgdExists("mgd2.model_subcategory = ?"), negated))
+                        compiled.bindings.append(.integer(code))
+                    }
+                case "mailbox", "in":
+                    let ids = try context.resolveMailbox(value)
+                    let (sql, bindings) = membership(ids: ids, labelsToo: true)
+                    compiled.clauses.append(negate(sql, negated))
+                    compiled.bindings += bindings
+                case "label":
+                    if !schema.hasTable("labels")
+                        || !schema.hasColumn("labels", "message_id")
+                        || !schema.hasColumn("labels", "mailbox_id")
+                    {
+                        disabled("label")
+                    } else {
+                        let ids = try context.resolveLabel(value)
+                        if ids.isEmpty {
+                            compiled.clauses.append(negate("0 = 1", negated))
+                        } else {
+                            let marks = ids.map { _ in "?" }.joined(separator: ", ")
+                            let sql =
+                                "EXISTS (SELECT 1 FROM labels l WHERE l.message_id = m.ROWID AND l.mailbox_id IN (\(marks)))"
+                            compiled.clauses.append(negate(sql, negated))
+                            compiled.bindings += ids.map(MailIndexBinding.integer)
+                        }
+                    }
+                case "account":
+                    let ids = try context.resolveAccount(value)
+                    let (sql, bindings) = membership(ids: ids, labelsToo: true)
+                    compiled.clauses.append(negate(sql, negated))
+                    compiled.bindings += bindings
+                case "is":
+                    try compileIs(
+                        value: value,
+                        negated: negated,
+                        context: context,
+                        compiled: &compiled,
+                        negate: negate,
+                        mgdExists: mgdExists,
+                        disabled: disabled
+                    )
+                case "has":
+                    try compileHas(
+                        value: value,
+                        negated: negated,
+                        context: context,
+                        compiled: &compiled,
+                        negate: negate,
+                        mgdExists: mgdExists,
+                        disabled: disabled
+                    )
+                case "filename":
+                    if !schema.hasTable("attachments")
+                        || !schema.hasColumn("attachments", "message")
+                        || !schema.hasColumn("attachments", "name")
+                    {
+                        disabled("filename")
+                    } else {
+                        let sql =
+                            "EXISTS (SELECT 1 FROM attachments att WHERE att.message = m.ROWID AND att.name LIKE ? ESCAPE '\\')"
+                        compiled.clauses.append(negate(sql, negated))
+                        compiled.bindings.append(.text(like(value)))
+                    }
+                case "larger", "smaller":
+                    let size: Int64
+                    do {
+                        size = try parseSize(value)
+                    } catch let error as MailError {
+                        if case .invalidArgument(let message) = error {
+                            throw invalidQuery(
+                                String(message.dropFirst("mail_query: ".count)),
+                                token: "\(key):\(value)"
+                            )
+                        }
+                        throw error
+                    }
+                    if !hasMessageColumn("size") {
+                        disabled(key)
+                    } else {
+                        compiled.clauses.append(
+                            negate("m.size \(key == "larger" ? ">" : "<") ?", negated)
+                        )
+                        compiled.bindings.append(.integer(size))
+                    }
+                case "before", "after", "on":
+                    let (start, end): (Int64, Int64)
+                    do {
+                        (start, end) = try localDayBounds(value)
+                    } catch let error as MailError {
+                        if case .invalidArgument(let message) = error {
+                            throw invalidQuery(
+                                String(message.dropFirst("mail_query: ".count)),
+                                token: "\(key):\(value)"
+                            )
+                        }
+                        throw error
+                    }
+                    if key == "before" {
+                        compiled.clauses.append(negate("m.date_received < ?", negated))
+                        compiled.bindings.append(.integer(start))
+                    } else if key == "after" {
+                        compiled.clauses.append(negate("m.date_received >= ?", negated))
+                        compiled.bindings.append(.integer(start))
+                    } else {
+                        compiled.clauses.append(
+                            negate("m.date_received >= ? AND m.date_received < ?", negated)
+                        )
+                        compiled.bindings.append(.integer(start))
+                        compiled.bindings.append(.integer(end))
+                    }
+                case "newer-than", "older-than":
+                    let seconds: Int64
+                    do {
+                        seconds = try parseAge(value)
+                    } catch let error as MailError {
+                        if case .invalidArgument(let message) = error {
+                            throw invalidQuery(
+                                String(message.dropFirst("mail_query: ".count)),
+                                token: "\(key):\(value)"
+                            )
+                        }
+                        throw error
+                    }
+                    let cutoff = Int64(context.now.timeIntervalSince1970) - seconds
+                    let sql = key == "newer-than" ? "m.date_received >= ?" : "m.date_received < ?"
+                    compiled.clauses.append(negate(sql, negated))
+                    compiled.bindings.append(.integer(cutoff))
+                default:
+                    throw invalidQuery("unknown token: \(key)", token: key)
+                }
+            }
+        }
+        compiled.warnings.append(contentsOf: disabledWarnings)
+        return compiled
+    }
+
+    private static func compileIs(
+        value: String,
+        negated: Bool,
+        context: MailQueryContext,
+        compiled: inout Compiled,
+        negate: (String, Bool) -> String,
+        mgdExists: (String) -> String,
+        disabled: (String) -> Void
+    ) throws {
+        let schema = context.schema
+        let lowered = value.lowercased()
+        guard isValues.contains(lowered) else {
+            throw invalidQuery("unknown is: token: \(value)", token: "is:\(value)")
+        }
+        func columnDisabled(_ table: String, _ column: String) -> Bool {
+            if !schema.hasColumn(table, column) {
+                disabled("is:\(lowered)")
+                return true
+            }
+            return false
+        }
+        switch lowered {
+        case "unread":
+            if !columnDisabled("messages", "read") {
+                compiled.clauses.append(negate("m.read = 0", negated))
+            }
+        case "read":
+            if !columnDisabled("messages", "read") {
+                compiled.clauses.append(negate("m.read = 1", negated))
+            }
+        case "flagged":
+            if !columnDisabled("messages", "flagged") {
+                compiled.clauses.append(negate("m.flagged = 1", negated))
+            }
+        case "urgent", "time-sensitive":
+            if !columnDisabled("messages", "is_urgent") {
+                compiled.clauses.append(negate("m.is_urgent = 1", negated))
+            }
+        case "high-impact":
+            if columnDisabled("message_global_data", "model_high_impact")
+                || !schema.hasColumn("messages", "global_message_id")
+            {
+                if schema.hasColumn("message_global_data", "model_high_impact") {
+                    disabled("is:high-impact")
+                }
+            } else {
+                compiled.clauses.append(negate(mgdExists("mgd2.model_high_impact = 1"), negated))
+            }
+        case "temporary":
+            if columnDisabled("message_global_data", "category_is_temporary")
+                || !schema.hasColumn("messages", "global_message_id")
+            {
+                if schema.hasColumn("message_global_data", "category_is_temporary") {
+                    disabled("is:temporary")
+                }
+            } else {
+                compiled.clauses.append(negate(mgdExists("mgd2.category_is_temporary = 1"), negated))
+            }
+        case "uncategorized":
+            if columnDisabled("message_global_data", "model_category")
+                || !schema.hasColumn("messages", "global_message_id")
+            {
+                if schema.hasColumn("message_global_data", "model_category") {
+                    disabled("is:uncategorized")
+                }
+            } else {
+                let sql =
+                    "NOT EXISTS (SELECT 1 FROM message_global_data mgd2 WHERE mgd2.ROWID = m.global_message_id AND mgd2.model_category IS NOT NULL)"
+                compiled.clauses.append(negate(sql, negated))
+            }
+        case "draft":
+            var parts: [String] = []
+            var bindings: [MailIndexBinding] = []
+            if schema.hasColumn("messages", "flags") {
+                parts.append("(m.flags & 64) != 0")
+            }
+            if !context.draftMailboxIDs.isEmpty {
+                let marks = context.draftMailboxIDs.map { _ in "?" }.joined(separator: ", ")
+                parts.append("m.mailbox IN (\(marks))")
+                bindings += context.draftMailboxIDs.map(MailIndexBinding.integer)
+            }
+            if parts.isEmpty {
+                disabled("is:draft")
+            } else {
+                compiled.clauses.append(negate(parts.joined(separator: " OR "), negated))
+                compiled.bindings += bindings
+            }
+        case "answered":
+            if !columnDisabled("messages", "flags") {
+                compiled.clauses.append(negate("(m.flags & 4) != 0", negated))
+            }
+        case "forwarded":
+            if !columnDisabled("messages", "flags") {
+                compiled.clauses.append(negate("(m.flags & 256) != 0", negated))
+            }
+        case "junk":
+            var parts: [String] = []
+            var bindings: [MailIndexBinding] = []
+            if schema.hasTable("server_messages"),
+                schema.hasColumn("server_messages", "message"),
+                schema.hasColumn("server_messages", "junk_level")
+            {
+                parts.append(
+                    "EXISTS (SELECT 1 FROM server_messages sm WHERE sm.message = m.ROWID AND sm.junk_level = 2)"
+                )
+            }
+            if !context.junkMailboxIDs.isEmpty {
+                let marks = context.junkMailboxIDs.map { _ in "?" }.joined(separator: ", ")
+                parts.append("m.mailbox IN (\(marks))")
+                bindings += context.junkMailboxIDs.map(MailIndexBinding.integer)
+            }
+            if parts.isEmpty {
+                disabled("is:junk")
+            } else {
+                compiled.clauses.append(negate(parts.joined(separator: " OR "), negated))
+                compiled.bindings += bindings
+            }
+        case "vip":
+            guard let addresses = context.vipAddresses, !addresses.isEmpty else {
+                compiled.clauses.append(negated ? "1 = 1" : "0 = 1")
+                return
+            }
+            if !schema.hasTable("addresses") || !schema.hasColumn("messages", "sender")
+                || !schema.hasColumn("addresses", "address")
+            {
+                disabled("is:vip")
+                return
+            }
+            let marks = addresses.map { _ in "?" }.joined(separator: ", ")
+            let sql =
+                "EXISTS (SELECT 1 FROM addresses addr WHERE addr.ROWID = m.sender AND addr.address COLLATE NOCASE IN (\(marks)))"
+            compiled.clauses.append(negate(sql, negated))
+            compiled.bindings += addresses.map(MailIndexBinding.text)
+        default:
+            break
+        }
+    }
+
+    private static func compileHas(
+        value: String,
+        negated: Bool,
+        context: MailQueryContext,
+        compiled: inout Compiled,
+        negate: (String, Bool) -> String,
+        mgdExists: (String) -> String,
+        disabled: (String) -> Void
+    ) throws {
+        let schema = context.schema
+        let lowered = value.lowercased()
+        guard hasValues.contains(lowered) else {
+            throw invalidQuery("unknown has: token: \(value)", token: "has:\(value)")
+        }
+        switch lowered {
+        case "attachment":
+            if schema.hasTable("attachments") && schema.hasColumn("attachments", "message") {
+                compiled.clauses.append(
+                    negate(
+                        "EXISTS (SELECT 1 FROM attachments att WHERE att.message = m.ROWID)",
+                        negated
+                    )
+                )
+            } else if schema.hasColumn("messages", "flags") {
+                compiled.clauses.append(
+                    negate(
+                        "((m.flags >> 10) & 63) != 0 AND ((m.flags >> 10) & 63) != 63",
+                        negated
+                    )
+                )
+            } else {
+                disabled("has:attachment")
+            }
+        case "link":
+            if !schema.hasTable("message_rich_links")
+                || !schema.hasColumn("message_rich_links", "global_message_id")
+                || !schema.hasColumn("messages", "global_message_id")
+            {
+                disabled("has:link")
+            } else {
+                compiled.clauses.append(
+                    negate(
+                        "EXISTS (SELECT 1 FROM message_rich_links mrl WHERE mrl.global_message_id = m.global_message_id)",
+                        negated
+                    )
+                )
+            }
+        case "summary":
+            var parts: [String] = []
+            if schema.hasColumn("messages", "summary") {
+                parts.append("m.summary IS NOT NULL")
+            }
+            if schema.hasColumn("message_global_data", "generated_summary")
+                && schema.hasColumn("messages", "global_message_id")
+            {
+                parts.append(mgdExists("mgd2.generated_summary IS NOT NULL"))
+            }
+            if parts.isEmpty {
+                disabled("has:summary")
+            } else {
+                compiled.clauses.append(negate(parts.joined(separator: " OR "), negated))
+            }
+        case "ics":
+            if !schema.hasTable("events") || !schema.hasColumn("events", "message_id") {
+                disabled("has:ics")
+            } else {
+                compiled.clauses.append(
+                    negate(
+                        "EXISTS (SELECT 1 FROM events ev WHERE ev.message_id = m.ROWID)",
+                        negated
+                    )
+                )
+            }
+        case "unsubscribe":
+            if !schema.hasColumn("messages", "unsubscribe_type") {
+                disabled("has:unsubscribe")
+            } else {
+                compiled.clauses.append(negate("m.unsubscribe_type IS NOT NULL", negated))
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: Date and size parsers (engine/dates.py)
+
+    /// One local day as epoch bounds: inclusive local midnight and the
+    /// exclusive next midnight, for a `YYYY-MM-DD` day only.
+    static func localDayBounds(_ text: String) throws -> (start: Int64, end: Int64) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = try? NSRegularExpression(pattern: "^\\d{4}-\\d{2}-\\d{2}$"),
+            regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
+        else {
+            throw MailError.invalidArgument("mail_query: invalid day: '\(trimmed)'")
+        }
+        let parts = trimmed.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else {
+            throw MailError.invalidArgument("mail_query: invalid day: '\(trimmed)'")
+        }
+        let calendar = Calendar.current
+        guard let startDate = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+            calendar.component(.year, from: startDate) == parts[0],
+            calendar.component(.month, from: startDate) == parts[1],
+            calendar.component(.day, from: startDate) == parts[2],
+            let endDate = calendar.date(byAdding: .day, value: 1, to: startDate)
+        else {
+            throw MailError.invalidArgument("mail_query: day out of range: '\(trimmed)'")
+        }
+        return (Int64(startDate.timeIntervalSince1970), Int64(endDate.timeIntervalSince1970))
+    }
+
+    /// An age span (`7d`, `2w`, `1m`) in seconds; `1m` is 30 days.
+    static func parseAge(_ text: String) throws -> Int64 {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let regex = try? NSRegularExpression(pattern: "^(\\d+)([dwm])$", options: [.caseInsensitive]),
+            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+            let countRange = Range(match.range(at: 1), in: trimmed),
+            let unitRange = Range(match.range(at: 2), in: trimmed),
+            let count = Int64(trimmed[countRange])
+        else {
+            throw MailError.invalidArgument("mail_query: invalid age: '\(trimmed)'")
+        }
+        let days: Int64
+        switch trimmed[unitRange].lowercased() {
+        case "d": days = count
+        case "w": days = count * 7
+        default: days = count * 30
+        }
+        guard days <= 10_000_000 else {
+            throw MailError.invalidArgument(
+                "mail_query: age out of range: '\(String(trimmed.prefix(40)))'"
+            )
+        }
+        return days * 86_400
+    }
+
+    /// A byte size (`500k`, `2m`, `1.5KiB`) in bytes.
+    static func parseSize(_ text: String) throws -> Int64 {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            let regex = try? NSRegularExpression(
+                pattern: "^(\\d+(?:\\.\\d+)?)\\s*([kmgt]i?b?|b)?$",
+                options: [.caseInsensitive]
+            ),
+            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+            let amountRange = Range(match.range(at: 1), in: trimmed),
+            let amount = Double(trimmed[amountRange])
+        else {
+            throw MailError.invalidArgument("mail_query: invalid size: '\(trimmed)'")
+        }
+        var suffix = ""
+        if match.range(at: 2).location != NSNotFound, let suffixRange = Range(match.range(at: 2), in: trimmed) {
+            suffix = trimmed[suffixRange].lowercased()
+        }
+        let multipliers: [String: Double] = [
+            "": 1, "b": 1, "k": 1_000, "kb": 1_000, "kib": 1_024,
+            "m": 1_000_000, "mb": 1_000_000, "mib": 1_048_576,
+            "g": 1_000_000_000, "gb": 1_000_000_000, "gib": 1_073_741_824,
+            "t": 1_000_000_000_000, "tb": 1_000_000_000_000, "tib": 1_099_511_627_776,
+        ]
+        guard let multiplier = multipliers[suffix] else {
+            throw MailError.invalidArgument("mail_query: invalid size: '\(trimmed)'")
+        }
+        let size = amount * multiplier
+        guard size.isFinite, size < 9.223_372_036_854_776e18 else {
+            throw MailError.invalidArgument("mail_query: invalid size: '\(trimmed)'")
+        }
+        return Int64(size)
+    }
+}
+
+/// What the query compiler needs besides the schema: mailbox, account and
+/// label resolvers over the mailboxes the index lists, the sender
+/// addresses Mail keeps as VIPs, and the role mailbox rows `is:draft` and
+/// `is:junk` fall back to.
+struct MailQueryContext {
+    let schema: MailIndexSchema
+    var resolveMailbox: (String) throws -> [Int64]
+    var resolveAccount: (String) throws -> [Int64]
+    var resolveLabel: (String) throws -> [Int64]
+    var vipAddresses: [String]?
+    var junkMailboxIDs: [Int64] = []
+    var draftMailboxIDs: [Int64] = []
+    var now: Date = Date()
+}
+
 // MARK: - Tier B direct index reader
 
 /// Why the direct Envelope Index reader could not answer.
@@ -4845,6 +8276,10 @@ struct MailIndexFeatures: Sendable, Equatable {
     let messageIDHeader: Bool
     let globalMessageID: Bool
     let propertiesTable: Bool
+    let eventsTable: Bool
+    let richLinksTables: Bool
+    let serverMessagesTable: Bool
+    let recipientsTable: Bool
 
     static func make(schema: MailIndexSchema) -> MailIndexFeatures {
         let globalData = schema.hasTable("message_global_data")
@@ -4874,7 +8309,11 @@ struct MailIndexFeatures: Sendable, Equatable {
             summariesTable: schema.hasTable("summaries"),
             messageIDHeader: globalColumn("message_id_header"),
             globalMessageID: schema.hasColumn("messages", "global_message_id"),
-            propertiesTable: schema.hasTable("properties")
+            propertiesTable: schema.hasTable("properties"),
+            eventsTable: schema.hasTable("events"),
+            richLinksTables: schema.hasTable("rich_links") && schema.hasTable("message_rich_links"),
+            serverMessagesTable: schema.hasTable("server_messages"),
+            recipientsTable: schema.hasTable("recipients")
         )
     }
 }
@@ -4943,6 +8382,27 @@ struct MailCategoryCountRow: Sendable, Equatable {
     let highImpact: Int64
     let temporary: Int64
     let count: Int64
+}
+
+/// One inbox category view, as the engine's `mail_inbox --category` names
+/// them (engine/categories.py `category_sql_predicate`).
+enum MailInboxCategory: String, Sendable, Equatable {
+    case all
+    case primary
+    case transactions
+    case updates
+    case promotions
+    case uncategorized
+
+    /// The model_category code for the plain category views.
+    var code: Int64? {
+        switch self {
+        case .transactions: 1
+        case .updates: 2
+        case .promotions: 3
+        case .all, .primary, .uncategorized: nil
+        }
+    }
 }
 
 /// SQL for the direct index reads, built only from columns this store has.
@@ -5207,13 +8667,14 @@ enum MailIndexQuery {
     static func count(
         schema: MailIndexSchema,
         predicate: MailIndexListPredicate?,
-        scope: MailIndexScope
+        scope: MailIndexScope,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> Built {
         let (clauses, bindings) = try whereParts(
             schema: schema,
             predicate: predicate,
             scope: scope,
-            additional: nil
+            additional: additional
         )
         var sql = "SELECT COUNT(*) AS n FROM messages m \(joins(schema: schema))"
         if !clauses.isEmpty {
@@ -5228,7 +8689,8 @@ enum MailIndexQuery {
         scope: MailIndexScope,
         sort: MailIndexSort,
         limit: Int,
-        offset: Int
+        offset: Int,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> Built {
         guard schema.hasColumn("messages", "conversation_id") else {
             throw unsupported("messages.conversation_id")
@@ -5237,7 +8699,7 @@ enum MailIndexQuery {
             schema: schema,
             predicate: predicate,
             scope: scope,
-            additional: nil
+            additional: additional
         )
         let clauses = parts.clauses
         var bindings = parts.bindings
@@ -5257,7 +8719,8 @@ enum MailIndexQuery {
     static func conversationCount(
         schema: MailIndexSchema,
         predicate: MailIndexListPredicate?,
-        scope: MailIndexScope
+        scope: MailIndexScope,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> Built {
         guard schema.hasColumn("messages", "conversation_id") else {
             throw unsupported("messages.conversation_id")
@@ -5266,7 +8729,7 @@ enum MailIndexQuery {
             schema: schema,
             predicate: predicate,
             scope: scope,
-            additional: nil
+            additional: additional
         )
         var sql = "SELECT COUNT(*) AS n FROM (SELECT 1 FROM messages m \(joins(schema: schema))"
         if !clauses.isEmpty {
@@ -5286,6 +8749,79 @@ enum MailIndexQuery {
             "SELECT \(selectList(schema: schema)) FROM messages m \(joins(schema: schema)) "
             + "WHERE \(whereClause) ORDER BY m.ROWID ASC"
         return Built(sql: sql, bindings: bindings)
+    }
+
+    /// The category predicate for one inbox view. Primary is category 0 or
+    /// time-sensitive, as the engine defines it; the urgent half is dropped
+    /// (and named) when this store has no is_urgent column. A view this
+    /// store cannot name at all throws instead of answering empty.
+    static func categoryViewClause(
+        schema: MailIndexSchema,
+        category: MailInboxCategory
+    ) throws -> (sql: String, bindings: [MailIndexBinding], unavailable: String?) {
+        switch category {
+        case .all:
+            return ("1 = 1", [], nil)
+        case .primary:
+            guard schema.hasTable("message_global_data"),
+                schema.hasColumn("message_global_data", "model_category"),
+                schema.hasColumn("messages", "global_message_id")
+            else {
+                throw unsupported("message_global_data.model_category for the primary category")
+            }
+            if schema.hasColumn("messages", "is_urgent") {
+                return ("(mgd.model_category = 0 OR m.is_urgent = 1)", [], nil)
+            }
+            return (
+                "(mgd.model_category = 0)",
+                [],
+                "This store's index has no messages.is_urgent column, so primary lists only model_category = 0 rows; time-sensitive rows in other categories are not included."
+            )
+        case .uncategorized:
+            guard schema.hasTable("message_global_data"),
+                schema.hasColumn("message_global_data", "model_category"),
+                schema.hasColumn("messages", "global_message_id")
+            else {
+                throw unsupported("message_global_data.model_category for the uncategorized category")
+            }
+            return ("mgd.model_category IS NULL", [], nil)
+        case .transactions, .updates, .promotions:
+            guard schema.hasTable("message_global_data"),
+                schema.hasColumn("message_global_data", "model_category"),
+                schema.hasColumn("messages", "global_message_id"),
+                let code = category.code
+            else {
+                throw unsupported("message_global_data.model_category for the \(category.rawValue) category")
+            }
+            return ("mgd.model_category = ?", [.integer(code)], nil)
+        }
+    }
+
+    /// The drafts predicate: the draft flag anywhere, or a drafts-role
+    /// mailbox, as the engine's `cmd_drafts` joins them. Without a flags
+    /// column only the mailboxes can be named, and that is said plainly.
+    static func draftsClause(
+        schema: MailIndexSchema,
+        draftMailboxIDs: [Int64]
+    ) -> (sql: String, bindings: [MailIndexBinding], unavailable: String?) {
+        var parts: [String] = []
+        var bindings: [MailIndexBinding] = []
+        var unavailable: String?
+        if schema.hasColumn("messages", "flags") {
+            parts.append("(m.flags & 64) != 0")
+        } else {
+            unavailable =
+                "This store's index has no messages.flags column, so draft-flagged messages outside drafts-role mailboxes cannot be named; only drafts-role mailbox rows are listed."
+        }
+        if !draftMailboxIDs.isEmpty {
+            let marks = draftMailboxIDs.map { _ in "?" }.joined(separator: ", ")
+            parts.append("m.mailbox IN (\(marks))")
+            bindings += draftMailboxIDs.map(MailIndexBinding.integer)
+        }
+        if parts.isEmpty {
+            return ("0 = 1", [], unavailable)
+        }
+        return ("(" + parts.joined(separator: " OR ") + ")", bindings, unavailable)
     }
 
     static func categoryCounts(schema: MailIndexSchema, scope: MailIndexScope) throws -> Built {
@@ -5916,6 +9452,45 @@ struct MailIndexMessageRow: Sendable, Equatable {
     }
 }
 
+/// One index recipient row.
+struct MailRecipientRow: Sendable, Equatable {
+    let address: String?
+    let comment: String?
+    let typeCode: Int64?
+    let position: Int64?
+}
+
+/// Recipient type codes (engine/rows.py `RECIPIENT_TYPES`).
+enum MailRecipientType {
+    static func name(code: Int64) -> String? {
+        switch code {
+        case 0: "to"
+        case 1: "cc"
+        case 2: "bcc"
+        default: nil
+        }
+    }
+}
+
+/// The server_messages row for one message.
+struct MailServerState: Sendable, Equatable {
+    let junkLevel: Int64?
+    let draft: Bool?
+    let forwarded: Bool?
+    let redirected: Bool?
+    let remoteID: String?
+}
+
+/// One index calendar event row.
+struct MailEventRow: Sendable, Equatable {
+    let start: Date?
+    let end: Date?
+    let location: String?
+    let allDay: Bool
+    let uid: String?
+    let responseRequested: Bool
+}
+
 /// A read-only connection to the Envelope Index, opened directly.
 ///
 /// Envelope resolves the index at `<Mail folder>/V<n>/MailData/Envelope Index`
@@ -6137,11 +9712,12 @@ final class MailIndexReader {
     }
 
     func listRows(
-        predicate: MailIndexListPredicate,
+        predicate: MailIndexListPredicate?,
         scope: MailIndexScope,
         sort: MailIndexSort,
         limit: Int,
-        offset: Int
+        offset: Int,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> [MailIndexMessageRow] {
         let built = try MailIndexQuery.rows(
             schema: schema,
@@ -6149,23 +9725,34 @@ final class MailIndexReader {
             scope: scope,
             sort: sort,
             limit: limit,
-            offset: offset
+            offset: offset,
+            additional: additional
         )
         return mapRows(try run(built))
     }
 
-    func listCount(predicate: MailIndexListPredicate, scope: MailIndexScope) throws -> Int {
-        let built = try MailIndexQuery.count(schema: schema, predicate: predicate, scope: scope)
+    func listCount(
+        predicate: MailIndexListPredicate?,
+        scope: MailIndexScope,
+        additional: (String, [MailIndexBinding])? = nil
+    ) throws -> Int {
+        let built = try MailIndexQuery.count(
+            schema: schema,
+            predicate: predicate,
+            scope: scope,
+            additional: additional
+        )
         return try scalarCount(built.sql, built.bindings)
     }
 
     /// One page of conversation identifiers (nil for the no-conversation group).
     func conversationPage(
-        predicate: MailIndexListPredicate,
+        predicate: MailIndexListPredicate?,
         scope: MailIndexScope,
         sort: MailIndexSort,
         limit: Int,
-        offset: Int
+        offset: Int,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> [Int64?] {
         let built = try MailIndexQuery.conversationPage(
             schema: schema,
@@ -6173,22 +9760,33 @@ final class MailIndexReader {
             scope: scope,
             sort: sort,
             limit: limit,
-            offset: offset
+            offset: offset,
+            additional: additional
         )
         return try run(built).map { $0["conversation_id"]?.int64Value }
     }
 
-    func conversationCount(predicate: MailIndexListPredicate, scope: MailIndexScope) throws -> Int {
-        let built = try MailIndexQuery.conversationCount(schema: schema, predicate: predicate, scope: scope)
+    func conversationCount(
+        predicate: MailIndexListPredicate?,
+        scope: MailIndexScope,
+        additional: (String, [MailIndexBinding])? = nil
+    ) throws -> Int {
+        let built = try MailIndexQuery.conversationCount(
+            schema: schema,
+            predicate: predicate,
+            scope: scope,
+            additional: additional
+        )
         return try scalarCount(built.sql, built.bindings)
     }
 
     /// Every matching row inside one page of conversations, newest first.
     func rowsInConversations(
         _ conversations: [Int64?],
-        predicate: MailIndexListPredicate,
+        predicate: MailIndexListPredicate?,
         scope: MailIndexScope,
-        sort: MailIndexSort
+        sort: MailIndexSort,
+        additional: (String, [MailIndexBinding])? = nil
     ) throws -> [MailIndexMessageRow] {
         guard !conversations.isEmpty else { return [] }
         var clauses: [String] = []
@@ -6202,7 +9800,12 @@ final class MailIndexReader {
         if conversations.contains(nil) {
             clauses.append("m.conversation_id IS NULL")
         }
-        let additional = "(" + clauses.joined(separator: " OR ") + ")"
+        let conversationClause = "(" + clauses.joined(separator: " OR ") + ")"
+        var combined = conversationClause
+        if let additional {
+            combined = "(\(conversationClause) AND (\(additional.0)))"
+            bindings += additional.1
+        }
         let built = try MailIndexQuery.rows(
             schema: schema,
             predicate: predicate,
@@ -6210,7 +9813,7 @@ final class MailIndexReader {
             sort: sort,
             limit: nil,
             offset: 0,
-            additional: (additional, bindings)
+            additional: (combined, bindings)
         )
         return mapRows(try run(built))
     }
@@ -6282,6 +9885,134 @@ final class MailIndexReader {
             guard let partID = row["attachment_id"]?.textValue ?? row["attachment_id"]?.int64Value.map({ "\($0)" })
             else { return nil }
             return (partID, row["name"]?.textValue)
+        }
+    }
+
+    /// Label mailbox rows per message, for the rows named.
+    func labels(forRowIDs rowIDs: [Int64]) throws -> [Int64: [Int64]] {
+        guard !rowIDs.isEmpty,
+            schema.hasTable("labels"),
+            schema.hasColumn("labels", "message_id"),
+            schema.hasColumn("labels", "mailbox_id")
+        else { return [:] }
+        let marks = rowIDs.map { _ in "?" }.joined(separator: ", ")
+        let dicts = try query(
+            "SELECT message_id, mailbox_id FROM labels WHERE message_id IN (\(marks)) ORDER BY ROWID",
+            rowIDs.map(MailIndexBinding.integer)
+        )
+        var out: [Int64: [Int64]] = [:]
+        for dict in dicts {
+            guard let messageID = dict["message_id"]?.int64Value,
+                let mailboxID = dict["mailbox_id"]?.int64Value
+            else { continue }
+            out[messageID, default: []].append(mailboxID)
+        }
+        return out
+    }
+
+    /// Index recipients for one message, in stored position order.
+    func recipients(messageRowID: Int64) throws -> [MailRecipientRow] {
+        guard schema.hasTable("recipients"),
+            schema.hasColumn("recipients", "message"),
+            schema.hasColumn("recipients", "type"),
+            schema.hasColumn("recipients", "address")
+        else { return [] }
+        let positionColumn = schema.hasColumn("recipients", "position") ? "r.position" : "0"
+        let commentJoin =
+            schema.hasTable("addresses") && schema.hasColumn("addresses", "comment")
+                && schema.hasColumn("addresses", "address")
+            ? "LEFT JOIN addresses a ON a.ROWID = r.address" : ""
+        let commentColumn = commentJoin.isEmpty ? "NULL" : "a.comment"
+        let dicts = try query(
+            """
+            SELECT r.type AS type, \(positionColumn) AS position, a.address AS address, \
+            \(commentColumn) AS comment FROM recipients r \(commentJoin) \
+            WHERE r.message = ? ORDER BY position
+            """,
+            [.integer(messageRowID)]
+        )
+        return dicts.map { dict in
+            MailRecipientRow(
+                address: dict["address"]?.textValue,
+                comment: dict["comment"]?.textValue,
+                typeCode: dict["type"]?.int64Value,
+                position: dict["position"]?.int64Value
+            )
+        }
+    }
+
+    /// Rich links Mail recorded for one global message id.
+    func richLinks(globalMessageID: Int64?) throws -> [(title: String?, url: String?)] {
+        guard let globalMessageID,
+            schema.hasTable("rich_links"),
+            schema.hasTable("message_rich_links"),
+            schema.hasColumn("rich_links", "title"),
+            schema.hasColumn("rich_links", "url"),
+            schema.hasColumn("message_rich_links", "global_message_id"),
+            schema.hasColumn("message_rich_links", "rich_link")
+        else { return [] }
+        let dicts = try query(
+            """
+            SELECT rl.title AS title, rl.url AS url FROM message_rich_links mrl \
+            JOIN rich_links rl ON rl.ROWID = mrl.rich_link WHERE mrl.global_message_id = ?
+            """,
+            [.integer(globalMessageID)]
+        )
+        return dicts.map { ($0["title"]?.textValue, $0["url"]?.textValue) }
+    }
+
+    /// The server_messages state for one message, when a row is stored.
+    func serverState(messageRowID: Int64) throws -> MailServerState? {
+        guard schema.hasTable("server_messages"),
+            schema.hasColumn("server_messages", "message")
+        else { return nil }
+        func column(_ name: String) -> String {
+            schema.hasColumn("server_messages", name) ? name : "NULL AS \(name)"
+        }
+        let dicts = try query(
+            """
+            SELECT \(column("junk_level")), \(column("draft")), \(column("forwarded")), \
+            \(column("redirected")), \(column("remote_id")) FROM server_messages \
+            WHERE message = ? LIMIT 1
+            """,
+            [.integer(messageRowID)]
+        )
+        guard let dict = dicts.first else { return nil }
+        func flag(_ key: String) -> Bool? { dict[key]?.int64Value.map { $0 != 0 } }
+        return MailServerState(
+            junkLevel: dict["junk_level"]?.int64Value,
+            draft: flag("draft"),
+            forwarded: flag("forwarded"),
+            redirected: flag("redirected"),
+            remoteID: dict["remote_id"]?.textValue ?? dict["remote_id"]?.int64Value.map { "\($0)" }
+        )
+    }
+
+    /// Calendar events the index extracted for one message.
+    func eventRows(messageRowID: Int64) throws -> [MailEventRow] {
+        guard schema.hasTable("events"),
+            schema.hasColumn("events", "message_id")
+        else { return [] }
+        func column(_ name: String) -> String {
+            schema.hasColumn("events", name) ? name : "NULL AS \(name)"
+        }
+        let dicts = try query(
+            """
+            SELECT \(column("start_date")), \(column("end_date")), \(column("location")), \
+            \(column("is_all_day")), \(column("ical_uid")), \(column("is_response_requested")) \
+            FROM events WHERE message_id = ?
+            """,
+            [.integer(messageRowID)]
+        )
+        return dicts.map { dict in
+            MailEventRow(
+                start: dict["start_date"]?.doubleValue.map { Date(timeIntervalSince1970: $0) },
+                end: dict["end_date"]?.doubleValue.map { Date(timeIntervalSince1970: $0) },
+                location: dict["location"]?.textValue,
+                allDay: dict["is_all_day"]?.int64Value == 1,
+                uid: dict["ical_uid"]?.textValue,
+                responseRequested: dict["is_response_requested"]?.int64Value == 1
+            )
         }
     }
 
@@ -6509,6 +10240,8 @@ struct MailMimePart: Sendable, Equatable {
     let isStub: Bool
     let payload: Data
     let isAttachment: Bool
+    /// The Content-Type charset parameter, when the part named one.
+    let charset: String?
 }
 
 /// A minimal MIME walker over raw .emlx bytes.
@@ -6541,6 +10274,132 @@ enum MailMimeParts {
         let end = data.index(start, offsetBy: count, limitedBy: data.endIndex)
         guard let end else { return nil }
         return Data(data[start ..< end])
+    }
+
+    /// The message's top-level headers (unfolded, in order) from its RFC 822
+    /// payload, or nil when the file has no readable framing.
+    static func topLevelHeaders(in emlxData: Data) -> [(name: String, value: String)]? {
+        guard let payload = rfc822Payload(in: emlxData) else { return nil }
+        return splitHeadBody(payload).headers
+    }
+
+    /// The raw header block of the RFC 822 payload, exactly as received:
+    /// everything before the blank line, folding intact (engine/emlx.py
+    /// `raw_headers`).
+    static func rawHeaderBlock(in emlxData: Data) -> String? {
+        guard let payload = rfc822Payload(in: emlxData) else { return nil }
+        let bytes = Array(payload)
+        func block(separator: [UInt8]) -> String? {
+            guard bytes.count > separator.count else { return nil }
+            var index = 0
+            while index + separator.count <= bytes.count {
+                if Array(bytes[index ..< (index + separator.count)]) == separator {
+                    return String(decoding: bytes[..<index], as: UTF8.self)
+                }
+                index += 1
+            }
+            return nil
+        }
+        if let raw = block(separator: [0x0D, 0x0A, 0x0D, 0x0A]) { return raw }
+        return block(separator: [0x0A, 0x0A])
+    }
+
+    /// The trailer plist after the RFC 822 payload in .emlx framing, when
+    /// Mail left a readable one.
+    static func trailer(in emlxData: Data) -> Any? {
+        guard let newline = emlxData.firstIndex(of: 0x0A) else { return nil }
+        let countText = String(decoding: emlxData[..<newline], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let count = Int(countText), count >= 0 else { return nil }
+        let start = emlxData.index(after: newline)
+        let end = emlxData.index(start, offsetBy: count, limitedBy: emlxData.endIndex)
+        guard let end, end < emlxData.endIndex else { return nil }
+        let trailerData = Data(emlxData[end...])
+        guard !trailerData.isEmpty,
+            let plist = try? PropertyListSerialization.propertyList(from: trailerData, format: nil),
+            plist is [String: Any]
+        else { return nil }
+        return plist
+    }
+
+    /// One part's payload as text, decoded in its declared charset with a
+    /// UTF-8 fallback (engine/emlx.py `_decode_text`): unknown charsets and
+    /// undecodable bytes become replacement characters, never a refusal.
+    static func decodeText(_ part: MailMimePart) -> String {
+        let name = (part.charset ?? "").lowercased()
+        let encoding: String.Encoding
+        switch name {
+        case "iso-8859-1", "latin1", "iso8859-1", "iso_8859-1":
+            encoding = .isoLatin1
+        case "windows-1252", "cp1252":
+            encoding = .windowsCP1252
+        case "iso-8859-2":
+            encoding = .isoLatin2
+        case "shift_jis", "sjis":
+            encoding = .shiftJIS
+        case "euc-jp":
+            encoding = .japaneseEUC
+        case "iso-2022-jp":
+            encoding = .iso2022JP
+        case "utf-16", "utf16":
+            encoding = .utf16
+        case "utf-32":
+            encoding = .utf32
+        default:
+            encoding = .utf8
+        }
+        if encoding == .utf8 {
+            return String(decoding: part.payload, as: UTF8.self)
+        }
+        return String(bytes: Array(part.payload), encoding: encoding)
+            ?? String(decoding: part.payload, as: UTF8.self)
+    }
+
+    /// The first non-attachment text part of one subtype, as the engine's
+    /// `first_text_part` finds it.
+    static func firstTextPart(parts: [MailMimePart], subtype: String) -> MailMimePart? {
+        parts.first {
+            $0.contentType == "text/\(subtype)" && !$0.isAttachment
+        }
+    }
+
+    /// Body text and format over walked parts, following the engine's
+    /// `body_text` (engine/emlx.py): plain preferred, a blank plain part
+    /// beside HTML falls back to the HTML converted to text, and `html`
+    /// asks for the HTML source itself. Falls back to Envelope's decoded
+    /// body when the walk found no parts.
+    static func bodyText(
+        parts: [MailMimePart],
+        html: Bool,
+        fallback content: Envelope.Content?
+    ) -> (text: String, format: String) {
+        if parts.isEmpty, let content {
+            return (content.body, content.mediaType == "text/html" ? "html" : "text")
+        }
+        let plain = firstTextPart(parts: parts, subtype: "plain")
+        let htmlPart = firstTextPart(parts: parts, subtype: "html")
+        if html {
+            if let htmlPart {
+                return (decodeText(htmlPart), "html")
+            }
+            if let plain {
+                return (decodeText(plain), "text")
+            }
+            return ("", "text")
+        }
+        if let plain {
+            let text = decodeText(plain)
+            if htmlPart == nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (text, "text")
+            }
+        }
+        if let htmlPart {
+            return (MailHTMLText.text(in: decodeText(htmlPart)), "text")
+        }
+        if let content {
+            return (content.body, content.mediaType == "text/html" ? "html" : "text")
+        }
+        return ("", "text")
     }
 
     private static func collect(data: Data, partID: String, depth: Int, into parts: inout [MailMimePart]) {
@@ -6588,7 +10447,8 @@ enum MailMimeParts {
                 downloaded: !isStub && !payload.isEmpty,
                 isStub: isStub,
                 payload: payload,
-                isAttachment: disposition.main == "attachment" || filename != nil
+                isAttachment: disposition.main == "attachment" || filename != nil,
+                charset: contentType.params["charset"]
             )
         )
     }
@@ -6803,6 +10663,42 @@ enum MailLocator {
             url = url.appendingPathComponent("\(segment).mbox")
         }
         return url
+    }
+
+    /// One message file the locator names under its mailbox folder, when
+    /// Mail left one: `<rowid>.emlx`, then `.partial.emlx`, then `.emlxpart`
+    /// (engine/locator.py `locate_emlx`).
+    struct EmlxLocation: Sendable, Equatable {
+        let path: URL
+        let kind: String
+    }
+
+    static func locateEmlx(
+        versionURL: URL,
+        mailboxURL: String,
+        storeUUID: String?,
+        rowID: Int64
+    ) -> EmlxLocation? {
+        guard let storeUUID, !storeUUID.isEmpty else { return nil }
+        var dir = mboxPath(versionURL: versionURL, mailboxURL: mailboxURL)
+            .appendingPathComponent(storeUUID)
+            .appendingPathComponent("Data")
+        for digit in digitDirs(rowID: rowID) {
+            dir = dir.appendingPathComponent(digit)
+        }
+        let messages = dir.appendingPathComponent("Messages")
+        let candidates = [
+            ("\(rowID).emlx", "emlx"),
+            ("\(rowID).partial.emlx", "partial.emlx"),
+            ("\(rowID).emlxpart", "emlxpart"),
+        ]
+        for (name, kind) in candidates {
+            let url = messages.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return EmlxLocation(path: url, kind: kind)
+            }
+        }
+        return nil
     }
 
     /// The file Mail saved for one separately stored part, when it has one.
