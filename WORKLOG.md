@@ -48,6 +48,16 @@
 
 ---
 
+## 2026-12-09 - Mail Tier D writes (engines#10)
+
+**What changed**: Mail writes are native through Mail.app scripting. The crux is identity: Mail numbers messages with the same ROWID the Envelope index uses, so resolution scopes to the record's home mailbox, then verifies by ROWID against subject/sender/received-second and the Message-ID header, falling back to unique header or exact-triple matches — ambiguity and mismatch refuse before any changing script runs, the changing script re-verifies inside Mail, and results read back through scripting plus Envelope. Landed: archive and move (engine-shaped tallies, Gmail/Superhuman refusals), flag (no colour — the engine measured flag index reaches neither Gmail nor iCloud), mark-read with double read-back, mailbox creation, draft/reply/forward creation with staged attachments, request-id dedupe, and template application, plus a bounded `mail_template_save`/`mail_templates_list` own-storage surface. `mail_rule_set_enabled` is implemented but refuses precisely (`rule_not_writable`) until the Mail folder grant is read-write, so it stays uncovered. The manifest covers the ten write/list tools above (17 of 41 Mail tools).
+
+**Verified**: targeted Mail suites pass on the integrated branch (96 tests including 41 new Tier D tests over a fake script runner); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no live call was made against Mail.app. Reply/forward verb spellings, scripting persistence of outgoing drafts, and staged-file reading from the app container are compile/fake-tested only, and home-mailbox identity still waits on imcp_plus#38 for label membership; live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Mail Tier C: plist reads and recent/unread parity (engines#10)
 
 **What changed**: `mail_messages_search` views take the engine's list arguments that Envelope can answer: `since`, `offset` (cursor-walked), `limit` to 500 across pages, `account`/`mailbox` resolution by id, address, role, or name (ambiguous refused), and `fields` minimal/standard/full widths; `threads` and `sort=sent/display` refuse honestly because Envelope exposes no conversation id or sent date. Tier C reads live in the scoped Mail folder: `mail_rules_list`, `mail_signatures_list`, and `mail_smart_mailboxes_list` decode their plists (ported from MailCTL, MIT noted in code) and are ready to cover; `mail_remind_me_list` joins the remindMe plist by message hash over a bounded scan but cannot supply `read_later_date`, and `mail_messages_unsubscribe_info` reads List-Unsubscribe targets and decisions but cannot supply the `unsubscribe_type` column — both stay uncovered with the gaps named in their results. The manifest covers `mail_recent`, `mail_unread`, `mail_rules`, `mail_signatures`, and `mail_smart_mailboxes` (7 of 41 Mail tools).
