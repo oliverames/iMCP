@@ -12,11 +12,11 @@
 </h1>
 
 <p align="center">
-  <strong>Connect Claude and other AI apps to the apps on your Mac: Notes, Reminders, Mail, Messages, Calendar and 16 more.</strong>
+  <strong>Connect Claude and other AI apps to the apps on your Mac: Notes, Reminders, Mail, Messages, Calendar and 18 more.</strong>
 </p>
 
 <p align="center">
-  <code>21 services</code> &bull;
+  <code>23 services</code> &bull;
   <code>macOS 15.1+</code> &bull;
   <code>iPhone and iPad app</code> &bull;
   <code>Tailscale or Cloudflare for remote access</code>
@@ -53,29 +53,31 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Calendar, Contacts, Location, Maps, Messages, Phone, Photos, Shortcuts, Weather, Files** | Yes | Yes, following iMCP |
 | **Notes** | Read, search and create notes | Also edit, move, delete and export notes, and work with tags, checklists, tables, pins and links through Apple's private NotesShared framework |
 | **Reminders** | Lists and reminders through EventKit | Also tags, sections, subtasks, smart lists, list groups and icons through the private ReminderKit framework, with tools ported from [RemCTL](https://github.com/viticci/remctl) |
-| **Mail** | Search and read messages, and open a new message in your email app | Also organize messages and save drafts |
+| **Mail** | Search and read messages, and open a new message in your email app | Also read message bodies and attachment bytes, organize messages, and save drafts |
 | **Safari** | Not yet | Tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List |
 | **Music** | Playback, the catalog and your playlists | Also create playlists and add or remove their tracks |
 | **Terminal** | No | Offer your own command-line tools to AI apps, each with typed arguments and no shell |
-| **Helper** | A Home helper | One helper outside the sandbox that keeps HomeKit working and runs the Notes and Mail engines |
+| **Helper** | A Home helper | One helper outside the sandbox that runs Terminal tools and, in builds from source, the Notes and Mail engines; the public download's copy has no HomeKit entitlement, so its Home tools explain that and change nothing |
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
-| **iPhone and iPad** | In progress | An app that shares Health and Alarms, shows every tool call, and answers approvals from your phone |
+| **iPhone and iPad** | In progress | An app that shares Health, Alarms and Device data, shows every tool call, and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
 | **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Results drawn like the Apple apps they came from, in clients that support MCP Apps |
 | **Updates** | From imcp.app | From this repository's GitHub Releases |
 
 ## Quick start
 
-iMCP+ doesn't have a download yet. Until it does, build it with your own Apple Developer team:
+Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications. The app is signed with Developer ID and notarized, and updates itself through Sparkle.
+
+To build it yourself instead, clone the repository and build it with your own Apple Developer team:
 
 ```bash
-git clone https://github.com/oliverames/imcp_plus.git
-cd imcp_plus
+git clone https://github.com/oliverames/iMCP-plus.git
+cd iMCP-plus
 IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
 open iMCP.xcodeproj
 ```
 
-Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMCP+ lives in your menu bar. Turn on the services you want, then [connect an AI app](#getting-started).
+Choose your team under Signing & Capabilities, then run the **iMCP** scheme. On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad. iMCP+ lives in your menu bar. Turn on the services you want, then [connect an AI app](#getting-started).
 
 ## Capabilities
 
@@ -95,11 +97,21 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
     <td>View and manage calendar events, including creating new events with customizable settings like recurrence, alarms, and availability status.</td>
   </tr>
   <tr>
+    <th width="48"></th>
+    <td><strong>Capture</strong></td>
+    <td>Take a picture with the camera, record audio with the microphone, and take a screenshot of the screen, a window, or an application. iMCP+ asks you to confirm each capture. Needs Camera, Microphone, or Screen Recording permission, depending on the tool.</td>
+  </tr>
+  <tr>
     <th width="48">
       <img src="Assets/contacts.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Contacts</strong></td>
     <td>Access contact information about yourself and search your contacts by name, phone number, or email address.</td>
+  </tr>
+  <tr>
+    <th width="48"></th>
+    <td><strong>Device</strong></td>
+    <td>Read battery, Focus, motion activity, and location from your iPhone or iPad. Needs iMCP+ for iOS, which you <a href="#imcp-for-iphone-and-ipad">build with your own Apple Developer account</a>.</td>
   </tr>
   <tr>
     <th width="48">
@@ -120,7 +132,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
       <img src="Assets/home.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Home</strong></td>
-    <td>Find homes, rooms, accessories, scenes, and automations, read and control accessories, and organize rooms and zones. Needs a helper app that you <a href="#imcp-helper">build with your own Apple Developer account</a>.</td>
+    <td>Find homes, rooms, accessories, scenes, and automations, read and control accessories, and organize rooms and zones. The public download includes <a href="#imcp-helper">iMCP+ Helper</a> without the HomeKit entitlement Apple doesn't allow there, so its Home tools explain that and change nothing; Home works in a build signed with a team that has the HomeKit capability.</td>
   </tr>
   <tr>
     <th width="48">
@@ -134,7 +146,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
       <img src="Assets/mail.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Mail</strong></td>
-    <td>List mailboxes, search messages by sender, subject, mailbox, date, or read status, read messages stored on your Mac, and open new drafts in your default email app. Reading mail needs <a href="#mail-access-and-search">access to your Mail folder</a>.</td>
+    <td>List mailboxes and accounts, search messages by sender, subject, mailbox, date, or read status (or with a Boolean query, bodies included on request), and read messages stored on your Mac in full: body, headers, links, and attachments with their bytes. With "Allow tools that make changes" on, organize messages, create mailboxes, and save drafts, replies, and forwards that are never sent. Reading mail needs <a href="#mail-access-and-search">access to your Mail folder</a>.</td>
   </tr>
   <tr>
     <th width="48">
@@ -165,7 +177,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
       <img src="Assets/notes.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Notes</strong></td>
-    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, tags, attachments, and counts. With the setting turned on, create notes and folders.</td>
+    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, tags, attachments, and counts. With the setting turned on, create, edit, move, rename, and delete notes and folders, and export notes.</td>
   </tr>
   <tr>
     <th width="48">
@@ -186,7 +198,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
       <img src="Assets/reminders.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Reminders</strong></td>
-    <td>View, create, edit, and delete reminders with customizable due dates, recurrence, priorities, and alerts across different reminder lists, and manage the lists themselves.</td>
+    <td>View, create, edit, and delete reminders with customizable due dates, recurrence, priorities, and alerts across different reminder lists, and manage the lists themselves. With Private Reminders features on, also tags, sections, subtasks, smart lists, list groups, icons, and sharing.</td>
   </tr>
   <tr>
     <th width="48"></th>
@@ -242,9 +254,11 @@ Then follow the instructions for your AI app:
 
 ### Download and open the app
 
-iMCP+ doesn't have a public download yet, so for now you [build it from source](#building-the-helper).
-A download on GitHub Releases is planned in [#51](https://github.com/oliverames/imcp_plus/issues/51).
+Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications.
 The app file is still named `iMCP.app`, so the paths in the client settings below don't change.
+The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)), and no Notes or Mail engines: the Notes and Mail tools in the download are native.
+On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad.
+You can also [build it from source](#quick-start) with your own Apple Developer team.
 
 <img align="right" width="344" src="/Assets/imcp-screenshot-first-launch.png" alt="Screenshot of the iMCP+ menu, with the Enable MCP Server switch at the top and a list of services below it" />
 
@@ -280,7 +294,7 @@ Click "Allow Full Access" to continue.
 > [!IMPORTANT]
 > iMCP+ **does not** collect your data.
 > The only data it stores is a copy of what a paired iPhone or iPad sends
-> for the Health and Alarms services,
+> for the Health, Alarms, and Device services,
 > as described in [iMCP+ for iPhone and iPad](#imcp-for-iphone-and-ipad).
 > AI apps like Claude and ChatGPT _do_ send
 > your data off device as part of tool calls.
@@ -322,8 +336,8 @@ While it is on, a tool's own switch still turns that one tool off.
 
 | Service                                                   | **Allow tools that make changes** starts |
 | --------------------------------------------------------- | ----------------------- |
-| Calendar, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
-| Notes (creating notes and folders), Messages (sending)    | Off                     |
+| Calendar, Capture, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
+| Notes (creating notes and folders), Messages (sending), Files, Safari, Voice Memos    | Off                     |
 | Terminal (your tools that can change things)              | Off                     |
 
 The services in the first row already had write tools
@@ -332,13 +346,13 @@ so they start on and an update changes nothing for them.
 Write tools that are new, such as creating notes,
 start off until you turn them on.
 The services that gain write tools later
-(Files, and sending from Mail)
+(Files, Safari, and Voice Memos)
 start off too.
 
 Sending something to another person needs one more step.
 Even with **Allow tools that make changes** on,
-a tool that sends a message or an email
-(`messages_send` and `messages_send_attachment` today; Mail's send tool arrives with its service)
+a tool that sends a message
+(`messages_send` and `messages_send_attachment` today)
 shows a window with the client's name, the recipient's exact handles, the service, and the full text,
 and sends only after you click its button.
 When a verified code signature admitted the connection,
@@ -353,6 +367,7 @@ and has no "always allow",
 so each send needs its own click.
 Starting a call is the same:
 the Phone app asks you to confirm before dialing.
+Taking a picture, recording audio, and taking a screenshot with Capture ask you to confirm each capture the same way.
 
 ### Approve connections
 
@@ -409,7 +424,7 @@ but no paths, arguments, or credentials.
 To read it, run this command in Terminal:
 
 ```console
-log show --last 1h --style compact --predicate 'subsystem == "co.dododo.iMCP" AND category == "server" AND (eventMessage CONTAINS "signature check" OR eventMessage CONTAINS "identify its client")'
+log show --last 1h --style compact --predicate 'subsystem == "com.amesconsulting.imcp.mac" AND category == "server" AND (eventMessage CONTAINS "signature check" OR eventMessage CONTAINS "identify its client")'
 ```
 
 The dialog gives the name that the app reports,
@@ -434,22 +449,26 @@ for a credential that iMCP+ didn't create or has removed, it says so.
 > outside App Sandbox.
 
 Clients that don't pass, such as an MCP server started from a terminal
-or by a script, present a credential.
-`imcp-server` reads the credential from the `IMCP_CLIENT_CREDENTIAL`
-environment variable in the client's MCP settings,
-and sends it to iMCP+ after it checks that iMCP+ is genuine.
-iMCP+ stores only a hash of each credential, in your Keychain.
-
-To skip the dialog next time, select "Always allow this client".
-If the client already presents a credential,
+or by a script, pair with a six-digit code.
+`imcp-server` keeps its own credential for each client in
+`~/Library/Application Support/imcp-server/clients/` (a file only you can read,
+which you never see or copy),
+and sends it to iMCP+ with a one-time pairing offer after it checks that iMCP+ is genuine.
+The approval window shows the six-digit code from that offer.
+If iMCP+ hasn't answered within 0.75 seconds,
+`imcp-server` also writes the code to the client's MCP log,
+so you can compare the two codes before you allow the client.
+To skip the dialog next time, select "Always allow this client",
+which trusts that credential.
+A missing, mismatched, replayed, or expired offer fails closed:
+iMCP+ allows that connection once only.
+A credential already in the client's settings still works:
+if the settings set `IMCP_CLIENT_CREDENTIAL`,
 for example because an earlier version of iMCP+
 [set up Claude Desktop](#connect-to-claude-desktop),
-iMCP+ trusts that credential.
-Otherwise, iMCP+ creates a credential and shows it once.
-Click "Copy Value"
-and add `IMCP_CLIENT_CREDENTIAL` with that value
-to the environment of the iMCP+ server in the client's MCP settings.
-iMCP+ then shows a notification each time the client connects.
+`imcp-server` sends that value instead of making a pairing offer of its own.
+iMCP+ stores only a hash of each credential, in your Keychain,
+and shows a notification each time a trusted client connects.
 You can remove trusted clients in
 <img style="display: inline" width="20" height="16" src="/Assets/icon.svg" />
 \> "Settings" > "Clients",
@@ -463,39 +482,6 @@ which revokes their credentials or signatures and closes their connections.
 > if iMCP+ can't verify its signature.
 
 <br clear="all">
-
-<details>
-<summary>Add a credential to a client's MCP settings</summary>
-
-In a JSON configuration file, add the credential to the server's `env`:
-
-```json
-{
-  "mcpServers": {
-    "iMCP": {
-      "command": "/Applications/iMCP.app/Contents/MacOS/imcp-server",
-      "env": {
-        "IMCP_CLIENT_CREDENTIAL": "{paste the copied value}"
-      }
-    }
-  }
-}
-```
-
-With Claude Code, add the server again with the `-e` option:
-
-```console
-claude mcp remove --scope user iMCP
-claude mcp add --scope user -e IMCP_CLIENT_CREDENTIAL={paste the copied value} \
-  iMCP -- /Applications/iMCP.app/Contents/MacOS/imcp-server
-```
-
-Anyone who can read the client's settings can use the credential,
-so keep those files private to your user account.
-If you think that a credential was exposed,
-remove the client in "Settings" > "Clients" and trust it again.
-
-</details>
 
 ### Choose which calendars clients can see
 
@@ -631,13 +617,27 @@ pass it as `cursor` with the same filters to get the next page.
 A cursor names the last message of a page,
 so mail that arrives between requests does not shift later pages.
 
-Search matches sender and subject metadata only.
+Without a query, search matches sender and subject metadata.
+With a `query`, it uses the Boolean query language over the index columns
+(`from:`, `subject:`, `is:`, `has:`, dates, and the rest),
+and `body: true` also scans up to 500 candidates' text for the query's words beside the filters.
+There is no body index to build or update; body search runs on demand over those candidates.
 `mail_messages_read` can read the local content of a returned message.
 It lists attachments without their content.
 When Mail stores a message's attachments or inline images in separate files,
 the message file keeps the text, and each of those attachments has
 `isStoredSeparately` set to `true`.
-Body search is not available, and these tools do not download messages.
+`mail_messages_body` returns the decoded body of one message, one MIME part by the
+`partId` that `mail_messages_attachments` lists, or the whole message as base64,
+and `mail_attachment_fetch` returns one attachment's bytes.
+None of these download a message Mail has not fetched:
+a part Mail has not downloaded is reported as not downloaded, never as empty bytes that look complete.
+
+The Mail writes are native, through Mail's own scripting.
+With "Allow tools that make changes" on, they archive, move, flag, and mark messages read,
+create mailboxes, and save drafts, replies, and forwards in Mail; a saved draft is never sent.
+`mail_rule_set_enabled` turns a Mail rule on or off by name and needs a read-write Mail folder grant;
+with a read-only grant it refuses and changes nothing, and reads keep working.
 
 ### Connect to Claude Desktop
 
@@ -922,16 +922,19 @@ and the client connects with an access token.
 iMCP+ joins your tailnet as its own device,
 so you don't need the Tailscale app on the Mac.
 
-1. In iMCP+'s Settings, choose Remote Access,
-   then turn on Allow Remote Access.
-2. Click Log In, and log in to Tailscale in your browser
+1. In iMCP+'s Settings, choose Remote Access.
+2. Click "Sign In…", and log in to Tailscale in your browser
    with the account that you use on your other devices.
+   The sign-in sheet starts with Tailscale and Funnel on.
    iMCP+ appears in your tailnet as a new device,
    with a name made from your Mac's name,
    such as `my-mac-imcp`.
-   Settings then shows the server's URL,
-   such as `http://my-mac-imcp.example.ts.net:4627/mcp`.
-3. Click Create Token, enter a name for the client,
+   Settings then shows the connector address,
+   the public Funnel URL such as `https://my-mac-imcp.example.ts.net/mcp`
+   when Funnel is on,
+   or the tailnet URL `http://my-mac-imcp.example.ts.net:4627/mcp` for your own devices.
+3. In Settings > Advanced > Access tokens, click "Create Token…",
+   enter a name for the client,
    and choose its access:
    read-only tools, all tools, or the tools that you select.
 4. Copy the token.
@@ -957,13 +960,10 @@ choose Re-roll: the token keeps its name and access,
 and the old token stops working.
 To remove a client's access, delete its token.
 
-To log in without a browser,
-click Use Auth Key and enter an auth key
-from the Keys page of the Tailscale admin console.
-Use a key without tags, so that the device belongs to you;
-iMCP+ uses the key once and doesn't keep it.
+To keep the Mac on your tailnet only, without a public address,
+turn off "Public address with Funnel" in Settings > Remote Access.
 To remove iMCP+ from your tailnet,
-click Log Out, or remove the device in the admin console.
+click "Log out of Tailscale…", or remove the device in the admin console.
 
 <details>
 <summary>How remote access works</summary>
@@ -1020,14 +1020,14 @@ iMCP+ is a macOS app that bundles a command-line executable, `imcp-server`.
 
 The app and CLI communicate over a Unix domain socket
 in the app's sandbox container, at
-`~/Library/Containers/co.dododo.iMCP/Data/Library/Caches/imcp.sock`.
+`~/Library/Containers/com.amesconsulting.imcp.mac/Data/Library/Caches/imcp.sock`.
 The CLI derives that path from the app's bundle identifier,
 so it needs no network access or service discovery.
 Before either side sends anything,
 it reads the other's audit token from the socket
 and checks the other's code signature.
-The CLI accepts only an app signed by team `TTY35UM57S`
-with the identifier `co.dododo.iMCP`,
+The CLI accepts only an app signed by team `84M4ZF255G`
+with the identifier `com.amesconsulting.imcp.mac`,
 and the app accepts only a CLI signed by the same team
 with the identifier `imcp-server`.
 Requests from MCP clients are read by the CLI from `stdin`
@@ -1083,7 +1083,7 @@ That limit is observed behavior, not documented behavior.
 Every client goes through the service.
 It accepts connections only from code that satisfies the app's requirement,
 and the app accepts only a service signed by the same team
-with the identifier `co.dododo.iMCP.SignatureService`.
+with the identifier `com.amesconsulting.imcp.mac.SignatureService`.
 If the app can't reach the service or gets no answer in 3 seconds,
 the client is unverified and gets the approval dialog,
 unless it presents a trusted credential,
@@ -1094,10 +1094,10 @@ Debug builds made with `CODE_SIGNING_ALLOWED=NO` are signed ad hoc,
 so they have no team to check and no App Sandbox entitlement.
 In Debug builds only,
 each side also accepts a peer that has the expected identifier
-(`imcp-server`, `iMCP` or `co.dododo.iMCP` for the app,
-or `SignatureService` or `co.dododo.iMCP.SignatureService` for the service),
+(`imcp-server`, `iMCP` or `com.amesconsulting.imcp.mac` for the app,
+or `SignatureService` or `com.amesconsulting.imcp.mac.SignatureService` for the service),
 and an unsandboxed app listens at
-`~/Library/Caches/co.dododo.iMCP/imcp.sock`,
+`~/Library/Caches/com.amesconsulting.imcp.mac/imcp.sock`,
 which the Debug CLI tries after the container path.
 Any process can claim an identifier,
 so don't use Debug builds with your own data.
@@ -1423,7 +1423,7 @@ so nothing in a title or a note can change what the script does.
 
 **Private Notes features** is a second switch in iMCP+'s Notes settings,
 on by default (turning it off stays off), for what scripting can't do.
-It adds ten tools that go through Apple's unsupported NotesShared framework
+It adds tools that go through Apple's unsupported NotesShared framework
 (the code Notes itself uses),
 so they can store what scripting drops:
 `notes_native_tags` (native tags: list, add, remove, replace),
@@ -1442,7 +1442,13 @@ attachment's file, and they need changes on even for a dry run),
 `notes_recover` (take a note out of Recently Deleted into a folder of its account with its attachments:
 it sets the folder as Notes does, clears any mark for deletion on the attachments, then reads them for about
 half a minute and clears a mark that comes back, reporting an error if one is missing or still marked),
-and `notes_structure` (pinned state, paragraph styles, checklist state, tables, links).
+`notes_structure` (pinned state, paragraph styles, checklist state, tables, links),
+`notes_status` (how the private Notes tools stand, without reading any note),
+`notes_stored_transcript` (the transcript Notes already stored for a voice recording, with no speech recognition run),
+`notes_list_drawings` (drawing and Paper attachments as vector strokes, with SVG),
+`notes_sync_nudge` (ask Notes to upload the notes that wait to upload, then verify none is left pending),
+`notes_sync_push` (quit and relaunch Notes hidden so its launch-time sync picks up these changes, verifying folders it names),
+and `notes_create_smart_folder` and `notes_delete_smart_folder` (smart folders, through Notes' own code).
 Changing a note also needs **Allow tools that make changes**.
 The changes to an existing note take the `contentHash` that `notes_get` returned
 as `expectedContentHash` and refuse a note that changed since it was read.
@@ -1659,11 +1665,13 @@ The script also writes the launch agent plist from
 [`Scripts/home-helper.launchd.plist.in`](/Scripts/home-helper.launchd.plist.in),
 naming the agent and its Mach service after iMCP+'s bundle identifier,
 and the app's entitlements let its sandbox look that Mach service up.
-Release builds set `EMBED_HOME_HELPER = NO` and leave the helper out.
+Release builds set `EMBED_HOME_HELPER = NO` by default and leave the helper out.
+`Scripts/release.sh` archives public builds with `EMBED_HOME_HELPER=YES HELPER_HOMEKIT=NO`,
+so the public download carries the helper without the HomeKit entitlement.
 
 The HomeKit entitlement requires a development certificate and a
 provisioning profile with the HomeKit capability.
-So the helper uses automatic signing with team `TTY35UM57S`
+So the helper uses automatic signing with team `84M4ZF255G`
 in both Debug and Release, even though the native Debug app is unsigned.
 To build with another team, change it in the helper target's
 Signing & Capabilities tab.
@@ -1692,17 +1700,26 @@ xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
 #### Engines (this fork)
 
 In this fork, iMCP+ Helper is the one privileged process.
-It isn't sandboxed, it keeps HomeKit,
-and it runs engines: MCP servers whose tools join the Notes and Mail services.
+It isn't sandboxed.
+A build signed with a team that has the HomeKit capability carries Home in it;
+the public download's helper has no HomeKit entitlement, so its Home tools explain that and change nothing.
+Builds from source can also carry engines in the helper: MCP servers whose tools join the Notes and Mail services.
+The Notes and Mail tools in the public download are native instead, and the download carries no engines.
 Reminders has no engine: the app does that work itself with EventKit and ReminderKit,
 ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PARTY-NOTICES.md`).
 The Notes and Mail engines are assembled from local files that aren't part of this repository.
 
-A build reads engines from `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`):
+A build from source reads engines from `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`):
 a Python 3.13 runtime in `python` and one folder per engine with its `engine.json`.
 [`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper,
 signs them with the app's identity, and fails the build when that folder is stale.
-A build without it carries Home only.
+The Notes engine's tools are all covered by native tools now and are retired:
+a call to one is refused with the native tools that replace it.
+The Mail engine stays bundled for `mail_run` and `mail_cli` and other pinned remainders,
+which have no native cover yet; its retired map is not active.
+A build without engines has no engine tools.
+In the public download the helper still runs Terminal tools and the Voice Memos rename,
+and its Home tools explain the missing entitlement.
 
 iMCP+ passes on an engine's tools, prompts, resources, skills, and MCP Apps widgets,
 and a client gets each only while it may call the tools it needs.
@@ -1720,11 +1737,11 @@ Every Reminders tool that names a reminder takes its identifier or its `deepLink
 
 The engines need macOS permissions that you grant once:
 Full Disk Access in System Settings > Privacy & Security,
-and Reminders, Automation, and Speech Recognition when macOS asks.
+and Automation and Speech Recognition when macOS asks.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP+, not the helper.
-The Notes, Reminders, and Mail panes in iMCP+'s Settings show which of them iMCP+ has and ask for the rest.
-After you turn on Full Disk Access, restart the helper from Settings > iMCP+ Helper.
+Settings > iMCP+ Helper shows which of them iMCP+ has, asks for the rest,
+and restarts the helper after you turn on Full Disk Access.
 
 ### Terminal tools (this fork)
 
@@ -1785,8 +1802,8 @@ if a macOS update removes it, those tools refuse to run.
 
 ### iMCP+ for iPhone and iPad
 
-HealthKit and AlarmKit data stays on the iPhone or iPad,
-so the Health and Alarms services get it from iMCP+ for iOS,
+HealthKit, AlarmKit, and device data (battery, Focus, motion activity, and location) stay on the iPhone or iPad,
+so the Health, Alarms, and Device services get it from iMCP+ for iOS,
 an app in [`iOS`](/iOS/).
 Build and install it with your own Apple Developer account:
 
@@ -1849,7 +1866,7 @@ which advertises "\_imcp-mobile.\_tcp" with Bonjour,
 and serves the tools as an MCP server on that connection;
 iMCP+ is the MCP client.
 The Mac listens and advertises only while a pairing code is on screen,
-or while a device is paired and Health or Alarms is on.
+or while a device is paired and Health, Alarms, or Device is on.
 The connection uses TLS 1.2 with pre-shared keys:
 the one-time secret in the QR code for pairing,
 and a key for each device after that.
@@ -1867,7 +1884,7 @@ Someone who saw the QR code and recorded the pairing still can't derive it.
 
 Read results include `source` (`live` or `cache`), `synced_at`, and `stale`.
 Cached data is stale after 4 hours for Health
-and 1 hour for Alarms.
+and 1 hour for Alarms and Device.
 After a lost connection, a read is retried once when the device reconnects
 and otherwise answers from the cache.
 Alarm changes carry an ID, so retrying one doesn't create a second alarm.
