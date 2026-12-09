@@ -1,3 +1,33 @@
+## 2026-12-09 - Notes Tier 4: apply/preview change, Downloads, smart folders (engines#10)
+
+**What changed**: Three subagent slices integrated. Apply/preview change is complete across kinds: section links anchored to a heading or paragraph (bridge `link.section`, mirroring the engine helper's chip insertion and clearing), checklist replace, link insertion after a matching paragraph, and `revisionBefore` dry-run tokens on tags, checklist, pin, table-create, and link tools (table edits now pass tokens through to `notes_edit`). Downloads writes go to the real `~/Downloads` through a user-granted security-scoped bookmark (Settings → Notes → Downloads Access): with no grant they refuse instead of silently using the container folder; exports use the engine's Markdown/JSON shapes and never-replace naming, and `notes_save_attachment` gains identifier-only mode with auto-derived names. Smart folders are native: bridge `smartfolder.create`/`delete` port the engine helper's core (queryJSON validation subset, stamps, fresh-context verification; delete is a guarded plan/apply with a digest token), behind `notes_create_smart_folder` and `notes_delete_smart_folder`. The manifest covers `notes_apply_change`, `notes_preview_change`, `notes_save_to_downloads`, and `notes_cli` (51 of 56 offered engine names).
+
+**Verified**: targeted suites pass on the integrated tree (NotesPrivate/NotesEdit/Notes 243 after the apply-change and smart-folder merges; NotesOrganize/Notes/Engine 145 after Downloads); `engines/assemble.sh` and `check.sh` pass. Built by subagents in their own worktrees and integrated here.
+
+**Not verified**: no live call was made. Section-link, checklist-replace, after-match, smart-folder, and real-Downloads paths are compile/builder-tested only; previews do not pre-refuse note-dependent targets (missing heading, ambiguous match) the way the engine's do, and a cross-note section token binds the source note only. Live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - Mail Tier C: plist reads and recent/unread parity (engines#10)
+
+**What changed**: `mail_messages_search` views take the engine's list arguments that Envelope can answer: `since`, `offset` (cursor-walked), `limit` to 500 across pages, `account`/`mailbox` resolution by id, address, role, or name (ambiguous refused), and `fields` minimal/standard/full widths; `threads` and `sort=sent/display` refuse honestly because Envelope exposes no conversation id or sent date. Tier C reads live in the scoped Mail folder: `mail_rules_list`, `mail_signatures_list`, and `mail_smart_mailboxes_list` decode their plists (ported from MailCTL, MIT noted in code) and are ready to cover; `mail_remind_me_list` joins the remindMe plist by message hash over a bounded scan but cannot supply `read_later_date`, and `mail_messages_unsubscribe_info` reads List-Unsubscribe targets and decisions but cannot supply the `unsubscribe_type` column — both stay uncovered with the gaps named in their results. The manifest covers `mail_recent`, `mail_unread`, `mail_rules`, `mail_signatures`, and `mail_smart_mailboxes` (7 of 41 Mail tools).
+
+**Verified**: MailTests/MailIndexTests/MailTierCTests pass on the integrated branch (41 tests, synthetic fixture DB and temp plists only); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no live call against a real Mail store was made; live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - Notes Tier 4: drawing and orphan-table prune (engines#10)
+
+**What changed**: `notes_edit` gains two object ops. `insert_drawing` validates and widens drawing-object strokes natively and analyzes SVG through a bounded Swift port of the engine's analyzer (path flattening incl. arcs, fill scan-conversion, dash expansion, transforms/clipping, the same loss taxonomy and limits, cross-checked against the Python analyzer on fixtures); the bridge builds the PencilKit drawing, inserts it as a Paper attachment through Notes' own helper (classic-drawing fallback), and verifies by read-back. `prune_table` mirrors the engine helper's proof (exactly the orphan and visible tables, one visible glyph, none for the orphan), fingerprints both, tombstones only the orphan, and rechecks all five digests before writing; preview tokens bind the same inputs. `notes_status` now reports paper authoring/SVG analysis available. The manifest covers `notes_preview_drawing`, `notes_apply_drawing`, `notes_preview_prune_table`, and `notes_apply_prune_table`.
+
+**Verified**: targeted NotesEdit/NotesEditObject/NotesPrivate/Notes suites pass on the integrated branch (243 tests, including SVG classification cross-checks against the engine analyzer); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here; NotesCTL credited in `App/THIRD-PARTY-NOTICES.md`.
+
+**Not verified**: no live call was made. Both bridge paths are compile-verified only (PaperKit helper presence on this macOS was not runtime-probed, and the SVG digest is native-side only, so preview/apply must both be native). Live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Notes Tier 4: edit preview/apply and delete-table-row (engines#10)
 
 **What changed**: `notes_edit` takes the engine's edit shape. It accepts `operations` beside `edits`, translating the engine's operation forms (find/with, paragraph selectors, formats, object edits) onto native ops and refusing what does not map (trim_line_breaks_before, blank/styled selectors, formatted replacement runs, non-empty block replacements on attachment selectors) instead of dropping it. A dry run returns `revisionBefore` binding note, folder, and revision hash; applying with it derives the held hash, and `folderIdentifier` is refused on mismatch in Swift and in the bridge (`requireFolder` in the edit actions). Table-row deletion is a native object op (`delete_row`, by position or exact key/value) whose preview token also binds a digest of the table's rows, rechecked before writing. Folder guards also reach table creation and link insertion. The manifest covers `notes_preview_edit`, `notes_apply_edit`, `notes_preview_delete_table_row`, and `notes_apply_delete_table_row` (43 of the 56 offered engine tool names covered — the rename map's 55 plus the base `notes_show` name). `notes_apply_change` stays partial (no section links, no checklist replace, no after-match link positioning) and drawing/prune stay blocked on missing bridge substrate; both are recorded on engines#10, not covered.
