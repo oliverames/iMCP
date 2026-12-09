@@ -1,3 +1,15 @@
+## 2026-12-08 - iMCP+ 2.0.0 Beta 2
+
+**What changed**: Merged upstream 1.9.1 (23d27c5); Messages keeps the fork's store. Reminders M0 landed (0ec8e79). About panel, copyright, LICENSE, README and THIRD-PARTY-NOTICES credit Ames Consulting as maker and Mattt's iMCP as the original, with every Swift package license (6df1a80). Released 2.0.0-beta.2 (4e622a2, build 38) on GitHub and TestFlight iOS; both Macs run a local beta 2 with the Helper and the old Python Reminders engine. imcp.dev serves the new icon.
+
+**Decisions made**: Public builds can't carry HomeKit (Developer ID profile drops it) or the Python runtime (it comes from a third-party payload). The Reminders engine gets rewritten in Swift for every build (#18); the public Helper (#54) waits on that.
+
+**Left off at**: #18 M2 is unfinished on `reminders-m2-wip`; M3 to M8 are deferred to another agent, with a handoff comment on #18. #54 is on `public-helper-54`.
+
+**Open questions**: The 2.0.0-beta.1 and beta.2 binaries contain a third-party widget key string from `NotesAttachmentTrash.widgetMetaKey`; it predates this work.
+
+---
+
 ## 2026-12-08 - Reminders M0 finished: switched-off replacements, deep links, native reminders_show
 
 **What changed** (not pushed): a tool switched off in Settings that replaces an engine tool now hides and refuses it, and refuses a relayed change that names it (`EngineCatalog.switchedOffCoverage`, ServerController ListTools, CallTool, relay, prompts and resources); private tools count only while Private Reminders features is on. `reminders_show` moved into `RemindersService` (`RemindersShow`) and is local only, with a refusal that no longer mentions the clipboard. Reminder arguments accept the `x-apple-reminderkit://` deep link (`RemindersDeepLink`), and EventKit and ReminderKit records carry `deepLink`. `reminders_status` counts lists. The manifest covers `reminders_geocode_address` by `reminders_resolve_location` and `reminders_doctor` by `reminders_status`.
