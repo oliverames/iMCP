@@ -590,6 +590,108 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(missing.value.objectValue?["message"]?.stringValue, "Checklist item not found")
     }
 
+    func testDispatcherCheckByIndexBoundsAreCheckedBeforeWriting() async throws {
+        let fake = FakeNativeTools()
+        fake.checklistItemTexts = ["one", "two"]
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+
+        // An out-of-range index refuses in the preview (and the apply alike)
+        // without the set reaching the native tool.
+        let outOfRange = try await dispatcher.run(
+            operationID: "operation-index1",
+            tool: "notes_preview_change",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("check"),
+                "change": .object(["index": .int(5)]),
+            ]
+        )
+        XCTAssertTrue(outOfRange.isError)
+        XCTAssertEqual(outOfRange.value.objectValue?["code"]?.stringValue, "invalid_index")
+        XCTAssertEqual(
+            outOfRange.value.objectValue?["message"]?.stringValue,
+            "The note has 2 checklist items; index is zero based."
+        )
+        XCTAssertEqual(fake.received["notes_checklist"]?.filter { $0["action"]?.stringValue == "set" }.count, 0)
+
+        // The direct check tool's index form is bounds-checked the same way.
+        let direct = try await dispatcher.run(
+            operationID: "operation-index2",
+            tool: "notes_uncheck",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "index": .int(2),
+            ]
+        )
+        XCTAssertTrue(direct.isError)
+        XCTAssertEqual(direct.value.objectValue?["code"]?.stringValue, "invalid_index")
+
+        // An in-range index runs the set with that index.
+        let inRange = try await dispatcher.run(
+            operationID: "operation-index3",
+            tool: "notes_preview_change",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("uncheck"),
+                "change": .object(["index": .int(1)]),
+            ]
+        )
+        XCTAssertFalse(inRange.isError)
+        XCTAssertEqual(fake.received["notes_checklist"]?.last?["index"]?.intValue, 1)
+        XCTAssertEqual(fake.received["notes_checklist"]?.last?["dryRun"]?.boolValue, true)
+    }
+
+    func testAddTablePlanRefusesBadRowShapesBeforeJournaling() async throws {
+        func changeArguments(rows: [Value]) -> [String: Value] {
+            [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("add_table"),
+                "change": .object(["rows": .array(rows)]),
+            ]
+        }
+        func cell(_ text: String) -> Value { .string(text) }
+        let badShapes: [[Value]] = [
+            // Ragged rows.
+            [.array([cell("a")]), .array([cell("b"), cell("c")])],
+            // Over the 1000-row limit.
+            Array(repeating: .array([cell("x")]), count: 1001),
+            // Over the 100-column limit.
+            [.array(Array(repeating: cell("x"), count: 101))],
+            // A tab inside a cell.
+            [.array([cell("a\tb")])],
+        ]
+        for rows in badShapes {
+            XCTAssertThrowsError(try plan("notes_preview_change", changeArguments(rows: rows))) { error in
+                XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+            }
+        }
+
+        // Through the dispatcher the refusal happens before journaling: no
+        // entry is recorded and the native table tool never runs.
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+        let refused = try await dispatcher.run(
+            operationID: "operation-table1",
+            tool: "notes_preview_change",
+            arguments: changeArguments(rows: badShapes[0])
+        )
+        XCTAssertTrue(refused.isError)
+        XCTAssertEqual(refused.value.objectValue?["code"]?.stringValue, "invalid_argument")
+        XCTAssertTrue(store.entries().isEmpty)
+        XCTAssertEqual(fake.calls(to: "notes_table"), 0)
+
+        // A well-shaped table still plans.
+        let planned = try plan("notes_preview_change", changeArguments(rows: [.array([cell("a"), cell("b")])]))
+        XCTAssertEqual(planned.tool, "notes_table")
+        XCTAssertEqual(planned.arguments["dryRun"]?.boolValue, true)
+    }
+
     func testDispatcherBatchPreviewValidatesSuppliedFoldersPerItem() async throws {
         let fake = FakeNativeTools()
         let store = NotesWorkspaceJournalStore(file: journalFile())

@@ -1465,6 +1465,71 @@ final class NotesPrivateTests: XCTestCase {
         }
     }
 
+    /// Answers the bridge reads a guarded preview makes (revision, structure,
+    /// paragraph list, checklist get) from per-note fixtures, records writing
+    /// calls (a bridge call carrying `dryRun` is not one), and can fail a
+    /// bridge dry run (the glyph-paragraph arbitration) with `dryLinkError`.
+    private final class PreviewProbe: @unchecked Sendable {
+        var log: [String] = []
+        var writes: [NotesPrivate.Request] = []
+        var scriptIDByIdent: [String: String] = [:]
+        var folderByScriptID: [String: String] = [:]
+        var blocksByIdent: [String: [[String: Any]]] = [:]
+        var paragraphsByIdent: [String: [[String: Any]]] = [:]
+        var checklistTexts: [String] = []
+        var missingIdents: Set<String> = []
+        var dryLinkError: NotesPrivate.Failure?
+
+        func bridge() -> NotesPrivate.Bridge {
+            { request in
+                self.log.append(request.action)
+                let ident = request.args["id"] as? String ?? ""
+                switch request.action {
+                case "revision":
+                    if self.missingIdents.contains(ident) {
+                        throw NotesPrivate.Failure(code: "note_not_found", message: "No such note.")
+                    }
+                    let scriptID = self.scriptIDByIdent[ident] ?? ident
+                    return [
+                        "id": scriptID, "revision": "r1", "pinned": false,
+                        "folderIdentifier": self.folderByScriptID[scriptID] ?? "FOLDER-UUID",
+                        "folderId": "x-coredata://STORE/ICFolder/p2",
+                    ]
+                case "structure":
+                    return ["id": ident, "blocks": self.blocksByIdent[ident] ?? []]
+                case "paragraph.list":
+                    return ["id": ident, "paragraphs": self.paragraphsByIdent[ident] ?? []]
+                case "checklist.get":
+                    let items: [[String: Any]] = self.checklistTexts.enumerated().map { index, text in
+                        ["index": index, "text": text, "done": false]
+                    }
+                    return ["id": ident, "items": items, "total": items.count]
+                case "link.insert", "link.url", "link.section":
+                    if request.args["dryRun"] as? Bool == true {
+                        if let error = self.dryLinkError { throw error }
+                        return ["dryRun": true]
+                    }
+                    self.writes.append(request)
+                    return ["verified": true]
+                default:
+                    self.writes.append(request)
+                    return ["verified": true]
+                }
+            }
+        }
+    }
+
+    private func previewBlock(
+        _ text: String,
+        style: String = "body",
+        styleType: Int = 3,
+        objects: [String]? = nil
+    ) -> [String: Any] {
+        var block: [String: Any] = ["text": text, "style": style, "styleType": styleType]
+        if let objects { block["objects"] = objects }
+        return block
+    }
+
     func testAppendDryRunMintsTheTokenAndWritesNothing() async throws {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
@@ -2041,7 +2106,12 @@ final class NotesPrivateTests: XCTestCase {
         let defaults = suite()
         defaults.set(true, forKey: NotesPrivate.settingKey)
         NotesWriteTools.setWritesEnabled(false, in: defaults)
-        let probe = AppendProbe()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        probe.blocksByIdent[id] = [
+            previewBlock("Plan", style: "title", styleType: 0),
+            previewBlock("Work", style: "heading", styleType: 1),
+        ]
         let runner = NoteRunner()
         let result = try await NotesPrivate.run(
             tool: "notes_link",
@@ -2050,7 +2120,7 @@ final class NotesPrivateTests: XCTestCase {
                 "clearExistingSectionLinks": true, "dryRun": true,
             ],
             defaults: defaults,
-            bridge: probe.bridge(scriptID: other),
+            bridge: probe.bridge(),
             runner: runner
         )
         XCTAssertEqual(result["dryRun"] as? Bool, true)
@@ -2060,6 +2130,459 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(result["target"] as? String, id)
         XCTAssertNotNil(result["revisionBefore"] as? String)
         XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    // MARK: Preview-depth parity (note-dependent targets resolved at dry run)
+
+    /// Runs a tool call expected to refuse with `code`, against a probe, and
+    /// returns the failure. Writes are the probe's to assert on.
+    private func previewFailure(
+        _ tool: String,
+        _ arguments: [String: Any],
+        defaults: UserDefaults,
+        probe: PreviewProbe,
+        runner: NoteRunner
+    ) async -> NotesPrivate.Failure? {
+        do {
+            _ = try await NotesPrivate.run(
+                tool: tool,
+                arguments: arguments,
+                defaults: defaults,
+                bridge: probe.bridge(),
+                runner: runner
+            )
+            return nil
+        } catch let error as NotesPrivate.Failure { return error } catch { return nil }
+    }
+
+    /// `XCTAssertEqual`'s autoclosures cannot await; this compares a preview
+    /// failure's code instead.
+    private func assertPreviewCode(_ actual: String?, _ expected: String?) {
+        XCTAssertEqual(actual, expected)
+    }
+
+    private func previewEnabledSuite(writes: Bool = true) -> UserDefaults {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(writes, in: defaults)
+        return defaults
+    }
+
+    func testLinkAfterMatchDryRunRefusesMissingAndAmbiguousParagraphs() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        probe.blocksByIdent[id] = [
+            previewBlock("Plan", style: "title", styleType: 0),
+            previewBlock("Intro paragraph"),
+            previewBlock("Intro paragraph"),
+            previewBlock("Body"),
+        ]
+        let runner = NoteRunner()
+        let missing =
+            [
+                "action": "insert_url", "id": id, "url": "https://example.com", "card": false, "afterMatch": "Nope",
+                "dryRun": true,
+            ] as [String: Any]
+        assertPreviewCode(
+            await previewFailure("notes_link", missing, defaults: defaults, probe: probe, runner: runner)?.code,
+            "paragraph_not_found"
+        )
+        let ambiguous =
+            [
+                "action": "insert_url", "id": id, "url": "https://example.com", "card": false,
+                "afterMatch": "Intro paragraph", "dryRun": true,
+            ] as [String: Any]
+        assertPreviewCode(
+            await previewFailure("notes_link", ambiguous, defaults: defaults, probe: probe, runner: runner)?.code,
+            "ambiguous_paragraph"
+        )
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        // One matching paragraph (the match normalized as the bridge normalizes
+        // it: glyphs gone, ends trimmed) previews, and the apply under the
+        // previewed arguments still works.
+        probe.blocksByIdent[id] = [previewBlock("Plan", style: "title", styleType: 0), previewBlock("Intro paragraph")]
+        let preview = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: [
+                "id": id, "action": "insert_url", "url": "https://example.com", "card": false,
+                "afterMatch": "  Intro paragraph\u{FFFC} ", "dryRun": true,
+            ],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(preview["placement"] as? String, "afterMatch")
+        let token = try XCTUnwrap(preview["revisionBefore"] as? String)
+        _ = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: [
+                "id": id, "action": "insert_url", "url": "https://example.com", "card": false,
+                "afterMatch": "  Intro paragraph\u{FFFC} ", "revisionBefore": token,
+            ],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["link.url"])
+    }
+
+    func testLinkInsertDryRunRefusesMissingAndSelfTargets() async {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        let target = "22222222-3333-4444-5555-666666666666"
+        probe.scriptIDByIdent[target] = "x-coredata://STORE/ICNote/p999"
+        probe.missingIdents = [target]
+        let runner = NoteRunner()
+        let missing = await previewFailure(
+            "notes_link",
+            ["action": "insert", "id": id, "target": target, "dryRun": true],
+            defaults: defaults,
+            probe: probe,
+            runner: runner
+        )
+        XCTAssertEqual(missing?.code, "note_not_found")
+        let selfLink = await previewFailure(
+            "notes_link",
+            ["action": "insert", "id": id, "target": id, "dryRun": true],
+            defaults: defaults,
+            probe: probe,
+            runner: runner
+        )
+        XCTAssertEqual(selfLink?.code, "invalid_target")
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testLinkAfterMatchWithGlyphParagraphDefersToTheBridgeDryRun() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        // A paragraph holding a link chip can match by its displayed text, which
+        // a block read does not carry; the bridge dry run arbitrates.
+        probe.blocksByIdent[id] = [
+            previewBlock("Plan", style: "title", styleType: 0),
+            previewBlock("See the linked note", objects: ["note_link"]),
+        ]
+        probe.dryLinkError = NotesPrivate.Failure(
+            code: "paragraph_not_found",
+            message: "No visible paragraph exactly matches afterMatch"
+        )
+        let runner = NoteRunner()
+        let arguments =
+            [
+                "action": "insert_url", "id": id, "url": "https://example.com", "card": false,
+                "afterMatch": "See the linked note", "dryRun": true,
+            ] as [String: Any]
+        assertPreviewCode(
+            await previewFailure("notes_link", arguments, defaults: defaults, probe: probe, runner: runner)?.code,
+            "paragraph_not_found"
+        )
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        probe.dryLinkError = nil
+        let preview = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: arguments,
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertNotNil(preview["revisionBefore"] as? String)
+        XCTAssertTrue(probe.writes.isEmpty)
+    }
+
+    func testSectionLinkDryRunRefusesMissingAndAmbiguousHeadingAndParagraph() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        probe.blocksByIdent[id] = [
+            previewBlock("Plan", style: "title", styleType: 0),
+            previewBlock("Work", style: "heading", styleType: 1),
+            previewBlock("Work", style: "subheading", styleType: 2),
+            previewBlock("Planning", style: "heading", styleType: 1),
+        ]
+        let paragraphID = "11111111-2222-3333-4444-555555555555"
+        probe.paragraphsByIdent[id] = [
+            ["text": "Plan", "identifier": "AAAAAAAA-0000-0000-0000-000000000000"],
+            ["text": "Work", "identifiers": [paragraphID]],
+        ]
+        let runner = NoteRunner()
+        func section(_ extra: [String: Any]) -> [String: Any] {
+            var arguments: [String: Any] = ["action": "insert_section", "id": id, "dryRun": true]
+            for (key, value) in extra { arguments[key] = value }
+            return arguments
+        }
+        assertPreviewCode(
+            await previewFailure(
+                "notes_link",
+                section(["heading": "Nope"]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "invalid_request"
+        )
+        assertPreviewCode(
+            await previewFailure(
+                "notes_link",
+                section(["heading": "Work"]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "ambiguous_paragraph"
+        )
+        assertPreviewCode(
+            await previewFailure(
+                "notes_link",
+                section(["paragraphId": "99999999-8888-7777-6666-555555555555"]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "invalid_request"
+        )
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        // A heading contained by exactly one candidate, and a paragraph ID the
+        // target carries, preview; so does the first heading when neither is named.
+        for arguments in [section(["heading": "planning"]), section(["paragraphId": paragraphID]), section([:])] {
+            let preview = try await NotesPrivate.run(
+                tool: "notes_link",
+                arguments: arguments,
+                defaults: defaults,
+                bridge: probe.bridge(),
+                runner: runner
+            )
+            XCTAssertNotNil(preview["revisionBefore"] as? String)
+        }
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        probe.blocksByIdent[id] = [previewBlock("Plan", style: "title", styleType: 0), previewBlock("Body")]
+        assertPreviewCode(
+            await previewFailure("notes_link", section([:]), defaults: defaults, probe: probe, runner: runner)?.code,
+            "invalid_request"
+        )
+    }
+
+    func testCrossNoteSectionLinkDryRunBindsAndVerifiesTheTarget() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        let target = "22222222-3333-4444-5555-666666666666"
+        let targetScript = "x-coredata://STORE/ICNote/p999"
+        probe.scriptIDByIdent[id] = other
+        probe.scriptIDByIdent[target] = targetScript
+        probe.folderByScriptID[targetScript] = "TARGET-FOLDER"
+        probe.blocksByIdent[target] = [
+            previewBlock("Other", style: "title", styleType: 0),
+            previewBlock("Work", style: "heading", styleType: 1),
+        ]
+        let runner = NoteRunner()
+        let base: [String: Any] = [
+            "action": "insert_section", "id": id, "target": target, "heading": "Work", "dryRun": true,
+        ]
+        // No target folder (the builder cannot tell the mixed id forms apart,
+        // so the preview must): refused up front.
+        assertPreviewCode(
+            await previewFailure("notes_link", base, defaults: defaults, probe: probe, runner: runner)?.code,
+            "invalid_target_folder"
+        )
+        // A target folder the note is provably not in: refused up front.
+        var wrongFolder = base
+        wrongFolder["targetFolderIdentifier"] = "ELSEWHERE"
+        assertPreviewCode(
+            await previewFailure("notes_link", wrongFolder, defaults: defaults, probe: probe, runner: runner)?.code,
+            "folder_changed"
+        )
+        // A missing target note: refused up front.
+        probe.missingIdents = [target]
+        var rightFolder = base
+        rightFolder["targetFolderIdentifier"] = "TARGET-FOLDER"
+        assertPreviewCode(
+            await previewFailure("notes_link", rightFolder, defaults: defaults, probe: probe, runner: runner)?.code,
+            "note_not_found"
+        )
+        probe.missingIdents = []
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        let preview = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: rightFolder,
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        let token = try XCTUnwrap(preview["revisionBefore"] as? String)
+        let bound = try decodeMoveRevision(token, what: "section link")
+        XCTAssertEqual(bound.targetNote, targetScript)
+        XCTAssertEqual(bound.targetFolder, "f")
+        XCTAssertEqual(bound.targetHash, NotesContentHash.hash(of: "Plan"))
+
+        // The apply under the previewed arguments works.
+        var apply = rightFolder
+        apply.removeValue(forKey: "dryRun")
+        apply["revisionBefore"] = token
+        _ = try await NotesPrivate.run(
+            tool: "notes_link",
+            arguments: apply,
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["link.section"])
+
+        // The target's text changed since the preview: stale, nothing written.
+        runner.plain = "Changed"
+        var changedApply = apply
+        changedApply["revisionBefore"] = token
+        assertPreviewCode(
+            await previewFailure("notes_link", changedApply, defaults: defaults, probe: probe, runner: runner)?.code,
+            "stale"
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["link.section"])
+    }
+
+    func testChecklistSetDryRunRefusesMissingAmbiguousAndOutOfRangeItems() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        probe.checklistTexts = ["Milk", "Eggs", "Milk"]
+        let runner = NoteRunner()
+        func set(_ extra: [String: Any]) -> [String: Any] {
+            var arguments: [String: Any] = ["action": "set", "id": id, "done": true, "dryRun": true]
+            for (key, value) in extra { arguments[key] = value }
+            return arguments
+        }
+        assertPreviewCode(
+            await previewFailure(
+                "notes_checklist",
+                set(["text": "Bread"]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "item_not_found"
+        )
+        assertPreviewCode(
+            await previewFailure(
+                "notes_checklist",
+                set(["text": "milk"]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "item_ambiguous"
+        )
+        assertPreviewCode(
+            await previewFailure(
+                "notes_checklist",
+                set(["index": 5]),
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "invalid_index"
+        )
+        XCTAssertTrue(probe.writes.isEmpty)
+
+        // An in-range index and an exact text preview, and the apply works.
+        let byIndex = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: set(["index": 1]),
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        let token = try XCTUnwrap(byIndex["revisionBefore"] as? String)
+        _ = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: ["action": "set", "id": id, "done": true, "index": 1, "revisionBefore": token],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["checklist.set"])
+        _ = try await NotesPrivate.run(
+            tool: "notes_checklist",
+            arguments: set(["text": "eggs"]),
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["checklist.set"])
+    }
+
+    func testChangeTokenBindsItsArgumentsAndOldTokensStillApply() async throws {
+        let defaults = previewEnabledSuite()
+        let probe = PreviewProbe()
+        probe.scriptIDByIdent[id] = other
+        let runner = NoteRunner()
+
+        // Tags: a dry run's token refuses different tags at apply time.
+        let tagPreview = try await NotesPrivate.run(
+            tool: "notes_native_tags",
+            arguments: ["action": "add", "id": id, "tags": ["a"], "dryRun": true],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        let tagToken = try XCTUnwrap(tagPreview["revisionBefore"] as? String)
+        assertPreviewCode(
+            await previewFailure(
+                "notes_native_tags",
+                ["action": "add", "id": id, "tags": ["b"], "revisionBefore": tagToken],
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "stale"
+        )
+        XCTAssertTrue(probe.writes.isEmpty)
+        _ = try await NotesPrivate.run(
+            tool: "notes_native_tags",
+            arguments: ["action": "add", "id": id, "tags": ["a"], "revisionBefore": tagToken],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["tags.change"])
+
+        // Table create: a dry run's token refuses different rows at apply time.
+        let tablePreview = try await NotesPrivate.run(
+            tool: "notes_table",
+            arguments: ["action": "create", "id": id, "rows": [["a"]], "dryRun": true],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        let tableToken = try XCTUnwrap(tablePreview["revisionBefore"] as? String)
+        assertPreviewCode(
+            await previewFailure(
+                "notes_table",
+                ["action": "create", "id": id, "rows": [["b"]], "revisionBefore": tableToken],
+                defaults: defaults,
+                probe: probe,
+                runner: runner
+            )?.code,
+            "stale"
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["tags.change"])
+
+        // A token minted before arguments were bound carries no digest and
+        // still applies under its note, folder, and hash.
+        let oldToken = encodeMoveRevision(
+            MoveRevision(note: other, folder: "f", hash: NotesContentHash.hash(of: "Plan"))
+        )
+        _ = try await NotesPrivate.run(
+            tool: "notes_native_tags",
+            arguments: ["action": "add", "id": id, "tags": ["anything"], "revisionBefore": oldToken],
+            defaults: defaults,
+            bridge: probe.bridge(),
+            runner: runner
+        )
+        XCTAssertEqual(probe.writes.map(\.action), ["tags.change", "tags.change"])
     }
 
     func testCreateMarkdownTitleBecomesAHeadingOnlyWhenNeeded() throws {

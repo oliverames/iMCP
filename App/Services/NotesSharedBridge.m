@@ -3677,11 +3677,13 @@ static NSString *displayedParagraphTextForMatch(id note, NSAttributedString *bod
     return normalizedParagraphTextForMatch(text);
 }
 
-/// Puts `insertion` right after the one paragraph that `match` names by its visible text, taking
-/// that paragraph's style, as the engine's after-match link does. No match, or several, refuses.
-static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion, NSString *match) {
+/// The range of the one paragraph `match` names by its visible text, as
+/// `insertAfterMatchingParagraph` finds it: normalized whole-paragraph equality, or the
+/// displayed text of a paragraph holding an attachment glyph. No match, or several, refuses.
+/// Shared by the writing call and the dry run, so a preview resolves exactly as an apply does.
+static NSRange resolveAfterMatchingParagraph(id note, NSString *match) {
     NSAttributedString *body = bodyOf(note);
-    if (!body.length || !insertion.length || !match.length) fail(@"invalid_request", @"note, insertion, and afterMatch are required");
+    if (!body.length || !match.length) fail(@"invalid_request", @"note and afterMatch are required");
     NSManagedObjectContext *moc = [(NSManagedObject *)note managedObjectContext];
     NSString *s = body.string;
     NSString *wanted = normalizedParagraphTextForMatch(match);
@@ -3703,6 +3705,15 @@ static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion,
     }
     if (matches == 0) fail(@"paragraph_not_found", @"No visible paragraph exactly matches afterMatch");
     if (matches > 1) fail(@"ambiguous_paragraph", @"More than one visible paragraph exactly matches afterMatch");
+    return found;
+}
+
+/// Puts `insertion` right after the one paragraph that `match` names by its visible text, taking
+/// that paragraph's style, as the engine's after-match link does. No match, or several, refuses.
+static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion, NSString *match) {
+    NSAttributedString *body = bodyOf(note);
+    if (!body.length || !insertion.length || !match.length) fail(@"invalid_request", @"note, insertion, and afterMatch are required");
+    NSRange found = resolveAfterMatchingParagraph(note, match);
     NSMutableAttributedString *styled = [insertion mutableCopy];
     if (found.length && found.location < body.length) {
         id style = [body attribute:paragraphStyleKey() atIndex:found.location effectiveRange:nil];
@@ -3721,6 +3732,13 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         requireFolder(note, args[@"folderIdentifier"]);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
         if ([note objectID] == [target objectID] || [noteURI(note) isEqualToString:noteURI(target)]) fail(@"invalid_target", @"A note cannot link to itself.");
+        if ([args[@"dryRun"] boolValue]) {
+            // A preview: the checks above and the after-match resolution, without creating
+            // the link attachment or writing anything.
+            NSString *dryAfterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
+            if (dryAfterMatch.length) (void)resolveAfterMatchingParagraph(note, dryAfterMatch);
+            return @{ @"id" : nn(noteURI(note)), @"targetUrl" : nn(deepLink(target)), @"placement" : dryAfterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : dryAfterMatch.length ? dryAfterMatch : (id)[NSNull null], @"dryRun" : @YES };
+        }
         Class ia = cls(@"ICInlineAttachment");
         id inlineAtt = nil;
         SEL s3 = SEL_(newLinkAttachmentToNote:fromNote:parentAttachment:);
@@ -3789,6 +3807,12 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
         BOOL card = [args[@"card"] boolValue] && metadata.length > 0;
         NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
+        if ([args[@"dryRun"] boolValue]) {
+            // A preview: the checks above and the after-match resolution, without creating
+            // the link (or its card attachment) or writing anything.
+            if (afterMatch.length) (void)resolveAfterMatchingParagraph(note, afterMatch);
+            return @{ @"id" : nn(noteURI(note)), @"url" : nn(url.absoluteString), @"kind" : [args[@"card"] boolValue] ? @"card" : @"link", @"placement" : afterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : afterMatch.length ? afterMatch : (id)[NSNull null], @"dryRun" : @YES };
+        }
         NSMutableAttributedString *add = [NSMutableAttributedString new];
         if (!afterMatch.length) {
             NSAttributedString *sep = separatorFor(bodyOf(note));
