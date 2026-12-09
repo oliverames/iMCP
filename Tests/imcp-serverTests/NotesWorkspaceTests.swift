@@ -136,6 +136,10 @@ final class NotesWorkspaceTests: XCTestCase {
         var received: [String: [[String: Value]]] = [:]
         var error: (any Error)?
         var blockFirstCall = false
+        /// The checklist item texts a `notes_checklist` get returns.
+        var checklistItemTexts: [String] = []
+        /// The items a batch dry run returns, when set.
+        var batchDryItems: [[String: Value]]?
 
         func tool(named name: String) -> Tool {
             Tool(
@@ -145,15 +149,36 @@ final class NotesWorkspaceTests: XCTestCase {
                 annotations: .init(title: name, readOnlyHint: false, openWorldHint: false)
             ) { arguments in
                 self.received[name, default: []].append(arguments)
+                if name == "notes_checklist", arguments["action"]?.stringValue == "get" {
+                    let items: [Value] = self.checklistItemTexts.enumerated().map { index, text in
+                        .object([
+                            "index": .int(index), "text": .string(text), "done": .bool(false),
+                        ])
+                    }
+                    return Value.object(["items": .array(items), "total": .int(items.count)])
+                }
                 if let error = self.error { throw error }
-                let result: Value = .object(["native": .string(name)])
-                return result
+                if arguments["dryRun"]?.boolValue == true, let items = self.batchDryItems,
+                    name == "notes_batch_delete" || name == "notes_batch_move"
+                {
+                    return Value.object([
+                        "dryRun": .bool(true),
+                        "items": .array(items.map { Value.object($0) }),
+                    ])
+                }
+                var result: [String: Value] = ["native": .string(name)]
+                if arguments["dryRun"]?.boolValue == true {
+                    result["revisionBefore"] = .string("fake-revision")
+                }
+                return .object(result)
             }
         }
 
         func dispatcher(store: NotesWorkspaceJournalStore) -> NotesWorkspaceMutateDispatcher {
             let names = [
                 "notes_pin", "notes_delete", "notes_add_attachment", "notes_edit", "notes_move",
+                "notes_checklist", "notes_native_tags", "notes_table", "notes_link",
+                "notes_batch_delete", "notes_batch_move",
             ]
             return NotesWorkspaceMutateDispatcher(
                 toolsProvider: { names.map { self.tool(named: $0) } },
@@ -162,6 +187,10 @@ final class NotesWorkspaceTests: XCTestCase {
         }
 
         func calls(to name: String) -> Int { received[name]?.count ?? 0 }
+
+        func checklistReads() -> Int {
+            received["notes_checklist"]?.filter { $0["action"]?.stringValue == "get" }.count ?? 0
+        }
     }
 
     private let pinArguments: [String: Value] = [
@@ -352,6 +381,287 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(fake.calls(to: "notes_pin"), 2)
     }
 
+    func testDispatcherExecutesDrawingPreviewAndPruneApply() async throws {
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+
+        let preview = try await dispatcher.run(
+            operationID: "operation-draw1",
+            tool: "notes_preview_drawing",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "svg": .string("<svg/>"),
+            ]
+        )
+        XCTAssertFalse(preview.isError)
+        // The preview reached notes_edit as a dry run and minted its token.
+        XCTAssertEqual(fake.received["notes_edit"]?.first?["dryRun"]?.boolValue, true)
+        XCTAssertEqual(preview.value.objectValue?["revisionBefore"]?.stringValue, "fake-revision")
+
+        let prune = try await dispatcher.run(
+            operationID: "operation-prune1",
+            tool: "notesctl_apply_prune_table",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "orphan_attachment": .string("ORPHAN"),
+                "visible_table": .string("VISIBLE"),
+                "revision_before": .string("prune-token"),
+            ]
+        )
+        XCTAssertFalse(prune.isError)
+        let pruneEdit = fake.received["notes_edit"]?.last?["edits"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(pruneEdit?["op"]?.stringValue, "prune_table")
+        XCTAssertEqual(
+            fake.received["notes_edit"]?.last?["revisionBefore"]?.stringValue,
+            "prune-token"
+        )
+    }
+
+    func testDispatcherExecutesChangeKindsOnce() async throws {
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+
+        let previewArguments: [String: Value] = [
+            "note_uuid": .string("NOTE-UUID"),
+            "folder_identifier": .string("FOLDER-UUID"),
+            "kind": .string("add_table"),
+            "change": .object(["rows": .array([.array([.string("a")])])]),
+        ]
+        let first = try await dispatcher.run(
+            operationID: "operation-kind1",
+            tool: "notes_preview_change",
+            arguments: previewArguments
+        )
+        XCTAssertFalse(first.isError)
+        XCTAssertEqual(fake.received["notes_table"]?.first?["action"]?.stringValue, "create")
+        XCTAssertEqual(fake.received["notes_table"]?.first?["dryRun"]?.boolValue, true)
+        XCTAssertEqual(first.value.objectValue?["revisionBefore"]?.stringValue, "fake-revision")
+
+        // A replay returns the recorded preview without running again.
+        let replay = try await dispatcher.run(
+            operationID: "operation-kind1",
+            tool: "notes_preview_change",
+            arguments: previewArguments
+        )
+        XCTAssertEqual(replay.value, first.value)
+        XCTAssertEqual(fake.calls(to: "notes_table"), 1)
+
+        // The same ID with a different change conflicts, across kinds.
+        var other = previewArguments
+        other["change"] = .object(["rows": .array([.array([.string("b")])])])
+        let conflict = try await dispatcher.run(
+            operationID: "operation-kind1",
+            tool: "notes_preview_change",
+            arguments: other
+        )
+        XCTAssertTrue(conflict.isError)
+        XCTAssertEqual(conflict.value.objectValue?["code"]?.stringValue, "operation_conflict")
+        XCTAssertEqual(fake.calls(to: "notes_table"), 1)
+
+        // An apply-kind executes its native tool with the preview's token.
+        let pin = try await dispatcher.run(
+            operationID: "operation-kind2",
+            tool: "notes_apply_change",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("pin"),
+                "change": .object([:]),
+                "revision_before": .string("pin-token"),
+            ]
+        )
+        XCTAssertFalse(pin.isError)
+        XCTAssertEqual(fake.received["notes_pin"]?.first?["pinned"]?.boolValue, true)
+        XCTAssertEqual(fake.received["notes_pin"]?.first?["revisionBefore"]?.stringValue, "pin-token")
+    }
+
+    func testDispatcherReportsInProgressForANewKind() async throws {
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let arguments: [String: Value] = [
+            "note_uuid": .string("NOTE-UUID"),
+            "folder_identifier": .string("FOLDER-UUID"),
+            "svg": .string("<svg/>"),
+            "svg_analysis_digest": .string("d1"),
+            "revision_before": .string("tok"),
+        ]
+        _ = try store.begin(
+            operationID: "operation-draw2",
+            digest: workspaceOperationDigest(tool: "notes_apply_drawing", arguments: arguments),
+            tool: "notes_apply_drawing",
+            started: 1
+        )
+        let dispatcher = fake.dispatcher(store: store)
+        let result = try await dispatcher.run(
+            operationID: "operation-draw2",
+            tool: "notes_apply_drawing",
+            arguments: arguments
+        )
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(result.value.objectValue?["code"]?.stringValue, "operation_in_progress")
+        XCTAssertEqual(fake.calls(to: "notes_edit"), 0)
+    }
+
+    func testDispatcherResolvesCheckMatchToAnIndex() async throws {
+        let fake = FakeNativeTools()
+        fake.checklistItemTexts = ["Buy milk", "Ship the release today", "Done thing"]
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+
+        let result = try await dispatcher.run(
+            operationID: "operation-match1",
+            tool: "notes_check",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "match": .string("ship"),
+            ]
+        )
+        XCTAssertFalse(result.isError)
+        XCTAssertEqual(fake.checklistReads(), 1)
+        let set = fake.received["notes_checklist"]?.last
+        XCTAssertEqual(set?["action"]?.stringValue, "set")
+        XCTAssertEqual(set?["index"]?.intValue, 1)
+        XCTAssertNil(set?["text"])
+        XCTAssertEqual(set?["done"]?.boolValue, true)
+
+        // The apply kind resolves the same way, with its token forwarded.
+        let apply = try await dispatcher.run(
+            operationID: "operation-match2",
+            tool: "notes_apply_change",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"),
+                "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("uncheck"),
+                "change": .object(["match": .string("milk")]),
+                "revision_before": .string("tok"),
+            ]
+        )
+        XCTAssertFalse(apply.isError)
+        XCTAssertEqual(fake.received["notes_checklist"]?.last?["index"]?.intValue, 0)
+        XCTAssertEqual(fake.received["notes_checklist"]?.last?["done"]?.boolValue, false)
+        XCTAssertEqual(fake.received["notes_checklist"]?.last?["revisionBefore"]?.stringValue, "tok")
+    }
+
+    func testDispatcherCheckMatchAmbiguousAndMissingAreJournaled() async throws {
+        let fake = FakeNativeTools()
+        fake.checklistItemTexts = ["apple pie", "apple tart"]
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+
+        let arguments: [String: Value] = [
+            "note_uuid": .string("NOTE-UUID"),
+            "folder_identifier": .string("FOLDER-UUID"),
+            "kind": .string("check"),
+            "change": .object(["match": .string("apple")]),
+        ]
+        let first = try await dispatcher.run(
+            operationID: "operation-match3",
+            tool: "notes_preview_change",
+            arguments: arguments
+        )
+        XCTAssertTrue(first.isError)
+        XCTAssertEqual(first.value.objectValue?["code"]?.stringValue, "ambiguous_paragraph")
+        // The set itself never ran, and a retry replays the recorded refusal
+        // without reading the checklist again.
+        XCTAssertEqual(fake.received["notes_checklist"]?.filter { $0["action"]?.stringValue == "set" }.count, 0)
+        let replay = try await dispatcher.run(
+            operationID: "operation-match3",
+            tool: "notes_preview_change",
+            arguments: arguments
+        )
+        XCTAssertEqual(replay.value, first.value)
+        XCTAssertEqual(fake.checklistReads(), 1)
+
+        let missing = try await dispatcher.run(
+            operationID: "operation-match4",
+            tool: "notes_preview_change",
+            arguments: [
+                "note_uuid": .string("NOTE-UUID"), "folder_identifier": .string("FOLDER-UUID"),
+                "kind": .string("check"),
+                "change": .object(["match": .string("zzz")]),
+            ]
+        )
+        XCTAssertEqual(missing.value.objectValue?["code"]?.stringValue, "invalid_request")
+        XCTAssertEqual(missing.value.objectValue?["message"]?.stringValue, "Checklist item not found")
+    }
+
+    func testDispatcherBatchPreviewValidatesSuppliedFoldersPerItem() async throws {
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+        // UUID-shaped folders in a comparable form prove the mismatch.
+        let uuidArguments: [String: Value] = [
+            "operation": .string("trash"),
+            "notes": .array([
+                .object([
+                    "identifier": .string("11111111-1111-1111-1111-111111111111"),
+                    "folderIdentifier": .string("AAAAAAAA-1111-1111-1111-111111111111"),
+                ]),
+                .object([
+                    "identifier": .string("22222222-2222-2222-2222-222222222222"),
+                    "folderIdentifier": .string("BBBBBBBB-2222-2222-2222-222222222222"),
+                ]),
+            ]),
+        ]
+        fake.batchDryItems = [
+            [
+                "identifier": .string("11111111-1111-1111-1111-111111111111"),
+                "folderIdentifier": .string("aaaaaaaa-1111-1111-1111-111111111111"),
+                "ifFolderIdentifier": .string("aaaaaaaa-1111-1111-1111-111111111111"),
+                "ifRevision": .string("tok1"),
+            ],
+            [
+                "identifier": .string("22222222-2222-2222-2222-222222222222"),
+                "folderIdentifier": .string("CCCCCCCC-3333-3333-3333-333333333333"),
+                "ifFolderIdentifier": .string("CCCCCCCC-3333-3333-3333-333333333333"),
+                "ifRevision": .string("tok2"),
+            ],
+        ]
+        let result = try await dispatcher.run(
+            operationID: "operation-batch1",
+            tool: "notes_preview_batch",
+            arguments: uuidArguments
+        )
+        XCTAssertFalse(result.isError)
+        let items = result.value.objectValue?["items"]?.arrayValue
+        XCTAssertEqual(items?.count, 2)
+        // The matching note keeps its reviewed item, case-insensitively.
+        XCTAssertEqual(items?.first?.objectValue?["ifRevision"]?.stringValue, "tok1")
+        // The mismatched note is a per-item error with no token to apply.
+        let failed = items?.last?.objectValue
+        XCTAssertEqual(failed?["id"]?.stringValue, "22222222-2222-2222-2222-222222222222")
+        XCTAssertEqual(
+            failed?["error"]?.stringValue,
+            "the note is not in folder BBBBBBBB-2222-2222-2222-222222222222 anymore"
+        )
+        XCTAssertNil(failed?["ifRevision"])
+
+        // A replay returns the validated items without another dry run.
+        let replay = try await dispatcher.run(
+            operationID: "operation-batch1",
+            tool: "notes_preview_batch",
+            arguments: uuidArguments
+        )
+        XCTAssertEqual(replay.value, result.value)
+        XCTAssertEqual(fake.calls(to: "notes_batch_delete"), 1)
+    }
+
+    func testJournalAbandonWithWrongDigestKeepsTheEntry() throws {
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        _ = try store.begin(operationID: "operation-0003", digest: "aaa", tool: "notes_pin", started: 1)
+        try store.abandon(operationID: "operation-0003", digest: "zzz")
+        XCTAssertEqual(store.entries().map(\.operationID), ["operation-0003"])
+        XCTAssertEqual(
+            try store.begin(operationID: "operation-0003", digest: "aaa", tool: "notes_pin", started: 2),
+            .inProgress
+        )
+    }
+
     // MARK: - Dispatch plans
 
     private func plan(_ tool: String, _ arguments: [String: Value]) throws -> WorkspaceMutatePlan {
@@ -459,48 +769,9 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(edit?["key"]?.stringValue, "ISBN")
     }
 
-    func testChangeKindsThatHaveNoNativePairAreRefused() {
-        for (tool, arguments) in [
-            (
-                "notes_preview_drawing",
-                ["note_uuid": .string("N"), "folder_identifier": .string("F"), "svg": .string("<svg/>")]
-                    as [String: Value]
-            ),
-            (
-                "notes_apply_prune_table",
-                [
-                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
-                    "orphan_attachment": .string("O"), "visible_table": .string("V"),
-                    "revision_before": .string("r"),
-                ] as [String: Value]
-            ),
-            (
-                "notes_apply_change",
-                [
-                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
-                    "kind": .string("add_table"),
-                    "change": .object(["rows": .array([.array([.string("a")])])]),
-                    "revision_before": .string("r"),
-                ] as [String: Value]
-            ),
-        ] {
-            XCTAssertThrowsError(try plan(tool, arguments)) { error in
-                XCTAssertEqual((error as? WorkspaceMutateError)?.code, "unsupported_change", tool)
-            }
-        }
-        // The supported change kinds plan onto notes_edit.
-        XCTAssertEqual(
-            ((try? plan(
-                "notes_preview_change",
-                [
-                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
-                    "kind": .string("edit"),
-                    "change": .object(["operations": .array([.object(["op": .string("replace")])])]),
-                ]
-            ))?.tool),
-            "notes_edit"
-        )
-        // A highlight without a match has nothing for notes_edit to name.
+    func testChangeKindsWithoutNativeEquivalentAreRefused() {
+        // A highlight without a match has nothing for notes_edit to name (the
+        // engine highlights the whole note; notes_edit formats one stretch).
         XCTAssertThrowsError(
             try plan(
                 "notes_preview_change",
@@ -513,6 +784,451 @@ final class NotesWorkspaceTests: XCTestCase {
         ) { error in
             XCTAssertEqual((error as? WorkspaceMutateError)?.code, "unsupported_change")
         }
+        // An add_table without rows asks for the engine's empty table, which
+        // the native table create cannot express (it builds from row text).
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_change",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "kind": .string("add_table"),
+                    "change": .object([:]),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "unsupported_change")
+        }
+        // An unknown kind is the engine builder's whole-call refusal.
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_change",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "kind": .string("bogus"),
+                    "change": .object([:]),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+        // The edit kind still plans onto notes_edit.
+        XCTAssertEqual(
+            ((try? plan(
+                "notes_preview_change",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "kind": .string("edit"),
+                    "change": .object(["operations": .array([.object(["op": .string("replace")])])]),
+                ]
+            ))?.tool),
+            "notes_edit"
+        )
+    }
+
+    func testPlansForDrawingPair() throws {
+        let preview = try plan(
+            "notes_preview_drawing",
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "svg": .string("<svg/>"), "allow_svg_loss": .array([.string("drop-content")]),
+                "svg_analysis_digest": .string("d1"),
+            ]
+        )
+        XCTAssertEqual(preview.tool, "notes_edit")
+        XCTAssertEqual(preview.arguments["dryRun"]?.boolValue, true)
+        XCTAssertNil(preview.arguments["revisionBefore"])
+        let edit = preview.arguments["edits"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(edit?["op"]?.stringValue, "insert_drawing")
+        XCTAssertEqual(edit?["svg"]?.stringValue, "<svg/>")
+        XCTAssertEqual(edit?["svg_analysis_digest"]?.stringValue, "d1")
+
+        let apply = try plan(
+            "notes_apply_drawing",
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "drawing": .object(["strokes": .array([])]),
+                "revision_before": .string("tok"),
+            ]
+        )
+        XCTAssertEqual(apply.arguments["revisionBefore"]?.stringValue, "tok")
+        XCTAssertNil(apply.arguments["dryRun"])
+
+        // Exactly one of svg and drawing, as the engine's builder requires.
+        for arguments in [
+            ["note_uuid": .string("N"), "folder_identifier": .string("F")] as [String: Value],
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "svg": .string("<svg/>"),
+                "drawing": .object(["strokes": .array([])]),
+            ],
+        ] {
+            XCTAssertThrowsError(try plan("notes_preview_drawing", arguments)) { error in
+                XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+            }
+        }
+        // Loss keys go with svg only, and an SVG apply needs the digest.
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_drawing",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "drawing": .object(["strokes": .array([])]),
+                    "allow_svg_loss": .array([]),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+        XCTAssertThrowsError(
+            try plan(
+                "notes_apply_drawing",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "svg": .string("<svg/>"), "revision_before": .string("tok"),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+    }
+
+    func testPlansForPrunePair() throws {
+        let preview = try plan(
+            "notes_preview_prune_table",
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "orphan_attachment": .string("O"), "visible_table": .string("V"),
+            ]
+        )
+        XCTAssertEqual(preview.tool, "notes_edit")
+        XCTAssertEqual(preview.arguments["dryRun"]?.boolValue, true)
+        let edit = preview.arguments["edits"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(edit?["op"]?.stringValue, "prune_table")
+        XCTAssertEqual(edit?["orphan_attachment"]?.stringValue, "O")
+        XCTAssertEqual(edit?["visible_table"]?.stringValue, "V")
+
+        let apply = try plan(
+            "notes_apply_prune_table",
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "orphan_attachment": .string("O"), "visible_table": .string("V"),
+                "revision_before": .string("tok"),
+            ]
+        )
+        XCTAssertEqual(apply.arguments["revisionBefore"]?.stringValue, "tok")
+
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_prune_table",
+                [
+                    "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                    "orphan_attachment": .string("o"), "visible_table": .string("O"),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+    }
+
+    private func changeArguments(_ kind: String, _ change: [String: Value]) -> [String: Value] {
+        [
+            "note_uuid": .string("N"), "folder_identifier": .string("F"),
+            "kind": .string(kind), "change": .object(change),
+        ]
+    }
+
+    func testPlansForChangeKinds() throws {
+        // add_table: scalar cells become their text, as the engine normalizes them.
+        let table = try plan(
+            "notes_preview_change",
+            changeArguments(
+                "add_table",
+                [
+                    "rows": .array([
+                        .array([.string("a"), .int(2), .bool(true), .null])
+                    ])
+                ]
+            )
+        )
+        XCTAssertEqual(table.tool, "notes_table")
+        XCTAssertEqual(table.arguments["action"]?.stringValue, "create")
+        XCTAssertEqual(table.arguments["dryRun"]?.boolValue, true)
+        XCTAssertEqual(
+            table.arguments["rows"]?.arrayValue?.first?.arrayValue?.compactMap(\.stringValue),
+            ["a", "2", "True", ""]
+        )
+
+        // link modes map onto the matching notes_link actions.
+        let rawLink = try plan(
+            "notes_preview_change",
+            changeArguments(
+                "link",
+                [
+                    "mode": .string("url"), "url": .string("https://example.com"),
+                    "after_match": .string("Intro"),
+                ]
+            )
+        )
+        XCTAssertEqual(rawLink.tool, "notes_link")
+        XCTAssertEqual(rawLink.arguments["action"]?.stringValue, "insert_url")
+        XCTAssertEqual(rawLink.arguments["card"]?.boolValue, false)
+        XCTAssertEqual(rawLink.arguments["afterMatch"]?.stringValue, "Intro")
+
+        let textLink = try plan(
+            "notes_apply_change",
+            [
+                "note_uuid": .string("N"), "folder_identifier": .string("F"),
+                "kind": .string("link"),
+                "change": .object([
+                    "mode": .string("text"), "url": .string("https://example.com"),
+                    "text": .string("Example"),
+                ]),
+                "revision_before": .string("tok"),
+            ]
+        )
+        XCTAssertEqual(textLink.arguments["label"]?.stringValue, "Example")
+        XCTAssertEqual(textLink.arguments["revisionBefore"]?.stringValue, "tok")
+
+        let noteLink = try plan(
+            "notes_preview_change",
+            changeArguments(
+                "link",
+                [
+                    "mode": .string("note"), "target_note_uuid": .string("T"),
+                ]
+            )
+        )
+        XCTAssertEqual(noteLink.arguments["action"]?.stringValue, "insert")
+        XCTAssertEqual(noteLink.arguments["target"]?.stringValue, "T")
+
+        let card = try plan(
+            "notes_preview_change",
+            changeArguments("link_card", ["url": .string("https://example.com/page")])
+        )
+        XCTAssertEqual(card.tool, "notes_link")
+        XCTAssertEqual(card.arguments["card"]?.boolValue, true)
+
+        // section_link carries its keys onto insert_section.
+        let section = try plan(
+            "notes_preview_change",
+            changeArguments(
+                "section_link",
+                [
+                    "heading": .string("Gear"), "position": .string("below_title"),
+                    "clear_existing_section_links": .bool(true),
+                ]
+            )
+        )
+        XCTAssertEqual(section.tool, "notes_link")
+        XCTAssertEqual(section.arguments["action"]?.stringValue, "insert_section")
+        XCTAssertEqual(section.arguments["heading"]?.stringValue, "Gear")
+        XCTAssertEqual(section.arguments["position"]?.stringValue, "below_title")
+        XCTAssertEqual(section.arguments["clearExistingSectionLinks"]?.boolValue, true)
+
+        // checklist_add: checked starts the items done, replace replaces.
+        let checklistAdd = try plan(
+            "notes_preview_change",
+            changeArguments(
+                "checklist_add",
+                [
+                    "items": .array([.string("milk")]), "checked": .bool(true), "replace": .bool(true),
+                ]
+            )
+        )
+        XCTAssertEqual(checklistAdd.tool, "notes_checklist")
+        XCTAssertEqual(checklistAdd.arguments["action"]?.stringValue, "add")
+        XCTAssertEqual(checklistAdd.arguments["done"]?.boolValue, true)
+        XCTAssertEqual(checklistAdd.arguments["replace"]?.boolValue, true)
+
+        // check by match resolves through the plan's checklistMatch.
+        let check = try plan(
+            "notes_preview_change",
+            changeArguments("check", ["match": .string("ship")])
+        )
+        XCTAssertEqual(check.tool, "notes_checklist")
+        XCTAssertEqual(check.checklistMatch, "ship")
+        XCTAssertEqual(check.arguments["done"]?.boolValue, true)
+
+        let index = try plan(
+            "notes_preview_change",
+            changeArguments("uncheck", ["index": .int(3)])
+        )
+        XCTAssertNil(index.checklistMatch)
+        XCTAssertEqual(index.arguments["index"]?.intValue, 3)
+
+        // tags and pin.
+        let tags = try plan(
+            "notes_preview_change",
+            changeArguments("add_tags", ["tags": .array([.string("work")])])
+        )
+        XCTAssertEqual(tags.tool, "notes_native_tags")
+        XCTAssertEqual(tags.arguments["action"]?.stringValue, "add")
+
+        let pin = try plan("notes_preview_change", changeArguments("pin", [:]))
+        XCTAssertEqual(pin.tool, "notes_pin")
+        XCTAssertEqual(pin.arguments["pinned"]?.boolValue, true)
+    }
+
+    func testChangeKindStructuralRefusals() {
+        let cases: [[String: Value]] = [
+            // An unknown key of the kind.
+            changeArguments("pin", ["bogus": .bool(true)]),
+            // A link mode without exactly its keys.
+            changeArguments("link", ["mode": .string("text"), "url": .string("https://example.com")]),
+            changeArguments("link", ["mode": .string("bogus")]),
+            // A check takes exactly one of index and match.
+            changeArguments("check", ["index": .int(1), "match": .string("x")]),
+            changeArguments("check", [:]),
+            changeArguments("check", ["index": .string("1")]),
+            changeArguments("check", ["index": .int(-1)]),
+            // A section link takes heading or paragraph_id, not both.
+            changeArguments("section_link", ["heading": .string("H"), "paragraph_id": .string("P")]),
+            changeArguments("section_link", ["position": .string("middle")]),
+            changeArguments("section_link", ["target_folder_identifier": .string("TF")]),
+            // A link card needs an http or https address.
+            changeArguments("link_card", ["url": .string("ftp://example.com")]),
+            // Table rows are lists of scalar cells.
+            changeArguments("add_table", ["rows": .array([.string("notalist")])]),
+            changeArguments("add_table", ["rows": .array([.array([.array([])])])]),
+        ]
+        for arguments in cases {
+            XCTAssertThrowsError(try plan("notes_preview_change", arguments)) { error in
+                XCTAssertEqual(
+                    (error as? WorkspaceMutateError)?.code,
+                    "invalid_argument",
+                    "\(arguments["kind"]?.stringValue ?? "?")"
+                )
+            }
+        }
+        // A section link into another note (both UUIDs) needs its folder.
+        let other = "11111111-1111-1111-1111-111111111111"
+        let selfID = "22222222-2222-2222-2222-222222222222"
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_change",
+                [
+                    "note_uuid": .string(selfID), "folder_identifier": .string("F"),
+                    "kind": .string("section_link"),
+                    "change": .object(["target_note_uuid": .string(other)]),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+    }
+
+    func testChecklistMatchResolution() {
+        // An exact (case-insensitive) item beats containing items.
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("milk", itemTexts: ["buy milk", "Milk", "milkshake"]),
+            .found(1)
+        )
+        // Otherwise exactly one containing item wins.
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("ship", itemTexts: ["buy milk", "Ship the release", "done"]),
+            .found(1)
+        )
+        // Several exact items are ambiguous, as are several containing ones.
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("milk", itemTexts: ["milk", "MILK"]),
+            .failure(
+                code: "ambiguous_paragraph",
+                message: "match fits 2 checklist items; use a longer match or the item index"
+            )
+        )
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("apple", itemTexts: ["apple pie", "apple tart"]),
+            .failure(
+                code: "ambiguous_paragraph",
+                message: "match fits 2 checklist items; use a longer match or the item index"
+            )
+        )
+        // None, and a blank needle, are not found.
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("zzz", itemTexts: ["milk"]),
+            .failure(code: "invalid_request", message: "Checklist item not found")
+        )
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("  ", itemTexts: ["milk"]),
+            .failure(code: "invalid_request", message: "Checklist item not found")
+        )
+        // Attachment glyphs are dropped and the ends trimmed, as the engine compares.
+        XCTAssertEqual(
+            workspaceResolveChecklistMatch("tag item", itemTexts: ["\u{FFFC}tag item "]),
+            .found(0)
+        )
+    }
+
+    func testBatchPreviewPlanCarriesFolderGuardsAndRefusesEmptyFolders() throws {
+        let preview = try plan(
+            "notes_preview_batch",
+            [
+                "operation": .string("trash"),
+                "notes": .array([
+                    .object(["identifier": .string("N1"), "folderIdentifier": .string("F1")])
+                ]),
+            ]
+        )
+        XCTAssertEqual(
+            preview.batchFolderGuards,
+            [WorkspaceBatchFolderGuard(identifier: "N1", folderIdentifier: "F1")]
+        )
+        XCTAssertThrowsError(
+            try plan(
+                "notes_preview_batch",
+                [
+                    "operation": .string("trash"),
+                    "notes": .array([
+                        .object(["identifier": .string("N1"), "folderIdentifier": .string("")])
+                    ]),
+                ]
+            )
+        ) { error in
+            XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+        }
+    }
+
+    func testBatchPreviewFolderValidationForms() {
+        let item: Value = .object([
+            "identifier": .string("N1"),
+            "folderIdentifier": .string("AAAAAAAA-1111-1111-1111-111111111111"),
+            "folderScriptIdentifier": .string("x-coredata://STORE/ICFolder/p7"),
+            "ifFolderIdentifier": .string("AAAAAAAA-1111-1111-1111-111111111111"),
+            "ifRevision": .string("tok"),
+        ])
+        func validated(_ supplied: String, _ item: Value = item) -> Value {
+            workspaceValidatedBatchPreview(
+                .object(["dryRun": .bool(true), "items": .array([item])]),
+                guards: [WorkspaceBatchFolderGuard(identifier: "N1", folderIdentifier: supplied)]
+            )
+        }
+        // The stamped folder in either form (and UUID case) passes unchanged.
+        XCTAssertEqual(
+            validated("aaaaaaaa-1111-1111-1111-111111111111"),
+            .object(["dryRun": .bool(true), "items": .array([item])])
+        )
+        XCTAssertEqual(
+            validated("x-coredata://STORE/ICFolder/p7"),
+            .object(["dryRun": .bool(true), "items": .array([item])])
+        )
+        // A different folder in a comparable form becomes a per-item error.
+        let refused = validated("BBBBBBBB-2222-2222-2222-222222222222")
+        XCTAssertEqual(
+            refused.objectValue?["items"]?.arrayValue?.first?.objectValue?["error"]?.stringValue,
+            "the note is not in folder BBBBBBBB-2222-2222-2222-222222222222 anymore"
+        )
+        XCTAssertNil(refused.objectValue?["items"]?.arrayValue?.first?.objectValue?["ifRevision"])
+        // A UUID supplied against an item with no UUID stamp cannot be told
+        // apart here, so it passes (the apply's own guard still holds).
+        let scriptOnly: Value = .object([
+            "identifier": .string("N1"),
+            "folderScriptIdentifier": .string("x-coredata://STORE/ICFolder/p7"),
+            "ifRevision": .string("tok"),
+        ])
+        XCTAssertEqual(
+            validated("BBBBBBBB-2222-2222-2222-222222222222", scriptOnly),
+            .object(["dryRun": .bool(true), "items": .array([scriptOnly])])
+        )
     }
 
     // MARK: - Smart-folder translation
