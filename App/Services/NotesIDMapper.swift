@@ -350,6 +350,47 @@ enum NotesIDTable {
         }
     }
 
+    /// The tombstoned notes: notes marked for deletion, pending permanent deletion and
+    /// hidden in Notes.app, newest first. No listing reaches them, which is why the Notes
+    /// engine's `trash --all` (and `notes --include-deleted`) reads these rows directly.
+    /// Throws when the database has no such columns.
+    static func tombstonedNotes(databaseAt url: URL) throws -> [NotesTombstonedNote] {
+        try withConnection(url) { connection in
+            guard let note = try entity(named: NotesIDKind.note.entityName, connection) else {
+                throw NotesIDMapperError.unavailable("the Notes database has an unexpected layout")
+            }
+            var found: [NotesTombstonedNote] = []
+            try run(
+                connection,
+                """
+                SELECT n.ZIDENTIFIER, n.ZTITLE1, n.ZFALLBACKTITLE, n.ZSNIPPET, n.ZCREATIONDATE3,
+                    n.ZMODIFICATIONDATE1, folder.ZTITLE2, COALESCE(n.ZISPASSWORDPROTECTED, 0)
+                FROM ZICCLOUDSYNCINGOBJECT n
+                LEFT JOIN ZICCLOUDSYNCINGOBJECT folder ON folder.Z_PK = n.ZFOLDER
+                WHERE n.Z_ENT = ? AND n.ZIDENTIFIER IS NOT NULL
+                    AND COALESCE(n.ZMARKEDFORDELETION, 0) = 1
+                ORDER BY n.ZMODIFICATIONDATE1 DESC
+                """,
+                [.integer(note)]
+            ) { statement in
+                guard let uuid = text(statement, 0) else { return }
+                let title = nonEmpty(text(statement, 1)) ?? nonEmpty(text(statement, 2)) ?? ""
+                found.append(
+                    NotesTombstonedNote(
+                        identifier: uuid,
+                        title: title,
+                        snippet: nonEmpty(text(statement, 3)),
+                        created: date(statement, 4),
+                        modified: date(statement, 5),
+                        folderTitle: nonEmpty(text(statement, 6)),
+                        isLocked: sqlite3_column_int64(statement, 7) != 0
+                    )
+                )
+            }
+            return found
+        }
+    }
+
     private static func nonEmpty(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return text
@@ -650,6 +691,21 @@ struct NotesLockedFolderlessNote: Equatable, Sendable {
     var created: Date?
     var modified: Date?
     var passwordHint: String?
+}
+
+/// One tombstoned note (marked for deletion), as the Notes database records it.
+struct NotesTombstonedNote: Equatable, Sendable {
+    /// The note's UUID as the database stores it (`ZIDENTIFIER`).
+    var identifier: String
+    /// Its stored title, or the fallback title when it has none; empty when neither.
+    var title: String
+    var snippet: String?
+    var created: Date?
+    var modified: Date?
+    /// The title of the folder the note was in, when the database names one.
+    var folderTitle: String?
+    /// Whether the note is locked with a password.
+    var isLocked: Bool
 }
 
 /// One folder as the Notes database records it, for deleting it.

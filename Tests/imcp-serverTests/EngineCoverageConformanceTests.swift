@@ -24,9 +24,13 @@ final class EngineCoverageConformanceTests: XCTestCase {
     /// covers or retires it, and a new uncovered tool fails the classification test
     /// until it is pinned here with its blocker.
     private let remainingBlockersByEngine: [String: [String: String]] = [
-        // Notes is fully covered: the escape hatches landed last, after sync-push
-        // --verify-folder, the TopoText-record template path, url-handler status,
-        // sync-status alignment, and tombstoned-row reads closed the audit residuals.
+        // Notes is fully covered: the escape hatches retired last, once sync-push
+        // `--verify-folder` (`notes_sync_push`), templated export
+        // (`notes_export_to_downloads` from database records), sync-status alignment
+        // (`notes_stats`), tombstoned trash rows (`notes_fetch`), and the paragraph-link
+        // health check (`notes_paragraph_link_status`) landed, apart from the drops the
+        // engines manifest records (presentation flags, write `--timeout`,
+        // `reveal --separately`, compose `--require-non-system-paper`).
         "notes": [:],
         "mail": [
             // What no other Mail tool does: build/drop the body index, show a message

@@ -38,6 +38,75 @@ final class NotesTests: XCTestCase {
         XCTAssertEqual(bare["url"]?.stringValue, "notes://showNote?identifier=X")
     }
 
+    func testATombstonedFetchRowIsMarkedTombstoned() {
+        let row = NotesService.tombstonedProperties(
+            NotesTombstonedNote(
+                identifier: "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10",
+                title: "Deleted secret",
+                snippet: "a preview",
+                created: Date(timeIntervalSinceReferenceDate: 0),
+                modified: Date(timeIntervalSinceReferenceDate: 100),
+                folderTitle: "Work",
+                isLocked: true
+            )
+        )
+        XCTAssertEqual(row["@id"]?.stringValue, "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10")
+        XCTAssertEqual(row["name"]?.stringValue, "Deleted secret")
+        XCTAssertEqual(row["abstract"]?.stringValue, "a preview")
+        XCTAssertEqual(row["dateCreated"]?.stringValue, "2001-01-01T00:00:00Z")
+        XCTAssertEqual(row["dateModified"]?.stringValue, "2001-01-01T00:01:40Z")
+        XCTAssertEqual(row["folder"]?.stringValue, "Work")
+        XCTAssertEqual(row["tombstoned"]?.boolValue, true)
+        XCTAssertEqual(row["deleted"]?.boolValue, true)
+        let bare = NotesService.tombstonedProperties(
+            NotesTombstonedNote(
+                identifier: "X",
+                title: "",
+                snippet: nil,
+                created: nil,
+                modified: nil,
+                folderTitle: nil,
+                isLocked: false
+            )
+        )
+        XCTAssertEqual(bare["name"]?.stringValue, "New Note")
+        XCTAssertNil(bare["abstract"])
+        XCTAssertNil(bare["folder"])
+        XCTAssertEqual(bare["url"]?.stringValue, "notes://showNote?identifier=X")
+    }
+
+    func testAlignedSyncFieldsCarryTheEngineSyncStatusShape() {
+        // Pending wins over local activity, as the engine's sync-status ordered its states.
+        let pending = NotesService.alignedSyncFields(
+            total: ["uploadPending": 3, "unknown": 1],
+            secondsSinceLocalChange: 1.23456
+        )
+        XCTAssertEqual(pending["status"]?.stringValue, "ok")
+        XCTAssertEqual(pending["state"]?.stringValue, "pending")
+        XCTAssertEqual(pending["pendingUpload"]?.intValue, 3)
+        XCTAssertEqual(pending["unclassifiedCloudStates"]?.intValue, 1)
+        XCTAssertEqual(pending["secondsSinceLocalChange"]?.doubleValue, 1.235)
+        XCTAssertEqual(pending["recentLocalActivity"]?.boolValue, true)
+        XCTAssertEqual(pending["uploadVerified"]?.boolValue, false)
+        XCTAssertEqual(pending["downloadVerified"]?.boolValue, false)
+        XCTAssertEqual(pending["warnings"]?.arrayValue?.count, 2)
+
+        let quiet = NotesService.alignedSyncFields(
+            total: ["uploadPending": 0, "unknown": 0],
+            secondsSinceLocalChange: 42
+        )
+        XCTAssertEqual(quiet["state"]?.stringValue, "no_pending_observed")
+        XCTAssertEqual(quiet["recentLocalActivity"]?.boolValue, false)
+        XCTAssertTrue(quiet["warnings"]?.arrayValue?.isEmpty == true)
+
+        let unknown = NotesService.alignedSyncFields(total: nil, secondsSinceLocalChange: nil)
+        XCTAssertEqual(unknown["state"]?.stringValue, "unknown")
+        XCTAssertEqual(unknown["pendingUpload"]?.intValue, 0)
+        XCTAssertTrue(unknown["secondsSinceLocalChange"]?.isNull == true)
+        XCTAssertTrue(unknown["recentLocalActivity"]?.isNull == true)
+        XCTAssertEqual(unknown["warnings"]?.arrayValue?.count, 1)
+    }
+
     private typealias Attachment = TopoText.Note.Attachment
     private typealias Content = TopoText.Note.Content
     private typealias Paragraph = TopoText.Note.Paragraph

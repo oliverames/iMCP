@@ -278,13 +278,17 @@ final class EngineCatalog: @unchecked Sendable {
     ]
 
     /// The Notes engine's covered tools, each naming the native tools that replace it.
-    /// Regenerated from the Notes manifest's `covered` list (engines at df26b80, 53 tools).
+    /// Regenerated from the Notes manifest's `covered` list (engines drop-final, 55 tools).
     /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
     /// these tools is refused with its replacements, as the Reminders engine's tools have
-    /// been since M8. The escape hatches (`notes_read_command`, `notes_run`) are not here:
-    /// they stay uncovered (sync-push `--verify-folder` and templated-export fidelity have
-    /// no native equivalent yet; see the conformance pins), so they answer while the engine
-    /// is bundled and retire only when those land.
+    /// been since M8. The escape hatches retire last, with the by-lists the engines
+    /// manifest declares: every read/run command now has a native equivalent (sync-push
+    /// `--verify-folder` in `notes_sync_push`, templated export in
+    /// `notes_export_to_downloads`, sync-status in `notes_stats`, tombstoned trash rows
+    /// in `notes_fetch`, and the Link Service health check in
+    /// `notes_paragraph_link_status`), apart from the recorded drops the manifest names
+    /// (presentation flags, write-command `--timeout`, `reveal --separately`, and
+    /// compose `--require-non-system-paper`).
     static let retiredNotesTools: [String: [String]] = [
         "notes_account_identifiers": ["notes_accounts"],
         "notes_doctor": ["notes_status"],
@@ -343,6 +347,27 @@ final class EngineCatalog: @unchecked Sendable {
         "notes_workspace_query": ["notes_query_workspace"],
         "notes_export_notes": ["notes_export_to_downloads"],
         "notes_workspace_mutate": ["notes_mutate_workspace"],
+        "notes_read_command": [
+            "notes_accounts", "notes_folder_tree", "notes_smart_folders", "notes_folders", "notes_tags",
+            "notes_stats", "notes_selected", "notes_default_location", "notes_status", "notes_list_tables",
+            "notes_fetch", "notes_recent_changes", "notes_list_recent", "notes_read", "notes_attachments",
+            "notes_list_links", "notes_attachment_bytes", "notes_list_drawings", "notes_deep_link",
+            "notes_export_to_downloads",
+        ],
+        "notes_run": [
+            "notes_accounts", "notes_folder_tree", "notes_smart_folders", "notes_folders", "notes_tags",
+            "notes_stats", "notes_selected", "notes_default_location", "notes_status", "notes_list_tables",
+            "notes_fetch", "notes_recent_changes", "notes_list_recent", "notes_read", "notes_attachments",
+            "notes_list_links", "notes_attachment_bytes", "notes_list_drawings", "notes_deep_link",
+            "notes_export_to_downloads", "notes_paragraph_link_status", "notes_stored_transcript",
+            "notes_transcribe_audio", "notes_show", "notes_show_folder", "notes_show_account",
+            "notes_show_attachment", "notes_edit", "notes_query_workspace", "notes_list_templates",
+            "notes_template", "notes_delete_template", "notes_validate_template", "notes_save_template",
+            "notes_paragraph_links", "notes_paragraph_link", "notes_create", "notes_create_markdown",
+            "notes_append", "notes_append_rich", "notes_move", "notes_create_folder", "notes_sync_nudge",
+            "notes_sync_push", "notes_native_tags", "notes_pin", "notes_checklist", "notes_link",
+            "notes_rename_folder", "notes_table", "notes_batch_delete", "notes_batch_move",
+        ],
     ]
 
     /// The Mail engine's covered tools, each naming the native tools that replace it.
@@ -444,10 +469,9 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
-    /// and the Notes engine's covered tools refuse from theirs ahead of it (the Notes-only
-    /// activation: Mail's map stays inert while its engine is bundled for the still-uncovered
-    /// `mail_run`/`mail_cli`, and the Notes escape hatches stay out of the map until their
-    /// remaining commands have native equivalents or recorded drop decisions).
+    /// and the Notes engine's covered tools refuse from theirs ahead of it, escape hatches
+    /// included (the Notes-only activation: Mail's map stays inert while its engine is
+    /// bundled for the still-uncovered `mail_run`/`mail_cli`).
     func retirementRefusal(for tool: String) -> String? {
         if let replacement = retirements()[tool] ?? Self.retiredNotesTools[tool]
             ?? Self.retiredRemindersTools[tool]

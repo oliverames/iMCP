@@ -234,6 +234,45 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertNil(notes.last?.modified)
     }
 
+    func testTombstonedNotesAreTheRowsMarkedForDeletion() throws {
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+        var connection: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &connection), SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        let statements = [
+            "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR, Z_SUPER INTEGER, Z_MAX INTEGER)",
+            "INSERT INTO Z_PRIMARYKEY (Z_ENT, Z_NAME) VALUES (11, 'ICFolder'), (12, 'ICNote')",
+            """
+            CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR,
+                ZTITLE1 VARCHAR, ZFALLBACKTITLE VARCHAR, ZSNIPPET VARCHAR, ZCREATIONDATE3 REAL,
+                ZMODIFICATIONDATE1 REAL, ZPASSWORDHINT VARCHAR, ZFOLDER INTEGER, ZISPASSWORDPROTECTED INTEGER,
+                ZMARKEDFORDELETION INTEGER, ZTITLE2 VARCHAR)
+            """,
+            // A tombstoned locked note in a folder, and a tombstoned folderless one known only by its fallback title.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 12, 'GONE', 'Deleted secret', 'fb', 'snip', 0, 100, 'hint', 9, 1, 1, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (2, 12, 'GONEOPEN', NULL, 'Fallback', NULL, NULL, 200, NULL, NULL, 0, 1, NULL)",
+            // A note still in Recently Deleted, a tombstoned folder row, and an id-less tombstone are not listed.
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (3, 12, 'KEPT', 'Kept', NULL, NULL, NULL, NULL, NULL, 9, 0, 0, NULL)",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (9, 11, 'FOLDERID', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 1, 'Work')",
+            "INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (4, 12, NULL, 'NoID', NULL, NULL, NULL, NULL, NULL, NULL, 0, 1, NULL)",
+        ]
+        for statement in statements {
+            XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, statement)
+        }
+        let notes = try NotesIDTable.tombstonedNotes(databaseAt: url)
+        XCTAssertEqual(notes.map(\.identifier), ["GONEOPEN", "GONE"])
+        XCTAssertEqual(notes.first?.title, "Fallback")
+        XCTAssertEqual(notes.first?.isLocked, false)
+        XCTAssertNil(notes.first?.folderTitle)
+        XCTAssertEqual(notes.last?.title, "Deleted secret")
+        XCTAssertEqual(notes.last?.snippet, "snip")
+        XCTAssertEqual(notes.last?.created, Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertEqual(notes.last?.modified, Date(timeIntervalSinceReferenceDate: 100))
+        XCTAssertEqual(notes.last?.folderTitle, "Work")
+        XCTAssertEqual(notes.last?.isLocked, true)
+    }
+
     func testADatabaseWithoutTheQuickNoteColumnFailsTheFilter() throws {
         let folder = try makeFolder()
         let url = try makeDatabase(in: folder)

@@ -517,8 +517,93 @@ enum NotesParagraphLinkTools {
         all(defaults: .standard, service: .shared)
     }
 
-    static func all(defaults: UserDefaults, service: NotesParagraphLinkService) -> [Tool] {
-        [reader(defaults: defaults, service: service), writer(defaults: defaults, service: service)]
+    static func all(
+        defaults: UserDefaults,
+        service: NotesParagraphLinkService,
+        handler: @escaping @Sendable () -> String? = NotesParagraphLinkTools.defaultHandler
+    ) -> [Tool] {
+        [
+            reader(defaults: defaults, service: service),
+            writer(defaults: defaults, service: service),
+            status(defaults: defaults, service: service, handler: handler),
+        ]
+    }
+
+    /// The bundle identifier of the app macOS would open an `imcp-notes://` link with, or nil.
+    static func defaultHandler() -> String? {
+        guard
+            let url = URL(
+                string:
+                    "\(NotesParagraphLinks.scheme)://\(NotesParagraphLinks.host)/00000000-0000-0000-0000-000000000000"
+            ),
+            let app = NSWorkspace.shared.urlForApplication(toOpen: url)
+        else { return nil }
+        return Bundle(url: app)?.bundleIdentifier
+    }
+
+    /// Whether iMCP+'s paragraph-link handling is healthy, in the shape the Notes engine's
+    /// `url-handler` command reported its Link Service's health: the scheme and its
+    /// registered handler, whether Private Notes features (and so the bridge) are on, and
+    /// whether the saved records can be read, with the count. Unlike the reader and writer
+    /// this tool answers while Private Notes features are off, because saying they are off
+    /// is part of the diagnosis. It changes nothing.
+    static func status(
+        defaults: UserDefaults,
+        service: NotesParagraphLinkService,
+        handler: @escaping @Sendable () -> String?
+    ) -> Tool {
+        let settings = Settings(defaults: defaults)
+        return Tool(
+            name: "notes_paragraph_link_status",
+            description:
+                "Say whether iMCP+'s paragraph-link handling is healthy: the imcp-notes scheme and the app macOS opens its links with, whether Private Notes features are on, whether the saved link records can be read and how many there are, and why a clicked link would be refused now when it would be. Answers while Private Notes features are off, and changes nothing. This is iMCP+'s own answer to the Notes engine's url-handler command, which reported the health of its separate Link Service app.",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(title: "Paragraph Link Status", readOnlyHint: true, openWorldHint: false)
+        ) { _ -> Value in
+            var count: Int?
+            var recordError: String?
+            do {
+                count = try await service.records().count
+            } catch {
+                recordError = error.localizedDescription
+            }
+            return Self.statusValue(
+                handler: handler(),
+                privateEnabled: NotesPrivate.isEnabled(defaults: settings.defaults),
+                recordsCount: count,
+                recordsError: recordError,
+                clickRefusal: Self.clickRefusal(defaults: settings.defaults)
+            )
+        }
+    }
+
+    /// The status report from its parts. Pure, so tests can check the shape without a
+    /// LaunchServices answer or a records file.
+    static func statusValue(
+        handler: String?,
+        privateEnabled: Bool,
+        recordsCount: Int?,
+        recordsError: String?,
+        clickRefusal: String?
+    ) -> Value {
+        let readable = recordsCount != nil
+        let available = readable && privateEnabled && handler != nil
+        var records: [String: Value] = [
+            "readable": .bool(readable),
+            "count": recordsCount.map { .int($0) } ?? .null,
+        ]
+        if let recordsError { records["error"] = .string(recordsError) }
+        return .object([
+            "status": .string(available ? "ok" : "error"),
+            "available": .bool(available),
+            "scheme": .string(NotesParagraphLinks.scheme),
+            "host": .string(NotesParagraphLinks.host),
+            "handlerBundleIdentifier": handler.map { .string($0) } ?? .null,
+            "registered": .bool(handler != nil),
+            "privateFeaturesEnabled": .bool(privateEnabled),
+            "records": .object(records),
+            "clickRefusal": clickRefusal.map { .string($0) } ?? .null,
+        ])
     }
 
     static func reader(defaults: UserDefaults, service: NotesParagraphLinkService) -> Tool {

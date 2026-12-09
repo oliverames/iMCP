@@ -113,7 +113,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. An unscoped fetch with includeRecentlyDeleted also lists, after the page, the tombstoned notes marked for deletion and pending permanent deletion (marked tombstoned), as the Notes engine's trash --all listed them. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -349,6 +349,23 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     .filter { !known.contains($0.identifier.uppercased()) }
                     .map(Self.folderlessLockedProperties)
             }
+            // An unscoped fetch that includes Recently Deleted also lists the tombstoned
+            // notes (marked for deletion, hidden in Notes.app), from the database's rows:
+            // the engine's `trash --all` and `notes --include-deleted` list them, and no
+            // listing reaches them. A locked-only fetch lists only the locked ones.
+            var tombstonedRows: [[String: Value]] = []
+            if request.includesRecentlyDeleted, folderArgument == nil, accountArgument == nil,
+                request.query == nil, filter.isEmpty || filter.isLocked == true
+            {
+                let known = Set(page.notes.map { $0.id.description.uppercased() })
+                    .union(folderlessRows.compactMap { $0["@id"]?.stringValue?.uppercased() })
+                let tombstoned = (try? await self.tombstonedNotes()) ?? []
+                tombstonedRows =
+                    tombstoned
+                    .filter { !known.contains($0.identifier.uppercased()) }
+                    .filter { filter.isLocked != true || $0.isLocked }
+                    .map(Self.tombstonedProperties)
+            }
             let elements: [Value] =
                 page.notes.map { note in
                     var object = note.properties(in: folders, tags: tags, links: links)
@@ -357,7 +374,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
                     }
                     return Value.object(object)
-                } + folderlessRows.map { Value.object($0) }
+                } + folderlessRows.map { Value.object($0) } + tombstonedRows.map { Value.object($0) }
             var list: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "ItemList",
@@ -398,6 +415,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             if !folderlessRows.isEmpty {
                 caveats.append(
                     "\(folderlessRows.count) locked notes with no folder were listed from the database after the page; they have no folder to open."
+                )
+            }
+            if !tombstonedRows.isEmpty {
+                caveats.append(
+                    "\(tombstonedRows.count) tombstoned notes (marked for deletion, pending permanent deletion) were listed from the database after the page, marked tombstoned."
                 )
             }
             if !caveats.isEmpty {
@@ -647,7 +669,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync, with the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) over the same totals. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
             inputSchema: .object(
                 properties: [
                     "sync": .boolean(
@@ -1374,6 +1396,45 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
             )
         }
+    }
+
+    /// The tombstoned notes, read from the database's own rows: no listing reaches a note
+    /// marked for deletion, and the engine's `trash --all` lists these rows precisely
+    /// because they are pending permanent deletion.
+    func tombstonedNotes() async throws -> [NotesTombstonedNote] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.tombstonedNotes(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// One tombstoned note as a fetch row, in the shape `notes_fetch` rows take, marked
+    /// `tombstoned` so a client can tell it from a note still in Recently Deleted.
+    /// Internal so tests can check the shape.
+    static func tombstonedProperties(_ note: NotesTombstonedNote) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(note.identifier),
+            "name": .string(note.title.isEmpty ? "New Note" : note.title),
+            "tombstoned": .bool(true),
+            "deleted": .bool(true),
+        ]
+        if let id = TopoText.Note.ID(note.identifier) {
+            object["url"] = .string(noteURL(for: id))
+        }
+        if let snippet = note.snippet {
+            object["abstract"] = .string(snippet)
+        }
+        if let created = note.created {
+            object["dateCreated"] = .string(created.formatted(.iso8601))
+        }
+        if let modified = note.modified {
+            object["dateModified"] = .string(modified.formatted(.iso8601))
+        }
+        if let folderTitle = note.folderTitle {
+            object["folder"] = .string(folderTitle)
+        }
+        return object
     }
 
     /// One folderless locked note as a fetch row, in the shape `notes_fetch` rows take
@@ -2532,15 +2593,91 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// The upload summary of `notes_stats`, or the reason it is unavailable. It never fails the statistics.
+    /// Alongside the per-account counts it carries the Notes engine `sync-status` fields
+    /// (`state`, `pendingUpload`, `unclassifiedCloudStates`, `recentLocalActivity`,
+    /// `secondsSinceLocalChange`, `warnings`), derived from the same totals and the
+    /// database files' modification times, so a client that read those fields from the
+    /// engine reads them here. `unclassifiedCloudStates` counts the notes whose upload
+    /// state could not be read, which is what the bridge's `unknown` counts.
     private func syncStatusValue() async -> Value {
         do {
-            return try NotesPrivateArguments.value(try await NotesPrivate.syncStatus())
+            let status = try await NotesPrivate.syncStatus()
+            var value = try NotesPrivateArguments.value(status)
+            guard case .object(var object) = value else { return value }
+            let total = status["total"] as? [String: Int]
+            let seconds = try? await databaseActivitySeconds()
+            object.merge(Self.alignedSyncFields(total: total, secondsSinceLocalChange: seconds)) { current, _ in
+                current
+            }
+            value = .object(object)
+            return value
         } catch {
             return .object([
                 "available": false,
                 "reason": .string(error.localizedDescription),
             ])
         }
+    }
+
+    /// Seconds since the Notes database (or its WAL) last changed, or nil when it can't be read.
+    private func databaseActivitySeconds() async throws -> Double {
+        try await withNotesFolder { folder in
+            let database = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            let wal = URL(fileURLWithPath: database.path + "-wal")
+            let modified = [database, wal].compactMap {
+                (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }
+            guard let latest = modified.max() else { throw ArgumentError.invalid("unreadable database dates") }
+            return max(0, Date().timeIntervalSince(latest))
+        }
+    }
+
+    /// The engine `sync-status` fields over a `syncStatus()` total. Pure, so tests can
+    /// check the alignment without a database or the bridge.
+    static func alignedSyncFields(total: [String: Int]?, secondsSinceLocalChange: Double?) -> [String: Value] {
+        let pending = total?["uploadPending"] ?? 0
+        let unclassified = total?["unknown"] ?? 0
+        let recent = secondsSinceLocalChange.map { $0 < 5 }
+        let state: String
+        if pending > 0 {
+            state = "pending"
+        } else if unclassified > 0 {
+            state = "unknown"
+        } else if recent == true {
+            state = "local_activity"
+        } else if recent == false {
+            state = "no_pending_observed"
+        } else {
+            state = "unknown"
+        }
+        var warnings: [Value] = []
+        if pending > 0 {
+            warnings.append(.string("\(pending) notes have changes pending upload."))
+        }
+        if unclassified > 0 {
+            warnings.append(.string("\(unclassified) notes' upload state could not be read."))
+        }
+        if secondsSinceLocalChange == nil {
+            warnings.append(.string("Local database activity could not be inspected."))
+        }
+        var fields: [String: Value] = [
+            "available": .bool(true),
+            "status": .string("ok"),
+            "state": .string(state),
+            "pendingUpload": .int(pending),
+            "unclassifiedCloudStates": .int(unclassified),
+            "uploadVerified": .bool(false),
+            "downloadVerified": .bool(false),
+            "warnings": .array(warnings),
+        ]
+        if let secondsSinceLocalChange {
+            fields["secondsSinceLocalChange"] = .double((secondsSinceLocalChange * 1000).rounded() / 1000)
+            fields["recentLocalActivity"] = .bool(secondsSinceLocalChange < 5)
+        } else {
+            fields["secondsSinceLocalChange"] = .null
+            fields["recentLocalActivity"] = .null
+        }
+        return fields
     }
 
     // MARK: - Arguments and Search
