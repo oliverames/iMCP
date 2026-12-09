@@ -1,16 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Assets/hero-arc-plus-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="Assets/hero-arc-plus-light.png">
-    <img src="Assets/hero-arc-plus-light.png" width="506" alt="An arc of the Mac app icons iMCP+ connects">
-  </picture>
-  <br>
-  <img src="Assets/imcp-plus-icon.png" width="72" height="72" alt="iMCP+ logo">
-  <br>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Assets/hero-name-plus-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="Assets/hero-name-plus-light.png">
-    <img src="Assets/hero-name-plus-light.png" width="506" alt="iMCP+">
+    <source media="(prefers-color-scheme: dark)" srcset="Assets/hero-plus-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="Assets/hero-plus-light.png">
+    <img src="Assets/hero-plus-light.png" width="506" alt="iMCP+: an arc of the Mac app icons it connects, with the iMCP+ logo in its center, above the iMCP+ name">
   </picture>
 </p>
 
