@@ -188,19 +188,49 @@ final class MailTests: XCTestCase {
         let value = MailStoreStats.value(
             indexedMessageCount: 4,
             mailboxes: [
-                MailStoreStats.MailboxRow(id: "V10:1", name: "INBOX", role: .inbox, indexedMessageCount: 3),
-                MailStoreStats.MailboxRow(id: "V10:2", name: "Archive", role: .archive, indexedMessageCount: nil),
+                MailStoreStats.MailboxRow(
+                    id: "V10:1",
+                    name: "INBOX",
+                    role: .inbox,
+                    indexedMessageCount: 3,
+                    unreadCount: 2,
+                    deletedCount: 1
+                ),
+                MailStoreStats.MailboxRow(
+                    id: "V10:2",
+                    name: "Archive",
+                    role: .archive,
+                    indexedMessageCount: nil,
+                    unreadCount: nil,
+                    deletedCount: nil
+                ),
             ],
-            accountCount: 1
+            accountCount: 1,
+            totals: MailIndexTotals(total: 6, unread: 3, flagged: nil, deleted: 1)
         )
         XCTAssertEqual(value.objectValue?["indexedMessageCount"], .int(4))
         XCTAssertEqual(value.objectValue?["mailboxCount"], .int(2))
         XCTAssertEqual(value.objectValue?["accountCount"], .int(1))
+        let counts = value.objectValue?["counts"]?.objectValue
+        XCTAssertEqual(counts?["total"], .int(6))
+        XCTAssertEqual(counts?["unread"], .int(3))
+        XCTAssertEqual(counts?["flagged"], .null)
+        XCTAssertEqual(counts?["deleted"], .int(1))
         let mailboxes = value.objectValue?["mailboxes"]?.arrayValue
         XCTAssertEqual(mailboxes?.first?.objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes?.first?.objectValue?["unreadCount"], .int(2))
+        XCTAssertEqual(mailboxes?.first?.objectValue?["deletedCount"], .int(1))
         XCTAssertEqual(mailboxes?.last?.objectValue?["indexedMessageCount"], .null)
         XCTAssertTrue(
-            value.objectValue?["unavailable"]?.objectValue?["flagged"]?.stringValue?.contains("Envelope") ?? false
+            value.objectValue?["unavailable"]?.objectValue?["flagged"]?.stringValue?
+                .contains("flagged column") ?? false
+        )
+        // Without reader totals the counts are null and the gap is named.
+        let bare = MailStoreStats.value(indexedMessageCount: nil, mailboxes: [], accountCount: 0)
+        XCTAssertEqual(bare.objectValue?["counts"], .null)
+        XCTAssertTrue(
+            bare.objectValue?["unavailable"]?.objectValue?["unread"]?.stringValue?
+                .contains("direct index reader") ?? false
         )
     }
 }
@@ -586,8 +616,9 @@ final class MailIndexTests: XCTestCase {
             attachments.objectValue?["attachment"]?.arrayValue,
             [
                 [
-                    "index": .int(0), "name": .string("budget.csv"),
+                    "index": .int(0), "partId": .string("2"), "name": .string("budget.csv"),
                     "encodingFormat": .string("text/csv"), "isStoredSeparately": .bool(false),
+                    "size": .int(11), "downloaded": .bool(true), "stub": .bool(false), "path": .null,
                 ]
             ]
         )
@@ -2455,5 +2486,998 @@ final class MailTierDTests: XCTestCase {
             XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
         }
         XCTAssertTrue(runner.calls.isEmpty)
+    }
+}
+/// Pure Tier B decoding, query-building, and shaping tests.
+final class MailTierBPureTests: XCTestCase {
+    func testMessageRefParsing() {
+        XCTAssertEqual(MailMessageRef.parse("V10:1:3"), .envelope(Envelope.Message.Identifier("V10:1:3")!))
+        XCTAssertEqual(MailMessageRef.parse("42"), .rowID(42))
+        XCTAssertEqual(MailMessageRef.parse("rowid:42"), .rowID(42))
+        XCTAssertEqual(MailMessageRef.parse("mid:<a@example.com>"), .mid("<a@example.com>"))
+        XCTAssertEqual(MailMessageRef.parse("gid:1001"), .gid(1001))
+        XCTAssertEqual(MailMessageRef.parse("conv:100"), .conv(100))
+        XCTAssertTrue(MailMessageRef.parse("mid:") == nil)
+        XCTAssertTrue(MailMessageRef.parse("gid:99999999999999999999") == nil)
+        XCTAssertTrue(MailMessageRef.parse("not a ref") == nil)
+        XCTAssertTrue(MailMessageRef.parse("-5") == nil)
+        XCTAssertTrue(MailMessageRef.mid("x").isMultiMatch)
+        XCTAssertFalse(MailMessageRef.rowID(1).isMultiMatch)
+    }
+
+    func testFlagColorAndFlagsDecoding() {
+        XCTAssertEqual(MailFlagColor.code(forName: "red"), 1)
+        XCTAssertEqual(MailFlagColor.code(forName: "gray"), 7)
+        XCTAssertNil(MailFlagColor.code(forName: "pink"))
+        XCTAssertEqual(MailFlagColor.value(code: 0), .null)
+        XCTAssertEqual(MailFlagColor.value(code: nil), .null)
+        XCTAssertEqual(
+            MailFlagColor.value(code: 5).objectValue,
+            ["code": .int(5), "name": .string("blue"), "inferred": .bool(true)]
+        )
+        XCTAssertEqual(MailFlagColor.value(code: 9).objectValue?["name"], .null)
+
+        // Bits: 0 read, 2 answered, 4 flagged, 6 draft, 8 forwarded, 9 redirected.
+        let decoded = MailFlags.decode((3 << 10) | (1 << 9) | (1 << 4) | (1 << 0))
+        XCTAssertEqual(decoded["read"], .bool(true))
+        XCTAssertEqual(decoded["flagged"], .bool(true))
+        XCTAssertEqual(decoded["redirected"], .bool(true))
+        XCTAssertEqual(decoded["answered"], .bool(false))
+        XCTAssertEqual(decoded["attachmentCount"], .int(3))
+        XCTAssertEqual(decoded["attachmentCountKnown"], .bool(true))
+        let unknown = MailFlags.decode(63 << 10)
+        XCTAssertEqual(unknown["attachmentCount"], .int(0))
+        XCTAssertEqual(unknown["attachmentCountKnown"], .bool(false))
+        XCTAssertEqual(MailFlags.decode(nil)["read"], .bool(false))
+    }
+
+    func testCategoryDecorationAndPrimaryReason() {
+        // Pairing matches the rollup: subtype personal (1) rolls up to primary (0).
+        let primary = MailCategories.decorate(
+            modelCategory: 0,
+            modelSubcategory: 1,
+            categoryIsTemporary: false,
+            highImpact: false,
+            modelVersion: 3
+        )
+        XCTAssertEqual(primary["type"], .string("primary"))
+        XCTAssertEqual(primary["subtype"], .string("personal"))
+        XCTAssertEqual(primary["state"], .string("model"))
+        XCTAssertEqual(primary["effective"], .string("primary"))
+        XCTAssertNil(primary["warnings"])
+
+        // A mismatched pair warns, as the engine's pairing check does.
+        let mismatched = MailCategories.decorate(
+            modelCategory: 0,
+            modelSubcategory: 2,
+            categoryIsTemporary: nil,
+            highImpact: nil,
+            modelVersion: nil
+        )
+        XCTAssertEqual(mismatched["warnings"], .array([.string("category_pairing_unexpected")]))
+
+        let temporary = MailCategories.decorate(
+            modelCategory: 3,
+            modelSubcategory: 2,
+            categoryIsTemporary: true,
+            highImpact: true,
+            modelVersion: nil
+        )
+        XCTAssertEqual(temporary["state"], .string("temporary"))
+        XCTAssertEqual(temporary["highImpact"], .bool(true))
+
+        let uncategorized = MailCategories.decorate(
+            modelCategory: nil,
+            modelSubcategory: nil,
+            categoryIsTemporary: nil,
+            highImpact: nil,
+            modelVersion: nil
+        )
+        XCTAssertEqual(uncategorized["state"], .string("uncategorized"))
+        XCTAssertEqual(uncategorized["type"], .null)
+
+        let unknown = MailCategories.decorate(
+            modelCategory: 9,
+            modelSubcategory: nil,
+            categoryIsTemporary: nil,
+            highImpact: nil,
+            modelVersion: nil
+        )
+        XCTAssertEqual(unknown["type"], .object(["code": .int(9), "name": .null]) as Value)
+
+        XCTAssertEqual(MailCategories.primaryReason(modelCategory: 0, isUrgent: false), "category")
+        XCTAssertEqual(MailCategories.primaryReason(modelCategory: 2, isUrgent: true), "time-sensitive")
+        XCTAssertNil(MailCategories.primaryReason(modelCategory: 2, isUrgent: false))
+        XCTAssertEqual(MailCategories.primaryReason(modelCategory: nil, isUrgent: true), "time-sensitive")
+    }
+
+    func testCategoryRollup() {
+        let rollup = MailCategories.rollup(rows: [
+            MailCategoryCountRow(modelCategory: 0, modelSubcategory: 1, highImpact: 0, temporary: 0, count: 2),
+            MailCategoryCountRow(modelCategory: 0, modelSubcategory: nil, highImpact: 1, temporary: 0, count: 1),
+            MailCategoryCountRow(modelCategory: 2, modelSubcategory: 5, highImpact: 1, temporary: 0, count: 4),
+            MailCategoryCountRow(modelCategory: nil, modelSubcategory: nil, highImpact: 0, temporary: 0, count: 3),
+            MailCategoryCountRow(modelCategory: 7, modelSubcategory: 0, highImpact: 0, temporary: 1, count: 1),
+        ])
+        XCTAssertEqual(rollup["uncategorized"], .int(3))
+        XCTAssertEqual(rollup["total"], .int(11))
+        let categories = rollup["categories"]?.arrayValue ?? []
+        XCTAssertEqual(categories.count, 3)
+        XCTAssertEqual(categories[0].objectValue?["type"], .string("primary"))
+        XCTAssertEqual(categories[0].objectValue?["count"], .int(3))
+        XCTAssertEqual(categories[0].objectValue?["highImpact"], .int(1))
+        XCTAssertEqual(categories[1].objectValue?["type"], .string("updates"))
+        XCTAssertEqual(
+            categories[1].objectValue?["subtypes"]?.arrayValue?.first?.objectValue?["subtype"],
+            .string("news")
+        )
+        XCTAssertEqual(categories[2].objectValue?["type"], .object(["code": .int(7), "name": .null]) as Value)
+        XCTAssertEqual(categories[2].objectValue?["temporary"], .int(1))
+    }
+
+    func testSummaryDecoding() throws {
+        // Flat keys in a plain plist.
+        let plain = try PropertyListSerialization.data(
+            fromPropertyList: ["generatedSummary.topLine": "Top", "generatedSummary.synopsis": "Syn"],
+            format: .binary,
+            options: 0
+        )
+        let flat = MailSummaries.decode(plain)
+        XCTAssertEqual(flat.topLine, "Top")
+        XCTAssertEqual(flat.synopsis, "Syn")
+
+        // Nested generatedSummary dictionary.
+        let nested = try PropertyListSerialization.data(
+            fromPropertyList: ["generatedSummary": ["topLine": "NTop", "synopsis": "NSyn"]],
+            format: .binary,
+            options: 0
+        )
+        XCTAssertEqual(MailSummaries.decode(nested).topLine, "NTop")
+
+        // NSAttributedString leaf, as live generated summaries store it.
+        let attributed = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "generatedSummary.topLine": ["NSString": "Attr top", "NSAttributes": ["x": 1]]
+            ],
+            format: .binary,
+            options: 0
+        )
+        XCTAssertEqual(MailSummaries.decode(attributed).topLine, "Attr top")
+
+        // A keyed archiver, as NSKeyedArchiver writes it.
+        let archived = try NSKeyedArchiver.archivedData(
+            withRootObject: NSDictionary(dictionary: [
+                "generatedSummary.topLine": "Arch top",
+                "generatedSummary.synopsis": "Arch syn",
+            ]),
+            requiringSecureCoding: false
+        )
+        let decoded = MailSummaries.decode(archived)
+        XCTAssertEqual(decoded.topLine, "Arch top")
+        XCTAssertEqual(decoded.synopsis, "Arch syn")
+
+        XCTAssertEqual(MailSummaries.decode(nil).topLine, nil)
+        XCTAssertEqual(MailSummaries.decode(Data([0x00, 0x01])).synopsis, nil)
+        let blank = try PropertyListSerialization.data(
+            fromPropertyList: ["generatedSummary.topLine": "$null"],
+            format: .binary,
+            options: 0
+        )
+        XCTAssertEqual(MailSummaries.decode(blank).topLine, nil)
+    }
+
+    func testMimePartWalking() {
+        let mime = """
+            Message-ID: <m@example.com>
+            Content-Type: multipart/mixed; boundary=b
+
+            preamble
+            --b
+            Content-Type: multipart/related; boundary=r
+
+            --r
+            Content-Type: text/plain; charset=utf-8
+
+            inner text
+            --r
+            Content-Type: image/png
+            Content-Disposition: inline; filename="pic.png"
+            Content-Transfer-Encoding: base64
+
+            aGVsbG8=
+            --r--
+            --b
+            Content-Type: application/pdf; name="doc.pdf"
+            Content-Disposition: attachment
+            X-Apple-Content-Length: 99
+
+            --b
+            Content-Type: application/octet-stream
+            Content-Transfer-Encoding: quoted-printable
+
+            a=20b=
+            soft
+            --b--
+            epilogue
+            """
+        let parts = MailMimeParts.parts(in: framed(mime))
+        XCTAssertEqual(parts.map(\.partID), ["1.1", "1.2", "2", "3"])
+        XCTAssertEqual(parts[0].contentType, "text/plain")
+        XCTAssertEqual(String(decoding: parts[0].payload, as: UTF8.self), "inner text")
+        XCTAssertTrue(parts[0].downloaded)
+        XCTAssertFalse(parts[0].isAttachment)
+        XCTAssertEqual(String(decoding: parts[1].payload, as: UTF8.self), "hello")
+        XCTAssertEqual(parts[1].filename, "pic.png")
+        XCTAssertTrue(parts[2].isStub)
+        XCTAssertFalse(parts[2].downloaded)
+        XCTAssertEqual(parts[2].size, 99)
+        XCTAssertEqual(parts[2].filename, "doc.pdf")
+        XCTAssertEqual(String(decoding: parts[3].payload, as: UTF8.self), "a bsoft")
+
+        // A lone leaf message is part 1; bad framing yields no parts.
+        let lone = MailMimeParts.parts(in: framed("Content-Type: text/plain\n\nbody"))
+        XCTAssertEqual(lone.map(\.partID), ["1"])
+        XCTAssertEqual(MailMimeParts.parts(in: Data("garbage".utf8)), [])
+        XCTAssertEqual(MailMimeParts.parts(in: Data("999999\nshort".utf8)), [])
+    }
+
+    func testLocatorPaths() throws {
+        XCTAssertEqual(MailLocator.digitDirs(rowID: 1), [])
+        XCTAssertEqual(MailLocator.digitDirs(rowID: 1000), ["1"])
+        XCTAssertEqual(MailLocator.digitDirs(rowID: 12345), ["2", "1"])
+
+        let version = URL(fileURLWithPath: "/tmp/Mail/V10")
+        XCTAssertEqual(
+            MailLocator.mboxPath(versionURL: version, mailboxURL: "imap://ACCT/INBOX").path,
+            "/tmp/Mail/V10/ACCT/INBOX.mbox"
+        )
+        XCTAssertEqual(
+            MailLocator.mboxPath(versionURL: version, mailboxURL: "imap://ACCT/Projects/2026").path,
+            "/tmp/Mail/V10/ACCT/Projects.mbox/2026.mbox"
+        )
+        XCTAssertEqual(
+            MailLocator.mboxPath(versionURL: version, mailboxURL: "file:///tmp/Mail/V10/ACCT/INBOX.mbox").path,
+            "/tmp/Mail/V10/ACCT/INBOX.mbox"
+        )
+        // A file URL outside this store does not become the mbox.
+        XCTAssertNotEqual(
+            MailLocator.mboxPath(versionURL: version, mailboxURL: "file:///elsewhere/INBOX.mbox").path,
+            "/elsewhere/INBOX.mbox"
+        )
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let versionURL = root.appendingPathComponent("V10")
+        let folder = versionURL.appendingPathComponent("ACCT/INBOX.mbox/STORE/Data/Attachments/7/2")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("bytes".utf8).write(to: folder.appendingPathComponent("report.pdf"))
+        let located = MailLocator.locateAttachment(
+            versionURL: versionURL,
+            mailboxURL: "imap://ACCT/INBOX",
+            storeUUID: "STORE",
+            rowID: 7,
+            attachmentID: "2",
+            filename: "report.pdf"
+        )
+        XCTAssertEqual(located?.path, folder.appendingPathComponent("report.pdf").path)
+        // Traversal out of the attachments folder is refused.
+        XCTAssertNil(
+            MailLocator.locateAttachment(
+                versionURL: versionURL,
+                mailboxURL: "imap://ACCT/INBOX",
+                storeUUID: "STORE",
+                rowID: 7,
+                attachmentID: "../2",
+                filename: "report.pdf"
+            )
+        )
+        XCTAssertNil(
+            MailLocator.locateAttachment(
+                versionURL: versionURL,
+                mailboxURL: "imap://ACCT/INBOX",
+                storeUUID: nil,
+                rowID: 7,
+                attachmentID: "2",
+                filename: nil
+            )
+        )
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func testQueryBuildersGateOnSchema() throws {
+        let schema = MailIndexSchema(tables: [
+            "messages": [
+                "mailbox", "subject", "sender", "date_received", "read", "message_id",
+                "flagged", "flag_color", "is_urgent", "conversation_id", "deleted",
+            ],
+            "mailboxes": ["url"],
+            "subjects": ["subject"],
+            "addresses": ["address"],
+            "labels": ["message_id", "mailbox_id"],
+        ])
+        let scope = MailIndexScope(mailboxRowIDs: [1, 2], unreadOnly: true, since: nil, excludeDeleted: true)
+        let flagged = try MailIndexQuery.rows(
+            schema: schema,
+            predicate: .flagged(colorCode: 1),
+            scope: scope,
+            sort: .received,
+            limit: 10,
+            offset: 5
+        )
+        XCTAssertTrue(flagged.sql.contains("m.flagged = 1 AND m.flag_color = ?"))
+        XCTAssertTrue(flagged.sql.contains("m.mailbox IN (?, ?)"))
+        XCTAssertTrue(flagged.sql.contains("EXISTS (SELECT 1 FROM labels"))
+        XCTAssertTrue(flagged.sql.contains("COALESCE(m.read, 0) = 0"))
+        XCTAssertTrue(flagged.sql.contains("ORDER BY m.date_received DESC, m.ROWID ASC LIMIT ? OFFSET ?"))
+        XCTAssertEqual(
+            flagged.bindings,
+            [.integer(1), .integer(1), .integer(2), .integer(1), .integer(2), .integer(10), .integer(5)]
+        )
+        XCTAssertThrowsError(
+            try MailIndexQuery.rows(
+                schema: schema,
+                predicate: .urgent,
+                scope: scope,
+                sort: .sent,
+                limit: 1,
+                offset: 0
+            )
+        ) { error in
+            XCTAssertTrue(String(describing: error).contains("date_sent"))
+        }
+        XCTAssertThrowsError(
+            try MailIndexQuery.predicateClause(schema: schema, predicate: .followUp)
+        ) { error in
+            XCTAssertTrue(String(describing: error).contains("follow_up_start_date"))
+        }
+        let page = try MailIndexQuery.conversationPage(
+            schema: schema,
+            predicate: .flagged(colorCode: nil),
+            scope: scope,
+            sort: .received,
+            limit: 3,
+            offset: 0
+        )
+        XCTAssertTrue(page.sql.contains("GROUP BY m.conversation_id ORDER BY latest DESC"))
+    }
+
+    func testRowShapingFromDict() {
+        let dict: [String: MailIndexValue] = [
+            "id": MailIndexValue(kind: .integer(7)),
+            "mailbox": MailIndexValue(kind: .integer(1)),
+            "subject_text": MailIndexValue(kind: .text("Hi")),
+            "sender_address": MailIndexValue(kind: .text("a@example.com")),
+            "date_received": MailIndexValue(kind: .double(1768437600)),
+            "flags": MailIndexValue(kind: .integer((1 << 10) | (1 << 4))),
+            "flag_color": MailIndexValue(kind: .integer(4)),
+            "conversation_id": MailIndexValue(kind: .integer(55)),
+            "model_category": MailIndexValue(kind: .integer(0)),
+            "model_subcategory": MailIndexValue(kind: .integer(1)),
+            "unsubscribe_type": MailIndexValue(kind: .integer(5)),
+        ]
+        let row = MailIndexMessageRow(dict: dict, storeName: "V10")
+        XCTAssertEqual(row.idText, "V10:1:7")
+        XCTAssertEqual(row.flaggedValue, true)
+        let minimal = row.value(forFields: .minimal).objectValue
+        XCTAssertNil(minimal?["category"])
+        XCTAssertEqual(minimal?["threadRef"], .string("conv:55"))
+        let standard = row.value(forFields: .standard).objectValue
+        XCTAssertEqual(standard?["flagColor"]?.objectValue?["name"], .string("green"))
+        XCTAssertEqual(standard?["category"]?.objectValue?["type"], .string("primary"))
+        let full = row.value(forFields: .full).objectValue
+        XCTAssertEqual(full?["flags"]?.objectValue?["attachmentCount"], .int(1))
+        XCTAssertEqual(full?["unsubscribe"]?.objectValue?["oneClick"], .bool(true))
+        XCTAssertEqual(full?["primaryReason"], .string("category"))
+
+        let orphan = MailIndexMessageRow(dict: ["id": MailIndexValue(kind: .integer(9))], storeName: "V10")
+        XCTAssertEqual(orphan.idText, "rowid:9")
+        XCTAssertNil(orphan.isRead)
+    }
+
+    func testStatusFeaturesFromSchema() {
+        let schema = MailIndexSchema(tables: [
+            "messages": ["flagged", "is_urgent", "conversation_id", "unsubscribe_type"],
+            "message_global_data": ["model_category", "follow_up_start_date", "read_later_date"],
+            "generated_summaries": ["summary"],
+        ])
+        let report = MailStatus.report(
+            readable: true,
+            indexPresent: true,
+            storeName: "V10",
+            mailboxCount: 2,
+            indexFeatures: MailIndexFeatures.make(schema: schema)
+        )
+        let features = report.objectValue?["features"]?.objectValue
+        XCTAssertEqual(features?["flagged"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["categories"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["followUp"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["generatedSummaries"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["subcategory"]?.objectValue?["available"], .bool(false))
+        XCTAssertTrue(
+            features?["subcategory"]?.objectValue?["reason"]?.stringValue?
+                .contains("model_subcategory") ?? false
+        )
+        XCTAssertTrue(
+            features?["remindMe"]?.objectValue?["reason"]?.stringValue?
+                .contains("read_later_date") ?? false
+        )
+    }
+
+    /// Frames a MIME message the way Mail writes .emlx files.
+    private func framed(_ mime: String) -> Data {
+        let payload = Data(mime.utf8)
+        return Data("\(payload.count)\n".utf8) + payload
+    }
+}
+
+/// Tests that run the Tier B tools against a synthetic full-schema Mail folder.
+final class MailTierBTests: XCTestCase {
+    private var fixture: MailTierBFixture!
+    private var service: MailService!
+
+    override func setUpWithError() throws {
+        fixture = try MailTierBFixture()
+        service = MailService(mailDirectoryURL: fixture.root)
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    func testFlaggedListColorAndThreadsPaging() async throws {
+        let all = try await call("mail_messages_flagged")
+        XCTAssertEqual(rowIDs(all), [2, 1, 5])
+        XCTAssertEqual(all.objectValue?["count"], .int(3))
+        let first = try XCTUnwrap(all.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(first["flagged"], .bool(true))
+        XCTAssertEqual(first["flagColor"]?.objectValue?["name"], .string("blue"))
+        XCTAssertEqual(first["conversationId"], .int(100))
+        XCTAssertEqual(first["threadRef"], "conv:100")
+
+        let red = try await call("mail_messages_flagged", ["color": "red"])
+        XCTAssertEqual(rowIDs(red), [1])
+        let byNumber = try await call("mail_messages_flagged", ["color": "7"])
+        XCTAssertEqual(rowIDs(byNumber), [5])
+
+        do {
+            _ = try await call("mail_messages_flagged", ["color": "pink"])
+            XCTFail("An unknown colour must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("unknown flag color"))
+        }
+
+        // Threads paging walks conversations, newest activity first.
+        let page1 = try await call("mail_messages_flagged", ["threads": true, "limit": 1])
+        let threads1 = try XCTUnwrap(page1.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(page1.objectValue?["count"], .int(2))
+        XCTAssertEqual(threads1.first?.objectValue?["conversationId"], .int(100))
+        XCTAssertEqual(threads1.first?.objectValue?["count"], .int(2))
+        let page2 = try await call("mail_messages_flagged", ["threads": true, "limit": 1, "offset": 1])
+        let threads2 = try XCTUnwrap(page2.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(threads2.first?.objectValue?["conversationId"], .int(300))
+    }
+
+    func testUrgentAndFollowUpLists() async throws {
+        let urgent = try await call("mail_messages_urgent")
+        // Message 3 is urgent but deleted, so it is not listed.
+        XCTAssertEqual(rowIDs(urgent), [2])
+        let row = try XCTUnwrap(urgent.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["timeSensitive"], .bool(true))
+        XCTAssertEqual(row["primaryReason"], "category")
+        XCTAssertEqual(row["category"]?.objectValue?["type"], .string("primary"))
+        XCTAssertEqual(row["followUp"]?.objectValue?["start"], "2026-02-01T09:00:00Z")
+        XCTAssertEqual(row["followUp"]?.objectValue?["end"], "2026-02-03T09:00:00Z")
+
+        let followUp = try await call("mail_messages_follow_up")
+        XCTAssertEqual(rowIDs(followUp), [2])
+    }
+
+    func testThreadByEveryReferenceForm() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                Hello one
+                --b--
+                """
+        )
+        try fixture.writeMessage(
+            rowID: 2,
+            mime: """
+                Message-ID: <message-2@example.com>
+                From: bob@example.com
+                Subject: Lunch plans
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                Hello two
+                --b--
+                """
+        )
+
+        for reference in ["conv:100", "V10:1:1", "1"] {
+            let thread = try await call("mail_thread", ["id": .string(reference)])
+            XCTAssertEqual(thread.objectValue?["conversationId"], .int(100), reference)
+            XCTAssertEqual(thread.objectValue?["count"], .int(2), reference)
+            XCTAssertEqual(thread.objectValue?["unreadCount"], .int(1), reference)
+            XCTAssertEqual(thread.objectValue?["flaggedCount"], .int(2), reference)
+            let messages = try XCTUnwrap(thread.objectValue?["messages"]?.arrayValue, reference)
+            XCTAssertEqual(
+                messages.compactMap { $0.objectValue?["@id"]?.stringValue },
+                ["V10:1:2", "V10:1:1"],
+                reference
+            )
+        }
+
+        // The shared Message-ID header names two rows in two conversations;
+        // the thread describes the first and reports the match count.
+        let byMid = try await call("mail_thread", ["id": "mid:<message-2@example.com>"])
+        XCTAssertEqual(byMid.objectValue?["matches"], .int(2))
+        XCTAssertEqual(byMid.objectValue?["conversationId"], .int(100))
+
+        let withBodies = try await call("mail_thread", ["id": "conv:100", "bodies": true])
+        let messages = try XCTUnwrap(withBodies.objectValue?["messages"]?.arrayValue)
+        XCTAssertEqual(messages.first?.objectValue?["body"], "Hello two")
+        XCTAssertEqual(messages.last?.objectValue?["body"], "Hello one")
+    }
+
+    func testCategoriesCounts() async throws {
+        let counts = try await call("mail_categories")
+        XCTAssertEqual(counts.objectValue?["total"], .int(5))
+        // Only message 1 is uncategorized; message 4 counts here through its INBOX label.
+        XCTAssertEqual(counts.objectValue?["uncategorized"], .int(1))
+        let categories = try XCTUnwrap(counts.objectValue?["categories"]?.arrayValue)
+        XCTAssertEqual(
+            categories.compactMap { $0.objectValue?["type"]?.stringValue },
+            ["primary", "transactions", "updates"]
+        )
+        let updates = try XCTUnwrap(categories.last?.objectValue)
+        XCTAssertEqual(updates["count"], .int(2))
+        XCTAssertEqual(updates["highImpact"], .int(1))
+
+        // Message 4 sits in Archive but is labelled INBOX, so the Archive scope finds it alone.
+        let archive = try await call("mail_categories", ["mailbox": "Archive"])
+        XCTAssertEqual(archive.objectValue?["total"], .int(1))
+        XCTAssertEqual(archive.objectValue?["uncategorized"], .int(0))
+    }
+
+    func testSummariesDecodeAndList() async throws {
+        let single = try await call("mail_summaries", ["id": "V10:1:6"])
+        XCTAssertEqual(single.objectValue?["summary"]?.objectValue?["topLine"], .string("Top line"))
+        XCTAssertEqual(single.objectValue?["summary"]?.objectValue?["synopsis"], .string("Synopsis text"))
+        XCTAssertNil(single.objectValue?["unavailable"])
+
+        let none = try await call("mail_summaries", ["id": "1"])
+        XCTAssertEqual(none.objectValue?["summary"]?.objectValue?["topLine"], .null)
+
+        let list = try await call("mail_summaries")
+        XCTAssertEqual(rowIDs(list), [6])
+        XCTAssertEqual(list.objectValue?["count"], .int(1))
+        XCTAssertEqual(
+            list.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["summary"]?.objectValue?["topLine"],
+            .string("Top line")
+        )
+    }
+
+    func testAttachmentFetchFromEmlxAndDisk() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                Hello one
+                --b
+                Content-Type: text/csv
+                Content-Disposition: attachment; filename="budget.csv"
+                Content-Transfer-Encoding: base64
+
+                aGVsbG8=
+                --b--
+                """
+        )
+        try fixture.writeMessage(
+            rowID: 6,
+            mime: """
+                Message-ID: <message-6@example.com>
+                From: bob@example.com
+                Subject: Report attached
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                See attached.
+                --b
+                Content-Type: application/pdf
+                Content-Disposition: attachment; filename=report.pdf
+                X-Apple-Content-Length: 7
+
+                --b--
+                """
+        )
+        try fixture.writeAttachmentFile(rowID: 6, partID: "2", filename: "report.pdf", text: "PDFDATA")
+        try fixture.writeAttachmentFile(rowID: 6, partID: "9", filename: "ghost.txt", text: "GHOST")
+
+        let listed = try await call("mail_messages_attachments", ["id": "V10:1:6"])
+        let entries = try XCTUnwrap(listed.objectValue?["attachment"]?.arrayValue)
+        XCTAssertEqual(entries.compactMap { $0.objectValue?["partId"]?.stringValue }, ["2", "9"])
+        XCTAssertEqual(entries.first?.objectValue?["downloaded"], .bool(true))
+        XCTAssertEqual(entries.first?.objectValue?["stub"], .bool(true))
+        XCTAssertEqual(entries.first?.objectValue?["isStoredSeparately"], .bool(true))
+        XCTAssertEqual(entries.first?.objectValue?["size"], .int(7))
+
+        let fromEmlx = try await call("mail_attachment_fetch", ["id": "V10:1:1", "part": "2"])
+        XCTAssertEqual(fromEmlx.objectValue?["availability"], .string("available"))
+        let attachment = try XCTUnwrap(fromEmlx.objectValue?["attachment"]?.objectValue)
+        XCTAssertEqual(attachment["content"], .string("aGVsbG8="))
+        XCTAssertEqual(
+            attachment["sha256"],
+            .string("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        )
+        XCTAssertEqual(attachment["name"], .string("budget.csv"))
+
+        let tooLarge = try await call("mail_attachment_fetch", ["id": "V10:1:1", "part": "2", "maxBytes": 4])
+        XCTAssertEqual(tooLarge.objectValue?["availability"], .string("too_large"))
+        XCTAssertEqual(tooLarge.objectValue?["attachment"]?.objectValue?["maxBytes"], .int(4))
+
+        let fromDisk = try await call("mail_attachment_fetch", ["id": "6", "part": "2"])
+        XCTAssertEqual(fromDisk.objectValue?["availability"], .string("available"))
+        XCTAssertEqual(
+            fromDisk.objectValue?["attachment"]?.objectValue?["content"],
+            .string(Data("PDFDATA".utf8).base64EncodedString())
+        )
+
+        let dbOnly = try await call("mail_attachment_fetch", ["id": "gid:1006", "part": "9"])
+        XCTAssertEqual(
+            dbOnly.objectValue?["attachment"]?.objectValue?["content"],
+            .string(Data("GHOST".utf8).base64EncodedString())
+        )
+
+        let missing = try await call("mail_attachment_fetch", ["id": "V10:1:6", "part": "77"])
+        XCTAssertEqual(missing.objectValue?["availability"], .string("not_found"))
+    }
+
+    func testAttachmentNotDownloaded() async throws {
+        try fixture.writeMessage(
+            rowID: 2,
+            mime: """
+                Message-ID: <message-2@example.com>
+                From: bob@example.com
+                Subject: Lunch plans
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                Hello two
+                --b
+                Content-Type: application/pdf
+                Content-Disposition: attachment; filename=big.pdf
+                X-Apple-Content-Length: 99
+
+                --b--
+                """
+        )
+        let fetched = try await call("mail_attachment_fetch", ["id": "V10:1:2", "part": "2"])
+        XCTAssertEqual(fetched.objectValue?["availability"], .string("not_downloaded"))
+        XCTAssertEqual(fetched.objectValue?["attachment"]?.objectValue?["size"], .int(99))
+        XCTAssertEqual(fetched.objectValue?["attachment"]?.objectValue?["downloaded"], .bool(false))
+    }
+
+    func testMidGidAndRowResolutionInReadTools() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+
+                Hello one
+                """
+        )
+        try fixture.writeMessage(
+            rowID: 2,
+            mime: """
+                Message-ID: <message-2@example.com>
+                From: bob@example.com
+                Subject: Lunch plans
+
+                Hello two
+                """
+        )
+
+        let byMid = try await call("mail_messages_read", ["id": "mid:<message-1@example.com>"])
+        XCTAssertEqual(byMid.objectValue?["@id"], "V10:1:1")
+        XCTAssertEqual(byMid.objectValue?["text"], "Hello one")
+
+        let byGid = try await call("mail_messages_body", ["id": "gid:1002"])
+        XCTAssertEqual(byGid.objectValue?["@id"], "V10:1:2")
+        XCTAssertEqual(byGid.objectValue?["text"], "Hello two")
+
+        let byRow = try await call("mail_messages_headers", ["id": "1"])
+        XCTAssertEqual(byRow.objectValue?["@id"], "V10:1:1")
+
+        // The shared header names messages 2 and 4; the lowest row is described.
+        let shared = try await call("mail_messages_body", ["id": "mid:message-2@example.com"])
+        XCTAssertEqual(shared.objectValue?["@id"], "V10:1:2")
+        XCTAssertEqual(shared.objectValue?["matches"], .int(2))
+
+        do {
+            _ = try await call("mail_messages_read", ["id": "conv:100"])
+            XCTFail("conv: must refuse outside mail_thread.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("conv:"))
+        }
+        do {
+            _ = try await call("mail_messages_read", ["id": "gid:424242"])
+            XCTFail("An unknown gid must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("not found"))
+        }
+    }
+
+    func testStoreStatsAndMailboxStoredCounts() async throws {
+        let stats = try await call("mail_store_stats")
+        let counts = try XCTUnwrap(stats.objectValue?["counts"]?.objectValue)
+        XCTAssertEqual(counts["total"], .int(6))
+        XCTAssertEqual(counts["unread"], .int(3))
+        XCTAssertEqual(counts["flagged"], .int(3))
+        XCTAssertEqual(counts["deleted"], .int(1))
+        let boxes = try XCTUnwrap(stats.objectValue?["mailboxes"]?.arrayValue)
+        let inbox = try XCTUnwrap(boxes.first { $0.objectValue?["@id"] == .string("V10:1") }?.objectValue)
+        XCTAssertEqual(inbox["unreadCount"], .int(3))
+        XCTAssertEqual(inbox["deletedCount"], .int(1))
+
+        let list = try await call("mail_mailboxes_list")
+        let mailboxes = try XCTUnwrap(list.objectValue?["itemListElement"]?.arrayValue)
+        let stored = try XCTUnwrap(
+            mailboxes.first { $0.objectValue?["@id"] == .string("V10:1") }?.objectValue?["counts"]?.objectValue
+        )
+        // The stored Mail counts, deliberately different from the computed ones above.
+        XCTAssertEqual(stored["total"], .int(5))
+        XCTAssertEqual(stored["unread"], .int(2))
+        XCTAssertEqual(stored["deleted"], .int(1))
+        XCTAssertEqual(stored["unseen"], .int(2))
+    }
+
+    func testRemindMeReadLaterUnion() async throws {
+        try fixture.writePlist(
+            MailPlists.remindMeName,
+            ["data": ["message-1@example.com": ["value": ["date": 1767225600]]]]
+        )
+        let result = try await call("mail_remind_me_list")
+        XCTAssertEqual(result.objectValue?["count"], .int(2))
+        XCTAssertEqual(result.objectValue?["join"]?.objectValue?["readLater"], .int(1))
+        XCTAssertNil(result.objectValue?["unavailable"])
+        let items = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items[0].objectValue?["source"], "remindMe")
+        XCTAssertEqual(items[1].objectValue?["source"], "read_later_date")
+        XCTAssertEqual(items[1].objectValue?["id"], "V10:1:5")
+        XCTAssertEqual(items[1].objectValue?["date"], "2026-02-10T09:00:00Z")
+    }
+
+    func testUnsubscribeTypeFromIndex() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: List Bot <bot@example.com>
+                Subject: Quarterly budget
+                List-Unsubscribe: <mailto:leave@example.com>, <https://example.com/unsub>
+                List-Unsubscribe-Post: List-Unsubscribe=One-Click
+
+                Body
+                """
+        )
+        let result = try await call("mail_messages_unsubscribe_info", ["id": "mid:<message-1@example.com>"])
+        let type = try XCTUnwrap(result.objectValue?["type"]?.objectValue)
+        XCTAssertEqual(type["code"], .int(7))
+        XCTAssertEqual(type["mailto"], .bool(true))
+        XCTAssertEqual(type["http"], .bool(true))
+        XCTAssertEqual(type["oneClick"], .bool(true))
+        XCTAssertEqual(type["present"], .bool(true))
+        XCTAssertNil(result.objectValue?["unavailable"])
+    }
+
+    func testSchemaRefusalsOnMinimalFixture() async throws {
+        let minimal = try MailFixture()
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        for (tool, needle) in [
+            ("mail_messages_urgent", "is_urgent"),
+            ("mail_categories", "model_category"),
+            ("mail_messages_follow_up", "follow_up"),
+        ] {
+            do {
+                _ = try await minimalService.call(tool: tool, with: [:])
+                XCTFail("\(tool) must refuse on a schema without the column.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(tool): \(error)")
+            }
+        }
+        withExtendedLifetime(minimal) {}
+    }
+
+    private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
+        let result = try await service.call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func rowIDs(_ result: Value) -> [Int64] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
+        }
+    }
+}
+
+/// A synthetic Mail folder whose index carries the Tier B columns.
+///
+/// Tables follow the engine schema: `properties` carries the store UUID,
+/// `message_global_data` joins on `messages.global_message_id`, and the
+/// mailbox counts columns hold Mail's own tallies. Six messages cover
+/// flagged (with colours), urgent, deleted, categories, a follow-up
+/// window, a read-later row, a generated summary, and a shared Message-ID
+/// header. Message 4 sits in Archive but carries an INBOX label.
+private final class MailTierBFixture {
+    struct Failure: Error {
+        let message: String
+    }
+
+    static let accountID = "1A2B3C4D-5E6F-4A7B-9C8D-0E1F2A3B4C5D"
+    static let storeUUID = "9E8D7C6B-5A4B-4C3D-2E1F-0A9B8C7D6E5F"
+
+    let root: URL
+    private var writer: OpaquePointer?
+
+    var version: URL { root.appendingPathComponent("V10") }
+    var inbox: URL { version.appendingPathComponent("\(Self.accountID)/INBOX.mbox") }
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let mailData = version.appendingPathComponent("MailData")
+        try FileManager.default.createDirectory(
+            at: mailData.appendingPathComponent("Signatures"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: inbox.appendingPathComponent("Data/Messages"),
+            withIntermediateDirectories: true
+        )
+        let accounts = [Self.accountID: ["AccountURL": "imap://alice%40example.com@imap.example.com"]]
+        try PropertyListSerialization.data(fromPropertyList: accounts, format: .xml, options: 0)
+            .write(to: mailData.appendingPathComponent("Signatures/AccountsMap.plist"))
+
+        guard sqlite3_open(mailData.appendingPathComponent("Envelope Index").path, &writer) == SQLITE_OK else {
+            throw Failure(message: "The index could not be created.")
+        }
+        func epoch(_ iso: String) -> Int {
+            Int(MailFixture.date(iso).timeIntervalSince1970)
+        }
+        try execute(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE properties (key TEXT, value TEXT);
+            INSERT INTO properties VALUES ('UUID', '\(Self.storeUUID)'), ('version', '4');
+            CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER, unread_count INTEGER, deleted_count INTEGER, unseen_count INTEGER);
+            CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT, comment TEXT);
+            CREATE TABLE summaries (ROWID INTEGER PRIMARY KEY, summary TEXT);
+            CREATE TABLE labels (message_id INTEGER, mailbox_id INTEGER);
+            CREATE TABLE generated_summaries (ROWID INTEGER PRIMARY KEY, summary BLOB);
+            CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, attachment_id TEXT, name TEXT, message INTEGER);
+            CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, mailbox INTEGER, subject INTEGER, sender INTEGER, \
+            date_received INTEGER, date_sent INTEGER, display_date INTEGER, read INTEGER, flagged INTEGER, flag_color INTEGER, \
+            flags INTEGER, is_urgent INTEGER, deleted INTEGER, conversation_id INTEGER, global_message_id INTEGER, \
+            message_id TEXT, unsubscribe_type INTEGER, size INTEGER, type INTEGER, summary INTEGER);
+            CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT, model_category INTEGER, \
+            model_subcategory INTEGER, category_is_temporary INTEGER, category_model_version INTEGER, model_high_impact INTEGER, \
+            generated_summary INTEGER, follow_up_start_date INTEGER, follow_up_end_date INTEGER, read_later_date INTEGER, send_later_date INTEGER);
+            INSERT INTO mailboxes VALUES (1, 'imap://\(Self.accountID)/INBOX', 5, 2, 1, 2), (2, 'imap://\(Self.accountID)/Archive', 1, 0, 0, 0);
+            INSERT INTO summaries VALUES (501, 'Preview one');
+            INSERT INTO labels VALUES (4, 1);
+            INSERT INTO attachments VALUES (1, '2', 'report.pdf', 6), (2, '9', 'ghost.txt', 6);
+            INSERT INTO subjects VALUES (1, 'Quarterly budget'), (2, 'Lunch plans'), (3, 'Deleted urgent'), \
+            (4, 'Old receipt'), (5, 'Follow up later'), (6, 'Report attached');
+            INSERT INTO addresses VALUES (1, 'alice@example.com', 'Alice A'), (2, 'bob@example.com', NULL), \
+            (3, 'carol@example.com', NULL), (4, 'dave@example.com', NULL), (5, 'alice@example.com', 'Alice A'), (6, 'bob@example.com', NULL);
+            INSERT INTO messages (ROWID, mailbox, subject, sender, date_received, date_sent, display_date, read, flagged, \
+            flag_color, flags, is_urgent, deleted, conversation_id, global_message_id, message_id, unsubscribe_type, size, type, summary) VALUES \
+            (1, 1, 1, 1, \(epoch("2026-01-15T09:00:00Z")), \(epoch("2026-01-15T08:00:00Z")), \(epoch("2026-01-15T09:00:00Z")), 0, 1, 1, 1040, 0, 0, 100, 1001, 'message-1@example.com', 7, 1234, 0, 501), \
+            (2, 1, 2, 2, \(epoch("2026-01-15T12:00:00Z")), \(epoch("2026-01-15T11:00:00Z")), \(epoch("2026-01-15T12:00:00Z")), 1, 1, 5, 17, 1, 0, 100, 1002, 'message-2@example.com', 3, 2222, 0, NULL), \
+            (3, 1, 3, 3, \(epoch("2026-01-16T09:00:00Z")), NULL, NULL, 0, 0, 0, 0, 1, 1, 200, 1003, 'message-3@example.com', NULL, 3333, 0, NULL), \
+            (4, 2, 4, 4, \(epoch("2025-12-01T00:00:00Z")), NULL, NULL, 1, 0, 0, 0, 0, 0, 200, 1004, 'message-4@example.com', NULL, 4444, 0, NULL), \
+            (5, 1, 5, 5, \(epoch("2026-01-14T09:00:00Z")), NULL, NULL, 0, 1, 7, 16, 0, 0, 300, 1005, 'message-5@example.com', NULL, 5555, 0, NULL), \
+            (6, 1, 6, 6, \(epoch("2026-01-17T09:00:00Z")), NULL, NULL, 0, 0, 0, 0, 0, 0, 300, 1006, 'message-6@example.com', NULL, 999, 0, NULL);
+            INSERT INTO message_global_data VALUES \
+            (1001, '<message-1@example.com>', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+            (1002, '<message-2@example.com>', 0, 1, 0, 3, 0, NULL, \(epoch("2026-02-01T09:00:00Z")), \(epoch("2026-02-03T09:00:00Z")), NULL, NULL), \
+            (1003, '<message-3@example.com>', 3, 2, 1, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1004, '<message-2@example.com>', 2, 6, 0, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1005, '<message-5@example.com>', 1, 4, 0, 3, 0, NULL, NULL, NULL, \(epoch("2026-02-10T09:00:00Z")), NULL), \
+            (1006, '<message-6@example.com>', 2, 5, 0, 3, 1, 42, NULL, NULL, NULL, NULL);
+            """
+        )
+        let blob = try NSKeyedArchiver.archivedData(
+            withRootObject: NSDictionary(dictionary: [
+                "generatedSummary.topLine": "Top line",
+                "generatedSummary.synopsis": "Synopsis text",
+            ]),
+            requiringSecureCoding: false
+        )
+        try insertSummaryBlob(id: 42, data: blob)
+    }
+
+    deinit {
+        sqlite3_close(writer)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Writes the `.emlx` file of an inbox message: a byte count, the MIME message, and a trailer plist.
+    func writeMessage(rowID: Int64, mime: String) throws {
+        let payload = Data(mime.utf8)
+        let data = Data("\(payload.count)\n".utf8) + payload + Data("\n<plist version=\"1.0\"><dict/></plist>\n".utf8)
+        try data.write(to: inbox.appendingPathComponent("Data/Messages/\(rowID).emlx"))
+    }
+
+    /// Writes a separately stored attachment file beside its message.
+    func writeAttachmentFile(rowID: Int64, partID: String, filename: String, text: String) throws {
+        let folder = inbox.appendingPathComponent("\(Self.storeUUID)/Data/Attachments/\(rowID)/\(partID)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: folder.appendingPathComponent(filename))
+    }
+
+    /// Writes a MailData property list, as the Tier C fixture does.
+    func writePlist(_ name: String, _ object: Any) throws {
+        let url = version.appendingPathComponent("MailData/\(name)")
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0).write(to: url)
+    }
+
+    private func insertSummaryBlob(id: Int64, data: Data) throws {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard
+            sqlite3_prepare_v2(writer, "INSERT INTO generated_summaries VALUES (?, ?)", -1, &statement, nil)
+                == SQLITE_OK
+        else {
+            throw Failure(message: "The summary blob could not be prepared.")
+        }
+        sqlite3_bind_int64(statement, 1, id)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        _ = data.withUnsafeBytes { buffer in
+            sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(data.count), transient)
+        }
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw Failure(message: String(cString: sqlite3_errmsg(writer)))
+        }
+    }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Failure(message: String(cString: sqlite3_errmsg(writer)))
+        }
     }
 }
