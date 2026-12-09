@@ -41,17 +41,22 @@ struct NotesAttachmentTrash: Sendable {
     let runner: any NotesScriptRunning
     let attachmentGuard: NotesAttachmentGuard
     let recovery: any NotesRecovering
+    /// The Notes engine's widget meta key, from its description. Injected in tests;
+    /// nil asks the catalog. Without either, results carry no widget hints.
+    let widgetMetaKey: String?
 
     init(
         mapper: any NotesIDMapping,
         runner: any NotesScriptRunning,
         attachmentGuard: NotesAttachmentGuard,
-        recovery: any NotesRecovering = NotesRecoveryUnavailable()
+        recovery: any NotesRecovering = NotesRecoveryUnavailable(),
+        widgetMetaKey: String? = nil
     ) {
         self.mapper = mapper
         self.runner = runner
         self.attachmentGuard = attachmentGuard
         self.recovery = recovery
+        self.widgetMetaKey = widgetMetaKey
     }
 
     private enum Operation {
@@ -81,7 +86,7 @@ struct NotesAttachmentTrash: Sendable {
             }
             // A preview that the engine made, for a note that has attachments by now.
             guard await attachmentCount(ofNote: uuid) > 0 else { return nil }
-            return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
+            return failure(tool, code: "revision_conflict", message: Self.previewAgain)
         case "notes_move_reviewed":
             guard let note = arguments["note_id"]?.stringValue, let folder = arguments["folder"]?.stringValue else {
                 return nil
@@ -96,7 +101,7 @@ struct NotesAttachmentTrash: Sendable {
                 return await single(tool, note, .move(folder: folder), folder: current, apply: revision)
             }
             guard await movesAtRisk(note) else { return nil }
-            return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
+            return failure(tool, code: "revision_conflict", message: Self.previewAgain)
         case "notes_preview_batch":
             guard let operation = Self.operation(arguments),
                 let notes = arguments["notes"]?.arrayValue?.compactMap({ $0.objectValue }),
@@ -113,12 +118,12 @@ struct NotesAttachmentTrash: Sendable {
             if ours.isEmpty, !(await anyAtRisk(items.compactMap { $0["identifier"]?.stringValue }, operation)) {
                 return nil
             }
-            return Self.failure(tool, code: "revision_conflict", message: Self.previewAgain)
+            return failure(tool, code: "revision_conflict", message: Self.previewAgain)
         case "notes_workspace_mutate":
             guard let inner = arguments["tool"]?.stringValue, inner != tool, Self.tools.contains(inner),
                 await wouldAnswer(inner, arguments["arguments"]?.objectValue ?? [:])
             else { return nil }
-            return Self.failure(
+            return failure(
                 tool,
                 code: "attachments_at_risk",
                 message:
@@ -130,7 +135,7 @@ struct NotesAttachmentTrash: Sendable {
                 let note = args[(index + 1)...].first(where: { !$0.hasPrefix("-") }),
                 await movesAtRisk(note)
             else { return nil }
-            return Self.failure(
+            return failure(
                 tool,
                 code: "attachments_at_risk",
                 message:
@@ -186,9 +191,9 @@ struct NotesAttachmentTrash: Sendable {
     ) async -> EngineResult {
         do {
             let receipt = try await handle(note, operation, folder: folder, apply: revision)
-            return Self.success(tool, receipt, card: await cardNote(note))
+            return success(tool, receipt, card: await cardNote(note))
         } catch {
-            return Self.failure(tool, code: Self.code(of: error), message: error.localizedDescription)
+            return failure(tool, code: Self.code(of: error), message: error.localizedDescription)
         }
     }
 
@@ -385,7 +390,7 @@ struct NotesAttachmentTrash: Sendable {
             report["folder"] = .string(folder)
         }
         if !apply { report["items"] = .array(items) }
-        return Self.envelope(tool, succeeded: true, result: .object(report), error: nil)
+        return envelope(tool, succeeded: true, result: .object(report), error: nil)
     }
 
     // MARK: - Attachments
@@ -421,9 +426,6 @@ struct NotesAttachmentTrash: Sendable {
 
     // MARK: - Results
 
-    /// The engine's key for its widget's hints, which carries the note card.
-    static let widgetMetaKey = "net.macstories.notesctl/ui"
-
     /// The note as the widget's note card draws it, read again after the call: a trashed note shows in
     /// Recently Deleted, a moved one in its new folder. Nil when it can't be read or is locked.
     private func cardNote(_ note: String) async -> [String: Value]? {
@@ -444,7 +446,7 @@ struct NotesAttachmentTrash: Sendable {
 
     /// The engine's envelope. `profile` and `card` are the hints the engine adds for its widget, so the result draws
     /// as the engine's own would: a note row card, or the note itself.
-    private static func envelope(
+    private func envelope(
         _ tool: String,
         succeeded: Bool,
         result: Value,
@@ -462,20 +464,23 @@ struct NotesAttachmentTrash: Sendable {
         if let card { hints["note"] = .object(card) }
         let value = Value.object(structured)
         let text = (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        // The widget key comes from the Notes engine's description, so no engine name lives in iMCP+.
+        let meta: [String: Value] =
+            (widgetMetaKey ?? EngineCatalog.shared.widgetMetaKey(for: EngineCatalog.notesEngine))
+            .map { [$0: .object(hints)] } ?? [:]
         return EngineResult(
             content: [["type": "text", "text": .string(text)]],
             structuredContent: value,
             isError: !succeeded,
-            meta: [widgetMetaKey: .object(hints)]
+            meta: meta
         )
     }
 
-    private static func success(_ tool: String, _ result: [String: Value], card: [String: Value]? = nil) -> EngineResult
-    {
+    private func success(_ tool: String, _ result: [String: Value], card: [String: Value]? = nil) -> EngineResult {
         envelope(tool, succeeded: true, result: .object(result), error: nil, profile: "noteRows", card: card)
     }
 
-    private static func failure(_ tool: String, code: String, message: String) -> EngineResult {
+    private func failure(_ tool: String, code: String, message: String) -> EngineResult {
         envelope(
             tool,
             succeeded: false,

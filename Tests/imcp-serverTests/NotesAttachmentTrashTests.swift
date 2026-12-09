@@ -77,7 +77,8 @@ final class NotesAttachmentTrashTests: XCTestCase {
                     reader: Reader(states),
                     backups: NotesAttachmentBackupStore(root: backups),
                     delays: [.zero]
-                )
+                ),
+                widgetMetaKey: "test.notes/ui"
             ), runner, backups
         )
     }
@@ -109,7 +110,7 @@ final class NotesAttachmentTrashTests: XCTestCase {
         XCTAssertEqual(answer?.isError, false)
         // The widget gets the engine's hints: a note row profile and the note itself, so it draws the note card.
         XCTAssertEqual(envelope["profile"]?.stringValue, "noteRows")
-        let hints = try XCTUnwrap(answer?.meta?[NotesAttachmentTrash.widgetMetaKey]?.objectValue)
+        let hints = try XCTUnwrap(answer?.meta?["test.notes/ui"]?.objectValue)
         XCTAssertEqual(hints["profile"]?.stringValue, "noteRows")
         let card = try XCTUnwrap(hints["note"]?.objectValue)
         XCTAssertEqual(card["identifier"]?.stringValue, uuid)

@@ -51,6 +51,9 @@ struct EngineSpec: Codable, Equatable, Sendable {
     var remoteTools: [EngineRemoteRule]?
     /// Tools that carry out other tools' changes.
     var relays: [EngineRelay]?
+    /// The `_meta` key under which the engine puts its widget's result hints.
+    /// iMCP's own results for the same tools use the same key so the widget draws them the same way.
+    var widgetMetaKey: String?
     /// For a tool's name as iMCP offers it, whether the tool needs its app running.
     /// `false` says that the tool changes data without the app, so iMCP doesn't open the app for the call.
     /// A tool that isn't listed needs the app, as before. Tools that only read never open it.

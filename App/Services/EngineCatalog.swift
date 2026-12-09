@@ -112,6 +112,11 @@ final class EngineCatalog: @unchecked Sendable {
         }
     }
 
+    /// The `_meta` key the engine puts its widget's result hints under, when its description names one.
+    func widgetMetaKey(for engine: String) -> String? {
+        specs.first(where: { $0.id == engine })?.widgetMetaKey
+    }
+
     /// Whether a call of the engine's tool holds the app open through ``AppLauncher``.
     ///
     /// A change holds it unless the engine's description says the tool works without the app.
