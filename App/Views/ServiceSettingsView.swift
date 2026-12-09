@@ -86,6 +86,11 @@ struct ServiceSettingsView: View {
                     .disabled(!isOn)
             }
 
+            if config.service is MailService {
+                MailAccountsSection()
+                    .disabled(!isOn)
+            }
+
             if config.service is RemindersService {
                 CalendarSelectionSection(
                     isOn: isOn,
@@ -533,6 +538,82 @@ private struct MailFolderSection: View {
             try grant.storeGrant(for: url, accessLevel: .readWrite)
             errorMessage = nil
         } catch let failure as MailDirectoryGrant.Failure {
+            errorMessage = failure.errorDescription
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        reload()
+    }
+}
+
+/// The read-only grant of the real Accounts folder that the full Mail
+/// account records read through.
+///
+/// Accounts4.sqlite sits in ~/Library/Accounts, outside the Mail folder
+/// grant (~/Library/Mail), so account names, types and special-mailbox
+/// settings need their own grant: a security-scoped bookmark chosen
+/// here in a panel, as the Notes Downloads grant is chosen, and it can
+/// be removed again. Without a grant those records are not read and the
+/// tools say so; the Envelope-derived account list stands.
+private struct MailAccountsSection: View {
+    @State private var hasGrant = MailAccountsGrant().hasGrant
+    @State private var errorMessage: String?
+
+    private var grant: MailAccountsGrant { MailAccountsGrant() }
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Accounts folder")
+                Spacer()
+                Text(hasGrant ? grant.expectedFolder.path : "Not granted")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Button(hasGrant ? "Choose Accounts Folder Again…" : "Grant Accounts Access…", action: grantFolder)
+            if hasGrant {
+                Button("Remove Accounts Access", role: .destructive) {
+                    grant.removeGrant()
+                    reload()
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Mail Accounts")
+        } footer: {
+            Text(
+                "mail_accounts_list reads full account records (names, types, addresses and special-mailbox settings) from ~/Library/Accounts/Accounts4.sqlite, read-only, and mailbox roles use the same settings. Without this grant those records are not read and the tools name the gap."
+            )
+        }
+        .task { reload() }
+    }
+
+    private func reload() {
+        hasGrant = grant.hasGrant
+    }
+
+    private func grantFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Grant Access"
+        panel.message = "Select your Accounts folder (~/Library/Accounts) to read Mail account records."
+        let expected = grant.expectedFolder
+        panel.directoryURL =
+            FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try grant.storeGrant(for: url)
+            errorMessage = nil
+        } catch let failure as MailAccountsGrant.Failure {
             errorMessage = failure.errorDescription
         } catch {
             errorMessage = error.localizedDescription
