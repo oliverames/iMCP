@@ -41,12 +41,14 @@ struct NotesFixtureNote {
     var primaryKey: Int64
     var identifier: String
     var title: String? = nil
+    var fallbackTitle: String? = nil
     var snippet: String? = nil
     var folderKey: Int64? = nil
     var creationDate: Date? = nil
     var modificationDate: Date? = nil
     var pinned: Bool = false
     var locked: Bool = false
+    var passwordHint: String? = nil
     var systemPaper: Bool = false
     var markedForDeletion: Bool = false
     var runs: [NotesFixtureRun] = []
@@ -89,6 +91,11 @@ struct NotesFixtureAttachment {
     var tableCells: [[String]]? = nil
     var fallbackImageGeneration: String? = nil
     var fallbackPDFGeneration: String? = nil
+    /// Bytes written as the attachment's fallback preview image
+    /// (`FallbackImages/<identifier>.png`), where TopoText looks for a
+    /// drawing's viewable form. A drawing row with only this file has no
+    /// original on disk, only the preview.
+    var fallbackImageData: Data? = nil
 }
 
 /// The one account of a synthetic store.
@@ -212,17 +219,18 @@ final class NotesFixtureStore {
     private func insertNote(_ note: NotesFixtureNote) throws {
         try insert(
             """
-            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZSNIPPET, ZFOLDER,
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZFALLBACKTITLE, ZSNIPPET, ZFOLDER,
                 ZCREATIONDATE1, ZCREATIONDATE3, ZMODIFICATIONDATE1, ZISPINNED, ZISPASSWORDPROTECTED,
-                ZMARKEDFORDELETION, ZISSYSTEMPAPER)
-            VALUES (?, 12, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ZPASSWORDHINT, ZMARKEDFORDELETION, ZISSYSTEMPAPER)
+            VALUES (?, 12, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 .int(note.primaryKey), .text(note.identifier), .textOrNull(note.title),
-                .textOrNull(note.snippet), .intOrNull(note.folderKey),
+                .textOrNull(note.fallbackTitle), .textOrNull(note.snippet), .intOrNull(note.folderKey),
                 .doubleOrNull(note.creationDate), .doubleOrNull(note.creationDate),
                 .doubleOrNull(note.modificationDate), .int(note.pinned ? 1 : 0),
-                .int(note.locked ? 1 : 0), .int(note.markedForDeletion ? 1 : 0),
+                .int(note.locked ? 1 : 0), .textOrNull(note.passwordHint),
+                .int(note.markedForDeletion ? 1 : 0),
                 .int(note.systemPaper ? 1 : 0),
             ]
         )
@@ -237,6 +245,9 @@ final class NotesFixtureStore {
             if let data = media.fileData {
                 try writeMediaFile(media, data: data, account: account)
             }
+        }
+        if let fallback = attachment.fallbackImageData {
+            try writeFallbackImageFile(attachment, data: fallback, account: account)
         }
         switch attachment.entity {
         case .attachment:
@@ -272,6 +283,25 @@ final class NotesFixtureStore {
                     .int(attachment.noteKey), .int(attachment.markedForDeletion ? 1 : 0),
                 ]
             )
+        }
+    }
+
+    /// Writes a fallback preview image where TopoText finds a drawing's
+    /// viewable form: `FallbackImages/<attachment identifier>.png` under the
+    /// account folder and at the store root, as `writeMediaFile` writes both.
+    private func writeFallbackImageFile(
+        _ attachment: NotesFixtureAttachment,
+        data: Data,
+        account: NotesFixtureAccount
+    ) throws {
+        let relative = "FallbackImages/\(attachment.identifier).png"
+        for base in [root.appendingPathComponent("Accounts/\(account.identifier)"), root] {
+            let url = base.appendingPathComponent(relative)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: url)
         }
     }
 
@@ -357,9 +387,9 @@ final class NotesFixtureStore {
         INSERT INTO Z_METADATA VALUES (1, '\(storeUUID)', NULL);
         CREATE TABLE ZICCLOUDSYNCINGOBJECT (
             Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZIDENTIFIER VARCHAR, ZMARKEDFORDELETION INTEGER,
-            ZTITLE1 VARCHAR, ZSNIPPET VARCHAR, ZWIDGETSNIPPET VARCHAR, ZFOLDER INTEGER, ZCREATIONDATE1 TIMESTAMP,
+            ZTITLE1 VARCHAR, ZFALLBACKTITLE VARCHAR, ZSNIPPET VARCHAR, ZWIDGETSNIPPET VARCHAR, ZFOLDER INTEGER, ZCREATIONDATE1 TIMESTAMP,
             ZCREATIONDATE2 TIMESTAMP, ZCREATIONDATE3 TIMESTAMP, ZMODIFICATIONDATE1 TIMESTAMP, ZISPINNED INTEGER,
-            ZISPASSWORDPROTECTED INTEGER, ZISSYSTEMPAPER INTEGER,
+            ZISPASSWORDPROTECTED INTEGER, ZPASSWORDHINT VARCHAR, ZISSYSTEMPAPER INTEGER,
             ZTITLE2 VARCHAR, ZPARENT INTEGER, ZOWNER INTEGER, ZFOLDERTYPE INTEGER, ZSMARTFOLDERQUERYJSON VARCHAR,
             ZNEEDSINITIALFETCHFROMCLOUD INTEGER, ZNAME VARCHAR, ZSERVERSHAREDATA BLOB,
             ZTYPEUTI VARCHAR, ZTYPEUTI1 VARCHAR, ZALTTEXT VARCHAR, ZTOKENCONTENTIDENTIFIER VARCHAR, ZTITLE VARCHAR,
@@ -739,6 +769,23 @@ final class NotesFixtureIntegrationTests: XCTestCase {
                     name: "Desserts",
                     parentKey: 4
                 ),
+                // A smart folder whose stored tag rule translates to a Boolean
+                // query, and one whose mention filter has no Boolean
+                // equivalent (so its smart count must come back null).
+                NotesFixtureFolder(
+                    primaryKey: 6,
+                    identifier: "66666666-6666-4666-8666-666666666666",
+                    name: "Groceries tagged",
+                    folderType: 2,
+                    smartQueryJSON: #"{"type":{"and":[{"deleted":false},{"tag":"groceries"}]},"entity":"note"}"#
+                ),
+                NotesFixtureFolder(
+                    primaryKey: 7,
+                    identifier: "77777777-7777-4777-8777-777777777777",
+                    name: "Mentioned",
+                    folderType: 2,
+                    smartQueryJSON: #"{"type":{"mention":true},"entity":"note"}"#
+                ),
             ],
             attachments: [
                 NotesFixtureAttachment(
@@ -884,6 +931,343 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         )
     }
 
+    // MARK: Workspace reads over the fixture
+
+    /// The fixture's active notes in modified-descending order, with the
+    /// dates the builder stored them under.
+    private var modifiedByID: [String: String] {
+        [
+            Self.groceriesID: "2026-01-10",
+            Self.pieID: "2026-01-11",
+            Self.tripID: "2026-01-12",
+        ]
+    }
+
+    private func workspaceIDs(_ result: Value) -> [String] {
+        (result.objectValue?["items"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["identifier"]?.stringValue
+        }
+    }
+
+    func testWorkspaceBootstrapCountsFoldersTagsAndActivity() async throws {
+        let result = try await call("notes_query_workspace", ["operation": "bootstrap"])
+        let accounts = try XCTUnwrap(result.objectValue?["accounts"]?.arrayValue)
+        XCTAssertEqual(accounts.count, 1)
+        XCTAssertEqual(accounts.first?.objectValue?["identifier"], .string("11111111-1111-4111-8111-111111111111"))
+        XCTAssertEqual(accounts.first?.objectValue?["name"], .string("iCloud"))
+
+        let folders = try XCTUnwrap(result.objectValue?["folders"]?.arrayValue?.compactMap(\.objectValue))
+        func folder(_ pk: Int) -> [String: Value]? {
+            folders.first { $0["id"] == .int(pk) }
+        }
+        let notes = try XCTUnwrap(folder(2))
+        XCTAssertEqual(notes["identifier"], .string("DefaultFolder-CloudKit"))
+        XCTAssertEqual(notes["name"], .string("Notes"))
+        XCTAssertEqual(notes["kind"], .string("folder"))
+        XCTAssertEqual(notes["parentId"], .null)
+        XCTAssertEqual(notes["accountIdentifier"], .string("11111111-1111-4111-8111-111111111111"))
+        XCTAssertEqual(notes["noteCount"], .int(2))
+        XCTAssertEqual(notes["path"], .string("Notes"))
+        XCTAssertEqual(notes["isShared"], .bool(false))
+
+        let desserts = try XCTUnwrap(folder(5))
+        XCTAssertEqual(desserts["name"], .string("Desserts"))
+        XCTAssertEqual(desserts["parentId"], .int(4))
+        XCTAssertEqual(desserts["parent"], .string("Recipes"))
+        XCTAssertEqual(desserts["path"], .string("Recipes/Desserts"))
+        XCTAssertEqual(desserts["noteCount"], .int(1))
+
+        let smart = try XCTUnwrap(folder(6))
+        XCTAssertEqual(smart["name"], .string("Groceries tagged"))
+        XCTAssertEqual(smart["kind"], .string("smartFolder"))
+        XCTAssertEqual(smart["folderType"], .int(2))
+        XCTAssertEqual(smart["noteCount"], .null)
+        XCTAssertEqual(smart["match"], .string("all"))
+        XCTAssertEqual(smart["smartQuery"]?.objectValue?["entity"], .string("note"))
+
+        let counts = try XCTUnwrap(result.objectValue?["counts"]?.objectValue)
+        XCTAssertEqual(counts["all"], .int(3))
+        XCTAssertEqual(counts["pinned"], .int(1))
+        XCTAssertEqual(counts["checklists"], .int(2))
+        XCTAssertEqual(counts["attachments"], .int(2))
+        XCTAssertEqual(counts["locked"], .int(0))
+        XCTAssertEqual(counts["deleted"], .int(1))
+        XCTAssertEqual(counts["shared"], .int(0))
+        XCTAssertEqual(counts["quick"], .int(0))
+        // Today and this week count the fixture's January modifications
+        // only when the run date is inside those windows.
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        let weekStart = Calendar.current.date(byAdding: .day, value: -6, to: todayStart)!
+        let januaryDates = ["2026-01-10", "2026-01-11", "2026-01-12"].compactMap {
+            ISO8601DateFormatter().date(from: "\($0)T09:00:00Z")
+        }
+        XCTAssertEqual(counts["today"], .int(januaryDates.filter { $0 >= todayStart }.count))
+        XCTAssertEqual(counts["week"], .int(januaryDates.filter { $0 >= weekStart }.count))
+
+        let tags = try XCTUnwrap(result.objectValue?["tags"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(tags.first?["name"], .string("groceries"))
+        XCTAssertEqual(tags.first?["count"], .int(1))
+
+        let activity = try XCTUnwrap(result.objectValue?["activity"]?.objectValue)
+        let start = try XCTUnwrap(activity["start"]?.stringValue)
+        let end = try XCTUnwrap(activity["end"]?.stringValue)
+        XCTAssertEqual(end, workspaceDayString(Date()))
+        let created = try XCTUnwrap(activity["created"]?.arrayValue).compactMap(\.intValue)
+        let modified = try XCTUnwrap(activity["modified"]?.arrayValue).compactMap(\.intValue)
+        XCTAssertEqual(created.count, modified.count)
+        XCTAssertGreaterThanOrEqual(created.count, 365)
+        func inGrid(_ days: [String]) -> Int {
+            days.filter { $0 >= start && $0 <= end }.count
+        }
+        // The trashed note (created and modified 2026-01-13/14 in the
+        // fixture's sibling rows) is not an active candidate.
+        XCTAssertEqual(created.reduce(0, +), inGrid(["2026-01-01", "2026-01-02", "2026-01-03"]))
+        XCTAssertEqual(modified.reduce(0, +), inGrid(["2026-01-10", "2026-01-11", "2026-01-12"]))
+    }
+
+    func testWorkspaceListViewsAndPaging() async throws {
+        func list(_ arguments: [String: Value]) async throws -> Value {
+            var arguments = arguments
+            arguments["operation"] = .string("list")
+            return try await call("notes_query_workspace", arguments)
+        }
+        func expectIDs(_ arguments: [String: Value], _ expected: [String], asSet: Bool = false) async throws {
+            let result = try await list(arguments)
+            let ids = workspaceIDs(result)
+            if asSet {
+                XCTAssertEqual(Set(ids), Set(expected), "\(arguments)")
+            } else {
+                XCTAssertEqual(ids, expected, "\(arguments)")
+            }
+        }
+        try await expectIDs(["view": "all"], [Self.tripID, Self.pieID, Self.groceriesID])
+        try await expectIDs(["view": "all", "sort": "title"], [Self.pieID, Self.groceriesID, Self.tripID])
+        try await expectIDs(["view": "pinned"], [Self.groceriesID])
+        try await expectIDs(["view": "checklists"], [Self.groceriesID, Self.tripID], asSet: true)
+        try await expectIDs(["view": "attachments"], [Self.groceriesID, Self.tripID], asSet: true)
+        try await expectIDs(["view": "folder", "folderId": 2], [Self.tripID, Self.groceriesID])
+        try await expectIDs(["view": "folder", "folderId": 5], [Self.pieID])
+        try await expectIDs(["view": "tag", "tag": "groceries"], [Self.groceriesID])
+        try await expectIDs(["view": "tag", "tag": "#groceries"], [Self.groceriesID])
+        try await expectIDs(["view": "search", "query": "Lisbon"], [Self.tripID])
+        try await expectIDs(["view": "day", "day": "2026-01-11", "field": "modified"], [Self.pieID])
+        try await expectIDs(["view": "day", "day": "2026-01-02", "field": "created"], [Self.pieID])
+        try await expectIDs(["view": "locked"], [])
+
+        let deleted = try await list(["view": "deleted"])
+        XCTAssertEqual(workspaceIDs(deleted), [Self.trashedID])
+        XCTAssertEqual(deleted.objectValue?["items"]?.arrayValue?.first?.objectValue?["deleted"], .bool(true))
+
+        // Today and week are the modified-date windows ending at the run
+        // date, applied to the fixture's January dates.
+        let todayStart = Calendar.current.startOfDay(for: Date())
+        let weekStart = Calendar.current.date(byAdding: .day, value: -6, to: todayStart)!
+        func expected(since: Date) -> [String] {
+            modifiedByID
+                .filter { (ISO8601DateFormatter().date(from: "\($0.value)T09:00:00Z") ?? .distantPast) >= since }
+                .sorted { $0.value > $1.value }
+                .map(\.key)
+        }
+        try await expectIDs(["view": "today"], expected(since: todayStart))
+        try await expectIDs(["view": "week"], expected(since: weekStart))
+
+        let firstPage = try await list(["view": "all", "limit": 2])
+        XCTAssertEqual(workspaceIDs(firstPage), [Self.tripID, Self.pieID])
+        let cursor = try XCTUnwrap(firstPage.objectValue?["nextCursor"]?.stringValue)
+        let secondPage = try await list(["view": "all", "limit": 2, "cursor": .string(cursor)])
+        XCTAssertEqual(workspaceIDs(secondPage), [Self.groceriesID])
+        XCTAssertEqual(secondPage.objectValue?["nextCursor"], .null)
+
+        // A smart view over a regular folder, and an unknown folder id, refuse.
+        do {
+            _ = try await list(["view": "smart", "folderId": 2])
+            XCTFail("a regular folder is not a smart folder")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("not a smart folder"), "\(error)")
+        }
+        do {
+            _ = try await list(["view": "folder", "folderId": 999])
+            XCTFail("folder 999 does not exist")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("No folder has id 999"), "\(error)")
+        }
+    }
+
+    func testWorkspaceSmartCountsAndSmartList() async throws {
+        let counts = try await call("notes_query_workspace", ["operation": "smartCounts"])
+        let items = try XCTUnwrap(counts.objectValue?["items"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(items.count, 2)
+        // The tag rule translates through the stored query and counts the
+        // one tagged note; the mention rule has no Boolean equivalent, so
+        // its count is null rather than a guess.
+        XCTAssertEqual(items.first?["folderId"], .int(6))
+        XCTAssertEqual(items.first?["count"], .int(1))
+        XCTAssertEqual(items.last?["folderId"], .int(7))
+        XCTAssertEqual(items.last?["count"], .null)
+
+        let list = try await call(
+            "notes_query_workspace",
+            ["operation": "list", "view": "smart", "folderId": .int(6)]
+        )
+        XCTAssertEqual(workspaceIDs(list), [Self.groceriesID])
+        XCTAssertEqual(list.objectValue?["query"], .string(#"account:"iCloud" AND tag:"groceries""#))
+        let coverage = try XCTUnwrap(list.objectValue?["coverage"]?.objectValue)
+        XCTAssertEqual(coverage["returnedNotes"], .int(1))
+        XCTAssertEqual(coverage["stopReason"], .string("complete"))
+    }
+
+    func testWorkspaceDetailAndMentions() async throws {
+        let detail = try await call(
+            "notes_query_workspace",
+            ["operation": "detail", "identifier": .string(Self.groceriesID)]
+        )
+        XCTAssertEqual(detail.objectValue?["identifier"], .string(Self.groceriesID))
+        XCTAssertEqual(detail.objectValue?["id"], .int(20))
+        XCTAssertEqual(detail.objectValue?["folderId"], .int(2))
+        XCTAssertEqual(detail.objectValue?["title"], .string("Groceries"))
+        XCTAssertEqual(detail.objectValue?["wordCount"], .int(7))
+        XCTAssertNotEqual(detail.objectValue?["revisionHint"]?.stringValue, nil)
+        let outline = try XCTUnwrap(detail.objectValue?["outline"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(outline.first?["level"], .int(1))
+        XCTAssertEqual(outline.first?["text"], .string("Groceries"))
+        let checklist = try XCTUnwrap(detail.objectValue?["checklistItems"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(checklist.map { $0["text"]?.stringValue }, ["Milk", "Eggs"])
+        XCTAssertEqual(checklist.map { $0["checked"]?.boolValue }, [true, false])
+        XCTAssertEqual(detail.objectValue?["tags"]?.arrayValue, [.string("groceries")])
+        let attachments = try XCTUnwrap(detail.objectValue?["attachments"]?.arrayValue)
+        XCTAssertTrue(
+            attachments.contains { $0.objectValue?["@id"] == .string(Self.imageID) },
+            "attachments: \(attachments)"
+        )
+        XCTAssertTrue(
+            try XCTUnwrap(detail.objectValue?["markdown"]?.stringValue).contains("- [x] Milk")
+        )
+
+        let byRowKey = try await call(
+            "notes_query_workspace",
+            ["operation": "detail", "identifier": .int(21)]
+        )
+        XCTAssertEqual(byRowKey.objectValue?["identifier"], .string(Self.pieID))
+
+        do {
+            _ = try await call(
+                "notes_query_workspace",
+                ["operation": "detail", "identifier": .string("99999999-9999-4999-8999-999999999999")]
+            )
+            XCTFail("an unknown note must refuse")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("No note matches"), "\(error)")
+        }
+
+        let mentions = try await call("notes_query_workspace", ["operation": "mentions", "query": "app"])
+        let mentionItems = try XCTUnwrap(mentions.objectValue?["items"]?.arrayValue?.compactMap(\.objectValue))
+        XCTAssertEqual(mentionItems.map { $0["name"]?.stringValue }, ["Apple pie"])
+        XCTAssertEqual(mentionItems.first?["type"], .string("resource_link"))
+        XCTAssertEqual(mentionItems.first?["uri"], .string("notesctl://note/\(Self.pieID)"))
+
+        let wider = try await call("notes_query_workspace", ["operation": "mentions", "query": "a"])
+        let widerNames = (wider.objectValue?["items"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["name"]?.stringValue
+        }
+        // Prefix matches come before contains matches among the notes.
+        XCTAssertEqual(Array(widerNames.prefix(2)), ["Apple pie", "Trip plan"])
+        XCTAssertTrue(widerNames.contains("Groceries tagged"), "\(widerNames)")
+    }
+
+    // MARK: Structured search combinations
+
+    func testStructuredSearchBooleanCombinations() async throws {
+        func search(_ query: String) async throws -> [String] {
+            resultIDs(try await call("notes_fetch", ["structuredQuery": .string(query)]))
+        }
+        func check(_ query: String, _ expected: [String]) async throws {
+            let ids = try await search(query)
+            XCTAssertEqual(ids, expected, query)
+        }
+        try await check("folder:Notes AND has:checklist", [Self.tripID, Self.groceriesID])
+        try await check("account:iCloud AND tag:travel", [Self.tripID])
+        try await check("account:\"On My Mac\"", [])
+        try await check("folder:Recipes", [])
+        try await check("folder:Desserts", [Self.pieID])
+        try await check("has:image", [Self.groceriesID])
+        try await check("has:table", [Self.tripID])
+        try await check("has:link", [Self.groceriesID])
+        try await check("has:attachment", [Self.tripID, Self.groceriesID])
+        try await check("has:drawing", [])
+        try await check("words:>7", [Self.tripID])
+        try await check("words:>=7", [Self.tripID, Self.pieID, Self.groceriesID])
+        try await check("words:>1000", [])
+        try await check("created:2026-01-02", [Self.pieID])
+        try await check("created:>=2026-01-03", [Self.tripID])
+        try await check("created:2026", [Self.tripID, Self.pieID, Self.groceriesID])
+        try await check("modified:2026-01", [Self.tripID, Self.pieID, Self.groceriesID])
+        try await check("modified:<2026-01-11", [Self.groceriesID])
+        try await check("folder:Notes AND NOT tag:groceries", [Self.tripID])
+        try await check("folder:Notes -tag:groceries", [Self.tripID])
+        try await check("(tag:groceries OR tag:travel) AND folder:Notes", [Self.tripID, Self.groceriesID])
+        try await check("title:pie", [Self.pieID])
+        try await check("body:Lisbon", [Self.tripID])
+        try await check("text:\"apple pie\"", [Self.pieID, Self.groceriesID])
+        try await check("Lisbon", [Self.tripID])
+        // checklist:done needs every item done; groceries has Eggs open.
+        try await check("checklist:done", [])
+        try await check("checklist:open", [Self.tripID, Self.groceriesID])
+        try await check("pinned:false", [Self.tripID, Self.pieID])
+        try await check("locked:true", [])
+
+        // The folder argument still scopes a structured query.
+        let scoped = try await call(
+            "notes_fetch",
+            ["structuredQuery": .string("tag:groceries"), "folder": .string("Desserts")]
+        )
+        XCTAssertEqual(resultIDs(scoped), [])
+
+        do {
+            _ = try await search("has:bogus")
+            XCTFail("an unknown has: facet must refuse")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("unknown facet"), "\(error)")
+        }
+    }
+
+    // MARK: Scoped link lists
+
+    func testListLinksScopedByFolderAccountAndIncludeInline() async throws {
+        func links(_ arguments: [String: Value]) async throws -> [[String: Value]] {
+            let result = try await call("notes_list_links", arguments)
+            return try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.compactMap(\.objectValue))
+        }
+        let notesFolder = try await links(["folder": "Notes"])
+        XCTAssertEqual(notesFolder.count, 1)
+        XCTAssertEqual(notesFolder.first?["kind"], .string("note"))
+        XCTAssertEqual(notesFolder.first?["noteIdentifier"], .string(Self.groceriesID))
+        XCTAssertEqual(notesFolder.first?["folder"], .string("Notes"))
+        XCTAssertEqual(notesFolder.first?["account"], .string("iCloud"))
+        XCTAssertEqual(
+            notesFolder.first?["accountIdentifier"],
+            .string("11111111-1111-4111-8111-111111111111")
+        )
+
+        let withInline = try await links(["folder": "Notes", "includeInline": .bool(true)])
+        XCTAssertEqual(Set(withInline.compactMap { $0["kind"]?.stringValue }), ["note", "inline"])
+        XCTAssertTrue(withInline.contains { $0["url"] == .string("https://example.com/pie") })
+
+        let dessertsLinks = try await links(["folder": "Desserts"])
+        XCTAssertEqual(dessertsLinks.count, 0)
+        // An account the store does not have refuses rather than listing none.
+        do {
+            _ = try await links(["account": "On My Mac"])
+            XCTFail("an unknown account must refuse")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("no account is named"), "\(error)")
+        }
+
+        let byAccount = try await links(["account": "iCloud"])
+        XCTAssertEqual(byAccount.map { $0["kind"]?.stringValue }, ["note"])
+        let byAccountInline = try await links(["account": "iCloud", "include_inline": .bool(true)])
+        XCTAssertEqual(Set(byAccountInline.compactMap { $0["kind"]?.stringValue }), ["note", "inline"])
+    }
+
     private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
         let result = try await service.call(tool: tool, with: arguments)
         return try XCTUnwrap(result, "No tool is named \(tool).")
@@ -893,5 +1277,624 @@ final class NotesFixtureIntegrationTests: XCTestCase {
         (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
             $0.objectValue?["@id"]?.stringValue
         }
+    }
+}
+
+// MARK: - Locked folderless drafts, attachment bytes, and drawing rows
+
+/// Stores the main fixture does not carry, kept separate so its counts and
+/// pages stay as they are: a locked note with no folder (an abandoned
+/// draft only the database rows name), a non-image file attachment, and a
+/// drawing attachment that exists only as its fallback preview image.
+final class NotesFixtureExtraTests: XCTestCase {
+    static let openID = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAE1"
+    static let lockedInFolderID = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBE2"
+    static let lockedFolderlessID = "CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCE3"
+    static let unlockedFolderlessID = "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDE4"
+    static let fileNoteID = "EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEE5"
+    static let fileAttachmentID = "ABABABAB-ABAB-4ABA-8ABA-ABABABABABAB"
+    static let drawingAttachmentID = "CDCDCDCD-CDCD-4CDC-8CDC-CDCDCDCDCDCD"
+
+    private func date(_ iso: String) -> Date {
+        ISO8601DateFormatter().date(from: iso)!
+    }
+
+    private func makeStore() throws -> NotesFixtureStore {
+        try NotesFixtureStore.makeStore(
+            notes: [
+                NotesFixtureNote(
+                    primaryKey: 40,
+                    identifier: Self.openID,
+                    title: "Open note",
+                    folderKey: 2,
+                    creationDate: date("2026-02-01T09:00:00Z"),
+                    modificationDate: date("2026-02-02T09:00:00Z"),
+                    runs: [NotesFixtureRun(text: "Open note\nJust text")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 41,
+                    identifier: Self.lockedInFolderID,
+                    title: "Locked in folder",
+                    folderKey: 2,
+                    creationDate: date("2026-02-01T09:00:00Z"),
+                    modificationDate: date("2026-02-03T09:00:00Z"),
+                    locked: true,
+                    passwordHint: "in-folder hint",
+                    runs: [NotesFixtureRun(text: "Locked in folder\nSecret body")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 42,
+                    identifier: Self.lockedFolderlessID,
+                    title: "Abandoned draft",
+                    snippet: "Draft snippet",
+                    creationDate: date("2026-02-04T09:00:00Z"),
+                    modificationDate: date("2026-02-05T09:00:00Z"),
+                    locked: true,
+                    passwordHint: "draft hint",
+                    runs: [NotesFixtureRun(text: "Abandoned draft\nSecret draft")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 43,
+                    identifier: Self.unlockedFolderlessID,
+                    title: "Folderless open",
+                    creationDate: date("2026-02-06T09:00:00Z"),
+                    modificationDate: date("2026-02-07T09:00:00Z"),
+                    runs: [NotesFixtureRun(text: "Folderless open\nNo folder")]
+                ),
+                NotesFixtureNote(
+                    primaryKey: 44,
+                    identifier: Self.fileNoteID,
+                    title: "With files",
+                    folderKey: 2,
+                    creationDate: date("2026-02-08T09:00:00Z"),
+                    modificationDate: date("2026-02-09T09:00:00Z"),
+                    runs: [
+                        NotesFixtureRun(text: "With files\n", style: 0),
+                        NotesFixtureRun(
+                            text: "\u{FFFC}",
+                            attachmentID: Self.fileAttachmentID,
+                            attachmentType: "com.apple.pdf"
+                        ),
+                        NotesFixtureRun(text: "\n"),
+                        NotesFixtureRun(
+                            text: "\u{FFFC}",
+                            attachmentID: Self.drawingAttachmentID,
+                            attachmentType: "com.apple.drawing"
+                        ),
+                        NotesFixtureRun(text: "\nSketched ideas"),
+                    ]
+                ),
+            ],
+            folders: [
+                NotesFixtureFolder(primaryKey: 2, identifier: "DefaultFolder-CloudKit", name: "Notes")
+            ],
+            attachments: [
+                NotesFixtureAttachment(
+                    primaryKey: 50,
+                    identifier: Self.fileAttachmentID,
+                    noteKey: 44,
+                    typeUTI: "com.apple.pdf",
+                    title: "report.pdf",
+                    media: NotesFixtureMedia(
+                        primaryKey: 51,
+                        identifier: "EFEFEFEF-EFEF-4EFE-8EFE-EFEFEFEFEFEF",
+                        fileName: "report.pdf",
+                        generation: "GEN-1",
+                        fileData: Data("PDF-BYTES-123".utf8)
+                    )
+                ),
+                NotesFixtureAttachment(
+                    primaryKey: 52,
+                    identifier: Self.drawingAttachmentID,
+                    noteKey: 44,
+                    typeUTI: "com.apple.drawing",
+                    title: "Sketch",
+                    fallbackImageData: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01])
+                ),
+            ]
+        )
+    }
+
+    func testLockedFetchListsFolderlessLockedDrafts() async throws {
+        let fixture = try makeStore()
+        let service = fixture.service()
+        let fetched = try await service.call(tool: "notes_fetch", with: ["locked": .bool(true)])
+        let result = try XCTUnwrap(fetched)
+        let rows = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.compactMap(\.objectValue))
+        let ids = rows.compactMap { $0["@id"]?.stringValue }
+        XCTAssertTrue(ids.contains(Self.lockedInFolderID), "\(ids)")
+        XCTAssertTrue(ids.contains(Self.lockedFolderlessID), "\(ids)")
+        XCTAssertFalse(ids.contains(Self.unlockedFolderlessID), "\(ids)")
+        XCTAssertFalse(ids.contains(Self.openID), "\(ids)")
+
+        let draft = try XCTUnwrap(rows.first { $0["@id"] == .string(Self.lockedFolderlessID) })
+        XCTAssertEqual(draft["name"], .string("Abandoned draft"))
+        XCTAssertEqual(draft["isLocked"], .bool(true))
+        XCTAssertEqual(draft["passwordHint"], .string("draft hint"))
+        XCTAssertEqual(draft["abstract"], .string("Draft snippet"))
+        XCTAssertNil(draft["isPartOf"], "a folderless draft has no folder to open: \(draft)")
+        XCTAssertTrue(
+            try XCTUnwrap(result.objectValue?["description"]?.stringValue)
+                .contains("locked notes with no folder"),
+            "\(result)"
+        )
+    }
+
+    func testAttachmentBytesReturnsOriginalFileAndRefusesBySize() async throws {
+        let fixture = try makeStore()
+        let service = fixture.service()
+        let fetched = try await service.call(
+            tool: "notes_attachment_bytes",
+            with: ["id": .string(Self.fileNoteID), "attachmentId": .string(Self.fileAttachmentID)]
+        )
+        let result = try XCTUnwrap(fetched)
+        XCTAssertEqual(result.objectValue?["status"], .string("ok"))
+        // TopoText reads a plain PDF file attachment as kind file; the UTI
+        // still names the PDF type.
+        XCTAssertEqual(result.objectValue?["kind"], .string("file"))
+        XCTAssertEqual(result.objectValue?["uti"], .string("com.apple.pdf"))
+        XCTAssertEqual(result.objectValue?["filename"], .string("report.pdf"))
+        XCTAssertEqual(result.objectValue?["bytes"], .int(13))
+        XCTAssertEqual(result.objectValue?["original"], .bool(true))
+        XCTAssertEqual(result.objectValue?["sha256"]?.stringValue?.count, 64)
+        let decoded = try XCTUnwrap(
+            result.objectValue?["data"]?.stringValue.flatMap { Data(base64Encoded: $0) }
+        )
+        XCTAssertEqual(String(decoding: decoded, as: UTF8.self), "PDF-BYTES-123")
+
+        do {
+            _ = try await service.call(
+                tool: "notes_attachment_bytes",
+                with: [
+                    "id": .string(Self.fileNoteID), "attachmentId": .string(Self.fileAttachmentID),
+                    "maxBytes": .int(4),
+                ]
+            )
+            XCTFail("a 13-byte file over a 4-byte limit must refuse")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("over the 4-byte limit"), "\(error)")
+        }
+    }
+
+    /// The drawing row the builder can express, and the seam it cannot cross.
+    ///
+    /// The builder writes a real `ICAttachment` row (`ZTYPEUTI`
+    /// `com.apple.drawing`) plus the body's attachment run, so TopoText
+    /// reads the attachment as kind `drawing`: `has:drawing` matches and
+    /// `notes_attachments` lists it. Strokes are a different seam.
+    /// `notes_list_drawings` never reads this snapshot: it dispatches the
+    /// `drawing.get` action to the live NotesShared bridge
+    /// (`NotesPrivate.listDrawings` → `NotesSharedBridge.m`), which decodes
+    /// PKDrawing/Paper payloads out of the running Notes store, and
+    /// `NotesService` offers no bridge-injection point (only
+    /// `notesDirectoryOverride`), so a fixture store cannot answer it
+    /// without faking the service layer. The builder also has no
+    /// PKDrawing payload to offer such a seam. The shaping half
+    /// (`drawingsWithSVG`) is covered with a fake bridge in
+    /// `NotesPrivateTests.testListDrawingsShapesEachDrawingAndTheJoinedSVG`;
+    /// what is missing for an end-to-end fixture read is a bridge seam in
+    /// `NotesService` plus a serialized-stroke payload in the builder.
+    func testDrawingAttachmentSurfacesAsDrawingAndItsPreviewBytesRefuse() async throws {
+        let fixture = try makeStore()
+        let service = fixture.service()
+
+        let fetchedOrNil = try await service.call(
+            tool: "notes_fetch",
+            with: ["structuredQuery": .string("has:drawing")]
+        )
+        let fetched = try XCTUnwrap(fetchedOrNil)
+        let fetchedIDs = (fetched.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue
+        }
+        XCTAssertEqual(fetchedIDs, [Self.fileNoteID])
+
+        let listedOrNil = try await service.call(
+            tool: "notes_attachments",
+            with: ["id": .string(Self.fileNoteID)]
+        )
+        let listed = try XCTUnwrap(listedOrNil)
+        let attachments = try XCTUnwrap(listed.objectValue?["itemListElement"]?.arrayValue?.compactMap(\.objectValue))
+        let drawing = attachments.first { $0["@id"] == .string(Self.drawingAttachmentID) }
+        XCTAssertNotNil(drawing, "attachments: \(attachments)")
+        XCTAssertEqual(drawing?["kind"], .string("drawing"))
+
+        // The only file on disk for this drawing is its fallback preview
+        // image, so the bytes tool refuses it instead of passing the
+        // preview off as the original.
+        do {
+            _ = try await service.call(
+                tool: "notes_attachment_bytes",
+                with: ["id": .string(Self.fileNoteID), "attachmentId": .string(Self.drawingAttachmentID)]
+            )
+            XCTFail("a fallback preview must not be returned as the original")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("only a preview"), "\(error)")
+        }
+    }
+}
+
+// MARK: - Workspace mutate over fixture-backed reads
+
+/// The journaled dispatcher over tools whose reads come from a fixture
+/// store. The provider tools are the dispatch seam `NotesWorkspaceTests`
+/// already fakes; here their `get` and preview reads are answered from the
+/// real `NotesService` over a synthetic store, so the refusals the
+/// dispatcher journals (a checklist match that is missing or ambiguous, a
+/// section-link heading that is missing or ambiguous, an after-match
+/// paragraph that is missing or ambiguous) are resolved against fixture
+/// structure, not invented item lists. The link previews mirror the
+/// bridge's own dry-run refusals in `NotesSharedBridge.m`
+/// (`findSectionParagraph`, `resolveAfterMatchingParagraph`); the writes
+/// themselves still need the live bridge and are not exercised here.
+final class NotesFixtureMutateTests: XCTestCase {
+    static let bakingID = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAF1"
+    static let folderID = "DefaultFolder-CloudKit"
+
+    private var fixture: NotesFixtureStore!
+    private var service: NotesService!
+
+    override func setUpWithError() throws {
+        func date(_ iso: String) -> Date {
+            ISO8601DateFormatter().date(from: iso)!
+        }
+        fixture = try NotesFixtureStore.makeStore(
+            notes: [
+                NotesFixtureNote(
+                    primaryKey: 40,
+                    identifier: Self.bakingID,
+                    title: "Baking",
+                    folderKey: 2,
+                    creationDate: date("2026-03-01T09:00:00Z"),
+                    modificationDate: date("2026-03-02T09:00:00Z"),
+                    runs: [
+                        NotesFixtureRun(text: "Baking\n", style: 0),
+                        NotesFixtureRun(text: "Directions\n", style: 1),
+                        NotesFixtureRun(text: "Mix the flour\n"),
+                        NotesFixtureRun(text: "Directions\n", style: 1),
+                        NotesFixtureRun(text: "Baking tips\n", style: 2),
+                        NotesFixtureRun(text: "Apple pie\n", style: 103, checked: false),
+                        NotesFixtureRun(text: "Apple tart\n", style: 103, checked: false),
+                        NotesFixtureRun(text: "Buy milk\n", style: 103, checked: false),
+                    ]
+                )
+            ],
+            folders: [
+                NotesFixtureFolder(primaryKey: 2, identifier: "DefaultFolder-CloudKit", name: "Notes")
+            ]
+        )
+        service = fixture.service()
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    /// Records every call the dispatcher makes and answers reads from the
+    /// fixture through the real service.
+    private final class FixtureBackedTools: @unchecked Sendable {
+        let service: NotesService
+        var received: [String: [[String: Value]]] = [:]
+        var checklistReads = 0
+        var linkReads = 0
+
+        init(service: NotesService) {
+            self.service = service
+        }
+
+        func blocks(of noteID: String) async throws -> [[String: Value]] {
+            let called = try await service.call(
+                tool: "notes_read",
+                with: ["id": .string(noteID), "format": .string("blocks")]
+            )
+            let result = try XCTUnwrap(called)
+            return (result.objectValue?["blocks"]?.arrayValue ?? []).compactMap(\.objectValue)
+        }
+
+        func tool(named name: String) -> Tool {
+            Tool(
+                name: name,
+                description: "fixture-backed fake",
+                inputSchema: .object(properties: [:], additionalProperties: true),
+                annotations: .init(title: name, readOnlyHint: false, openWorldHint: false)
+            ) { arguments in
+                self.received[name, default: []].append(arguments)
+                let noteID = arguments["id"]?.stringValue ?? ""
+                if name == "notes_checklist", arguments["action"]?.stringValue == "get" {
+                    self.checklistReads += 1
+                    let checklistBlocks = try await self.blocks(of: noteID)
+                    let items: [Value] =
+                        checklistBlocks
+                        .filter { $0["style"] == .string("checklist") }
+                        .enumerated()
+                        .map { index, block in
+                            Value.object([
+                                "index": .int(index),
+                                "text": .string(block["text"]?.stringValue ?? ""),
+                                "done": block["checked"] ?? .bool(false),
+                            ])
+                        }
+                    return Value.object(["items": .array(items), "total": .int(items.count)])
+                }
+                if name == "notes_link" {
+                    self.linkReads += 1
+                    let blocks = try await self.blocks(of: noteID)
+                    if let heading = arguments["heading"]?.stringValue {
+                        try Self.resolveHeading(heading, in: blocks)
+                    }
+                    if let afterMatch = arguments["afterMatch"]?.stringValue {
+                        try Self.resolveAfterMatch(afterMatch, in: blocks)
+                    }
+                }
+                var result: [String: Value] = ["native": .string(name)]
+                if arguments["dryRun"]?.boolValue == true {
+                    result["revisionBefore"] = .string("fixture-revision")
+                }
+                return Value.object(result)
+            }
+        }
+
+        func dispatcher(store: NotesWorkspaceJournalStore) -> NotesWorkspaceMutateDispatcher {
+            let names = ["notes_checklist", "notes_link", "notes_pin"]
+            return NotesWorkspaceMutateDispatcher(
+                toolsProvider: { names.map { self.tool(named: $0) } },
+                journal: store
+            )
+        }
+
+        func calls(to name: String, action: String? = nil) -> Int {
+            (received[name] ?? []).filter {
+                action == nil || $0["action"]?.stringValue == action
+            }.count
+        }
+
+        /// The bridge's section-heading resolution over fixture blocks:
+        /// an exact case-insensitive heading wins, else the one heading
+        /// containing the text; none or several refuse.
+        private static func resolveHeading(_ heading: String, in blocks: [[String: Value]]) throws {
+            let want = heading.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let headings =
+                blocks
+                .filter { $0["style"] == .string("heading") || $0["style"] == .string("subheading") }
+                .map { ($0["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+            let exact = headings.filter { $0.lowercased() == want }
+            let containing = headings.filter {
+                $0.lowercased() != want && $0.lowercased().contains(want)
+            }
+            let matches = exact.isEmpty ? containing : exact
+            if matches.isEmpty {
+                throw WorkspaceMutateError(
+                    code: "invalid_request",
+                    message: "heading '\(heading)' not found in target note"
+                )
+            }
+            if matches.count > 1 {
+                throw WorkspaceMutateError(
+                    code: "ambiguous_paragraph",
+                    message:
+                        "heading '\(heading)' matches \(matches.count) headings; "
+                        + "use the exact heading text or a paragraph ID"
+                )
+            }
+        }
+
+        /// The bridge's after-match resolution over fixture blocks:
+        /// whole-paragraph trimmed equality, glyphs dropped.
+        private static func resolveAfterMatch(_ match: String, in blocks: [[String: Value]]) throws {
+            func normalized(_ text: String) -> String {
+                text.replacingOccurrences(of: "\u{FFFC}", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let wanted = normalized(match)
+            let matches = blocks.filter {
+                normalized($0["text"]?.stringValue ?? "") == wanted
+            }.count
+            if matches == 0 {
+                throw WorkspaceMutateError(
+                    code: "paragraph_not_found",
+                    message: "No visible paragraph exactly matches afterMatch"
+                )
+            }
+            if matches > 1 {
+                throw WorkspaceMutateError(
+                    code: "ambiguous_paragraph",
+                    message: "More than one visible paragraph exactly matches afterMatch"
+                )
+            }
+        }
+    }
+
+    private func journalFile() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-fixture-mutate-\(UUID().uuidString).json")
+    }
+
+    private func checkArguments(match: String) -> [String: Value] {
+        [
+            "note_uuid": .string(Self.bakingID),
+            "folder_identifier": .string(Self.folderID),
+            "kind": .string("check"),
+            "change": .object(["match": .string(match)]),
+        ]
+    }
+
+    func testPreviewCheckMatchRefusalsReplayAndConflictOverFixture() async throws {
+        let tools = FixtureBackedTools(service: service)
+        let dispatcher = tools.dispatcher(store: NotesWorkspaceJournalStore(file: journalFile()))
+
+        // "apple" contains-matches two fixture checklist items and exactly
+        // matches none, so the preview refuses as ambiguous — journaled.
+        let ambiguous = try await dispatcher.run(
+            operationID: "fixture-check-amb1",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "apple")
+        )
+        XCTAssertTrue(ambiguous.isError)
+        XCTAssertEqual(ambiguous.value.objectValue?["code"]?.stringValue, "ambiguous_paragraph")
+        XCTAssertEqual(
+            ambiguous.value.objectValue?["message"]?.stringValue,
+            "match fits 2 checklist items; use a longer match or the item index"
+        )
+        XCTAssertEqual(tools.checklistReads, 1)
+        XCTAssertEqual(tools.calls(to: "notes_checklist", action: "set"), 0)
+
+        // A replay returns the recorded refusal without reading again.
+        let replay = try await dispatcher.run(
+            operationID: "fixture-check-amb1",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "apple")
+        )
+        XCTAssertEqual(replay.value, ambiguous.value)
+        XCTAssertEqual(tools.checklistReads, 1)
+
+        // The same ID with a different match conflicts, again without a read.
+        let conflict = try await dispatcher.run(
+            operationID: "fixture-check-amb1",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "milk")
+        )
+        XCTAssertTrue(conflict.isError)
+        XCTAssertEqual(conflict.value.objectValue?["code"]?.stringValue, "operation_conflict")
+        XCTAssertEqual(tools.checklistReads, 1)
+        XCTAssertEqual(tools.calls(to: "notes_checklist", action: "set"), 0)
+
+        // A match no fixture item contains refuses as not found.
+        let missing = try await dispatcher.run(
+            operationID: "fixture-check-miss1",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "zzz")
+        )
+        XCTAssertTrue(missing.isError)
+        XCTAssertEqual(missing.value.objectValue?["code"]?.stringValue, "invalid_request")
+        XCTAssertEqual(missing.value.objectValue?["message"]?.stringValue, "Checklist item not found")
+        XCTAssertEqual(tools.checklistReads, 2)
+        XCTAssertEqual(tools.calls(to: "notes_checklist", action: "set"), 0)
+
+        // An exact match resolves to its fixture index and previews.
+        let found = try await dispatcher.run(
+            operationID: "fixture-check-ok01",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "buy milk")
+        )
+        XCTAssertFalse(found.isError)
+        XCTAssertEqual(found.value.objectValue?["revisionBefore"]?.stringValue, "fixture-revision")
+        let set = tools.received["notes_checklist"]?.last
+        XCTAssertEqual(set?["action"]?.stringValue, "set")
+        XCTAssertEqual(set?["index"]?.intValue, 2)
+        XCTAssertEqual(set?["dryRun"]?.boolValue, true)
+        XCTAssertEqual(tools.checklistReads, 3)
+
+        let foundReplay = try await dispatcher.run(
+            operationID: "fixture-check-ok01",
+            tool: "notes_preview_change",
+            arguments: checkArguments(match: "buy milk")
+        )
+        XCTAssertEqual(foundReplay.value, found.value)
+        XCTAssertEqual(tools.calls(to: "notes_checklist", action: "set"), 1)
+        XCTAssertEqual(tools.checklistReads, 3)
+    }
+
+    func testPreviewSectionLinkHeadingRefusalsOverFixture() async throws {
+        let tools = FixtureBackedTools(service: service)
+        let dispatcher = tools.dispatcher(store: NotesWorkspaceJournalStore(file: journalFile()))
+        func sectionArguments(heading: String) -> [String: Value] {
+            [
+                "note_uuid": .string(Self.bakingID),
+                "folder_identifier": .string(Self.folderID),
+                "kind": .string("section_link"),
+                "change": .object(["heading": .string(heading)]),
+            ]
+        }
+
+        let missing = try await dispatcher.run(
+            operationID: "fixture-head-miss1",
+            tool: "notes_preview_change",
+            arguments: sectionArguments(heading: "Missing")
+        )
+        XCTAssertTrue(missing.isError)
+        XCTAssertEqual(missing.value.objectValue?["code"]?.stringValue, "invalid_request")
+        XCTAssertEqual(
+            missing.value.objectValue?["message"]?.stringValue,
+            "heading 'Missing' not found in target note"
+        )
+        // The refusal is journaled: a replay does not read the note again.
+        let replay = try await dispatcher.run(
+            operationID: "fixture-head-miss1",
+            tool: "notes_preview_change",
+            arguments: sectionArguments(heading: "Missing")
+        )
+        XCTAssertEqual(replay.value, missing.value)
+        XCTAssertEqual(tools.linkReads, 1)
+
+        let ambiguous = try await dispatcher.run(
+            operationID: "fixture-head-amb1",
+            tool: "notes_preview_change",
+            arguments: sectionArguments(heading: "Directions")
+        )
+        XCTAssertTrue(ambiguous.isError)
+        XCTAssertEqual(ambiguous.value.objectValue?["code"]?.stringValue, "ambiguous_paragraph")
+        XCTAssertEqual(
+            ambiguous.value.objectValue?["message"]?.stringValue,
+            "heading 'Directions' matches 2 headings; use the exact heading text or a paragraph ID"
+        )
+
+        let found = try await dispatcher.run(
+            operationID: "fixture-head-ok01",
+            tool: "notes_preview_change",
+            arguments: sectionArguments(heading: "Baking tips")
+        )
+        XCTAssertFalse(found.isError)
+        XCTAssertEqual(found.value.objectValue?["revisionBefore"]?.stringValue, "fixture-revision")
+        XCTAssertEqual(tools.received["notes_link"]?.last?["heading"]?.stringValue, "Baking tips")
+    }
+
+    func testPreviewLinkAfterMatchRefusalsOverFixture() async throws {
+        let tools = FixtureBackedTools(service: service)
+        let dispatcher = tools.dispatcher(store: NotesWorkspaceJournalStore(file: journalFile()))
+        func linkArguments(afterMatch: String) -> [String: Value] {
+            [
+                "note_uuid": .string(Self.bakingID),
+                "folder_identifier": .string(Self.folderID),
+                "kind": .string("link"),
+                "change": .object([
+                    "mode": .string("url"),
+                    "url": .string("https://example.com/baking"),
+                    "after_match": .string(afterMatch),
+                ]),
+            ]
+        }
+
+        let missing = try await dispatcher.run(
+            operationID: "fixture-after-miss1",
+            tool: "notes_preview_change",
+            arguments: linkArguments(afterMatch: "No such paragraph")
+        )
+        XCTAssertTrue(missing.isError)
+        XCTAssertEqual(missing.value.objectValue?["code"]?.stringValue, "paragraph_not_found")
+        XCTAssertEqual(
+            missing.value.objectValue?["message"]?.stringValue,
+            "No visible paragraph exactly matches afterMatch"
+        )
+
+        // Two fixture paragraphs read exactly "Directions".
+        let ambiguous = try await dispatcher.run(
+            operationID: "fixture-after-amb1",
+            tool: "notes_preview_change",
+            arguments: linkArguments(afterMatch: "Directions")
+        )
+        XCTAssertTrue(ambiguous.isError)
+        XCTAssertEqual(ambiguous.value.objectValue?["code"]?.stringValue, "ambiguous_paragraph")
+
+        let found = try await dispatcher.run(
+            operationID: "fixture-after-ok1",
+            tool: "notes_preview_change",
+            arguments: linkArguments(afterMatch: "Mix the flour")
+        )
+        XCTAssertFalse(found.isError)
+        XCTAssertEqual(found.value.objectValue?["revisionBefore"]?.stringValue, "fixture-revision")
+        XCTAssertEqual(
+            tools.received["notes_link"]?.last?["afterMatch"]?.stringValue,
+            "Mix the flour"
+        )
     }
 }
