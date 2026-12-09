@@ -109,7 +109,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
         case "mail_archive", "mail_move", "mail_flag", "mail_mark_read", "mail_rule_set_enabled",
-            "mail_template_save":
+            "mail_template_save", "mail_template_delete", "mail_messages_open":
             return "mail-change"
         case "weather_minute": return "weather-minute"
         case "homes_list": return "home-homes"

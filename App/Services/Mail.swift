@@ -52,17 +52,30 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// Application Support folder. Mail reads the staged files by path.
     let stagingDirectory: URL
 
+    /// The Mail folder grant: the stored bookmark and whether it allows writes.
+    /// New grants are read-write (`activate` and Settings); a bookmark stored
+    /// before read-write grants existed stays read-only until the person grants
+    /// the folder again, and keeps working for reads meanwhile.
+    let directoryGrant: MailDirectoryGrant
+
     /// Creates a service for a Mail folder.
     /// - Parameter mailDirectoryURL: The Mail folder to read when no folder is bookmarked.
     ///   The default is `~/Library/Mail`.
     /// - Parameter scriptRunner: The Mail scripting runner for Tier D writes.
     ///   The live runner drives Mail.app; tests pass a fake.
+    /// - Parameter directoryGrant: The Mail folder bookmark store. Tests inject
+    ///   one over a temporary folder and throwaway defaults, as the Notes
+    ///   Downloads grant tests inject theirs.
     init(
         mailDirectoryURL: URL? = nil,
-        scriptRunner: any MailScriptRunning = AppleMailScriptRunner()
+        scriptRunner: any MailScriptRunning = AppleMailScriptRunner(),
+        directoryGrant: MailDirectoryGrant? = nil
     ) {
-        self.mailDirectoryURL = mailDirectoryURL ?? defaultMailDirectoryURL
+        let root = mailDirectoryURL ?? defaultMailDirectoryURL
+        self.mailDirectoryURL = root
         self.scriptRunner = scriptRunner
+        self.directoryGrant =
+            directoryGrant ?? MailDirectoryGrant(defaults: .standard, expectedFolder: root)
         self.draftRequestStore = MailDraftRequestStore()
         self.templateStore = MailTemplateStore()
         self.stagingDirectory = MailWritePaths.stagingDirectory
@@ -164,7 +177,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, and which native features (mailbox list, search views, message read, headers, body, links, attachment list, accounts, stats, rules, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor and capabilities tools, which it replaces. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read, or read-write when the grant allows rule writes), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, message read, headers, body, links, attachment list, accounts, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. There is deliberately no body search index to build, update or drop: body search runs on demand, and the report's bodyIndex feature says so.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -194,12 +207,21 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 mailboxCount = try? await self.withStore { store in try await store.mailboxes().count }
                 indexFeatures = try? self.withMailIndex { reader, _ -> MailIndexFeatures in reader.features() }
             }
+            // Read without prompting: no Automation alert, no launching Mail.
+            let permissions = MailPermissions(
+                fullDiskAccess: MailSystemPermissions.fullDiskAccess(),
+                automation: await MailSystemPermissions.automationMail()
+            )
+            let accessLevel =
+                self.directoryGrant.accessLevel == .readWrite ? "read-write" : "read"
             return MailStatus.report(
                 readable: readable,
                 indexPresent: indexPresent,
                 storeName: storeName,
                 mailboxCount: mailboxCount,
-                indexFeatures: indexFeatures
+                indexFeatures: indexFeatures,
+                permissions: permissions,
+                accessLevel: accessLevel
             )
         }
 
@@ -1703,7 +1725,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_rule_set_enabled",
             description:
-                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back. Refused when no rule or two rules share the name. The change is written to RulesActiveState.plist in the scoped Mail folder (the same file mail_rules_list reads), preserving its stored form, by replacing the file atomically in its own folder. Known limit: the stored Mail folder grant is read-only, and Mail owns that file, so while the grant stays read-only this tool refuses precisely instead of half-writing; nothing is changed by a refusal.",
+                "Turn one Mail rule on or off by its exact name, as mail_rules_list prints it, and read the state back. Refused when no rule or two rules share the name. The change is written to RulesActiveState.plist in the scoped Mail folder (the same file mail_rules_list reads), preserving its stored form, by replacing the file atomically in its own folder. Needs a read-write Mail folder grant: new grants are read-write, but a grant stored read-only refuses precisely with the step to grant again in Settings → Mail, and keeps working for reads meanwhile; nothing is changed by a refusal.",
             inputSchema: .object(
                 properties: [
                     "name": .string(
@@ -1826,6 +1848,68 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 "status": .string("ok"),
                 "template": template.value(name: name),
             ]
+        }
+
+        Tool(
+            name: "mail_template_delete",
+            description:
+                "Delete one draft template from iMCP's own storage, never from Mail. Refused when no template of that name exists. This replaces the engine's `template delete` command; the engine's templates are kept in a different app's container and are not touched.",
+            inputSchema: .object(
+                properties: [
+                    "name": .string(
+                        description: "The template's name, as mail_templates_list prints it.",
+                        maxLength: 64
+                    )
+                ],
+                required: ["name"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Delete Mail Template",
+                readOnlyHint: false,
+                destructiveHint: true,
+                idempotentHint: false,
+                openWorldHint: false
+            )
+        ) { arguments -> Value in
+            try self.requireWritesEnabled()
+            guard let name = try self.argument("name", in: arguments, as: \.stringValue), !name.isEmpty else {
+                throw MailError.invalidArgument("name is required")
+            }
+            try self.templateStore.delete(name)
+            return [
+                "status": .string("ok"),
+                "deleted": .string(name),
+            ]
+        }
+
+        Tool(
+            name: "mail_messages_open",
+            description:
+                "Show one message in Apple Mail. The message is resolved in its home mailbox and verified (ROWID, subject, sender, received second, Message-ID when known) before Mail is asked to open it; an ambiguous or changed message refuses and nothing opens. A message with no Message-ID header opens too: the engine's open command, which follows a message:// deep link, cannot name those. This is iMCP+'s own answer to the engine's open command, which it replaces. Needs folder access and Mail's Automation permission.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "Message @id from mail_messages_search, a bare row number, or mid:<Message-ID>, as mail_messages_read takes."
+                    )
+                ],
+                required: ["id"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Open Mail Message",
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try self.requireWritesEnabled()
+            guard let id = try self.argument("id", in: arguments, as: \.stringValue), !id.isEmpty else {
+                throw MailError.invalidArgument("id is required")
+            }
+            return try await self.openMessage(id: id)
         }
 
         Tool(
@@ -3080,7 +3164,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     }
 
     /// Turns a rule on or off in RulesActiveState.plist, inside the scoped grant,
-    /// and reads the state back. See `mail_rule_set_enabled` for the grant limit.
+    /// and reads the state back. A read-only stored grant refuses precisely with
+    /// the re-grant step; see `mail_rule_set_enabled`.
     func setRuleEnabled(name: String, enabled: Bool) throws -> Value {
         try withMailData { mailData in
             let syncedURL = mailData.appendingPathComponent(MailPlists.syncedRulesName)
@@ -3104,12 +3189,20 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     "The rule \(name) has no id in its stored form, so its state cannot be set precisely. Nothing was changed."
                 )
             }
+            // A read-only stored grant can read this file but never write it:
+            // refuse precisely, with the re-grant step, before touching anything.
+            // With a read-write grant (or no bookmark, on the default path) the
+            // file's own writability decides.
+            let grantIsReadOnly = directoryGrant.accessLevel == .readOnly
             try MailRuleToggle.apply(
                 activePlist: active,
                 activeURL: activeURL,
                 ruleID: ruleID,
                 enabled: enabled,
-                isWritable: FileManager.default.isWritableFile(atPath: activeURL.path)
+                isWritable: !grantIsReadOnly && FileManager.default.isWritableFile(atPath: activeURL.path),
+                refusal: grantIsReadOnly
+                    ? "RulesActiveState.plist is not writable: the stored Mail folder grant is read-only, and Mail itself owns this file. \(MailDirectoryGrant.readWriteRegrantGuidance) Nothing was changed."
+                    : nil
             )
             let after = readPlist(at: activeURL)
             let decoded = MailPlists.rules(synced: synced, unsynced: unsynced, active: after)
@@ -3123,6 +3216,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 "verified": .bool(verified == true),
             ]
         }
+    }
+
+    /// Shows one message in Apple Mail (`mail_messages_open`), end to end.
+    func openMessage(id: String) async throws -> Value {
+        let context = try await loadWriteContext(tokens: [id])
+        return try await MailMessageWrites.open(
+            runner: scriptRunner,
+            writesEnabled: areMailWritesEnabled,
+            context: context
+        )
     }
 
     // MARK: - Database Access
@@ -3254,22 +3357,20 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     }
 
     /// Returns the bookmarked Mail folder, or nil when no bookmark is stored.
+    /// A stale bookmark is renewed in its own access level: a read-only grant
+    /// stays read-only (and keeps reading), a read-write grant stays read-write.
+    /// Resolution options are the same for both levels; the bookmark data
+    /// itself encodes which scope it opens.
     private func resolveBookmarkURL() throws -> URL? {
-        guard let bookmarkData = UserDefaults.standard.data(forKey: mailDirectoryBookmarkKey) else {
+        guard directoryGrant.hasGrant else {
             return nil
         }
 
         do {
-            var isStale = false
-            let url = try URL(
-                resolvingBookmarkData: bookmarkData,
-                options: [.withSecurityScope, .withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
+            let (url, isStale) = try directoryGrant.resolvedURL()
             if isStale {
                 log.debug("Renewing the stale Mail folder bookmark")
-                try withSecurityScopedAccess(url, storeBookmark)
+                directoryGrant.renewIfStale(url, isStale: isStale)
             }
             return url
         } catch {
@@ -3295,13 +3396,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         return try await operation(url)
     }
 
+    /// Stores a fresh grant from a folder panel as read-write, so rule writes
+    /// can run. Renewal of an existing grant goes through
+    /// `MailDirectoryGrant.renewIfStale` instead and preserves its level.
     private func storeBookmark(for url: URL) throws {
-        let bookmarkData = try url.bookmarkData(
-            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
-        UserDefaults.standard.set(bookmarkData, forKey: mailDirectoryBookmarkKey)
+        try directoryGrant.storeGrant(for: url, accessLevel: .readWrite)
         log.debug("Successfully created and stored bookmark")
     }
 
@@ -3314,7 +3413,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =
-            "Select ~/Library/Mail to read local mail. If access is canceled or denied, composition stays available."
+            "Select ~/Library/Mail to read local mail. Turning a rule on or off also writes there, so this grant is read-write. If access is canceled or denied, composition stays available."
         openPanel.prompt = "Grant Access"
         openPanel.directoryURL = mailDirectoryURL.deletingLastPathComponent()
         openPanel.allowsMultipleSelection = false
@@ -3352,6 +3451,178 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     // NSOpenSavePanelDelegate method to constrain the selection to the Mail folder
     func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
         return isMailDirectory(url)
+    }
+}
+
+/// The person's grant of the Mail folder, kept as a security-scoped bookmark
+/// under the same defaults key the read-only grant always used, beside a
+/// companion key recording its access level.
+///
+/// New grants (the activation picker, Settings → Mail) are read-write: turning
+/// a rule on or off writes `RulesActiveState.plist` inside the folder, which a
+/// read-only scope refuses. A bookmark stored before read-write grants existed
+/// has no companion key and reads as read-only: it keeps working for every
+/// read, and rule writes refuse with a re-grant message until the person grants
+/// the folder again. Renewal recreates a stale bookmark in its own level, so
+/// an upgrade is never silently applied or silently lost. Resolution uses
+/// `[.withSecurityScope, .withoutUI]` for both levels; the bookmark data
+/// itself encodes the scope it opens, as `NotesDownloadsGrant` relies on.
+///
+/// `expectedFolder` is the only folder a stored bookmark may resolve to.
+/// Production leaves it at the account's `~/Library/Mail`; tests inject a
+/// temporary folder with its own defaults, as the Notes grant tests inject
+/// theirs. With no bookmark stored, reads fall back to the default path
+/// exactly as they did before this type existed.
+final class MailDirectoryGrant: @unchecked Sendable {
+    static let defaultsKey = mailDirectoryBookmarkKey
+    private static let accessLevelKey = "me.mattt.iMCP.mailDirectoryBookmarkAccessLevel"
+
+    /// Whether a stored bookmark opens the folder read-only or read-write.
+    enum AccessLevel: String, Equatable {
+        /// Mirrors `.securityScopeAllowOnlyReadAccess` at creation time.
+        case readOnly = "readOnly"
+        /// A `.withSecurityScope` bookmark with no read-only restriction.
+        case readWrite = "readWrite"
+    }
+
+    /// Why a Mail folder grant operation did not run, worded for the client
+    /// and for Settings.
+    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+        var description: String { errorDescription ?? "Mail folder access was refused" }
+        case notGranted
+        case unusable
+        case wrongFolder
+
+        var errorDescription: String? {
+            switch self {
+            case .notGranted:
+                return
+                    "iMCP+ has no access to your Mail folder yet. Open iMCP+ Settings, choose Mail, and use \"Grant Mail Folder Access\" to grant ~/Library/Mail, then try again."
+            case .unusable:
+                return
+                    "The saved access to your Mail folder no longer works. Open iMCP+ Settings, choose Mail, and grant the Mail folder again."
+            case .wrongFolder:
+                return "Choose your Mail folder (~/Library/Mail)."
+            }
+        }
+    }
+
+    /// The guidance a rule write gives when the stored grant is read-only.
+    static let readWriteRegrantGuidance =
+        "Open iMCP+ Settings, choose Mail, and grant the Mail folder again: a read-write grant lets iMCP+ turn rules on and off, and reading works with either grant."
+
+    let expectedFolder: URL
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard, expectedFolder: URL? = nil) {
+        self.defaults = defaults
+        self.expectedFolder =
+            (expectedFolder
+            ?? FileManager.userHomeDirectoryURL.appendingPathComponent("Library/Mail", isDirectory: true))
+            .standardizedFileURL
+    }
+
+    var hasGrant: Bool {
+        defaults.data(forKey: Self.defaultsKey) != nil
+    }
+
+    /// The stored bookmark's level, or nil when nothing is stored. A bookmark
+    /// with no companion key is a legacy read-only grant.
+    var accessLevel: AccessLevel? {
+        guard hasGrant else { return nil }
+        return AccessLevel(rawValue: defaults.string(forKey: Self.accessLevelKey) ?? "") ?? .readOnly
+    }
+
+    /// Whether rule writes may run under the stored grant: a read-write grant,
+    /// or no bookmark at all (the default-path fallback, where the file's own
+    /// writability decides, as it does for a read-write grant).
+    var ruleWritesAllowed: Bool {
+        accessLevel != .readOnly
+    }
+
+    /// Stores a bookmark for the folder the person chose in the panel, at the
+    /// given level. Throws `wrongFolder` unless it is the expected Mail folder.
+    func storeGrant(for url: URL, accessLevel: AccessLevel) throws {
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.wrongFolder }
+        let bookmark = try url.bookmarkData(
+            options: accessLevel == .readOnly
+                ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+                : [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        defaults.set(bookmark, forKey: Self.defaultsKey)
+        defaults.set(accessLevel.rawValue, forKey: Self.accessLevelKey)
+    }
+
+    func removeGrant() {
+        defaults.removeObject(forKey: Self.defaultsKey)
+        defaults.removeObject(forKey: Self.accessLevelKey)
+    }
+
+    /// The stored folder and whether its bookmark is stale, or throws
+    /// `notGranted` while nothing is stored and `unusable` while the bookmark
+    /// resolves to no folder or to the wrong one. Either level resolves here;
+    /// the level only decides what the opened scope may do.
+    func resolvedURL() throws -> (url: URL, isStale: Bool) {
+        guard let bookmarkData = defaults.data(forKey: Self.defaultsKey) else { throw Failure.notGranted }
+        var isStale = false
+        let url: URL
+        do {
+            url = try URL(
+                resolvingBookmarkData: bookmarkData,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+        } catch {
+            throw Failure.unusable
+        }
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.unusable }
+        return (url, isStale)
+    }
+
+    /// Runs `operation` on the Mail folder inside the grant's scope, or throws
+    /// `notGranted` while there is none and `unusable` while the stored
+    /// bookmark resolves to no folder or to the wrong one. A stale bookmark is
+    /// renewed in its own level while the folder is open.
+    func withAccess<T>(_ operation: (URL) throws -> T) throws -> T {
+        let (url, isStale) = try resolvedURL()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try operation(url.standardizedFileURL)
+    }
+
+    /// The async form of `withAccess`, for work that suspends inside the scope.
+    func withAccess<T>(_ operation: (URL) async throws -> T) async throws -> T {
+        let (url, isStale) = try resolvedURL()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try await operation(url.standardizedFileURL)
+    }
+
+    /// A stale bookmark still resolves. Make it again, in the level it was
+    /// granted at, while the folder URL is open; if that fails, this resolution
+    /// still works, so keep the old one and try next time.
+    func renewIfStale(_ url: URL, isStale: Bool) {
+        guard isStale, let level = accessLevel else { return }
+        guard
+            let renewed = try? url.bookmarkData(
+                options: level == .readOnly
+                    ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
+                    : [.withSecurityScope],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        else { return }
+        defaults.set(renewed, forKey: Self.defaultsKey)
+        defaults.set(level.rawValue, forKey: Self.accessLevelKey)
+    }
+
+    private static func canonical(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 }
 
@@ -3628,6 +3899,61 @@ enum MailStoreStats {
     }
 }
 
+/// The macOS permission states `mail_status` reports, read without prompting:
+/// Full Disk Access as this process sees it, and Automation for Mail, which
+/// macOS answers only while Mail runs. The words are the engine's
+/// (`authorized`, `denied`, `undetermined`), with `not-checked` where macOS
+/// has no answer to give without asking or launching something.
+struct MailPermissions: Equatable, Sendable {
+    var fullDiskAccess: String
+    var automation: String
+
+    static let unknown = MailPermissions(fullDiskAccess: "unknown", automation: "unknown")
+}
+
+/// Reads the permission states above for `mail_status`. Neither probe prompts:
+/// Full Disk Access is a plain open attempt (the same protected path
+/// `SystemPermissions` probes), and Automation is
+/// `AEDeterminePermissionToAutomateTarget` with `askPermission` false, the way
+/// `SystemPermissions` reads it off the main thread. Mail's own folder reads
+/// need neither — they run under the granted bookmark — but every native
+/// write drives Mail by Apple events, so the Automation state is what a
+/// caller needs before writing.
+enum MailSystemPermissions {
+    static func fullDiskAccess() -> String {
+        let path = FileManager.userHomeDirectoryURL
+            .appendingPathComponent("Library/Group Containers/group.com.apple.notes/NoteStore.sqlite")
+            .path
+        let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return "denied" }
+        close(descriptor)
+        return "authorized"
+    }
+
+    static func automationMail() async -> String {
+        let descriptor = NSAppleEventDescriptor(bundleIdentifier: "com.apple.mail")
+        let status = await withCheckedContinuation { (continuation: CheckedContinuation<OSStatus, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let status = withExtendedLifetime(descriptor) {
+                    AEDeterminePermissionToAutomateTarget(
+                        descriptor.aeDesc,
+                        AEEventClass(typeWildCard),
+                        AEEventID(typeWildCard),
+                        false
+                    )
+                }
+                continuation.resume(returning: status)
+            }
+        }
+        return switch status {
+        case 0: "authorized"
+        case -1743: "denied"  // errAEEventNotPermitted
+        case -1744: "undetermined"  // errAEEventWouldRequireUserConsent
+        default: "not-checked"  // Mail not running, or no answer macOS will give unasked
+        }
+    }
+}
+
 /// How native Mail stands, shaped as the engine's doctor and capabilities
 /// reports shaped theirs, the way `notes_status` shapes the Notes one.
 /// Pure: the caller measures readability and counts, this only shapes.
@@ -3637,7 +3963,9 @@ enum MailStatus {
         indexPresent: Bool,
         storeName: String?,
         mailboxCount: Int?,
-        indexFeatures: MailIndexFeatures? = nil
+        indexFeatures: MailIndexFeatures? = nil,
+        permissions: MailPermissions? = nil,
+        accessLevel: String = "read"
     ) -> Value {
         func feature(_ available: Bool, _ reason: String? = nil) -> Value {
             var entry: [String: Value] = ["available": .bool(available)]
@@ -3682,6 +4010,16 @@ enum MailStatus {
             unsubscribeReason =
                 "List-Unsubscribe targets and recorded decisions are read; the index unsubscribe_type bitmask is not exposed by Envelope."
         }
+        let permissions = permissions ?? .unknown
+        let ruleToggleAvailable = accessLevel == "read-write"
+        let ruleToggleReason: String? =
+            if !readable {
+                readReason
+            } else if ruleToggleAvailable {
+                nil
+            } else {
+                "Turning a rule on or off writes RulesActiveState.plist in the Mail folder, which the current read-only grant cannot do. \(MailDirectoryGrant.readWriteRegrantGuidance)"
+            }
         return [
             "ok": .bool(readable),
             "store": [
@@ -3692,8 +4030,12 @@ enum MailStatus {
             "helpers": [
                 "envelope": ["ready": .bool(readable)]
             ],
+            "permissions": [
+                "fullDiskAccess": .string(permissions.fullDiskAccess),
+                "automation": .string(permissions.automation),
+            ],
             "mailboxes": mailboxCount.map { Value.int($0) } ?? .null,
-            "accessLevel": .string("read"),
+            "accessLevel": .string(accessLevel),
             "writes": feature(
                 true,
                 "Native Mail writes drive Apple Mail by scripting: they need Mail's \"Allow tools that make changes\" setting on, plus the macOS Automation permission for Mail, which Mail asks for the first time. Message writes also need the readable index to resolve each message."
@@ -3755,9 +4097,13 @@ enum MailStatus {
                     indexFeatures?.sendLaterDate ?? false,
                     "message_global_data.send_later_date column"
                 ),
+                "ruleToggle": feature(ruleToggleAvailable, ruleToggleReason),
                 "events": feature(false, "Events in the index are not decoded by the native tools yet."),
                 "dataDetection": feature(false, "Data detection is not decoded by the native tools yet."),
-                "bodyIndex": feature(false, "There is no native body search index; body search is not available."),
+                "bodyIndex": feature(
+                    false,
+                    "Deliberate: there is no native body search index to build, update or drop. Body search runs on demand over Envelope and message contents when a tool asks; the engine's optional body index (its index build/update/drop commands) is dropped with the engine."
+                ),
                 "biome": feature(false, "Biome data is not decoded."),
             ],
             "checks": [
@@ -3778,6 +4124,28 @@ enum MailStatus {
                         ? "Special mailboxes are guessed from their names."
                         : "Mailbox roles cannot be guessed until the index reads.",
                     fix: readable ? nil : "Switch Mail off and on to select ~/Library/Mail."
+                ),
+                check(
+                    name: "Automation (Mail)",
+                    ok: permissions.automation == "authorized",
+                    detail:
+                        permissions.automation == "authorized"
+                        ? "macOS permits iMCP+ to control Mail, so native writes can run."
+                        : "Automation for Mail is \(permissions.automation). Native writes drive Mail by Apple events and need it authorized; reads do not.",
+                    fix: permissions.automation == "authorized"
+                        ? nil
+                        : "Open Mail once, then allow iMCP+ in System Settings > Privacy & Security > Automation. macOS asks the first time a write runs."
+                ),
+                check(
+                    name: "Full Disk Access",
+                    ok: permissions.fullDiskAccess == "authorized",
+                    detail:
+                        permissions.fullDiskAccess == "authorized"
+                        ? "iMCP+ as a process sees protected folders."
+                        : "Full Disk Access is \(permissions.fullDiskAccess) as iMCP+ itself sees it. Native Mail reads do not need it: they run under the granted Mail folder bookmark. The engine's host needed it; if a native read still fails, grant the Mail folder again in Settings > Mail.",
+                    fix: permissions.fullDiskAccess == "authorized"
+                        ? nil
+                        : "Only if a read fails: grant Full Disk Access to iMCP+ in System Settings > Privacy & Security > Full Disk Access, then quit and reopen iMCP+."
                 ),
             ],
         ]
@@ -8509,6 +8877,22 @@ enum MailScript {
             end tell
         end applyToMessage
 
+        on openMessage(accountName, pathText, idText, expSubject, expSender, expYear, expMonth, expDay, expHour, expMinute, expSecond, expMessageID)
+            tell application "Mail"
+                set mb to my mailboxOf(accountName, pathText)
+                set hits to every message of mb whose id is (idText as integer)
+                if (count of hits) is 0 then return {"notfound", "", ""}
+                set m to item 1 of hits
+                set chk to my checkMessage(m, expSubject, expSender, expYear, expMonth, expDay, expHour, expMinute, expSecond, expMessageID)
+                if (item 1 of chk) is "false" then
+                    return {"mismatch", item 2 of chk, item 3 of chk}
+                end if
+                open m
+                activate
+                return {"ok", item 2 of chk, item 3 of chk}
+            end tell
+        end openMessage
+
         on createMailbox(accountName, pathText)
             tell application "Mail"
                 set cur to account accountName
@@ -8759,6 +9143,39 @@ enum MailScript {
 
     static func createMailbox(account: String, path: String) -> NSAppleScript.Subroutine {
         NSAppleScript.Subroutine("createMailbox", [.string(account), .string(path)])
+    }
+
+    /// Shows one verified message in Mail: the same home-mailbox ROWID lookup
+    /// and in-Mail re-verification `apply` runs, then `open m` (Mail's
+    /// message class responds to `open`, opening it in a viewer window).
+    static func openMessage(
+        account: String,
+        path: String,
+        id: Int64,
+        snapshot: MailMessageSnapshot
+    ) -> NSAppleScript.Subroutine {
+        let components = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second],
+            from: snapshot.date
+        )
+        let header = snapshot.messageID.flatMap { MailMessageID.looksLikeHeader($0) ? $0 : nil } ?? ""
+        return NSAppleScript.Subroutine(
+            "openMessage",
+            [
+                .string(account),
+                .string(path),
+                .string(String(id)),
+                .string(snapshot.subjectText),
+                .string(MailAddressing.extract(snapshot.sender ?? "")),
+                .string(String(components.year ?? 0)),
+                .string(String(components.month ?? 0)),
+                .string(String(components.day ?? 0)),
+                .string(String(components.hour ?? 0)),
+                .string(String(components.minute ?? 0)),
+                .string(String(components.second ?? 0)),
+                .string(header),
+            ]
+        )
     }
 
     static func makeDraft(
@@ -9204,6 +9621,81 @@ enum MailMessageWrites {
             )
         }
         return MailDestination(row: only, versionURL: context.versionURL)
+    }
+
+    /// Shows one message in Apple Mail and reports it back.
+    ///
+    /// Identity is the Tier D one: the record resolves in its home mailbox by
+    /// ROWID with subject/sender/received-second and Message-ID verification
+    /// (`resolveInMail`), refuses when ambiguous or mismatched, and the
+    /// opening script re-verifies inside Mail before it opens anything. That
+    /// reaches messages with no Message-ID header, which a `message://` deep
+    /// link cannot name (the engine's `open` refuses those); the deep link is
+    /// still reported when the index carries a header.
+    static func open(
+        runner: any MailScriptRunning,
+        writesEnabled: Bool,
+        context: MailWriteContext
+    ) async throws -> Value {
+        guard writesEnabled else { throw WritesDisabledError(tool: "mail write") }
+        guard let snapshot = context.snapshots.first, context.snapshots.count == 1 else {
+            throw MailError.invalidArgument("open takes exactly one message")
+        }
+        let accountRows = try MailScriptAccount.list(
+            from: try await runner.run(MailScript.source, calling: MailScript.listAccounts())
+        )
+        let scriptAccount = try MailScriptAccounts.match(
+            indexAccountID: snapshot.accountID,
+            email: snapshot.accountEmail,
+            in: accountRows
+        )
+        let mailID = try await resolveInMail(
+            runner: runner,
+            snapshot: snapshot,
+            accountName: scriptAccount.name
+        )
+        let fields = try await runner.run(
+            MailScript.source,
+            calling: MailScript.openMessage(
+                account: scriptAccount.name,
+                path: snapshot.mailboxPathText,
+                id: mailID,
+                snapshot: snapshot
+            )
+        )
+        guard let outcome = fields.first else {
+            throw MailWriteError.scriptFailed("Mail returned no open answer")
+        }
+        switch outcome {
+        case "ok":
+            break
+        case "notfound":
+            throw MailWriteError.messageNotFound(
+                "Mail no longer has that message in \(snapshot.mailboxPathText), so nothing was opened. Search again with mail_messages_search."
+            )
+        case "mismatch":
+            let subject = fields.count > 1 ? fields[1] : ""
+            let sender = fields.count > 2 ? fields[2] : ""
+            throw MailWriteError.expectationFailed(
+                "Mail's message \(mailID) no longer matches the index record (\"\(subject)\" from \(sender)), so nothing was opened. Read the message again, then repeat."
+            )
+        default:
+            throw MailWriteError.scriptFailed("Mail returned an unexpected open answer")
+        }
+        let deepLink =
+            snapshot.messageID.flatMap { MailMessageID.looksLikeHeader($0) ? $0 : nil }
+            .flatMap { MailIndexMessageRow.deepLink(messageIDHeader: $0) }
+        return [
+            "status": .string("ok"),
+            "id": .string(snapshot.envelopeID),
+            "rowID": .int(Int(snapshot.rowID)),
+            "opened": .bool(true),
+            "verified": .bool(true),
+            "deepLink": deepLink.map(Value.string) ?? .null,
+            "account": .string(scriptAccount.name),
+            "mailbox": .string(snapshot.mailboxPathText),
+            "subject": .string(snapshot.subjectText),
+        ]
     }
 
     /// Resolves one record to one Mail message id, fetching candidates and then
@@ -9775,6 +10267,26 @@ final class MailTemplateStore: @unchecked Sendable {
         try data.write(to: url, options: [.atomic])
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         return template
+    }
+
+    /// Deletes a template's file. A name with no file refuses as not found,
+    /// as the engine's `template delete` refuses it (its `delete` returns
+    /// false for a missing file and the command reports `template_not_found`).
+    func delete(_ name: String) throws {
+        try requireValidName(name)
+        let url = fileURL(for: name)
+        lock.lock()
+        defer { lock.unlock() }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw MailWriteError.templateNotFound("There is no template called \(name).")
+        }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            throw MailWriteError.scriptFailed(
+                "The template \(name) could not be deleted (\(error.localizedDescription))."
+            )
+        }
     }
 }
 
@@ -10864,13 +11376,14 @@ enum MailMailboxWrites {
 /// wrapped or bare values) and the caller replaces the file atomically in its
 /// own folder, then reads the state back.
 ///
-/// Grant limit, precisely: the Mail folder bookmark iMCP stores is created
-/// with `.securityScopeAllowOnlyReadAccess`, so the sandboxed app cannot write
-/// this plist at all today, and Mail owns the file besides (it is a synced
-/// ubiquitous dictionary Mail rewrites). `apply` therefore refuses unless the
-/// file is writable under the current grant, with the reason named, instead
-/// of attempting a half-write. With a read-write grant the same code path
-/// writes, atomically, and verifies.
+/// Grant limit, precisely: Mail itself owns this file (it is a synced
+/// ubiquitous dictionary Mail rewrites). A Mail folder grant stored
+/// read-only (every grant before read-write grants, and any grant not since
+/// renewed in Settings → Mail) cannot write it at all, so `apply` refuses
+/// unless the caller has established the file is writable under the current
+/// grant — a read-write bookmark, or no bookmark on the default path — with
+/// the reason named, instead of attempting a half-write. With a read-write
+/// grant the same code path writes, atomically, and verifies.
 enum MailRuleToggle {
     /// A rule id `Value` as the active-state map keys it, as the engine's
     /// `keyString` keys it (engine/plists.py).
@@ -10920,13 +11433,16 @@ enum MailRuleToggle {
 
     /// Writes the updated active-state plist over `activeURL`, atomically.
     /// Refuses precisely before touching anything when the file is missing or
-    /// not writable under the current grant.
+    /// not writable under the current grant. `refusal` names the precise
+    /// reason when the caller knows it (a read-only stored grant); the default
+    /// covers every other unwritable case without claiming why.
     static func apply(
         activePlist: Any?,
         activeURL: URL,
         ruleID: String,
         enabled: Bool,
-        isWritable: Bool
+        isWritable: Bool,
+        refusal: String? = nil
     ) throws {
         guard FileManager.default.fileExists(atPath: activeURL.path) else {
             throw MailWriteError.rulePlistUnavailable(
@@ -10935,7 +11451,8 @@ enum MailRuleToggle {
         }
         guard isWritable else {
             throw MailWriteError.ruleGrantBlocked(
-                "RulesActiveState.plist is not writable under the Mail folder grant iMCP holds: the stored bookmark is read-only, and Mail itself owns this file. Nothing was changed."
+                refusal
+                    ?? "RulesActiveState.plist is not writable under the Mail folder grant iMCP holds, and Mail itself owns this file. If the stored grant is read-only, \(MailDirectoryGrant.readWriteRegrantGuidance) Nothing was changed."
             )
         }
         let updated = try updatedActivePlist(activePlist, ruleID: ruleID, enabled: enabled)
@@ -10953,7 +11470,7 @@ enum MailRuleToggle {
         } catch {
             try? FileManager.default.removeItem(at: temporary)
             throw MailWriteError.ruleGrantBlocked(
-                "RulesActiveState.plist could not be replaced atomically (\(error.localizedDescription)). The Mail folder grant is read-only and Mail itself owns this file. Nothing was changed."
+                "RulesActiveState.plist could not be replaced atomically (\(error.localizedDescription)). Nothing was changed. If the Mail folder grant is read-only, \(MailDirectoryGrant.readWriteRegrantGuidance)"
             )
         }
     }
