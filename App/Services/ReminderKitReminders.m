@@ -246,6 +246,7 @@ static void walkDeleted(IMCPDeletedWalk *walk, NSArray *level, NSString *parentI
         NSString *listID = (r ? rkDeletedReminderListID(r) : nil) ?: parentListID;
         NSMutableDictionary *row = [NSMutableDictionary dictionary];
         row[@"id"] = rid;
+        row[@"deepLink"] = rkReminderDeepLink(rid);
         row[@"title"] = r ? rkNameOf(r) : @"";
         row[@"parentId"] = parentID ?: (r ? rkParentIDOf(r) : nil) ?: [NSNull null];
         row[@"listId"] = listID ?: [NSNull null];
@@ -353,5 +354,5 @@ NSDictionary *rkActionRestore(NSDictionary *args) {
     rkCommit(save);
     NSError *e2 = nil;
     id after = [store fetchReminderWithObjectID:oid error:&e2];
-    return @{ @"id" : args[@"id"], @"restored" : @(after != nil), @"verified" : @(after != nil), @"reminder" : after ? rkReminderSummary(after) : [NSNull null] };
+    return @{ @"id" : args[@"id"], @"deepLink" : rkReminderDeepLink(args[@"id"]) ?: [NSNull null], @"restored" : @(after != nil), @"verified" : @(after != nil), @"reminder" : after ? rkReminderSummary(after) : [NSNull null] };
 }

@@ -1361,11 +1361,20 @@ enum RemindersStatus {
         case failed(code: String, message: String)
     }
 
+    /// The reminder lists on this Mac: all of them, and those that the person shares with clients.
+    struct ListCounts: Equatable {
+        var total: Int
+        var shared: Int
+    }
+
     struct Inputs {
         var access: String
         var os: String
         var changesAllowed: Bool
         var privateEnabled: Bool
+        /// How many reminder lists this Mac has and how many of them clients may use,
+        /// or `nil` when Reminders access doesn't let iMCP+ count them.
+        var lists: ListCounts?
         var probe: Probe
         /// Reminders tools that the person switched off.
         var switchedOff: [String]
@@ -1417,6 +1426,10 @@ enum RemindersStatus {
             "macOS": .string(inputs.os),
             "access": .string(inputs.access),
             "changesAllowed": .bool(inputs.changesAllowed),
+            "lists": inputs.lists.map {
+                ["total": .int($0.total), "shared": .int($0.shared), "hidden": .int($0.total - $0.shared)]
+            }
+                ?? ["total": .null, "shared": .null, "hidden": .null, "note": "Reminders access is needed to count lists."],
             "privateFeatures": [
                 "enabled": .bool(inputs.privateEnabled),
                 "reminderKit": check,

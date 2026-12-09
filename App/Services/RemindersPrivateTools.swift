@@ -11,7 +11,7 @@ import OrderedCollections
 /// and `calendarIdentifier`), which are the same UUIDs ReminderKit uses.
 enum RemindersPrivateTools {
     private static let idHelp =
-        "Reminder identifier from reminders_fetch, reminders_get, or reminders_create"
+        "Reminder identifier from reminders_fetch, reminders_get, or reminders_create, or its deepLink"
 
     /// `UserDefaults` is thread safe, so a tool's closure may keep the one it was made with.
     private struct Settings: @unchecked Sendable {
@@ -152,7 +152,7 @@ enum RemindersPrivateTools {
                 "section": .string(description: "Section name"),
                 "section_id": .string(description: "Section identifier from action list"),
                 "name": .string(description: "New section name, for create and rename"),
-                "id": .string(description: "Reminder identifier, for assign and unassign"),
+                "id": .string(description: "Reminder identifier or deepLink, for assign and unassign"),
             ],
             required: ["action"],
             destructive: true,
@@ -170,8 +170,8 @@ enum RemindersPrivateTools {
                 "Create subtasks and move reminders between levels. Actions: create (parent_id, title), list (parent_id), and move (id, then parent_id to nest it, or top_level true to make it a top-level reminder). The reminder keeps its identifier; nothing is cloned. Reminders allows one level of subtasks and has no subtasks of subtasks, so a parent cannot itself be a subtask, a reminder with subtasks cannot be nested, and a parent must be in the same list.",
             properties: [
                 "action": actions(["create", "list", "move"]),
-                "id": .string(description: "Reminder to move"),
-                "parent_id": .string(description: "Parent reminder identifier"),
+                "id": .string(description: "Reminder to move, by identifier or deepLink"),
+                "parent_id": .string(description: "Parent reminder identifier or deepLink"),
                 "title": .string(description: "Subtask title, for create"),
                 "top_level": .boolean(description: "For move: make it a top-level reminder"),
             ],

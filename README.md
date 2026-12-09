@@ -1718,6 +1718,9 @@ tools that iMCP+'s own tools replace or that are retired, and names a tool had b
 Engine tools follow the same switches as every other tool:
 the service, "Allow tools that make changes", and each tool's own switch.
 `reminders_status` reports how the Reminders tools stand without reading a reminder.
+A native tool that the person switched off in Settings keeps the engine tool it replaces off too: hidden, refused, and refused through `reminders_workspace_mutate`.
+`reminders_show` is part of the Reminders service and is for clients on this Mac only.
+Every Reminders tool that names a reminder takes its identifier or its `deepLink`, and its records carry both.
 
 The engines need macOS permissions that you grant once:
 Full Disk Access in System Settings > Privacy & Security,

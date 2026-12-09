@@ -186,14 +186,43 @@ final class EngineCatalog: @unchecked Sendable {
     /// The engine tools to leave out of a list for a client that is offered `ownTools`,
     /// because those cover them completely.
     ///
-    /// Coverage follows what the client is offered now. A tool that the person switches off
-    /// isn't offered, so it covers nothing, and the engine tool that it replaced is listed again.
-    /// That is intended: a switch is the person's choice about iMCP's own tool, and the engine tool
-    /// has its own switch. Pass only tools that can really answer a call,
+    /// This follows what the client is offered, so a tool that the access token or the service's changes switch
+    /// takes away covers nothing. A tool that the person switched off in Settings is different:
+    /// the person chose that, so the engine tool it replaced is hidden and refused too
+    /// (see ``switchedOffCoverage(disabled:)``).
+    /// Pass only tools that can really answer a call,
     /// which for the private Reminders tools means `RemindersPrivate.coveringTools`.
     func coveredTools(by ownTools: Set<String>) -> Set<String> {
         let coverage = lock.withLock { surfaces.values.flatMap(\.covered) }
         return Set(coverage.filter { !$0.by.isEmpty && ownTools.isSuperset(of: $0.by) }.map(\.tool))
+    }
+
+    /// For each engine tool whose replacement the person switched off, the switched-off replacements.
+    ///
+    /// Switching off iMCP's own tool is the person's decision about that job, so the engine tool that does
+    /// the same job doesn't come back through the side door: it is hidden, a call is refused, and so is a relayed change.
+    /// - Parameter disabled: The tools switched off in Settings that count as replacements,
+    ///   which for the private Reminders tools means `RemindersPrivate.coveringTools`.
+    func switchedOffCoverage(disabled: Set<String>) -> [String: [String]] {
+        guard !disabled.isEmpty else { return [:] }
+        let coverage = lock.withLock {
+            surfaces.values.flatMap(\.covered) + specs.flatMap { $0.covered ?? [] }
+        }
+        var found: [String: [String]] = [:]
+        for entry in coverage where !entry.by.isEmpty {
+            let off = entry.by.filter { disabled.contains($0) }
+            if !off.isEmpty { found[entry.tool] = off }
+        }
+        return found
+    }
+
+    /// Why a call to this tool is refused because the person switched off the tool that replaces it, or `nil`.
+    func switchedOffRefusal(for tool: String, disabled: Set<String>) -> String? {
+        guard let off = switchedOffCoverage(disabled: disabled)[tool] else { return nil }
+        let names = off.sorted().joined(separator: " and ")
+        return
+            "\(tool) is off because \(names), which replaces it, is switched off in iMCP+ Settings. "
+            + "Switch \(names) on to use it."
     }
 
     /// The coverage that the engines declare, whether or not the client is offered what covers it.
@@ -229,19 +258,22 @@ final class EngineCatalog: @unchecked Sendable {
         listsHidden ? toolNames(for: Self.remindersEngine) : []
     }
 
-    /// The engine tools that no client gets now: the retired ones, and the Reminders engine's while a list is hidden.
+    /// The engine tools that no client gets now: the retired ones, the Reminders engine's while a list is hidden,
+    /// and those whose replacement the person switched off (`switchedOff`, see ``switchedOffCoverage(disabled:)``).
     ///
     /// ListTools leaves them out, CallTool refuses them (see ``retirementRefusal(for:)`` and
     /// ``listHoldRefusal(for:listsHidden:)``), and ``access(offered:listsHidden:)`` leaves them out of the
     /// engines' prompts, resources, and completions, so the three can't disagree.
-    func withheldTools(listsHidden: Bool) -> Set<String> {
-        retiredTools().union(heldTools(listsHidden: listsHidden))
+    func withheldTools(listsHidden: Bool, switchedOff: Set<String> = []) -> Set<String> {
+        retiredTools()
+            .union(heldTools(listsHidden: listsHidden))
+            .union(switchedOffCoverage(disabled: switchedOff).keys)
     }
 
     /// For each engine, the names of its tools that a client may call now,
     /// from the tools the client is offered, without the withheld ones (see ``withheldTools(listsHidden:)``).
-    func access(offered: [(engine: String?, name: String)], listsHidden: Bool) -> Access {
-        let withheld = withheldTools(listsHidden: listsHidden)
+    func access(offered: [(engine: String?, name: String)], listsHidden: Bool, switchedOff: Set<String> = []) -> Access {
+        let withheld = withheldTools(listsHidden: listsHidden, switchedOff: switchedOff)
         var access: Access = [:]
         for (engine, name) in offered {
             guard let engine, !withheld.contains(name) else { continue }
@@ -267,7 +299,7 @@ final class EngineCatalog: @unchecked Sendable {
     /// iMCP's own tools other than the engines' companions have their own checks.
     func remoteRefusal(of arguments: [String: Value], tool: String) -> String? {
         if EngineCompanions.localOnly.contains(tool) {
-            return "A client on another device can't use \(tool), which reads this Mac's clipboard."
+            return "A client on another device can't use \(tool), which \(EngineCompanions.localOnlyReason(tool))."
         }
         let found = lock.withLock {
             cache.compactMap { engine, tools in
@@ -293,19 +325,26 @@ final class EngineCatalog: @unchecked Sendable {
     ///
     /// The change that the call names must equal tools that the client may call now,
     /// all of them, under the same checks for a client on another device.
-    /// - Parameter offered: The tools that the client is offered, after the service and per-tool
-    ///   switches, "Allow tools that make changes", and its access token.
+    /// - Parameters:
+    ///   - offered: The tools that the client is offered, after the service and per-tool
+    ///     switches, "Allow tools that make changes", and its access token.
+    ///   - switchedOff: The tools switched off in Settings that replace an engine tool,
+    ///     which refuse a relayed change to that tool as a direct call is refused.
     func relayRefusal(
         of arguments: [String: Value],
         tool: String,
         offered: Set<String>,
-        isRemote: Bool
+        isRemote: Bool,
+        switchedOff: Set<String> = []
     ) -> String? {
         guard let relay = relay(tool) else { return nil }
         do {
             let (targets, payload) = try relay.change(in: arguments)
             if let retired = targets.lazy.compactMap({ self.retirementRefusal(for: $0) }).first {
                 throw EngineError(retired)
+            }
+            if let off = targets.lazy.compactMap({ self.switchedOffRefusal(for: $0, disabled: switchedOff) }).first {
+                throw EngineError(off)
             }
             let unavailable = targets.filter { !offered.contains($0) }
             guard unavailable.isEmpty else {

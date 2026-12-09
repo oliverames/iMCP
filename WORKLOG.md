@@ -1,3 +1,13 @@
+## 2026-12-08 - Reminders M0 finished: switched-off replacements, deep links, native reminders_show
+
+**What changed** (not pushed): a tool switched off in Settings that replaces an engine tool now hides and refuses it, and refuses a relayed change that names it (`EngineCatalog.switchedOffCoverage`, ServerController ListTools, CallTool, relay, prompts and resources); private tools count only while Private Reminders features is on. `reminders_show` moved into `RemindersService` (`RemindersShow`) and is local only, with a refusal that no longer mentions the clipboard. Reminder arguments accept the `x-apple-reminderkit://` deep link (`RemindersDeepLink`), and EventKit and ReminderKit records carry `deepLink`. `reminders_status` counts lists. The manifest covers `reminders_geocode_address` by `reminders_resolve_location` and `reminders_doctor` by `reminders_status`.
+
+**Already in main from #18**: the `retired` field, section unassign, absolute-alarm carry, location-only alarm edit, place labels, link schemes (match RemCTL's list).
+
+**Verified**: imcp-serverTests, RemindersEngineRetirementTests, EngineTests, RemindersPrivateTests, RemindersQueryTests: 142 of 142 passed; iMCP scheme builds.
+
+**Not verified**: nothing ran against Reminders. That the deep link UUID equals EventKit's `calendarItemIdentifier` follows the existing `reminders_show` gate and needs a live check. Reassemble `../engines/dist` before the new `covered` entries reach a build.
+
 ## 2026-12-08 - iMCP+ 2.0.0 Beta 1
 
 - bc2a14d: every name a person reads says iMCP+; identifiers and Keychain service names stay iMCP; Siri also answers to "iMCP" and "iMCP Plus". a672dde: version 2.0.0-beta.1, build 37. 88f0b85: iOS targets get the numeric version (App Store Connect rejects `2.0.0-beta.1`), and `Scripts/release.sh` now does that on each bump.

@@ -332,7 +332,8 @@ final class RemindersService: Service {
 
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
-        return builtInTools + EngineCatalog.shared.tools(for: EngineCatalog.remindersEngine)
+        return builtInTools.map { $0.acceptingReminderLinks() }
+            + EngineCatalog.shared.tools(for: EngineCatalog.remindersEngine)
     }
 
     @ToolBuilder private var builtInTools: [Tool] {
@@ -609,7 +610,7 @@ final class RemindersService: Service {
                 properties: ([
                     "identifier": .string(
                         description:
-                            "Identifier of the reminder to update, as returned by reminders_fetch or reminders_create"
+                            "Identifier of the reminder to update, as returned by reminders_fetch or reminders_create, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
                     )
                 ] as OrderedDictionary)
                 .merging(reminderProperties, uniquingKeysWith: { _, new in new })
@@ -786,7 +787,7 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
-                        description: "Identifier of the reminder to delete"
+                        description: "Identifier of the reminder to delete, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
                     )
                 ],
                 required: ["identifier"],
@@ -1275,7 +1276,7 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
-                        description: "Reminder identifier, as returned by any reminders tool"
+                        description: "Reminder identifier, as returned by any reminders tool, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
                     )
                 ],
                 required: ["identifier"],
@@ -1360,7 +1361,7 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifiers": .array(
-                        description: "Reminder identifiers, 1 to 50",
+                        description: "Reminder identifiers or deepLinks, 1 to 50",
                         items: .string(),
                         minItems: 1,
                         maxItems: 50
@@ -1479,7 +1480,7 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifiers": .array(
-                        description: "Reminder identifiers, 1 to 50",
+                        description: "Reminder identifiers or deepLinks, 1 to 50",
                         items: .string(),
                         minItems: 1,
                         maxItems: 50
@@ -1707,7 +1708,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_status",
             description:
-                "Report how the Reminders tools stand, without reading any reminder: whether iMCP+ may use Reminders, whether tools that make changes are allowed, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP+ uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
+                "Report how the Reminders tools stand, without reading any reminder: whether iMCP+ may use Reminders, whether tools that make changes are allowed, how many reminder lists there are and how many are shared, whether Private Reminders features are on and, when they are, whether this Mac's ReminderKit still has every class and selector that iMCP+ uses, which Reminders tools are switched off (the engine's included), and what the Reminders engine covers and has retired.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -1726,6 +1727,11 @@ final class RemindersService: Service {
                 os: ProcessInfo.processInfo.operatingSystemVersionString,
                 changesAllowed: RemindersPrivate.writesEnabled(in: .standard),
                 privateEnabled: RemindersPrivate.isEnabled(),
+                lists: await self.isActivated
+                    ? RemindersStatus.ListCounts(
+                        total: self.eventStore.calendars(for: .reminder).count,
+                        shared: self.sharedLists().count
+                    ) : nil,
                 probe: await RemindersStatus.probe(),
                 switchedOff: RemindersStatus.switchedOff(
                     among: Self.shared.tools.map(\.name),
@@ -1738,6 +1744,10 @@ final class RemindersService: Service {
             )
             return RemindersStatus.report(inputs)
         }
+
+        // MARK: Show in Reminders
+
+        RemindersShow.tool
 
         // MARK: Private metadata (ReminderKit, on unless "Private Reminders features" is turned off)
 
@@ -2044,6 +2054,7 @@ final class RemindersService: Service {
     private func detail(for reminder: EKReminder) -> Value {
         var fields: [String: Value] = [
             "identifier": .string(reminder.calendarItemIdentifier),
+            "deepLink": .string(RemindersDeepLink.link(for: reminder.calendarItemIdentifier)),
             "title": .string(reminder.title ?? ""),
             "completed": .bool(reminder.isCompleted),
             "priority": .string(RemindersQuery.priorityName(for: reminder.priority)),
@@ -2134,7 +2145,10 @@ final class RemindersService: Service {
         var stop = false
 
         for identifier in plan.unique {
-            var fields: [String: Value] = ["identifier": .string(identifier)]
+            var fields: [String: Value] = [
+                "identifier": .string(identifier),
+                "deepLink": .string(RemindersDeepLink.link(for: identifier)),
+            ]
             let status: RemindersQuery.BatchStatus
             if stop {
                 status = .skipped
@@ -2725,6 +2739,8 @@ final class RemindersService: Service {
             ? try JSONDecoder().decode([Value].self, from: encoder.encode([PlanAction(reminder)]))[0]
             : try JSONDecoder().decode(Value.self, from: encoder.encode(PlanAction(reminder)))
         guard case .object(var fields) = base else { return base }
+
+        fields["deepLink"] = .string(RemindersDeepLink.link(for: reminder.calendarItemIdentifier))
 
         if let completionDate = reminder.completionDate {
             fields["completedAt"] = .string(Self.iso8601String(completionDate))

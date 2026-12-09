@@ -4,11 +4,22 @@ import MCP
 
 /// iMCP's own tools for things that an engine can do and the app can do without the helper.
 ///
-/// They go with the Notes and Reminders services and follow the same switches as any other tool.
+/// They go with the Notes service and follow the same switches as any other tool.
+/// `reminders_show`, which used to be one, is part of the Reminders service (`RemindersShow`).
 enum EngineCompanions {
-    /// The companions that a client on another device can't use:
-    /// what's on the clipboard can be a file on this Mac, which the client could then read from the note.
-    static let localOnly: Set<String> = ["notes_attach_clipboard"]
+    /// The tools that a client on another device can't use, each with what it does on this Mac.
+    /// What's on the clipboard can be a file on this Mac, which the client could then read from the note,
+    /// and showing a reminder opens an app on this Mac's screen.
+    static let localOnlyReasons: [String: String] = [
+        "notes_attach_clipboard": "reads this Mac's clipboard",
+        RemindersShow.name: "opens the Reminders app on this Mac",
+    ]
+
+    static var localOnly: Set<String> { Set(localOnlyReasons.keys) }
+
+    static func localOnlyReason(_ tool: String) -> String {
+        localOnlyReasons[tool] ?? "acts on this Mac itself"
+    }
 
     /// Attaches what is on the clipboard to a note, through iMCP's own attachment tool.
     /// - Parameters:
@@ -59,57 +70,6 @@ enum EngineCompanions {
                 "filename": .string(name),
             ])
         }
-    }
-
-    /// Adds the Reminders companions to the catalog, with or without the Reminders engine.
-    static func registerReminderTools(in catalog: EngineCatalog, open: @escaping @Sendable (URL) async -> Bool) {
-        catalog.setCompanions([showReminder(open: open)], for: EngineCatalog.remindersEngine)
-    }
-
-    /// Shows a reminder in the Reminders app.
-    static func showReminder(
-        defaults: UserDefaults = .standard,
-        open: @escaping @Sendable (URL) async -> Bool
-    ) -> Tool {
-        // `UserDefaults` is thread safe, so the tool may keep the one it was made with.
-        struct Settings: @unchecked Sendable { let defaults: UserDefaults }
-        let settings = Settings(defaults: defaults)
-        return Tool(
-            name: "reminders_show",
-            description:
-                "Show one reminder in the Reminders app on this Mac, given the deepLink that a reminder result carries. It changes nothing.",
-            inputSchema: .object(
-                properties: [
-                    "link": .string(
-                        description: "The reminder's deepLink, such as x-apple-reminderkit://REMCDReminder/<UUID>"
-                    )
-                ],
-                required: ["link"],
-                additionalProperties: false
-            ),
-            annotations: .init(title: "Show Reminder", readOnlyHint: true, openWorldHint: false)
-        ) { arguments in
-            guard case .string(let text) = arguments["link"], let url = reminderURL(text) else {
-                throw EngineError(
-                    "link must be a reminder's deepLink: x-apple-reminderkit://REMCDReminder/ and its UUID."
-                )
-            }
-            // A reminder in a list that isn't shared stays closed too.
-            let gate = ReminderListGate.live(defaults: settings.defaults)
-            try await gate.check(
-                RemindersPrivate.Request(action: "show", args: ["id": url.lastPathComponent]),
-                performer: { _ in [:] }
-            )
-            guard await open(url) else { throw EngineError("Reminders didn't open the link.") }
-            return ["shown": .string(text)] as Value
-        }
-    }
-
-    /// The link as a URL, only if it names one reminder.
-    static func reminderURL(_ text: String) -> URL? {
-        let pattern = #"^x-apple-reminderkit://REMCDReminder/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$"#
-        guard text.range(of: pattern, options: .regularExpression) != nil else { return nil }
-        return URL(string: text)
     }
 }
 

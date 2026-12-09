@@ -513,8 +513,9 @@ final class EngineGuardTests: XCTestCase {
     func testEveryRemindersToolThatTheAppNamesExistsInTheDescription() throws {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
-        // Stage A of the plan to replace the engine (oliverames/iMCP#18): the list tools are left out of the list.
-        // They still answer a call. reminders_get_list stays uncovered until the section and sharee identifiers
+        // Stage A of the plan to replace the engine (oliverames/iMCP#18): the list tools, the address lookup, and
+        // the doctor are left out of the list. They still answer a call unless the person switches off the tool
+        // that replaces them. reminders_get_list stays uncovered until the section and sharee identifiers
         // have been compared with ReminderKit's on a throwaway list. Only the free-form command tool is retired.
         XCTAssertEqual(
             spec.covered,
@@ -528,6 +529,8 @@ final class EngineGuardTests: XCTestCase {
                     tool: "reminders_update_list",
                     by: ["reminders_lists_update", "reminders_list_appearance"]
                 ),
+                EngineCoverage(tool: "reminders_geocode_address", by: ["reminders_resolve_location"]),
+                EngineCoverage(tool: "reminders_doctor", by: ["reminders_status"]),
             ]
         )
         XCTAssertFalse(spec.covered?.contains { $0.tool == "reminders_get_list" } ?? true)
@@ -667,25 +670,32 @@ final class EngineGuardTests: XCTestCase {
                 XCTAssertTrue(native.contains(tool), "\(entry.tool) is covered by \(tool), which is not offered")
             }
             // Each list option that only ReminderKit can set is covered by a private tool, so the engine tool
-            // comes back while Private Reminders features is off.
-            XCTAssertFalse(Set(entry.by).isDisjoint(with: RemindersPrivate.toolNames), entry.tool)
+            // comes back while Private Reminders features is off. The address lookup and the status need none.
+            let needsPrivate = !["reminders_geocode_address", "reminders_doctor"].contains(entry.tool)
+            XCTAssertEqual(!Set(entry.by).isDisjoint(with: RemindersPrivate.toolNames), needsPrivate, entry.tool)
         }
         let catalog = try catalog(covered: covered)
         let settings = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let offered = Set(covered.flatMap(\.by))
         settings.set(false, forKey: RemindersPrivate.settingKey)
         let hiddenOff = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
-        XCTAssertEqual(hiddenOff, [])
+        XCTAssertEqual(hiddenOff, ["reminders_geocode_address", "reminders_doctor"])
         settings.set(true, forKey: RemindersPrivate.settingKey)
         let hiddenOn = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
-        XCTAssertEqual(hiddenOn, ["reminders_lists_numbered", "reminders_create_list", "reminders_update_list"])
+        XCTAssertEqual(
+            hiddenOn,
+            [
+                "reminders_lists_numbered", "reminders_create_list", "reminders_update_list",
+                "reminders_geocode_address", "reminders_doctor",
+            ]
+        )
         // A covered tool is hidden, not removed: the call handler still answers it.
         XCTAssertTrue(catalog.retiredTools().isDisjoint(with: hiddenOn))
     }
 
-    func testSwitchingOffANativeToolBringsTheEngineToolBack() throws {
-        // Intended: a native tool that is switched off isn't offered, so it covers nothing.
-        // The engine tool that it replaced comes back, under its own switch.
+    func testANativeToolThatIsNotOfferedCoversNothing() throws {
+        // A native tool that the access token or the changes switch takes away isn't offered, so it covers nothing.
+        // A tool that the person switched off in Settings is another case (`testSwitchingOffTheReplacement...`).
         let catalog = try catalog(covered: [
             EngineCoverage(tool: "reminders_sample_a", by: ["reminders_x"]),
             EngineCoverage(tool: "reminders_sample_b", by: ["reminders_x", "reminders_y"]),
@@ -723,13 +733,13 @@ final class EngineGuardTests: XCTestCase {
         }
     }
 
-    func testRemindersShowIsRegisteredWithoutTheEngine() throws {
+    func testRemindersShowIsPartOfTheServiceWithoutTheEngine() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let catalog = EngineCatalog(bundled: [], defaults: defaults)
         XCTAssertFalse(catalog.isBundled(EngineCatalog.remindersEngine))
+        // The catalog offers no companion for it any more; the service itself does.
         XCTAssertTrue(catalog.tools(for: EngineCatalog.remindersEngine).isEmpty)
-        EngineCompanions.registerReminderTools(in: catalog) { _ in true }
-        XCTAssertEqual(catalog.tools(for: EngineCatalog.remindersEngine).map(\.name), ["reminders_show"])
+        XCTAssertTrue(RemindersService().tools.contains { $0.name == "reminders_show" })
         XCTAssertTrue(catalog.toolNames(for: EngineCatalog.remindersEngine).isEmpty)
     }
 
@@ -1148,7 +1158,7 @@ final class EngineGuardTests: XCTestCase {
         let link: Value = ["link": "x-apple-reminderkit://REMCDReminder/11111111-1111-4111-8111-111111111111"]
 
         let opened = OpenedLinks()
-        let tool = EngineCompanions.showReminder(defaults: defaults) { url in
+        let tool = RemindersShow.make(defaults: defaults) { url in
             await opened.add(url)
             return true
         }

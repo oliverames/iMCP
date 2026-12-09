@@ -467,6 +467,18 @@
         "reminders_lists_update",
         "reminders_list_appearance"
       ]
+    },
+    {
+      "tool": "reminders_geocode_address",
+      "by": [
+        "reminders_resolve_location"
+      ]
+    },
+    {
+      "tool": "reminders_doctor",
+      "by": [
+        "reminders_status"
+      ]
     }
   ],
   "retired": [

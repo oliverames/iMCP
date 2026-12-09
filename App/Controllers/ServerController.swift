@@ -657,10 +657,6 @@ final class ServerController: ObservableObject {
             },
             for: EngineCatalog.notesEngine
         )
-        // Registered with or without the engine, so that removing the engine doesn't remove it.
-        EngineCompanions.registerReminderTools(in: EngineCatalog.shared) { url in
-            await MainActor.run { NSWorkspace.shared.open(url) }
-        }
     }
 
     // MARK: - Remote Access Management
@@ -2422,7 +2418,12 @@ actor ServerNetworkManager {
                 among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
             )
             let hidden = EngineCatalog.shared.coveredTools(by: covering)
-                .union(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden))
+                .union(
+                    EngineCatalog.shared.withheldTools(
+                        listsHidden: Self.reminderListsHidden,
+                        switchedOff: await self.switchedOffReplacements()
+                    )
+                )
             let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
                 try AppWidget.listing(of: $0)
             }
@@ -2511,6 +2512,19 @@ actor ServerNetworkManager {
                 )
             }
 
+            // The person switched off the tool that replaces this engine tool, so it stays off too.
+            if let refusal = EngineCatalog.shared.switchedOffRefusal(
+                for: params.name,
+                disabled: await self.switchedOffReplacements()
+            ) {
+                log.notice("Tool call rejected: \(params.name) is off because its replacement is")
+                await record(.denied, detail: "Replacement tool disabled in settings")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+
             if let refusal = EngineCatalog.shared.listHoldRefusal(
                 for: params.name,
                 listsHidden: Self.reminderListsHidden
@@ -2556,7 +2570,8 @@ actor ServerNetworkManager {
                     tool: params.name,
                     offered: Set(await self.offeredTools(isToolAllowed).map(\.tool.name))
                         .subtracting(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden)),
-                    isRemote: isRemote
+                    isRemote: isRemote,
+                    switchedOff: await self.switchedOffReplacements()
                 )
             {
                 log.notice("Tool call rejected: \(params.name) asked for a change that this client can't make")
@@ -2802,8 +2817,16 @@ actor ServerNetworkManager {
     private func engineAccess(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> EngineCatalog.Access {
         EngineCatalog.shared.access(
             offered: await offeredTools(isToolAllowed).map { (engine: $0.engine, name: $0.tool.name) },
-            listsHidden: Self.reminderListsHidden
+            listsHidden: Self.reminderListsHidden,
+            switchedOff: switchedOffReplacements()
         )
+    }
+
+    /// The tools switched off in Settings that replace an engine tool, which keep that engine tool off too
+    /// (see `EngineCatalog.switchedOffCoverage(disabled:)`). The private Reminders tools count only while
+    /// "Private Reminders features" is on, because with it off they replace nothing.
+    private func switchedOffReplacements() -> Set<String> {
+        RemindersPrivate.coveringTools(among: disabledTools)
     }
 
     /// Whether the person hid any reminder list from iMCP.

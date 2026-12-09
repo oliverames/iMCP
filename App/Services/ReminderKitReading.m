@@ -61,9 +61,15 @@ NSDictionary *rkSectionOf(id reminder) {
     return @{ @"id" : rkIdOf(s) ?: [NSNull null], @"name" : rkNameOf(s) };
 }
 
+/// The deep link that Reminders opens for the reminder with this id; the same UUID the other Reminders tools return.
+NSString *rkReminderDeepLink(NSString *uuid) {
+    return uuid.length ? [@"x-apple-reminderkit://REMCDReminder/" stringByAppendingString:uuid] : nil;
+}
+
 NSDictionary *rkReminderSummary(id r) {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     d[@"id"] = rkIdOf(r);
+    d[@"deepLink"] = rkReminderDeepLink(rkIdOf(r)) ?: [NSNull null];
     d[@"title"] = rkNameOf(r);
     d[@"listId"] = rkListIDOfReminder(r) ?: [NSNull null];
     d[@"tags"] = rkTagNames(r);

@@ -176,6 +176,7 @@ id rkFindList(NSDictionary *args);
 id rkFindSection(id list, NSDictionary *args, NSString *label);
 NSDictionary *rkGroupSummary(id g);
 NSString *rkIdOf(id obj);
+NSString *rkReminderDeepLink(NSString *uuid);
 BOOL rkIsFlagged(id reminder);
 BOOL rkIsGroup(id list);
 BOOL rkIsUrgent(id reminder);

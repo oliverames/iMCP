@@ -67,7 +67,7 @@ The fork carries work that is not going upstream:
 - **Private APIs**: NotesShared (`NotesPrivate`, `NotesPrivateTools`,
   `NotesSharedBridge.m`, the home-relative-path read-write entitlement) and
   ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`, `RemindersLists`,
-  `RemindersMigration`, and the bridge in `ReminderKitBridge.m`,
+  `RemindersMigration`, `RemindersDeepLink`, `RemindersShow`, and the bridge in `ReminderKitBridge.m`,
   `ReminderKitBridgeInternal.h`, `ReminderKitCore.m`, `ReminderKitReading.m`,
   `ReminderKitReminders.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
   `ReminderKitGroups.m`, `ReminderKitSmartLists.m`, `ReminderKitProbe.m`, and
