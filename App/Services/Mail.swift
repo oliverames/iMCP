@@ -157,7 +157,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved as the engine resolves it: exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName as the engine does. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Deltas from the engine's mail_mailboxes, honestly: ids are native (@id is store:row, and id carries the bare row the engine calls id; account is an {@id,email} object where the engine's account is the UUID string, also given as accountID); flat rows are in mailbox row order and tree nodes sort by account then path, as the engine's outputs do; the flat envelope is the native item list with a count, not the engine's mailboxes key and meta; a null stored count is null here where the engine reports 0. Requires folder access.",
+                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved as the engine resolves it: exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName as the engine does. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Deltas from the engine's mail_mailboxes, honestly: ids are native (@id is store:row, and id carries the bare row the engine calls id; account is an {@id,email} object where the engine's account is the UUID string, also given as accountID); flat rows are in mailbox row order and tree nodes sort by account then path, as the engine's outputs do; the flat envelope is the native item list with a count, not the engine's mailboxes key and meta; a null stored count is null here where the engine reports 0; a file-URL (On My Mac) mailbox's account, path and name are derived from its store folder (the account folder under the version directory, the remaining folders with .mbox stripped) where the engine's URL parse reports an empty account, the full filesystem path and the .mbox name and finds no Info.plist or role for it. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
@@ -3005,6 +3005,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         return properties
     }
 
+    /// The account a mailbox belongs to: Envelope's account when it records
+    /// one, else the identifier its URL names (a file mailbox's account
+    /// folder), so file mailboxes scope and resolve like any other.
+    private func effectiveAccountID(of mailbox: Envelope.Mailbox) -> String? {
+        mailbox.account?.id ?? MailAccountsDirectory.accountID(ofURL: mailbox.url)
+    }
+
     /// The mailboxes behind one account token, as the engine's
     /// `mailboxes --account` resolves it (`match_account`): with the
     /// Accounts grant, the directory's records answer first (exact UUID,
@@ -3020,7 +3027,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         directory: MailAccountDirectory?
     ) throws -> [Envelope.Mailbox] {
         if let directory, let account = directory.firstMatch(token: token) {
-            return mailboxes.filter { $0.account?.id.lowercased() == account.id.lowercased() }
+            return mailboxes.filter { effectiveAccountID(of: $0)?.lowercased() == account.id.lowercased() }
         }
         let resolution = try MailSearchScope.resolve(
             account: token,
@@ -3028,7 +3035,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             mailboxes: searchScopeRows(mailboxes: mailboxes, roles: roles)
         )
         if let accountID = resolution.accountID {
-            return mailboxes.filter { $0.account?.id.lowercased() == accountID.lowercased() }
+            return mailboxes.filter { effectiveAccountID(of: $0)?.lowercased() == accountID.lowercased() }
         }
         return mailboxes
     }
@@ -3046,7 +3053,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 name: mailbox.name,
                 url: mailbox.url,
                 role: roles[mailbox.id.rowID]?.role ?? mailbox.role,
-                accountID: mailbox.account?.id,
+                accountID: effectiveAccountID(of: mailbox),
                 accountEmail: mailbox.account?.email
             )
         }
@@ -3102,7 +3109,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             var source = "heuristic"
             let path = MailAccountsDirectory.path(ofURL: mailbox.url)
             let displayName = displayNames[mailbox.id.rowID]
-            if let directory, let accountID = mailbox.account?.id,
+            if let directory, let accountID = effectiveAccountID(of: mailbox),
                 let account = directory.account(id: accountID)
             {
                 let name = displayName ?? path.split(separator: "/").last.map(String.init) ?? mailbox.name
@@ -3212,8 +3219,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             }
             let path = MailAccountsDirectory.path(ofURL: mailbox.url)
             object["path"] = .string(path)
+            // A file mailbox's Envelope name is its `.mbox` folder name; the
+            // derived in-account path above already strips that suffix.
+            let isFileURL = mailbox.url.flatMap(URL.init(string:))?.isFileURL ?? false
             if let displayName = displayNames[mailbox.id.rowID] {
                 object["name"] = .string(displayName)
+            } else if isFileURL, let lastSegment = path.split(separator: "/").last {
+                object["name"] = .string(String(lastSegment))
             } else if object["name"] == nil || object["name"] == .null,
                 let lastSegment = path.split(separator: "/").last
             {
@@ -3320,7 +3332,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             return node
         }
         func accountOf(_ mailbox: Envelope.Mailbox) -> String {
-            mailbox.account?.id ?? MailAccountsDirectory.accountID(ofURL: mailbox.url) ?? ""
+            effectiveAccountID(of: mailbox) ?? ""
         }
         let sorted = mailboxes.sorted {
             (accountOf($0), MailAccountsDirectory.path(ofURL: $0.url))
@@ -3330,7 +3342,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             let account = accountOf(mailbox)
             let path = MailAccountsDirectory.path(ofURL: mailbox.url)
             let node = ensure(account, path)
-            if let name = displayNames[mailbox.id.rowID] ?? mailbox.name { node.name = name }
+            if let name = displayNames[mailbox.id.rowID]
+                ?? path.split(separator: "/").last.map(String.init) ?? mailbox.name
+            {
+                node.name = name
+            }
             if let object = objectsByRowID[mailbox.id.rowID] {
                 node.mailbox = object
             }
@@ -6489,18 +6505,63 @@ enum MailAccountsDirectory {
     private static let childAddressKeys = ["IdentityEmailAddress", "EmailAliases", "email-address"]
     private static let parentAddressKeys = ["primaryEmail", "appleIDAliases", "EmailAliases"]
 
-    /// The mailbox path a mailbox URL names: percent-decoded segments
-    /// joined with `/`, as the engine's `parse_mailbox_url` splits them.
-    static func path(ofURL url: String?) -> String {
-        guard let url, let components = URLComponents(string: url) else { return "" }
+    /// The percent-decoded path segments a mailbox URL names.
+    private static func decodedSegments(ofURL url: String?) -> [String] {
+        guard let url, let components = URLComponents(string: url) else { return [] }
         return components.percentEncodedPath
             .split(separator: "/")
             .compactMap { String($0).removingPercentEncoding }
-            .joined(separator: "/")
     }
 
-    /// The account identifier a mailbox URL names (its host, unquoted).
+    static func stripMboxSuffix(_ component: String) -> String {
+        guard component.lowercased().hasSuffix(".mbox") else { return component }
+        return String(component.dropLast(5))
+    }
+
+    /// Whether a path segment names a Mail store version folder (`V10`).
+    private static func isVersionSegment(_ segment: String) -> Bool {
+        guard segment.count >= 2, let first = segment.first, first == "V" || first == "v" else { return false }
+        return segment.dropFirst().allSatisfy { $0.isNumber }
+    }
+
+    /// The on-disk account folder and in-account segments a file mailbox URL
+    /// names, reversing `MailLocator.mboxPath`: the folder after the store
+    /// version folder is the account, and the folders after it are the
+    /// mailbox path with their `.mbox` suffixes stripped. A file URL with a
+    /// host (`file://<account>/…`) names that host as the account instead;
+    /// one outside any version folder falls back to its last two segments.
+    private static func fileMailboxParts(ofURL url: String?) -> (accountID: String?, segments: [String])? {
+        guard let url, let components = URLComponents(string: url),
+            components.scheme?.lowercased() == "file"
+        else { return nil }
+        let segments = decodedSegments(ofURL: url)
+        if let host = components.host, !host.isEmpty {
+            return (host.removingPercentEncoding ?? host, segments.map(stripMboxSuffix))
+        }
+        if let marker = segments.lastIndex(where: isVersionSegment), segments.count > marker + 1 {
+            return (segments[marker + 1], segments[(marker + 2)...].map(stripMboxSuffix))
+        }
+        guard segments.count >= 2 else { return (nil, segments.map(stripMboxSuffix)) }
+        return (segments[segments.count - 2], [stripMboxSuffix(segments[segments.count - 1])])
+    }
+
+    /// The mailbox path a mailbox URL names: percent-decoded segments
+    /// joined with `/`, as the engine's `parse_mailbox_url` splits them.
+    /// A file URL (an On My Mac mailbox) instead names its folder inside
+    /// its account folder, as `fileMailboxParts` derives it.
+    static func path(ofURL url: String?) -> String {
+        if let parts = fileMailboxParts(ofURL: url) {
+            return parts.segments.joined(separator: "/")
+        }
+        return decodedSegments(ofURL: url).joined(separator: "/")
+    }
+
+    /// The account identifier a mailbox URL names (its host, unquoted), or
+    /// for a file URL the account folder its path names.
     static func accountID(ofURL url: String?) -> String? {
+        if let parts = fileMailboxParts(ofURL: url), let accountID = parts.accountID {
+            return accountID.isEmpty ? nil : accountID
+        }
         guard let url, let components = URLComponents(string: url) else { return nil }
         let raw = components.host ?? components.user ?? ""
         let decoded = raw.removingPercentEncoding ?? raw
@@ -6715,7 +6776,9 @@ enum MailAccountsDirectory {
         )
         for descriptor in mailboxDescriptors {
             let path = path(ofURL: descriptor.url)
-            let name = descriptor.name ?? path.split(separator: "/").last.map(String.init) ?? ""
+            let name =
+                path.split(separator: "/").last.map(String.init)
+                ?? descriptor.name.map(stripMboxSuffix) ?? ""
             let accountID = descriptor.accountID ?? accountID(ofURL: descriptor.url) ?? ""
             var role: MailMailboxRole?
             if let account = byID[accountID.uppercased()] {
