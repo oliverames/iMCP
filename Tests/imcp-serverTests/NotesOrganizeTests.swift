@@ -393,6 +393,98 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertFalse(html.contains("<h1>Locked</h1>"))
     }
 
+    func testExportFileNamesAreSanitizedAsTheEngineSanitizesThem() {
+        XCTAssertEqual(NotesExportFilename.sanitize("a/b/c", fallback: "F"), "c")
+        XCTAssertEqual(NotesExportFilename.sanitize("..Plan: today?", fallback: "F"), "Plan_ today_")
+        XCTAssertEqual(NotesExportFilename.sanitize("...", fallback: "Notes Export"), "Notes Export")
+        XCTAssertEqual(NotesExportFilename.sanitize("", fallback: "F"), "F")
+        XCTAssertEqual(NotesExportFilename.sanitize("café (1) @x", fallback: "F"), "café (1) @x")
+        XCTAssertEqual(NotesExportFilename.fileName(baseTitle: "My Note", format: .markdown), "My Note.md")
+        XCTAssertEqual(NotesExportFilename.fileName(baseTitle: "My Note", format: .html), "My Note.html")
+        XCTAssertEqual(NotesExportFilename.fileName(baseTitle: "My Note", format: .json), "My Note.json")
+        let long = NotesExportFilename.sanitize(String(repeating: "a", count: 300) + ".md", fallback: "F")
+        XCTAssertEqual(long.count, 180)
+        XCTAssertTrue(long.hasSuffix(".md"))
+        XCTAssertEqual(NotesExportFilename.split("a.tar.gz").stem, "a.tar")
+        XCTAssertEqual(NotesExportFilename.split("a.tar.gz").suffix, ".gz")
+        XCTAssertEqual(NotesExportFilename.split(".hidden").suffix, "")
+    }
+
+    func testDownloadsWriterNeverReplacesAFile() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-downloads-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let writer = NotesDownloadsWriter(directory: directory)
+
+        let first = try writer.write(Data("one".utf8), named: "Notes Export.md")
+        let second = try writer.write(Data("two".utf8), named: "Notes Export.md")
+        let third = try writer.write(Data("three".utf8), named: "Notes Export.md")
+
+        XCTAssertEqual(first.lastPathComponent, "Notes Export.md")
+        XCTAssertEqual(second.lastPathComponent, "Notes Export 2.md")
+        XCTAssertEqual(third.lastPathComponent, "Notes Export 3.md")
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "one")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "two")
+        let permissions = try FileManager.default.attributesOfItem(atPath: first.path)[.posixPermissions] as? Int
+        XCTAssertEqual(permissions, 0o600)
+    }
+
+    func testSavedSearchStoreSavesUpdatesAndDeletes() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-searches-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let store = NotesSavedSearchStore(file: file)
+
+        let saved = try store.save(id: nil, name: " Work ", query: " folder:Work ")
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(saved[0].name, "Work")
+        XCTAssertEqual(saved[0].query, "folder:Work")
+        XCTAssertEqual(saved[0].id.count, 16)
+        XCTAssertTrue(saved[0].id.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+
+        // A new store over the same file reads the same searches.
+        XCTAssertEqual(NotesSavedSearchStore(file: file).items(), saved)
+
+        let updated = try store.save(id: saved[0].id, name: "Renamed", query: "tag:work")
+        XCTAssertEqual(updated.count, 1)
+        XCTAssertEqual(updated[0].id, saved[0].id)
+        XCTAssertEqual(updated[0].name, "Renamed")
+
+        XCTAssertThrowsError(try store.save(id: "0123456789abcdef", name: "X", query: "tag:x")) { error in
+            XCTAssertTrue(
+                (error as? NotesWriteError)?.description.contains("no longer exists") == true,
+                "\(error)"
+            )
+        }
+        XCTAssertThrowsError(try store.save(id: nil, name: "  ", query: "tag:x"))
+        XCTAssertThrowsError(try store.save(id: nil, name: "Broken", query: "AND")) { error in
+            XCTAssertTrue((error as? NotesWriteError)?.description.contains("invalid query") == true, "\(error)")
+        }
+
+        // Deleting an unknown id deletes nothing and is not an error.
+        XCTAssertEqual(try store.delete(id: "0123456789abcdef").count, 1)
+        XCTAssertEqual(try store.delete(id: saved[0].id).count, 0)
+    }
+
+    func testSavedSearchStoreCapsAtFiftyAndToleratesADamagedFile() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-searches-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let store = NotesSavedSearchStore(file: file)
+        for number in 0 ..< NotesSavedSearchStore.maximumCount {
+            _ = try store.save(id: nil, name: "S\(number)", query: "tag:s\(number)")
+        }
+        XCTAssertThrowsError(try store.save(id: nil, name: "One more", query: "tag:more")) { error in
+            XCTAssertTrue(
+                (error as? NotesWriteError)?.description.contains("at most 50") == true,
+                "\(error)"
+            )
+        }
+
+        try Data("not json".utf8).write(to: file)
+        XCTAssertEqual(store.items(), [])
+    }
+
     // MARK: - Tools
 
     private final class FakeRunner: NotesScriptRunning {
@@ -468,6 +560,8 @@ final class NotesOrganizeTests: XCTestCase {
         enabled: Bool = true,
         runner: any NotesScriptRunning = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        savedSearchFile: URL? = nil,
         mapper: FakeNotesIDMapper? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
@@ -480,6 +574,10 @@ final class NotesOrganizeTests: XCTestCase {
                 isEnabled: { enabled },
                 runner: runner,
                 attachmentFolder: attachmentFolder,
+                downloadsFolder: downloadsFolder,
+                savedSearchFile: savedSearchFile
+                    ?? FileManager.default.temporaryDirectory
+                    .appendingPathComponent("imcp-saved-searches-\(UUID().uuidString).json"),
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
                 attachmentGuard: attachmentGuard,
@@ -897,6 +995,120 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(entries.compactMap { $0["scriptIdentifier"] as? String }, [noteID, noteID])
     }
 
+    func testExportToDownloadsWritesANewFileNamedForTheNote() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let runner = FakeRunner()
+        let all = tools(runner: runner, downloadsFolder: downloads)
+
+        let first = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(first?["filename"]?.stringValue, "Plan.md")
+        XCTAssertEqual(first?["format"]?.stringValue, "markdown")
+        XCTAssertEqual(first?["count"]?.intValue, 1)
+        let firstPath = try XCTUnwrap(first?["path"]?.stringValue)
+        XCTAssertEqual(firstPath, downloads.appendingPathComponent("Plan.md").path)
+        XCTAssertTrue(try String(contentsOfFile: firstPath, encoding: .utf8).contains("# Plan"))
+
+        // A second export of the same note never replaces the first file.
+        let second = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(second?["filename"]?.stringValue, "Plan 2.md")
+        let several = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "ids": [.string(noteUUID), .string(noteID)],
+        ]).objectValue
+        XCTAssertEqual(several?["filename"]?.stringValue, "Notes Export.md")
+        XCTAssertEqual(several?["count"]?.intValue, 2)
+
+        // A folder export is named for the folder.
+        let folder = try await all["notes_export_to_downloads"]!([
+            "format": "json", "folder": "Work",
+        ]).objectValue
+        XCTAssertEqual(folder?["filename"]?.stringValue, "Work.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder?["path"]?.stringValue ?? ""))
+
+        // ids and identifiers together, and more than 500 notes, are refused before any read.
+        let reads = runner.recorded.filter { $0.name == "getNote" }.count
+        do {
+            _ = try await all["notes_export_to_downloads"]!([
+                "format": "markdown", "ids": [.string(noteID)], "identifiers": [.string(noteID)],
+            ])
+            XCTFail("ids and identifiers together ran")
+        } catch {
+            XCTAssertNotNil(error as? NotesWriteError)
+        }
+        let tooMany = (0 ..< 501).map { _ in Value.string(noteID) }
+        do {
+            _ = try await all["notes_export_to_downloads"]!([
+                "format": "markdown", "ids": .array(tooMany),
+            ])
+            XCTFail("501 notes ran")
+        } catch {
+            XCTAssertNotNil(error as? NotesWriteError)
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
+    }
+
+    func testSaveAttachmentCanWriteInsideDownloads() async throws {
+        let (root, folder, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let runner = FakeRunner()
+        let all = tools(runner: runner, attachmentFolder: folder, downloadsFolder: downloads)
+
+        _ = try await all["notes_save_attachment"]!([
+            "id": .string(noteID), "attachmentId": "a",
+            "path": .string(downloads.path + "/out.png"), "inDownloads": true,
+        ])
+        XCTAssertEqual(runner.recorded.last?.name, "saveAttachment")
+        XCTAssertEqual(runner.recorded.last?.parameters.last, .string(downloads.path + "/out.png"))
+
+        // With inDownloads, the attachments folder is outside the allowed folder.
+        do {
+            _ = try await all["notes_save_attachment"]!([
+                "id": .string(noteID), "attachmentId": "a",
+                "path": .string(folder.path + "/out.png"), "inDownloads": true,
+            ])
+            XCTFail("a path outside Downloads ran")
+        } catch {
+            XCTAssertNotNil(error as? NotesWriteError)
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "saveAttachment" }.count, 1)
+    }
+
+    func testSavedSearchToolsRoundTripThroughTheStore() async throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-searches-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let all = tools(savedSearchFile: file)
+
+        var items = try await all["notes_list_saved_searches"]!([:]).objectValue?["items"]?.arrayValue
+        XCTAssertEqual(items?.count, 0)
+
+        items = try await all["notes_save_saved_search"]!([
+            "name": "Work", "query": "folder:Work",
+        ]).objectValue?["items"]?.arrayValue
+        XCTAssertEqual(items?.count, 1)
+        let id = try XCTUnwrap(items?.first?.objectValue?["id"]?.stringValue)
+        XCTAssertEqual(items?.first?.objectValue?["name"]?.stringValue, "Work")
+        XCTAssertEqual(items?.first?.objectValue?["query"]?.stringValue, "folder:Work")
+
+        items = try await all["notes_save_saved_search"]!([
+            "id": .string(id), "name": "Work notes", "query": "folder:Work AND has:checklist",
+        ]).objectValue?["items"]?.arrayValue
+        XCTAssertEqual(items?.count, 1)
+        XCTAssertEqual(items?.first?.objectValue?["id"]?.stringValue, id)
+        XCTAssertEqual(items?.first?.objectValue?["name"]?.stringValue, "Work notes")
+
+        items = try await all["notes_delete_saved_search"]!(["id": .string(id)])
+            .objectValue?["items"]?.arrayValue
+        XCTAssertEqual(items?.count, 0)
+    }
+
     func testResultsCarryBothIDs() async throws {
         let all = tools()
         let hash = NotesContentHash.hash(of: "Plan\nline")
@@ -1014,6 +1226,8 @@ final class NotesOrganizeTests: XCTestCase {
 
     func testDescriptionsSayBothIDsAreAccepted() throws {
         for tool in tools().values {
+            // The saved-search tools' id names a saved search, not a note.
+            if tool.name.contains("saved_search") { continue }
             let schema = try JSONSerialization.jsonObject(with: JSONEncoder().encode(tool.inputSchema))
             let properties = (schema as? [String: Any])?["properties"] as? [String: Any]
             guard let id = properties?["id"] as? [String: Any] else { continue }
