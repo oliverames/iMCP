@@ -770,6 +770,9 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.attachmentAdd,
             RemindersPrivateTools.smartListItems { _ in .null },
             RemindersPrivateTools.smartFilterPreview { _ in .null },
+            RemindersPrivateTools.exportReminders { _ in .null },
+            RemindersPrivateTools.importReminders { _ in .null },
+            RemindersPrivateTools.stats { _ in .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }

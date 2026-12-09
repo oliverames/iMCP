@@ -393,6 +393,7 @@ final class RemindersListsTests: XCTestCase {
             ("reminders_messaging_contact", ["action": "set", "id": id1, "phones": ["+1 555 0100"]]),
             ("reminders_messaging_contact", ["action": "clear", "id": id1]),
             ("reminders_attachment_add", ["id": id1, "mimeType": "image/png", "data": "aGVsbG8="]),
+            ("reminders_import", ["reminders": [Any]()]),
             ("reminders_move", ["action": "first", "id": id1]),
             ("reminders_move", ["action": "last", "id": id1]),
             ("reminders_move", ["action": "before", "id": id1, "target_id": id1]),
@@ -429,6 +430,9 @@ final class RemindersListsTests: XCTestCase {
             RemindersPrivateTools.messagingContact, RemindersPrivateTools.attachments,
             RemindersPrivateTools.attachmentAdd, RemindersPrivateTools.smartListItems { _ in .null },
             RemindersPrivateTools.smartFilterPreview { _ in .null },
+            RemindersPrivateTools.exportReminders { _ in .null },
+            RemindersPrivateTools.importReminders { _ in .null },
+            RemindersPrivateTools.stats { _ in .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
         let samples = writeSamples()

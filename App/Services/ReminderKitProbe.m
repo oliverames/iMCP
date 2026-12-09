@@ -103,6 +103,15 @@ static NSArray *probeTable(void) {
         @[ @"REMStore", @"i", @[ @"fetchSmartListSectionsWithObjectIDs:error:" ] ],
         @[ @"REMSmartListStorage", @"i", @[ @"smartListType", @"setSmartListType:", @"setFilterData:", @"unsavedSectionIDsOrdering" ] ],
         @[ @"REMSmartListSection", @"i", @[ @"remObjectID" ] ],
+        // Template contents (M7). The contents candidates are probe-read via
+        // rkSafeValue in templateContents; listing the runtime on this Mac
+        // finds no reminders/templateReminders/storedReminders/contents method
+        // on REMTemplate and no savedReminders/reminderIDs method on its
+        // storage or configuration, so those rows report what is missing
+        // there, while storage/configuration/sourceListID are the real reads.
+        @[ @"REMTemplate", @"i", @[ @"storage" ] ],
+        @[ @"REMTemplateStorage", @"i", @[ @"configuration" ] ],
+        @[ @"REMTemplateConfiguration", @"i", @[ @"sourceListID" ] ],
     ];
 }
 

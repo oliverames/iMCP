@@ -600,6 +600,12 @@
       "by": [
         "reminders_smart_filter_preview"
       ]
+    },
+    {
+      "tool": "reminders_export_file",
+      "by": [
+        "reminders_export"
+      ]
     }
   ],
   "retired": [

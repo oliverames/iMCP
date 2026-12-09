@@ -252,6 +252,59 @@ static NSDictionary *templateSummary(id t) {
     return @{ @"id" : rkIdOf(t), @"name" : rkNameOf(t), @"badge" : rkBadgeInfo(t), @"sourceListId" : templateSourceListID(t) };
 }
 
+/// The reminders a template stored, read defensively and never failing for a missing
+/// read path. RemCTL reads its template contents from the Reminders database
+/// (ZREMCDSAVEDREMINDER); through ReminderKit the candidates, in order, are the
+/// template's reminders/templateReminders/storedReminders/contents, then the
+/// storage's and configuration's savedReminders/reminderIDs. The recorded
+/// sourceListID is deliberately not a fallback: it is the list the template was
+/// saved from, and its current reminders may no longer be the template's contents.
+/// When no candidate vends an array, readable stays NO, the caller returns an
+/// empty list with contentsUnavailable, and nothing is fabricated.
+static NSArray *templateContents(id t, BOOL *readable) {
+    if (readable) *readable = NO;
+    id raw = nil;
+    for (NSString *key in @[ @"reminders", @"templateReminders", @"storedReminders", @"contents" ]) {
+        id v = rkSafeValue(t, key);
+        if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]]) { raw = v; break; }
+    }
+    if (!raw) {
+        id storage = rkSafeValue(t, @"storage");
+        id configuration = rkSafeValue(storage, @"configuration");
+        NSMutableArray *objects = [NSMutableArray array];
+        if (storage) [objects addObject:storage];
+        if (configuration) [objects addObject:configuration];
+        for (id obj in objects) {
+            for (NSString *key in @[ @"savedReminders", @"reminderIDs" ]) {
+                id v = rkSafeValue(obj, key);
+                if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]]) { raw = v; break; }
+            }
+            if (raw) break;
+        }
+    }
+    if (!raw) return @[];
+    if (readable) *readable = YES;
+    NSMutableArray *out = [NSMutableArray array];
+    for (id item in raw) {
+        if (out.count >= 1000) break;
+        @try {
+            if ([item respondsToSelector:@selector(remObjectID)]) {
+                NSDictionary *summary = rkReminderSummary(item);
+                if (summary) [out addObject:summary];
+                continue;
+            }
+            NSString *uuidText = nil;
+            if ([item isKindOfClass:[NSString class]]) uuidText = item;
+            else if ([item isKindOfClass:[NSUUID class]]) uuidText = [(NSUUID *)item UUIDString];
+            else if ([item respondsToSelector:@selector(uuid)]) uuidText = rkUuidString(item);
+            if (!uuidText.length) continue;
+            id reminder = rkFetchReminder(uuidText);
+            if (reminder) [out addObject:rkReminderSummary(reminder)];
+        } @catch (NSException *ex) { /* skip a stored entry that cannot be read */ }
+    }
+    return out;
+}
+
 NSDictionary *rkActionTemplates(NSDictionary *args) {
     NSString *mode = args[@"mode"];
     id store = rkTheStore();
@@ -287,6 +340,13 @@ NSDictionary *rkActionTemplates(NSDictionary *args) {
     if (!target && matches.count == 1) target = matches[0];
     if (matches.count > 1) rkFail(@"ambiguous", @"More than one template has that name. Pass template_id.");
     if (!target) rkFail(@"not_found", @"No template matches.");
+    if ([mode isEqualToString:@"get"]) {
+        BOOL readable = NO;
+        NSArray *reminders = templateContents(target, &readable);
+        NSMutableDictionary *result = [@{ @"template" : templateSummary(target), @"reminders" : reminders, @"verified" : @YES } mutableCopy];
+        if (!readable) result[@"contentsUnavailable"] = @YES;
+        return result;
+    }
     if ([mode isEqualToString:@"apply"]) {
         NSMutableSet *before = [NSMutableSet set];
         for (id l in rkAllListsAndGroups()) [before addObject:rkIdOf(l)];

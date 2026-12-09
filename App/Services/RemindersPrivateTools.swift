@@ -259,9 +259,9 @@ enum RemindersPrivateTools {
             name: "reminders_templates",
             title: "Reminder Templates",
             description:
-                "Manage list templates. Actions: list, create (name, from a list or list_id, include_completed to keep finished reminders), apply (template or template_id; Reminders names the new list), and delete (the template only, never lists made from it). Needs an iCloud Reminders account.",
+                "Manage list templates. Actions: list, get (template or template_id; the template and the reminders it stores), create (name, from a list or list_id, include_completed to keep finished reminders), apply (template or template_id; Reminders names the new list), and delete (the template only, never lists made from it). Needs an iCloud Reminders account.",
             properties: [
-                "action": actions(["list", "create", "apply", "delete"]),
+                "action": actions(["list", "get", "create", "apply", "delete"]),
                 "name": .string(description: "Template name, for create"),
                 "list": .string(description: "Source list name, for create"),
                 "list_id": .string(description: "Source list identifier, for create"),
@@ -426,6 +426,76 @@ enum RemindersPrivateTools {
                 "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
                 "limit": .integer(description: "How many sample records to return, 1 to 100 (20 by default)"),
+            ],
+            read: read
+        )
+    }
+
+    static func exportReminders(
+        _ read: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        smartView(
+            name: "reminders_export",
+            title: "Export Reminders",
+            description:
+                "Export reminders as JSON or CSV text in the result (no file is written on the Mac). Pass list or list_id to export one list, or neither for every shared list; completed true also includes completed reminders (default false, subtasks included either way nested under their parent). The reply carries format, content, count, and truncated when the text was cut at the size cap. With Private Reminders features on, exported records also carry tags, links, flag, urgent state, and section.",
+            properties: [
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
+                "completed": .boolean(description: "Also include completed reminders (default false)"),
+                "format": .string(
+                    description: "json (default) or csv",
+                    enum: [.string("json"), .string("csv")]
+                ),
+            ],
+            read: read
+        )
+    }
+
+    static func importReminders(
+        _ run: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        Tool(
+            name: "reminders_import",
+            description:
+                "Import reminders from an array of reminder objects (the JSON form reminders_export produces, or hand-written objects with the same fields reminders_create takes: title, notes, due, start, priority, recurrence, alarms, url, list, tags, links, flagged, urgent, section, subtasks). With dry_run true everything is validated and nothing is created. Otherwise reminders are created in order; the reply lists created identifiers and per-item failures, and a failed item never stops the rest. Private fields need Private Reminders features. Completed reminders in the file are created incomplete.",
+            inputSchema: .object(
+                properties: [
+                    "reminders": .array(
+                        description: "Reminder objects to import, at most 500",
+                        items: .object(properties: [:], additionalProperties: true)
+                    ),
+                    "dry_run": .boolean(description: "Validate only; create nothing (default false)"),
+                    "operation_id": .string(
+                        description:
+                            "A unique ID for this import (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call returns the first result instead of importing again."
+                    ),
+                ],
+                required: ["reminders"],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Import Reminders",
+                readOnlyHint: false,
+                destructiveHint: false,
+                openWorldHint: true
+            )
+        ) { arguments in
+            try await run(arguments)
+        }
+    }
+
+    static func stats(
+        _ read: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        smartView(
+            name: "reminders_stats",
+            title: "Reminder Statistics",
+            description:
+                "Counts over the reminders iMCP+ can see: total, active, completed, overdue, flagged, urgent, lists, and sections. Flagged, urgent, and sections need Private Reminders features; while they are off they count as zero and privateNote says so. Pass list or list_id to count one list only.",
+            properties: [
+                "list": .string(description: "List name"),
+                "list_id": .string(description: "List identifier"),
             ],
             read: read
         )

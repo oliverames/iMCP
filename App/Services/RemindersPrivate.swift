@@ -33,7 +33,8 @@ enum RemindersPrivate {
         "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
         "reminders_flagged", "reminders_urgent", "reminders_assign", "reminders_early_reminder",
         "reminders_messaging_contact", "reminders_attachments", "reminders_attachment_add", "reminders_move",
-        "reminders_smart_list_items", "reminders_smart_filter_preview",
+        "reminders_smart_list_items", "reminders_smart_filter_preview", "reminders_export",
+        "reminders_import", "reminders_stats",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -1301,7 +1302,7 @@ enum RemindersPrivate {
             args,
             allowed: ["action", "name", "list", "list_id", "include_completed", "template", "template_id"]
         )
-        let action = try oneOf(args, "action", ["list", "create", "apply", "delete"])
+        let action = try oneOf(args, "action", ["list", "get", "create", "apply", "delete"])
         var out: [String: Any] = ["mode": action]
         switch action {
         case "list": break
@@ -1369,7 +1370,7 @@ enum RemindersPrivate {
         "reminders_subtasks": ["list"],
         "reminders_groups": ["list", "get"],
         "reminders_smart_lists": ["list", "get"],
-        "reminders_templates": ["list"],
+        "reminders_templates": ["list", "get"],
     ]
 
     /// The tools that only read, whatever they are called with.
@@ -1377,6 +1378,7 @@ enum RemindersPrivate {
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
         "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
         "reminders_attachments", "reminders_smart_list_items", "reminders_smart_filter_preview",
+        "reminders_export", "reminders_stats",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
@@ -1429,6 +1431,8 @@ enum RemindersPrivate {
         case "reminders_flag", "reminders_add_link", "reminders_assign", "reminders_early_reminder",
             "reminders_messaging_contact", "reminders_attachment_add", "reminders_move":
             return "reminders_update"
+        case "reminders_import":
+            return "reminders_create"
         case "reminders_tags":
             return action == "list" ? nil : "reminders_update"
         case "reminders_subtasks":

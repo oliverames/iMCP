@@ -2137,6 +2137,9 @@ final class RemindersService: Service {
         RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
         RemindersPrivateTools.smartListItems { try await self.smartListItems($0) }
         RemindersPrivateTools.smartFilterPreview { try await self.smartFilterPreview($0) }
+        RemindersPrivateTools.exportReminders { try await self.exportReminders($0) }
+        RemindersPrivateTools.importReminders { try await self.importReminders($0) }
+        RemindersPrivateTools.stats { try await self.stats($0) }
         RemindersPrivateTools.move
         RemindersPrivateTools.assign
         RemindersPrivateTools.earlyReminder
@@ -3852,6 +3855,426 @@ final class RemindersService: Service {
             ]),
             note ?? records.note
         )
+    }
+
+    /// One CSV field: quoted when it holds a comma, quote, or newline, and guarded against
+    /// spreadsheet formula injection with a leading apostrophe, as the engine's export does.
+    private static func csvField(_ value: String) -> String {
+        var text = value
+        if let first = text.first, "=+-@\t\r".contains(first) { text = "'" + text }
+        if text.contains(",") || text.contains("\"") || text.contains("\n") {
+            return "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        return text
+    }
+
+    /// The lists an export or statistics call covers: one named list, or every shared list.
+    private func scopedLists(_ arguments: [String: Value]) throws -> [EKCalendar] {
+        if let listID = try arguments.string("list_id") {
+            guard let list = eventStore.calendar(withIdentifier: listID) else {
+                throw RemindersInputError(
+                    code: "not_found",
+                    message: "No reminder list with that identifier."
+                )
+            }
+            try listSelectionStore.selection.require(list)
+            return [list]
+        }
+        if let name = try arguments.string("list") {
+            return [try list(named: name)]
+        }
+        return sharedLists()
+    }
+
+    /// Exports reminders as JSON or CSV text in the result. The JSON form is the file the
+    /// engine's export writes, with native identifiers: an envelope naming the format, and
+    /// flat rows (subtasks are rows with `parentID`, as the engine exports them).
+    private func exportReminders(_ arguments: [String: Value]) async throws -> Value {
+        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id", "completed", "format"])
+        let lists = try scopedLists(arguments)
+        let includeCompleted = try arguments.bool("completed") ?? false
+        let format = (try arguments.string("format"))?.lowercased() ?? "json"
+        guard format == "json" || format == "csv" else {
+            throw RemindersInputError(code: "invalid_format", message: "format must be json or csv.")
+        }
+        try await requireAccess()
+
+        let fetched = try await fetch(eventStore.predicateForReminders(in: lists))
+        let visible = fetched.filter { includeCompleted || !$0.isCompleted }
+        let records = try await completeRecords(visible, limit: visible.count)
+        let byID = Dictionary(
+            zip(visible, records.items).map { ($0.0.calendarItemIdentifier, $0.1) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var subtaskCounts: [String: Int] = [:]
+        // Parent links and incomplete-subtask counts from the merged records.
+        var parentByID: [String: String] = [:]
+        for (id, value) in byID {
+            if case .string(let parentID) = value.objectValue?["parentId"] ?? .null {
+                parentByID[id] = parentID
+            }
+        }
+        for reminder in visible where !reminder.isCompleted {
+            if let parentID = parentByID[reminder.calendarItemIdentifier] {
+                subtaskCounts[parentID, default: 0] += 1
+            }
+        }
+
+        var rows: [[String: Any]] = []
+        for reminder in visible {
+            guard let value = byID[reminder.calendarItemIdentifier],
+                case .object(let fields) = value
+            else { continue }
+            var row: [String: Any] = [:]
+            func put(_ key: String, _ value: Value?) {
+                switch value {
+                case .string(let text): row[key] = text
+                case .bool(let flag): row[key] = flag
+                case .int(let int): row[key] = int
+                case .double(let double): row[key] = double
+                case .array(let items):
+                    row[key] = items.map { item -> Any in
+                        switch item {
+                        case .string(let text): return text
+                        case .bool(let flag): return flag
+                        case .int(let int): return int
+                        case .double(let double): return double
+                        default: return ""
+                        }
+                    }
+                case .object:
+                    if let data = try? JSONEncoder().encode(value),
+                        let dict = try? JSONSerialization.jsonObject(with: data)
+                    {
+                        row[key] = dict
+                    }
+                default: break
+                }
+            }
+            row["id"] = reminder.calendarItemIdentifier
+            put("title", fields["title"])
+            row["list"] = reminder.calendar?.title ?? ""
+            row["listId"] = reminder.calendar?.calendarIdentifier ?? ""
+            put("notes", fields["notes"])
+            put("url", fields["url"])
+            put("dueDate", fields["due"])
+            put("displayDate", fields["displayDate"])
+            put("allDay", fields["allDay"])
+            put("priority", fields["priority"])
+            put("recurrence", fields["recurrence"])
+            put("completed", .bool(reminder.isCompleted))
+            put("flagged", fields["flagged"])
+            put("urgent", fields["urgent"])
+            put("tags", fields["tags"])
+            put("links", fields["links"])
+            put("section", fields["section"])
+            put("assignment", fields["assignment"])
+            put("earlyReminder", fields["earlyReminder"])
+            put("earlyReminders", fields["earlyReminders"])
+            put("messagingContact", fields["messagingContact"])
+            put("createdDate", fields["createdAt"])
+            put("completionDate", fields["completedAt"])
+            row["deepLink"] = RemindersDeepLink.link(for: reminder.calendarItemIdentifier)
+            if let parentID = parentByID[reminder.calendarItemIdentifier] {
+                row["parentID"] = parentID
+                row["isSubtask"] = true
+            } else {
+                row["isSubtask"] = false
+            }
+            row["subtaskCount"] = subtaskCounts[reminder.calendarItemIdentifier] ?? 0
+            rows.append(row)
+        }
+        rows.sort {
+            let leftList = $0["list"] as? String ?? ""
+            let rightList = $1["list"] as? String ?? ""
+            if leftList != rightList { return leftList < rightList }
+            let leftDue = $0["dueDate"] as? String ?? ""
+            let rightDue = $1["dueDate"] as? String ?? ""
+            if leftDue != rightDue { return leftDue < rightDue }
+            return ($0["title"] as? String ?? "") < ($1["title"] as? String ?? "")
+        }
+
+        let content: String
+        var truncated = false
+        if format == "json" {
+            func render(_ subset: [[String: Any]]) -> String {
+                let envelope: [String: Any] = [
+                    "format": "com.amesconsulting.imcp.reminders",
+                    "version": 1,
+                    "reminders": subset,
+                ]
+                let data =
+                    (try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]))
+                    ?? Data("{}".utf8)
+                return String(decoding: data, as: UTF8.self)
+            }
+            var rendered = render(rows)
+            while rendered.count > 512_000, rows.count > 1 {
+                rows.removeLast()
+                truncated = true
+                rendered = render(rows)
+            }
+            content = rendered
+        } else {
+            func render(_ subset: [[String: Any]]) -> String {
+                var lines = ["id,title,list,completed,flagged,urgent,priority,due_date,notes,url,tags"]
+                for row in subset {
+                    func text(_ key: String) -> String {
+                        switch row[key] {
+                        case let string as String: return string
+                        case let flag as Bool: return flag ? "true" : "false"
+                        case let int as Int: return "\(int)"
+                        case let strings as [String]: return strings.joined(separator: ",")
+                        default: return ""
+                        }
+                    }
+                    lines.append(
+                        [
+                            text("id"), text("title"), text("list"), text("completed"), text("flagged"),
+                            text("urgent"), text("priority"), text("dueDate"), text("notes"), text("url"),
+                            text("tags"),
+                        ].map(Self.csvField).joined(separator: ",")
+                    )
+                }
+                return lines.joined(separator: "\n")
+            }
+            var rendered = render(rows)
+            while rendered.count > 512_000, rows.count > 1 {
+                rows.removeLast()
+                truncated = true
+                rendered = render(rows)
+            }
+            content = rendered
+        }
+        return Value.object([
+            "format": .string(format),
+            "content": .string(content),
+            "count": .int(rows.count),
+            "truncated": .bool(truncated),
+        ])
+    }
+
+    /// One import item, validated: the arguments `apply` and the private parser consume.
+    private struct ImportItem {
+        var ekArguments: [String: Value]
+        var fields: PrivateFields
+        var listID: String
+    }
+
+    /// Validates one import item against the create/update rules. Identity and unknown
+    /// keys are ignored, as the engine's importer ignores them; `completed` is ignored too
+    /// (imported reminders start incomplete).
+    private func validatedImportItem(
+        _ item: [String: Value],
+        index: Int
+    ) async throws -> ImportItem {
+        func fail(_ message: String) -> RemindersInputError {
+            RemindersInputError(code: "invalid_import_item", message: "Item \(index): \(message)")
+        }
+        guard case .string(let rawTitle) = item["title"] else { throw fail("title must be a non-empty string.") }
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw fail("title must be a non-empty string.") }
+        for key in ["notes", "list", "url"] {
+            if let value = item[key], value != .null, case .string = value {
+            } else if item[key] != nil
+                && item[key] != .null
+            {
+                throw fail("\(key) must be a string.")
+            }
+        }
+        var ek: [String: Value] = ["title": .string(title)]
+        for key in ["notes", "priority", "recurrence", "url", "start", "alarms"] {
+            if let value = item[key] { ek[key] = value }
+        }
+        if ek["due"] == nil, let dueDate = item["dueDate"] {
+            ek["due"] = dueDate
+        } else if let due = item["due"] {
+            ek["due"] = due
+        }
+        // The engine's singular alarm sugar.
+        if ek["alarms"] == nil, let alarm = item["alarm"] { ek["alarms"] = .array([alarm]) }
+        // Validate the EventKit fields with the same parsers create uses.
+        _ = try Self.stringChange(ek["notes"], description: "notes")
+        _ = try Self.dueChange(ek["due"], calendar: Self.localCalendar)
+        _ = try Self.dateComponentsChange(ek["start"], description: "start", calendar: Self.localCalendar)
+        _ = try Self.priorityChange(ek["priority"])
+        _ = try Self.urlChange(ek["url"])
+        if case .string(let spec) = ek["recurrence"] {
+            _ = try RemindersQuery.parseRecurrence(spec)
+        } else if case .object(let config) = ek["recurrence"] {
+            _ = try Self.recurrenceRule(from: config)
+        }
+        if case .array(let alarms) = ek["alarms"] {
+            for alarm in alarms { _ = try Self.parsedAlarm(from: alarm) }
+        }
+        if let flagged = item["flagged"], flagged != .null, case .bool = flagged {
+        } else if item["flagged"] != nil
+            && item["flagged"] != .null
+        {
+            throw fail("flagged must be a boolean.")
+        }
+
+        // The target list must resolve; an unmatched name refuses the item (the file named it).
+        var calendar = eventStore.defaultCalendarForNewReminders()
+        if case .string(let listName) = item["list"] {
+            guard let resolved = try listIfPresent(named: listName) else {
+                throw fail("list \"\(listName)\" was not found.")
+            }
+            calendar = resolved
+        }
+        guard let calendar else { throw fail("no list is available for a new reminder.") }
+        try listSelectionStore.selection.require(calendar)
+
+        let fields = try await privateFieldsForWrite(
+            item,
+            isUpdate: false,
+            reminderID: nil,
+            listID: calendar.calendarIdentifier
+        )
+        return ImportItem(ekArguments: ek, fields: fields, listID: calendar.calendarIdentifier)
+    }
+
+    /// Imports reminders from an array of objects (or a `reminders` envelope), validating the
+    /// whole document before creating anything. With dry_run, nothing is created.
+    private func importReminders(_ arguments: [String: Value]) async throws -> Value {
+        try Self.rejectUnknownKeys(arguments, allowed: ["reminders", "dry_run", "operation_id"])
+        guard case .array(let rawItems) = arguments["reminders"] else {
+            throw RemindersInputError(
+                code: "invalid_import",
+                message: "reminders must be an array of reminder objects."
+            )
+        }
+        guard rawItems.count <= 500 else {
+            throw RemindersInputError(
+                code: "invalid_import",
+                message: "reminders takes at most 500 entries; this file has \(rawItems.count)."
+            )
+        }
+        let dryRun = try Self.fieldBool(arguments["dry_run"], name: "dry_run") ?? false
+        try await requireAccess()
+
+        // Validate every item first: a bad item anywhere creates nothing.
+        var items: [ImportItem] = []
+        var errors: [[String: Any]] = []
+        for (index, raw) in rawItems.enumerated() {
+            guard case .object(let object) = raw else {
+                errors.append(["index": index, "message": "Item \(index): item must be an object."])
+                continue
+            }
+            do {
+                items.append(try await validatedImportItem(object, index: index))
+            } catch {
+                let message = (error as? RemindersInputError)?.message ?? "\(error)"
+                errors.append(["index": index, "message": message])
+            }
+        }
+        if !errors.isEmpty {
+            return Value.object([
+                "status": .string("error"),
+                "code": .string("invalid_import"),
+                "total": .int(rawItems.count),
+                "created": .int(0),
+                "createdIds": .array([]),
+                "errors": .array(errors.map { (try? Value(jsonObject: $0)) ?? .null }),
+            ])
+        }
+        if dryRun {
+            return Value.object([
+                "status": .string("valid"),
+                "count": .int(items.count),
+                "created": .int(0),
+            ])
+        }
+
+        let journal = try journalContext(tool: "reminders_import", arguments: arguments)
+        if let replay = journal.replay { return replay }
+        try reserveJournal(journal)
+
+        var createdIds: [String] = []
+        var createErrors: [[String: Any]] = []
+        for (index, item) in items.enumerated() {
+            do {
+                let reminder = EKReminder(eventStore: eventStore)
+                reminder.title = item.ekArguments["title"]?.stringValue ?? ""
+                reminder.calendar = eventStore.calendar(withIdentifier: item.listID)
+                try await apply(item.ekArguments, to: reminder)
+                try eventStore.save(reminder, commit: true)
+                let payload = try self.payload(for: reminder)
+                let finished = await finishPrivateFields(item.fields, reminder: reminder, into: payload)
+                createdIds.append(reminder.calendarItemIdentifier)
+                if case .object(let fields) = finished, let partial = fields["partial"] {
+                    createErrors.append([
+                        "index": index,
+                        "id": reminder.calendarItemIdentifier,
+                        "message": partial.objectValue?["error"]?.stringValue ?? "partial",
+                    ])
+                }
+            } catch {
+                let message = (error as? RemindersInputError)?.message ?? "\(error)"
+                createErrors.append(["index": index, "message": message])
+            }
+        }
+        let result = Value.object([
+            "status": .string(createErrors.isEmpty ? "completed" : "partial"),
+            "total": .int(items.count),
+            "created": .int(createdIds.count),
+            "createdIds": .array(createdIds.map { .string($0) }),
+            "errors": .array(createErrors.map { (try? Value(jsonObject: $0)) ?? .null }),
+        ])
+        finishJournal(journal, result: result)
+        return result
+    }
+
+    /// The engine's statistics shape over the reminders iMCP+ can see.
+    private func stats(_ arguments: [String: Value]) async throws -> Value {
+        try Self.rejectUnknownKeys(arguments, allowed: ["list", "list_id"])
+        let lists = try scopedLists(arguments)
+        try await requireAccess()
+        let reminders = try await fetch(eventStore.predicateForReminders(in: lists))
+        let now = Date()
+        let calendar = Calendar.current
+        let active = reminders.filter { !$0.isCompleted }
+        let overdue = active.filter {
+            RemindersQuery.Views.isOverdue($0.dueDateComponents, now: now, calendar: calendar)
+        }.count
+        var flagged = 0
+        var urgent = 0
+        var sections = 0
+        var note: String?
+        if RemindersPrivate.isEnabled() {
+            let found = await RemindersPrivate.details(
+                ids: active.map(\.calendarItemIdentifier),
+                fields: ["flags"]
+            )
+            for item in active {
+                if found.rows?[item.calendarItemIdentifier.lowercased()]?.flagged == true { flagged += 1 }
+                if found.rows?[item.calendarItemIdentifier.lowercased()]?.urgent == true { urgent += 1 }
+            }
+            for list in lists {
+                if let reply = try? await RemindersPrivate.perform(
+                    RemindersPrivate.Request(
+                        action: "sections",
+                        args: ["mode": "list", "list_id": list.calendarIdentifier]
+                    )
+                ), let rows = reply["sections"] as? [[String: Any]] {
+                    sections += rows.count
+                }
+            }
+        } else {
+            note = RemindersRecord.privateOffNote
+        }
+        var fields: [String: Value] = [
+            "total": .int(reminders.count),
+            "active": .int(active.count),
+            "completed": .int(reminders.count - active.count),
+            "overdue": .int(overdue),
+            "flagged": .int(flagged),
+            "urgent": .int(urgent),
+            "lists": .int(lists.count),
+            "sections": .int(sections),
+        ]
+        if let note { fields["privateNote"] = .string(note) }
+        return Value.object(fields)
     }
 
     private static func absoluteAlarms(_ reminder: EKReminder) -> [Date] {
