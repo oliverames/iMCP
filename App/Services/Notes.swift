@@ -100,7 +100,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -178,6 +178,20 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     "cursor": .string(
                         description: "The nextCursor of a previous result, to fetch the notes after it"
                     ),
+                    "structuredQuery": .string(
+                        description:
+                            "A Boolean query in the Notes engine's syntax, used instead of query: fields title:, body:, text:, folder:, account:, tag:, has: (link, attachment, checklist, drawing, image, video, audio, pdf, url, scan, map, table), checklist:done/open, pinned/locked/shared/quicknote, words: and created:/modified: comparisons, with AND, OR, NOT, -, parentheses, and \"quoted phrases\""
+                    ),
+                    "scanLimit": .integer(
+                        description:
+                            "The most candidate notes one call examines before giving up (default 2000, or 5000 with structuredQuery)",
+                        minimum: 1,
+                        maximum: 10_000
+                    ),
+                    "account": .string(
+                        description:
+                            "Only notes in folders of this account, by the name or @id notes_accounts returns"
+                    ),
                 ],
                 additionalProperties: false
             ),
@@ -191,6 +205,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
             var request = TopoText.Note.FetchRequest()
             request.query = try self.argument("query", in: arguments, as: \.stringValue)
+            let structuredText = try self.argument("structuredQuery", in: arguments, as: \.stringValue)
+            let scanLimitArgument = try self.argument("scanLimit", in: arguments, as: \.intValue)
+            if let scanLimitArgument, !(1 ... 10_000).contains(scanLimitArgument) {
+                throw ArgumentError.invalid("scanLimit must be between 1 and 10000")
+            }
+            let accountArgument = try self.argument("account", in: arguments, as: \.stringValue)
             if let limit = try self.argument("limit", in: arguments, as: \.intValue) {
                 request.limit = limit
             }
@@ -206,15 +226,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             let givenFolder = try self.argument("folder", in: arguments, as: \.stringValue)
             let folderArgument: String?
-            if let given = givenFolder?.trimmingCharacters(in: .whitespacesAndNewlines),
-                NotesScriptID(given)?.kind == .folder
-            {
-                guard let uuid = try await self.idMapper.uuids(forScriptIDs: [given])[given] else {
-                    throw ArgumentError.invalid("no folder has the id \(given); use notes_folders to list them")
-                }
-                folderArgument = uuid
+            if let givenFolder {
+                folderArgument = try await self.resolvedFolderArgument(givenFolder)
             } else {
-                folderArgument = givenFolder
+                folderArgument = nil
             }
             var filter = try self.noteFilter(from: arguments)
 
@@ -227,18 +242,49 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             let noteFilter = filter
             let baseRequest = request
+            if let structuredText {
+                if request.query != nil {
+                    throw ArgumentError.invalid("Pass either query or structuredQuery, not both")
+                }
+                guard filter.isEmpty, request.startDate == nil, request.endDate == nil, request.cursor == nil
+                else {
+                    throw ArgumentError.invalid(
+                        "structuredQuery can't be combined with the other notes_fetch filters; "
+                            + "put every condition in the query, with folder and account as their own arguments"
+                    )
+                }
+                let parsedQuery: BooleanNoteQuery
+                do {
+                    parsedQuery = try parseBooleanNoteQuery(structuredText)
+                } catch let error as NotesSearchQueryError {
+                    throw ArgumentError.invalid(error.message)
+                }
+                return try await self.structuredFetchResult(
+                    query: parsedQuery,
+                    limit: request.limit,
+                    scanLimit: scanLimitArgument ?? 5000,
+                    folderArgument: folderArgument,
+                    accountArgument: accountArgument,
+                    includesRecentlyDeleted: request.includesRecentlyDeleted
+                )
+            }
+            let metadataScanLimit = scanLimitArgument ?? Self.metadataScanLimit
             let (page, folders, tags, links, matches) = try await self.withStore { store in
                 // The folders and the notes come from one snapshot, so they agree.
                 try await store.withSnapshot { snapshot in
                     let folders = try snapshot.folders()
                     var request = baseRequest
-                    if let folderArgument {
-                        request.folderIDs = try Self.folderIDs(matching: folderArgument, in: folders)
+                    if folderArgument != nil || accountArgument != nil {
+                        request.folderIDs = try Self.scopedFolderIDs(
+                            folderArgument: folderArgument,
+                            accountArgument: accountArgument,
+                            in: folders
+                        )
                     }
                     let page = try searchNotes(
                         request,
                         filter: noteFilter,
-                        scanLimit: Self.metadataScanLimit,
+                        scanLimit: metadataScanLimit,
                         contentReadLimit: Self.contentReadLimit,
                         in: SnapshotNoteSource(snapshot: snapshot)
                     )
@@ -423,13 +469,18 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
                         description:
                             "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
-                    )
+                    ),
+                    "firstImage": .boolean(
+                        description:
+                            "List only the note's lead visual (first image in body order, else first scan or drawing)",
+                        default: false
+                    ),
                 ],
                 required: ["id"],
                 additionalProperties: false
@@ -440,7 +491,82 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 openWorldHint: false
             )
         ) { arguments in
-            try await self.attachmentsResult(arguments)
+            let firstImage = try self.argument("firstImage", in: arguments, as: \.boolValue) ?? false
+            return try await self.attachmentsResult(arguments, firstImage: firstImage)
+        }
+
+        Tool(
+            name: "notes_deep_link",
+            description:
+                "Get the applenotes:// deep link that opens one note in the Notes app, without launching Notes, with the note's identifier and title. This is iMCP+'s own answer to the Notes engine's notes_open_link tool, which it replaces.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_id": .string(
+                        description:
+                            "The note's id, under the spelling the Notes engine's notes_open_link took; the same values id takes"
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Get Note Deep Link",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            let id = try await self.noteID(from: arguments)
+            try self.checkDatabaseAccess()
+            let title = try await self.withStore { store in
+                try await store.withSnapshot { try $0.note(for: id).title }
+            }
+            return noteDeepLinkValue(identifier: id.description, title: title)
+        }
+
+        Tool(
+            name: "notes_recent_changes",
+            description:
+                "List notes by when they changed, for bringing a collection up to date. By default, notes newest first. With since (an ISO date, or a modifiedCheckpoint from a prior result), only notes changed strictly after it, newest first. With changedAfter, oldest first strictly after the bound: start for the beginning, a prior result's changeCursor to page (every row in those results carries one), or a modifiedCheckpoint or ISO date. Each result carries modifiedCheckpoint. Notes in Recently Deleted are left out. This is iMCP+'s own answer to the Notes engine's notes_recent tool, which it replaces.",
+            inputSchema: .object(
+                properties: [
+                    "limit": .integer(
+                        description: "Maximum notes to return",
+                        default: .int(25),
+                        minimum: 1,
+                        maximum: 10_000
+                    ),
+                    "folder": .string(
+                        description:
+                            "Only notes directly in this folder: its name, its path (Parent/Child), its @id as returned by notes_folders, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "account": .string(
+                        description:
+                            "Only notes in folders of this account, by the name or @id notes_accounts returns"
+                    ),
+                    "since": .string(
+                        description:
+                            "ISO date/datetime, or the exact modifiedCheckpoint of a prior row. Newest first; not a page cursor."
+                    ),
+                    "changedAfter": .string(
+                        description:
+                            "start, or the changeCursor of the last row of the previous page. Oldest first."
+                    ),
+                    "changed_after": .string(
+                        description: "The same bound as changedAfter, under the spelling the Notes engine took."
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "List Recent Changes",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.recentChangesResult(arguments)
         }
 
         Tool(
@@ -743,7 +869,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// The note that an `id` argument names, whether by UUID or by scripting id.
     private func noteID(from arguments: [String: Value]) async throws -> TopoText.Note.ID {
-        guard let argument = try self.argument("id", in: arguments, as: \.stringValue) else {
+        // `note_id` is the spelling the Notes engine's tools took, accepted here so a caller
+        // moving from an engine tool to its native replacement keeps its argument.
+        let idArgument = try self.argument("id", in: arguments, as: \.stringValue)
+        let noteIDArgument = try self.argument("note_id", in: arguments, as: \.stringValue)
+        guard let argument = idArgument ?? noteIDArgument else {
             throw ArgumentError.invalid("id is required")
         }
         let text = argument.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -758,6 +888,44 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             throw ArgumentError.invalid("id must be the UUID (@id) or the x-coredata:// id of a note")
         }
         return id
+    }
+
+    /// A folder argument as `folderIDs(matching:in:)` takes it: a folder's scripting id
+    /// turned into its UUID, anything else (a name, a path, an `@id`) left as given.
+    private func resolvedFolderArgument(_ argument: String) async throws -> String {
+        let given = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard NotesScriptID(given)?.kind == .folder else { return argument }
+        guard let uuid = try await idMapper.uuids(forScriptIDs: [given])[given] else {
+            throw ArgumentError.invalid("no folder has the id \(given); use notes_folders to list them")
+        }
+        return uuid
+    }
+
+    /// The folders a folder and account argument together scope a search to, or `nil` for every folder.
+    fileprivate static func scopedFolderIDs(
+        folderArgument: String?,
+        accountArgument: String?,
+        in folders: [TopoText.Folder]
+    ) throws -> Set<TopoText.Folder.ID>? {
+        var scope: Set<TopoText.Folder.ID>?
+        if let folderArgument {
+            scope = try Self.folderIDs(matching: folderArgument, in: folders)
+        }
+        if let accountArgument {
+            let accountIDs = try Self.accountFolderIDs(matching: accountArgument, in: folders)
+            if let folderArgument {
+                let both = (scope ?? []).intersection(accountIDs)
+                guard !both.isEmpty else {
+                    throw ArgumentError.invalid(
+                        "\"\(folderArgument)\" is not in account \"\(accountArgument)\""
+                    )
+                }
+                scope = both
+            } else {
+                scope = accountIDs
+            }
+        }
+        return scope
     }
 
     /// A UUID in the spelling the database stores it, whatever case it was given in.
@@ -786,7 +954,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     // MARK: - Tool Results
 
-    private func attachmentsResult(_ arguments: [String: Value]) async throws -> Value {
+    private func attachmentsResult(
+        _ arguments: [String: Value],
+        firstImage: Bool = false
+    ) async throws -> Value {
         let id = try await self.noteID(from: arguments)
 
         try self.checkDatabaseAccess()
@@ -804,7 +975,17 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // Notes hides an attachment that it has marked for deletion, and removes it when it quits. notes_get and
         // the scripting count don't see it, so it is left out here too, and said to be left out.
         let marked = await markedAttachmentIDs(ofNote: id)
-        let (shown, hidden) = withoutMarkedAttachments(attachments, markedIDs: marked)
+        let (kept, hidden) = withoutMarkedAttachments(attachments, markedIDs: marked)
+        // The lead visual is picked from what is shown, so an attachment Notes has marked
+        // for deletion is never handed back as the note's first image.
+        let shown: [Value]
+        if firstImage,
+            let index = firstImageIndex(kinds: kept.map { $0.objectValue?["kind"]?.stringValue ?? "" })
+        {
+            shown = [kept[index]]
+        } else {
+            shown = firstImage ? [] : kept
+        }
         var result: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "ItemList",
@@ -863,6 +1044,296 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             "numberOfItems": .int(items.count),
             "itemListElement": .array(items),
         ]
+    }
+
+    /// The `notes_recent_changes` result: note metadata from one store snapshot, paged by
+    /// `recentChangePage` in the engine's newest-first or oldest-first order.
+    private func recentChangesResult(_ arguments: [String: Value]) async throws -> Value {
+        let limit = try self.argument("limit", in: arguments, as: \.intValue) ?? 25
+        guard (1 ... 10_000).contains(limit) else {
+            throw ArgumentError.invalid("limit must be between 1 and 10000")
+        }
+        let sinceText = try self.argument("since", in: arguments, as: \.stringValue)
+        let changedAfterText = try self.argument("changedAfter", in: arguments, as: \.stringValue)
+        let changedAfterEngineText = try self.argument("changed_after", in: arguments, as: \.stringValue)
+        let changedText = changedAfterText ?? changedAfterEngineText
+        let since: Double?
+        let changedAfter: RecentChangeBound?
+        do {
+            since = try sinceText.map { try appleSeconds(fromSinceText: $0) }
+            changedAfter = try changedText.map { try recentChangeBound(from: $0) }
+        } catch let error as RecentChangeError {
+            throw ArgumentError.invalid(error.message)
+        }
+        if since != nil && changedAfter != nil {
+            throw ArgumentError.invalid("Pass since or changed_after, not both")
+        }
+        let givenFolder = try self.argument("folder", in: arguments, as: \.stringValue)
+        let folderArgument: String?
+        if let givenFolder {
+            folderArgument = try await self.resolvedFolderArgument(givenFolder)
+        } else {
+            folderArgument = nil
+        }
+        let accountArgument = try self.argument("account", in: arguments, as: \.stringValue)
+
+        try self.checkDatabaseAccess()
+        let (pageNotes, folders, truncated) = try await self.withStore { store in
+            try await store.withSnapshot { snapshot -> ([TopoText.Note], [TopoText.Folder], Bool) in
+                let folders = try snapshot.folders()
+                let scope = try Self.scopedFolderIDs(
+                    folderArgument: folderArgument,
+                    accountArgument: accountArgument,
+                    in: folders
+                )
+                var request = TopoText.Note.FetchRequest(
+                    folderIDs: scope,
+                    includesRecentlyDeleted: true,
+                    limit: TopoText.Note.FetchRequest.maximumLimit,
+                    scanLimit: TopoText.Note.FetchRequest.maximumScanLimit
+                )
+                var notes: [TopoText.Note] = []
+                var truncated = false
+                for pageIndex in 0 ..< NoteStatistics.pageLimit {
+                    let result = try snapshot.search(request)
+                    notes.append(contentsOf: result.notes)
+                    guard let next = result.nextCursor else { break }
+                    if pageIndex == NoteStatistics.pageLimit - 1 { truncated = true }
+                    request.cursor = next
+                }
+                let live = notes.filter { !$0.isRecentlyDeleted }
+                let rows = live.map { RecentChangeRow(id: $0.id.description, modified: $0.modificationDate) }
+                let page: [RecentChangeRow]
+                do {
+                    page = try recentChangePage(
+                        rows: rows,
+                        limit: limit,
+                        since: since,
+                        changedAfter: changedAfter
+                    )
+                } catch let error as RecentChangeError {
+                    throw ArgumentError.invalid(error.message)
+                }
+                let byID = Dictionary(live.map { ($0.id.description, $0) }, uniquingKeysWith: { first, _ in first })
+                return (page.compactMap { byID[$0.id] }, folders, truncated)
+            }
+        }
+
+        var list: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "name": "Recent Changes",
+            "numberOfItems": .int(pageNotes.count),
+            "itemListElement": .array(
+                pageNotes.map { note in
+                    var object = note.properties(in: folders)
+                    object["identifier"] = .string(note.id.description)
+                    if let checkpoint = appleCheckpointToken(for: note.modificationDate) {
+                        object["modifiedCheckpoint"] = .string(checkpoint)
+                    }
+                    if changedAfter != nil {
+                        object["changeCursor"] = .string(
+                            changeCursorToken(id: note.id.description, modified: note.modificationDate)
+                        )
+                    }
+                    return .object(object)
+                }
+            ),
+        ]
+        if truncated {
+            list["description"] = .string(
+                "The listing stopped after \(NoteStatistics.pageLimit * TopoText.Note.FetchRequest.maximumLimit) notes, "
+                    + "so a larger library has more changes. Narrow it with folder, since, or changed_after."
+            )
+        }
+        return await self.withScriptIdentifiers(.object(list))
+    }
+
+    /// The structured-query branch of `notes_fetch`: candidates newest first from one snapshot,
+    /// each read into a `BooleanNoteView` and kept only when the query matches, as the engine's
+    /// `notes_search` examines them up to its scan limit.
+    private func structuredFetchResult(
+        query: BooleanNoteQuery,
+        limit: Int,
+        scanLimit: Int,
+        folderArgument: String?,
+        accountArgument: String?,
+        includesRecentlyDeleted: Bool
+    ) async throws -> Value {
+        let sharedNoteIDs: Set<String>
+        let quickNoteIDs: Set<String>
+        if query.usesField("shared") {
+            sharedNoteIDs = try await self.sharedNoteUUIDs()
+        } else {
+            sharedNoteIDs = []
+        }
+        if query.usesField("quicknote") {
+            quickNoteIDs = try await self.quickNoteUUIDs()
+        } else {
+            quickNoteIDs = []
+        }
+        typealias MatchedNote = (note: TopoText.Note, traits: NoteTraits?)
+        let (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs) =
+            try await self.withStore { store in
+                try await store.withSnapshot {
+                    snapshot -> (
+                        [MatchedNote],
+                        [TopoText.Folder],
+                        [TopoText.Note.ID: [TopoText.Note.Tag]],
+                        [TopoText.Note.ID: [TopoText.Note.Link]],
+                        Int,
+                        String,
+                        [TopoText.Note.ID]
+                    ) in
+                    let folders = try snapshot.folders()
+                    let scope = try Self.scopedFolderIDs(
+                        folderArgument: folderArgument,
+                        accountArgument: accountArgument,
+                        in: folders
+                    )
+                    var request = TopoText.Note.FetchRequest(
+                        folderIDs: scope,
+                        includesRecentlyDeleted: includesRecentlyDeleted,
+                        limit: TopoText.Note.FetchRequest.maximumLimit,
+                        scanLimit: TopoText.Note.FetchRequest.maximumScanLimit
+                    )
+                    var matched: [MatchedNote] = []
+                    var tagsByID: [TopoText.Note.ID: [TopoText.Note.Tag]] = [:]
+                    var linksByID: [TopoText.Note.ID: [TopoText.Note.Link]] = [:]
+                    var unreadableIDs: [TopoText.Note.ID] = []
+                    var scanned = 0
+                    var stopReason = "scan_limit"
+                    while scanned < scanLimit {
+                        request.limit = min(TopoText.Note.FetchRequest.maximumLimit, scanLimit - scanned)
+                        let result = try snapshot.search(request)
+                        scanned += result.scannedNoteCount > 0 ? result.scannedNoteCount : result.notes.count
+                        let pageTags = try readIfSupported {
+                            try snapshot.tags(for: result.notes.map(\.id))
+                        }
+                        if query.usesField("tag"), pageTags == nil {
+                            throw NoteTagsUnavailableError()
+                        }
+                        tagsByID.merge(pageTags ?? [:]) { $1 }
+                        let pageLinks =
+                            try readIfSupported {
+                                try snapshot.links(from: result.notes.map(\.id))
+                            } ?? [:]
+                        linksByID.merge(pageLinks) { $1 }
+                        for note in result.notes {
+                            if matched.count >= limit { break }
+                            let folder = note.folderID.flatMap { id in
+                                folders.first { $0.id == id }
+                            }
+                            var view = BooleanNoteView()
+                            view.title = note.title
+                            view.folder = folder?.name ?? ""
+                            view.folderIdentifier = note.folderID?.description ?? ""
+                            view.account = folder?.account?.name ?? "iCloud"
+                            view.accountIdentifier = folder?.account?.id.description ?? ""
+                            view.tags = (pageTags?[note.id] ?? []).map(\.text)
+                            view.pinned = note.isPinned
+                            view.locked = note.isLocked
+                            view.shared = sharedNoteIDs.contains(note.id.description.uppercased())
+                            view.quicknote = quickNoteIDs.contains(note.id.description.uppercased())
+                            view.created = note.creationDate
+                            view.modified = note.modificationDate
+                            var matchedTraits: NoteTraits?
+                            var content: TopoText.Note.Content?
+                            do {
+                                content = try snapshot.content(for: note.id)
+                            } catch {
+                                if !unreadableIDs.contains(note.id) {
+                                    unreadableIDs.append(note.id)
+                                }
+                            }
+                            if let content {
+                                let traits = NoteTraits(content: content)
+                                matchedTraits = traits
+                                view.body = NoteSearchTexts(content: content).text
+                                view.words = traits.wordCount
+                                view.hasChecklist = traits.features.contains(.checklist)
+                                let counts = checklistCounts(in: content)
+                                view.checklistDone = counts.total > 0 && counts.done == counts.total
+                                view.checklistOpen = counts.total > counts.done
+                                view.hasAttachment = traits.features.contains(.attachment)
+                                view.hasDrawing = traits.features.contains(.drawing)
+                                var hasLink =
+                                    traits.features.contains(.link) || !traits.links.isEmpty
+                                    || !(pageLinks[note.id] ?? []).isEmpty
+                                var seenAttachments: Set<TopoText.Note.Attachment.ID> = []
+                                for paragraph in content.paragraphs {
+                                    for run in paragraph.runs {
+                                        guard let attachment = run.attachment else { continue }
+                                        if attachment.kind == .noteLink { hasLink = true }
+                                        guard !attachment.kind.isInline,
+                                            seenAttachments.insert(attachment.id).inserted
+                                        else { continue }
+                                        view.hasAttachment = true
+                                        if attachment.kind == .drawing {
+                                            view.hasDrawing = true
+                                        }
+                                        view.attachmentKinds.insert(
+                                            attachmentFacetKind(forUTI: attachment.typeIdentifier)
+                                        )
+                                    }
+                                }
+                                view.hasLink = hasLink
+                            }
+                            if query.evaluate(view: view) {
+                                matched.append((note, matchedTraits))
+                            }
+                        }
+                        if matched.count >= limit {
+                            stopReason = result.nextCursor == nil ? "complete" : "result_limit"
+                            break
+                        }
+                        guard let next = result.nextCursor else {
+                            stopReason = "complete"
+                            break
+                        }
+                        request.cursor = next
+                    }
+                    return (matched, folders, tagsByID, linksByID, scanned, stopReason, unreadableIDs)
+                }
+            }
+
+        var list: [String: Value] = [
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "name": "Notes",
+            "numberOfItems": .int(matched.count),
+            "itemListElement": .array(
+                matched.map { entry in
+                    var object = entry.note.properties(
+                        in: folders,
+                        tags: tagsByID,
+                        links: linksByID
+                    )
+                    if let traits = entry.traits {
+                        object.merge(traits.properties) { current, _ in current }
+                    }
+                    return .object(object)
+                }
+            ),
+        ]
+        var caveats: [String] = []
+        if !unreadableIDs.isEmpty {
+            list["unreadableNoteIDs"] = .array(unreadableIDs.map { .string($0.description) })
+            caveats.append(
+                "The contents of \(unreadableIDs.count) examined notes could not be read, "
+                    + "so text, words:, checklist:, and has: conditions were treated as not matching for them."
+            )
+        }
+        if stopReason != "complete" {
+            caveats.append(
+                "The structured search examined \(scanned) candidates without finishing (\(stopReason)), "
+                    + "so unexamined notes may match. Increase scanLimit or limit."
+            )
+        }
+        if !caveats.isEmpty {
+            list["description"] = .string(caveats.joined(separator: " "))
+        }
+        return await self.withScriptIdentifiers(.object(list))
     }
 
     private func statisticsResult(includingSync: Bool = false) async throws -> Value {
@@ -1268,6 +1739,24 @@ extension NotesService {
         throw ArgumentError.invalid(
             "no folder is named or identified by \"\(argument)\"; use notes_folders to list them"
         )
+    }
+
+    /// The folders of the account `argument` names, by identifier or exact name.
+    fileprivate static func accountFolderIDs(matching argument: String, in folders: [TopoText.Folder]) throws
+        -> Set<TopoText.Folder.ID>
+    {
+        let text = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exact = folders.filter { folder in
+            guard let account = folder.account else { return false }
+            return account.id.description.compare(text, options: .caseInsensitive) == .orderedSame
+                || (account.name?.compare(text, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame)
+        }
+        guard !exact.isEmpty else {
+            throw ArgumentError.invalid(
+                "no account is named or identified by \"\(text)\"; use notes_accounts to list them"
+            )
+        }
+        return Set(exact.map(\.id))
     }
 }
 

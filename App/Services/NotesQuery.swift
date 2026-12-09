@@ -234,6 +234,16 @@ func noteURL(for id: TopoText.Note.ID) -> String {
     "notes://showNote?identifier=\(id.description)"
 }
 
+/// The `notes_deep_link` result: the `applenotes://` link that opens the note, as the engine's
+/// `notes_open_link` returns it, with the note's identifier and title.
+func noteDeepLinkValue(identifier: String, title: String) -> Value {
+    .object([
+        "deepLink": .string("applenotes://showNote?identifier=\(identifier)"),
+        "identifier": .string(identifier),
+        "name": .string(title.isEmpty ? "New Note" : title),
+    ])
+}
+
 /// The attachments of a note, as objects of the note's `hasPart` property,
 /// with what Notes records about each attachment but not the file's contents.
 ///
@@ -793,4 +803,799 @@ enum NotesLinkCardMarkdown {
         let body = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         return (body.isEmpty ? "" : body + "\n\n") + lines.joined(separator: "\n\n")
     }
+}
+
+// MARK: - Recent changes
+
+/// One note's place in a recent-changes listing: its identifier and modification date.
+struct RecentChangeRow: Equatable, Sendable {
+    let id: String
+    let modified: Date?
+}
+
+/// The lower bound of a `changed_after` listing, as the engine's parser reads it.
+enum RecentChangeBound: Equatable, Sendable {
+    /// `start`: no lower bound, oldest first from the beginning.
+    case start
+    /// A checkpoint or ISO date: rows modified strictly after the timestamp (in Core Data seconds).
+    case timestamp(Double)
+    /// A change cursor issued by `notes_recent_changes`: rows strictly after (timestamp, identifier).
+    case cursor(timestamp: Double, id: String)
+}
+
+/// A recent-changes argument the parser refused, worded as the engine words it.
+struct RecentChangeError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// The exact stored modification time as hexadecimal floating point, formatted as Python's
+/// `float.hex()` formats it (the engine's `apple:` checkpoints), so a checkpoint names the
+/// same instant on either side of the migration.
+func hexFloatString(_ value: Double) -> String {
+    guard value != 0 else { return value.sign == .minus ? "-0x0.0p+0" : "0x0.0p+0" }
+    guard value.isFinite else { return value.sign == .minus ? "-inf" : "inf" }
+    let bits = value.bitPattern
+    let sign = bits >> 63 != 0 ? "-" : ""
+    let exponentField = Int((bits >> 52) & 0x7FF)
+    let fraction = bits & ((UInt64(1) << 52) - 1)
+    let leading: UInt64
+    let exponent: Int
+    if exponentField == 0 {
+        leading = 0
+        exponent = -1022
+    } else {
+        leading = 1
+        exponent = exponentField - 1023
+    }
+    var fractionHex = String(fraction, radix: 16)
+    fractionHex = String(repeating: "0", count: 13 - fractionHex.count) + fractionHex
+    return "\(sign)0x\(leading).\(fractionHex)p\(exponent >= 0 ? "+" : "")\(exponent)"
+}
+
+/// Reads hexadecimal floating point as Python's `float.fromhex` writes it, or `nil` if it is not that.
+func parseHexFloat(_ text: String) -> Double? {
+    var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return nil }
+    var sign = 1.0
+    if text.hasPrefix("-") {
+        sign = -1
+        text = String(text.dropFirst())
+    } else if text.hasPrefix("+") {
+        text = String(text.dropFirst())
+    }
+    guard text.hasPrefix("0x") || text.hasPrefix("0X") else { return nil }
+    text = String(text.dropFirst(2))
+    var exponent = 0
+    var mantissa = text
+    if let pIndex = text.firstIndex(where: { $0 == "p" || $0 == "P" }) {
+        guard let parsed = Int(text[text.index(after: pIndex)...]) else { return nil }
+        exponent = parsed
+        mantissa = String(text[..<pIndex])
+    }
+    let parts = mantissa.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 1 || parts.count == 2 else { return nil }
+    var value = 0.0
+    var sawDigit = false
+    for character in parts[0] {
+        guard let digit = character.hexDigitValue else { return nil }
+        sawDigit = true
+        value = value * 16 + Double(digit)
+    }
+    if parts.count == 2 {
+        var scale = 1.0 / 16
+        for character in parts[1] {
+            guard let digit = character.hexDigitValue else { return nil }
+            sawDigit = true
+            value += Double(digit) * scale
+            scale /= 16
+        }
+    }
+    guard sawDigit, (-4000 ... 4000).contains(exponent) else { return nil }
+    if exponent > 0 {
+        for _ in 0 ..< exponent { value *= 2 }
+    } else {
+        for _ in 0 ..< (-exponent) { value /= 2 }
+    }
+    guard value.isFinite else { return nil }
+    return sign * value
+}
+
+/// The engine's `apple:` checkpoint for a modification date, or `nil` when the note has none.
+func appleCheckpointToken(for date: Date?) -> String? {
+    date.map { "apple:\(hexFloatString($0.timeIntervalSinceReferenceDate))" }
+}
+
+/// This tool's change cursor for one row: its exact timestamp, then its identifier,
+/// so pages reach every row even when timestamps repeat.
+func changeCursorToken(id: String, modified: Date?) -> String {
+    let timestamp = modified?.timeIntervalSinceReferenceDate ?? 0
+    return "imcp-changes-v1:\(hexFloatString(timestamp)):\(id)"
+}
+
+/// The timestamp (in Core Data seconds) a `since` argument names: an `apple:` checkpoint
+/// or an ISO 8601 date, which a naive value reads as local time, as the engine reads it.
+func appleSeconds(fromSinceText text: String) throws -> Double {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("apple:") {
+        guard let value = parseHexFloat(String(trimmed.dropFirst(6))), value.isFinite else {
+            throw RecentChangeError(message: "Invalid Notes checkpoint: '\(text)'")
+        }
+        return value
+    }
+    guard let parsed = ISO8601DateFormatter.parsedLenientISO8601Date(fromISO8601String: trimmed) else {
+        throw RecentChangeError(
+            message: "Invalid since value: '\(text)'. Use an ISO-8601 date or datetime, "
+                + "e.g. 2026-08-01 or 2026-08-01T09:30:00+02:00"
+        )
+    }
+    return parsed.date.timeIntervalSinceReferenceDate
+}
+
+/// The bound a `changed_after` argument names: `start`, a cursor this tool issued, a cursor
+/// the engine issued (its row-id tiebreak cannot be honoured on this side, so it reads as its
+/// timestamp), an `apple:` checkpoint, or an ISO 8601 date.
+func recentChangeBound(from text: String) throws -> RecentChangeBound {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed == "start" { return .start }
+    for prefix in ["imcp-changes-v1:", "notesctl-changes-v1:"] {
+        guard trimmed.hasPrefix(prefix) else { continue }
+        let rest = String(trimmed.dropFirst(prefix.count))
+        guard let colon = rest.lastIndex(of: ":") else {
+            throw RecentChangeError(
+                message: "Invalid change cursor: '\(text)'. Pass a changeCursor from a prior row unchanged"
+            )
+        }
+        let suffix = String(rest[rest.index(after: colon)...])
+        guard let timestamp = parseHexFloat(String(rest[..<colon])), timestamp.isFinite, !suffix.isEmpty
+        else {
+            throw RecentChangeError(
+                message: "Invalid change cursor: '\(text)'. Pass a changeCursor from a prior row unchanged"
+            )
+        }
+        if prefix == "imcp-changes-v1:" {
+            return .cursor(timestamp: timestamp, id: suffix)
+        }
+        guard suffix.allSatisfy(\.isNumber) else {
+            throw RecentChangeError(
+                message: "Invalid change cursor: '\(text)'. Pass a changeCursor from a prior row unchanged"
+            )
+        }
+        return .timestamp(timestamp)
+    }
+    return .timestamp(try appleSeconds(fromSinceText: trimmed))
+}
+
+/// One page of recent changes, ordered as the engine orders it: newest first by default
+/// (with `since` keeping only what changed strictly after its timestamp), oldest first
+/// under `changed_after`, every row placed by timestamp then identifier.
+func recentChangePage(
+    rows: [RecentChangeRow],
+    limit: Int,
+    since: Double?,
+    changedAfter: RecentChangeBound?
+) throws -> [RecentChangeRow] {
+    if since != nil && changedAfter != nil {
+        throw RecentChangeError(message: "Use either since or changed_after, not both")
+    }
+    func key(of row: RecentChangeRow) -> Double {
+        row.modified?.timeIntervalSinceReferenceDate ?? 0
+    }
+    if let changedAfter {
+        let kept = rows.filter { row in
+            switch changedAfter {
+            case .start:
+                return true
+            case .timestamp(let timestamp):
+                return key(of: row) > timestamp
+            case .cursor(let timestamp, let id):
+                return key(of: row) > timestamp || (key(of: row) == timestamp && row.id > id)
+            }
+        }
+        let sorted = kept.sorted { (key(of: $0), $0.id) < (key(of: $1), $1.id) }
+        return Array(sorted.prefix(max(0, limit)))
+    }
+    let kept = rows.filter { row in
+        guard let since else { return true }
+        return key(of: row) > since
+    }
+    // A note with no modification date sorts after every dated one, as in a store search.
+    func latestKey(of row: RecentChangeRow) -> Double {
+        row.modified?.timeIntervalSinceReferenceDate ?? -Double.infinity
+    }
+    let sorted = kept.sorted { (latestKey(of: $0), $0.id) > (latestKey(of: $1), $1.id) }
+    return Array(sorted.prefix(max(0, limit)))
+}
+
+/// The index of a note's lead visual among its attachment kind labels, in body order:
+/// the first image, or when there is none the first scan or drawing, as the engine picks it.
+func firstImageIndex(kinds: [String]) -> Int? {
+    if let index = kinds.firstIndex(of: "image") { return index }
+    return kinds.firstIndex { ["scannedDocument", "scan", "drawing"].contains($0) }
+}
+
+/// How many checklist items a note holds and how many of them are checked.
+func checklistCounts(in content: TopoText.Note.Content) -> (total: Int, done: Int) {
+    var total = 0
+    var done = 0
+    for paragraph in content.paragraphs where paragraph.style.kind == .checklist {
+        total += 1
+        if paragraph.style.isChecked { done += 1 }
+    }
+    return (total, done)
+}
+
+/// The facet an attachment's type identifier names, classified as the engine classifies it:
+/// one facet per addressable kind, `other` for everything unrecognized.
+func attachmentFacetKind(forUTI uti: String?) -> String {
+    guard let uti, !uti.isEmpty else { return "other" }
+    let lowered = uti.lowercased()
+    if lowered == "public.url" || lowered == "com.apple.notes.inlinetextattachment.link"
+        || lowered.hasPrefix("public.url")
+    {
+        return "url"
+    }
+    if lowered.contains("audio") || lowered == "public.mp3" { return "audio" }
+    if lowered.contains("video") || lowered.contains("movie") || lowered.hasPrefix("public.mpeg")
+        || lowered == "public.avi"
+    {
+        return "video"
+    }
+    if lowered.contains("pdf") || lowered == "com.adobe.pdf" { return "pdf" }
+    if lowered == "com.apple.paper" || lowered.contains("drawing") || lowered.contains("pencilkit") {
+        return "drawing"
+    }
+    if lowered.contains("scan") { return "scan" }
+    if lowered.contains("table") || lowered.contains("mergable") { return "table" }
+    if lowered.contains("map") { return "map" }
+    if lowered.contains("image")
+        || ["public.tiff", "public.heif", "com.compuserve.gif", "org.webmproject.webp", "com.microsoft.bmp"]
+            .contains(lowered)
+        || lowered.hasPrefix("public.jpeg") || lowered.hasPrefix("public.png") || lowered.hasPrefix("public.heic")
+    {
+        return "image"
+    }
+    return "other"
+}
+
+// MARK: - Boolean search
+
+/// A Boolean search query refused to parse, worded as the engine words it.
+struct NotesSearchQueryError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// One leaf predicate of a Boolean search: a field, an operator, and its value.
+struct BooleanNoteTerm: Equatable, Sendable {
+    var field: String
+    var op: String
+    var value: BooleanTermValue
+}
+
+/// The value of a `BooleanNoteTerm`.
+enum BooleanTermValue: Equatable, Sendable {
+    case text(String)
+    case bool(Bool)
+    case int(Int)
+    /// A calendar day, at the start of that day.
+    case day(Date)
+}
+
+// The Boolean query language below is ported from NotesCTL's search_query.py
+// (Federico Viticci, MIT licensed): its tokenizer, grammar, field vocabulary, and
+// term semantics, so `notes_fetch` with a `structuredQuery` reads the same queries
+// the engine's `notes_search` reads. The note a query runs against is the native
+// `BooleanNoteView` instead of the engine's lazy one.
+
+/// A Boolean search over note fields, as `AND`/`OR`/`NOT` over terms.
+indirect enum BooleanNoteQuery: Equatable, Sendable {
+    case and(BooleanNoteQuery, BooleanNoteQuery)
+    case or(BooleanNoteQuery, BooleanNoteQuery)
+    case not(BooleanNoteQuery)
+    case term(BooleanNoteTerm)
+
+    /// Whether any term reads the named field.
+    func usesField(_ field: String) -> Bool {
+        switch self {
+        case .and(let left, let right), .or(let left, let right):
+            return left.usesField(field) || right.usesField(field)
+        case .not(let child):
+            return child.usesField(field)
+        case .term(let term):
+            return term.field == field
+        }
+    }
+
+    /// Whether this note matches.
+    func evaluate(view: BooleanNoteView) -> Bool {
+        switch self {
+        case .and(let left, let right):
+            return left.evaluate(view: view) && right.evaluate(view: view)
+        case .or(let left, let right):
+            return left.evaluate(view: view) || right.evaluate(view: view)
+        case .not(let child):
+            return !child.evaluate(view: view)
+        case .term(let term):
+            return Self.matches(term, view: view)
+        }
+    }
+
+    private static func matches(_ term: BooleanNoteTerm, view: BooleanNoteView) -> Bool {
+        switch term.op {
+        case "contains":
+            guard case .text(let needleText) = term.value else { return false }
+            let needle = needleText.lowercased()
+            if needle.isEmpty { return true }
+            let haystack: String
+            switch term.field {
+            case "text":
+                haystack = view.title + "\n" + view.body
+            case "title":
+                haystack = view.title
+            default:
+                haystack = view.body
+            }
+            return haystack.lowercased().contains(needle)
+        case "eq":
+            guard case .text(let targetText) = term.value else { return false }
+            let target = targetText.lowercased()
+            if term.field == "tag" {
+                return view.tags.contains {
+                    String($0.drop(while: { $0 == "#" })).lowercased() == target
+                }
+            }
+            if term.field == "folder" || term.field == "account" {
+                let identifier = term.field == "folder" ? view.folderIdentifier : view.accountIdentifier
+                if !target.isEmpty && identifier.lowercased() == target { return true }
+                let name = term.field == "folder" ? view.folder : view.account
+                return name.lowercased() == target
+            }
+            return false
+        case "bool":
+            guard case .bool(let wanted) = term.value else { return false }
+            return view.boolField(term.field) == wanted
+        case ">", "<", ">=", "<=", "=":
+            switch term.value {
+            case .int(let target):
+                guard let words = view.words else { return false }
+                return compare(words, target, op: term.op)
+            case .day(let target):
+                let date = term.field == "created" ? view.created : view.modified
+                guard let date else { return false }
+                return compare(Calendar.current.startOfDay(for: date), target, op: term.op)
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
+    private static func compare<T: Comparable>(_ left: T, _ right: T, op: String) -> Bool {
+        switch op {
+        case ">": return left > right
+        case "<": return left < right
+        case ">=": return left >= right
+        case "<=": return left <= right
+        default: return left == right
+        }
+    }
+}
+
+/// What a Boolean search reads of one note.
+/// A field that can't be read (the body of a locked note, for one) is empty or `nil`,
+/// which the evaluator treats as not matching, never as empty text that matches.
+struct BooleanNoteView: Sendable {
+    var title = ""
+    var body = ""
+    var folder = ""
+    var folderIdentifier = ""
+    var account = ""
+    var accountIdentifier = ""
+    var tags: [String] = []
+    var pinned = false
+    var locked = false
+    var shared = false
+    var quicknote = false
+    var hasChecklist = false
+    var hasAttachment = false
+    var hasLink = false
+    var hasDrawing = false
+    /// The facets the note's attachments classify to, as `attachmentFacetKind` names them.
+    var attachmentKinds: Set<String> = []
+    var checklistDone = false
+    var checklistOpen = false
+    /// The note's word count, or `nil` when its contents couldn't be read.
+    var words: Int?
+    var created: Date?
+    var modified: Date?
+
+    /// The Boolean field a term names.
+    func boolField(_ field: String) -> Bool {
+        switch field {
+        case "pinned": return pinned
+        case "locked": return locked
+        case "shared": return shared
+        case "quicknote": return quicknote
+        case "has_link": return hasLink
+        case "has_attachment": return hasAttachment
+        case "has_checklist": return hasChecklist
+        case "has_drawing": return hasDrawing
+        case "checklist_done": return checklistDone
+        case "checklist_open": return checklistOpen
+        default:
+            return field.hasPrefix("has_") && attachmentKinds.contains(String(field.dropFirst(4)))
+        }
+    }
+}
+
+private let booleanTextFields: Set<String> = ["title", "body", "text"]
+private let booleanStringFields: Set<String> = ["folder", "account"]
+private let booleanDateFields: Set<String> = ["created", "modified"]
+private let booleanNumberFields: Set<String> = ["words"]
+private let booleanBoolFields: Set<String> = ["pinned", "locked", "shared", "quicknote"]
+private let booleanAttachmentKindFacets: Set<String> = [
+    "image", "video", "audio", "pdf", "url", "scan", "map", "table",
+]
+private let booleanHasFacets: Set<String> = Set(["link", "attachment", "checklist", "drawing"])
+    .union(booleanAttachmentKindFacets)
+private let booleanChecklistStates: [String: String] = ["done": "checklist_done", "open": "checklist_open"]
+
+/// Parses a Boolean search query, or throws the engine's refusal for a malformed one.
+func parseBooleanNoteQuery(_ text: String) throws -> BooleanNoteQuery {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw NotesSearchQueryError(message: "empty query")
+    }
+    let tokens = try tokenizeBooleanQuery(text)
+    guard !tokens.isEmpty else {
+        throw NotesSearchQueryError(message: "empty query")
+    }
+    guard tokens.count <= 256 else {
+        throw NotesSearchQueryError(message: "query exceeds the 256-token complexity limit")
+    }
+    var nesting = 0
+    for token in tokens {
+        switch token.kind {
+        case .leftParen:
+            nesting += 1
+            guard nesting <= 64 else {
+                throw NotesSearchQueryError(message: "query exceeds the 64-level nesting limit")
+            }
+        case .rightParen:
+            nesting = max(0, nesting - 1)
+        default:
+            break
+        }
+    }
+    return try BooleanQueryParser(tokens: tokens).parse()
+}
+
+private struct BooleanQueryToken {
+    enum Kind {
+        case leftParen, rightParen, and, or, not, minus, word
+    }
+
+    var kind: Kind
+    var value: String
+    var quoted = false
+}
+
+private func tokenizeBooleanQuery(_ text: String) throws -> [BooleanQueryToken] {
+    let characters = Array(text)
+    var tokens: [BooleanQueryToken] = []
+    var index = 0
+    while index < characters.count {
+        let character = characters[index]
+        if character.isWhitespace {
+            index += 1
+            continue
+        }
+        if character == "(" {
+            tokens.append(BooleanQueryToken(kind: .leftParen, value: "("))
+            index += 1
+            continue
+        }
+        if character == ")" {
+            tokens.append(BooleanQueryToken(kind: .rightParen, value: ")"))
+            index += 1
+            continue
+        }
+        // A leading - is negation only when it abuts the next term, not a bare dash.
+        if character == "-",
+            index + 1 < characters.count,
+            !characters[index + 1].isWhitespace,
+            characters[index + 1] != ")"
+        {
+            tokens.append(BooleanQueryToken(kind: .minus, value: "-"))
+            index += 1
+            continue
+        }
+        let start = index
+        var word = ""
+        while index < characters.count,
+            !characters[index].isWhitespace,
+            characters[index] != "(",
+            characters[index] != ")"
+        {
+            if characters[index] == "\"" {
+                index += 1
+                var quoted = ""
+                while index < characters.count && characters[index] != "\"" {
+                    // \" and \\ stand for a quote and a backslash, as the workspace writes them.
+                    if characters[index] == "\\",
+                        index + 1 < characters.count,
+                        characters[index + 1] == "\"" || characters[index + 1] == "\\"
+                    {
+                        index += 1
+                    }
+                    quoted.append(characters[index])
+                    index += 1
+                }
+                guard index < characters.count else {
+                    throw NotesSearchQueryError(message: "unterminated quoted string")
+                }
+                index += 1
+                word += quoted
+                continue
+            }
+            word.append(characters[index])
+            index += 1
+        }
+        let raw = String(characters[start ..< index])
+        switch raw.uppercased() {
+        case "AND":
+            tokens.append(BooleanQueryToken(kind: .and, value: word))
+        case "OR":
+            tokens.append(BooleanQueryToken(kind: .or, value: word))
+        case "NOT":
+            tokens.append(BooleanQueryToken(kind: .not, value: word))
+        default:
+            tokens.append(BooleanQueryToken(kind: .word, value: word, quoted: raw.hasPrefix("\"")))
+        }
+    }
+    return tokens
+}
+
+private final class BooleanQueryParser {
+    private let tokens: [BooleanQueryToken]
+    private var position = 0
+
+    init(tokens: [BooleanQueryToken]) {
+        self.tokens = tokens
+    }
+
+    private func peek() -> BooleanQueryToken? {
+        position < tokens.count ? tokens[position] : nil
+    }
+
+    private func next() -> BooleanQueryToken {
+        defer { position += 1 }
+        return tokens[position]
+    }
+
+    func parse() throws -> BooleanNoteQuery {
+        let query = try parseOr()
+        if let extra = peek() {
+            throw NotesSearchQueryError(message: "unexpected token: '\(extra.value)'")
+        }
+        return query
+    }
+
+    private func parseOr() throws -> BooleanNoteQuery {
+        var node = try parseAnd()
+        while let token = peek(), token.kind == .or {
+            _ = next()
+            node = .or(node, try parseAnd())
+        }
+        return node
+    }
+
+    private func parseAnd() throws -> BooleanNoteQuery {
+        var node = try parseNot()
+        while let token = peek(), token.kind != .or, token.kind != .rightParen {
+            if token.kind == .and {
+                _ = next()
+            }
+            node = .and(node, try parseNot())
+        }
+        return node
+    }
+
+    private func parseNot() throws -> BooleanNoteQuery {
+        if let token = peek(), token.kind == .not || token.kind == .minus {
+            _ = next()
+            return .not(try parseNot())
+        }
+        return try parsePrimary()
+    }
+
+    private func parsePrimary() throws -> BooleanNoteQuery {
+        guard let token = peek() else {
+            throw NotesSearchQueryError(message: "unexpected end of query")
+        }
+        switch token.kind {
+        case .leftParen:
+            _ = next()
+            let node = try parseOr()
+            guard let closing = peek(), closing.kind == .rightParen else {
+                throw NotesSearchQueryError(message: "missing closing parenthesis")
+            }
+            _ = next()
+            return node
+        case .rightParen:
+            throw NotesSearchQueryError(message: "unexpected ')'")
+        case .and, .or:
+            throw NotesSearchQueryError(message: "unexpected operator '\(token.value)'")
+        case .not, .minus:
+            return try parseNot()
+        case .word:
+            _ = next()
+            return try booleanTerm(token.value, quoted: token.quoted)
+        }
+    }
+}
+
+private func booleanTerm(_ word: String, quoted: Bool) throws -> BooleanNoteQuery {
+    if quoted {
+        // A quoted phrase is literal text, never a field, facet, or boolean.
+        return .term(BooleanNoteTerm(field: "text", op: "contains", value: .text(word)))
+    }
+    guard let colon = word.firstIndex(of: ":") else {
+        // A bareword equal to a Boolean field name is a truthy facet; anything else is text.
+        if booleanBoolFields.contains(word.lowercased()) {
+            return .term(BooleanNoteTerm(field: word.lowercased(), op: "bool", value: .bool(true)))
+        }
+        return .term(BooleanNoteTerm(field: "text", op: "contains", value: .text(word)))
+    }
+    let field = String(word[..<colon])
+    let value = String(word[word.index(after: colon)...])
+    let key = field.lowercased()
+    if key == "has" {
+        let facet = value.lowercased()
+        guard booleanHasFacets.contains(facet) else {
+            throw NotesSearchQueryError(
+                message: "unknown facet has:'\(value)'; choose from "
+                    + booleanHasFacets.sorted().joined(separator: ", ")
+            )
+        }
+        return .term(BooleanNoteTerm(field: "has_\(facet)", op: "bool", value: .bool(true)))
+    }
+    if key == "checklist" {
+        let state = value.lowercased()
+        guard let termField = booleanChecklistStates[state] else {
+            throw NotesSearchQueryError(
+                message: "unknown checklist state '\(value)'; choose from "
+                    + booleanChecklistStates.keys.sorted().joined(separator: ", ")
+            )
+        }
+        return .term(BooleanNoteTerm(field: termField, op: "bool", value: .bool(true)))
+    }
+    let knownFields = booleanTextFields.union(booleanStringFields)
+        .union(booleanDateFields).union(booleanNumberFields).union(booleanBoolFields)
+        .union(["tag", "has", "checklist"])
+    guard knownFields.contains(key) else {
+        // Not a recognized field: the whole token is literal text, so colons in URLs still match.
+        return .term(BooleanNoteTerm(field: "text", op: "contains", value: .text(word)))
+    }
+    if booleanTextFields.contains(key) {
+        return .term(BooleanNoteTerm(field: key, op: "contains", value: .text(value)))
+    }
+    if booleanStringFields.contains(key) {
+        return .term(BooleanNoteTerm(field: key, op: "eq", value: .text(value)))
+    }
+    if key == "tag" {
+        return .term(BooleanNoteTerm(field: "tag", op: "eq", value: .text(String(value.drop(while: { $0 == "#" })))))
+    }
+    if booleanBoolFields.contains(key) {
+        return .term(BooleanNoteTerm(field: key, op: "bool", value: .bool(try booleanBoolValue(value))))
+    }
+    if booleanDateFields.contains(key) {
+        return try booleanDateTerm(field: key, value: value)
+    }
+    let (op, number) = try booleanNumberValue(field: key, value: value)
+    return .term(BooleanNoteTerm(field: key, op: op, value: .int(number)))
+}
+
+private func booleanBoolValue(_ value: String) throws -> Bool {
+    switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "", "true", "yes", "1":
+        return true
+    case "false", "no", "0":
+        return false
+    default:
+        throw NotesSearchQueryError(message: "invalid boolean value '\(value)' (use true/false)")
+    }
+}
+
+/// The comparison a value opens with (`>=`, `<=`, `>`, `<`, or `=` by default) and what follows it.
+private func booleanSplitOperator(_ value: String) -> (op: String, rest: String) {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    for op in [">=", "<=", ">", "<", "="] where trimmed.hasPrefix(op) {
+        return (op, String(trimmed.dropFirst(op.count)).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    return ("=", trimmed)
+}
+
+private func booleanDateTerm(field: String, value: String) throws -> BooleanNoteQuery {
+    let (op, raw) = booleanSplitOperator(value)
+    guard let span = try booleanDateSpan(raw) else {
+        throw NotesSearchQueryError(message: "invalid date '\(raw)'; use YYYY-MM-DD")
+    }
+    guard let end = span.end else {
+        return .term(BooleanNoteTerm(field: field, op: op, value: .day(span.start)))
+    }
+    // A year or month is the range [start, end): created:2025 is any day of 2025,
+    // created:>2025 starts on 2026-01-01, created:<=2025-03 ends in March.
+    switch op {
+    case "=":
+        return .and(
+            .term(BooleanNoteTerm(field: field, op: ">=", value: .day(span.start))),
+            .term(BooleanNoteTerm(field: field, op: "<", value: .day(end)))
+        )
+    case ">":
+        return .term(BooleanNoteTerm(field: field, op: ">=", value: .day(end)))
+    case "<=":
+        return .term(BooleanNoteTerm(field: field, op: "<", value: .day(end)))
+    default:
+        return .term(BooleanNoteTerm(field: field, op: op, value: .day(span.start)))
+    }
+}
+
+/// A full date as (day, `nil`); a month or year as (first day, next first day).
+private func booleanDateSpan(_ raw: String) throws -> (start: Date, end: Date?)? {
+    func day(_ year: Int, _ month: Int, _ day: Int) -> Date? {
+        guard
+            let date = Calendar.current.date(
+                from: DateComponents(year: year, month: month, day: day)
+            )
+        else { return nil }
+        let made = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return made.year == year && made.month == month && made.day == day ? date : nil
+    }
+    func digits(_ text: Substring) -> Int? {
+        guard !text.isEmpty, text.allSatisfy(\.isNumber) else { return nil }
+        return Int(text)
+    }
+    let dashed = raw.split(separator: "-", omittingEmptySubsequences: false)
+    if dashed.count == 3, let year = digits(dashed[0]), let month = digits(dashed[1]), let date = digits(dashed[2]),
+        dashed[0].count == 4, dashed[1].count == 2, dashed[2].count == 2, let start = day(year, month, date)
+    {
+        return (start, nil)
+    }
+    let slashed = raw.split(separator: "/", omittingEmptySubsequences: false)
+    if slashed.count == 3, let year = digits(slashed[0]), let month = digits(slashed[1]),
+        let date = digits(slashed[2]),
+        slashed[0].count == 4, slashed[1].count == 2, slashed[2].count == 2, let start = day(year, month, date)
+    {
+        return (start, nil)
+    }
+    if dashed.count == 2, let year = digits(dashed[0]), let month = digits(dashed[1]),
+        dashed[0].count == 4, dashed[1].count == 2, (1 ... 12).contains(month)
+    {
+        guard let start = day(year, month, 1) else { return nil }
+        let endYear = month == 12 ? year + 1 : year
+        let endMonth = month == 12 ? 1 : month + 1
+        guard endYear <= 9999, let end = day(endYear, endMonth, 1) else {
+            throw NotesSearchQueryError(message: "date '\(raw)' is out of range")
+        }
+        return (start, end)
+    }
+    if let year = digits(Substring(raw)), raw.count == 4 {
+        guard let start = day(year, 1, 1) else { return nil }
+        guard year + 1 <= 9999, let end = day(year + 1, 1, 1) else {
+            throw NotesSearchQueryError(message: "date '\(raw)' is out of range")
+        }
+        return (start, end)
+    }
+    return nil
+}
+
+private func booleanNumberValue(field: String, value: String) throws -> (op: String, number: Int) {
+    let (op, rest) = booleanSplitOperator(value)
+    let digits = rest.hasPrefix("-") ? String(rest.dropFirst()) : rest
+    guard !digits.isEmpty, digits.allSatisfy(\.isNumber), let number = Int(rest) else {
+        throw NotesSearchQueryError(message: "invalid number filter '\(value)'; use e.g. \(field):>250")
+    }
+    return (op, number)
 }

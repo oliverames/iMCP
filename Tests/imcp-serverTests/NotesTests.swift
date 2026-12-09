@@ -547,4 +547,300 @@ final class NotesTests: XCTestCase {
             )
         ) { XCTAssertTrue($0 is NoteTagsUnavailableError) }
     }
+
+    // MARK: - Tier 1 native coverage (engines#10)
+
+    private func textTerm(_ field: String, _ value: String) -> BooleanNoteQuery {
+        .term(BooleanNoteTerm(field: field, op: "contains", value: .text(value)))
+    }
+
+    private func dayDate(_ year: Int, _ month: Int, _ day: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: year, month: month, day: day))!
+    }
+
+    func testBooleanQueryPrecedenceAndGrouping() throws {
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("alpha OR beta gamma"),
+            .or(textTerm("text", "alpha"), .and(textTerm("text", "beta"), textTerm("text", "gamma")))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("alpha beta"),
+            .and(textTerm("text", "alpha"), textTerm("text", "beta"))
+        )
+        XCTAssertEqual(try parseBooleanNoteQuery("NOT alpha"), .not(textTerm("text", "alpha")))
+        XCTAssertEqual(try parseBooleanNoteQuery("-alpha"), .not(textTerm("text", "alpha")))
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("(alpha OR beta) gamma"),
+            .and(.or(textTerm("text", "alpha"), textTerm("text", "beta")), textTerm("text", "gamma"))
+        )
+    }
+
+    func testBooleanQueryFieldsFacetsAndLiterals() throws {
+        XCTAssertEqual(try parseBooleanNoteQuery("title:Trip"), textTerm("title", "Trip"))
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("folder:\"Work Notes\""),
+            .term(BooleanNoteTerm(field: "folder", op: "eq", value: .text("Work Notes")))
+        )
+        XCTAssertEqual(try parseBooleanNoteQuery("\"has: 3\""), textTerm("text", "has: 3"))
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("https://example.com"),
+            textTerm("text", "https://example.com")
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("pinned"),
+            .term(BooleanNoteTerm(field: "pinned", op: "bool", value: .bool(true)))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("pinned:false"),
+            .term(BooleanNoteTerm(field: "pinned", op: "bool", value: .bool(false)))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("tag:#Travel"),
+            .term(BooleanNoteTerm(field: "tag", op: "eq", value: .text("Travel")))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("has:image"),
+            .term(BooleanNoteTerm(field: "has_image", op: "bool", value: .bool(true)))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("checklist:done"),
+            .term(BooleanNoteTerm(field: "checklist_done", op: "bool", value: .bool(true)))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("words:>250"),
+            .term(BooleanNoteTerm(field: "words", op: ">", value: .int(250)))
+        )
+        XCTAssertTrue(try parseBooleanNoteQuery("tag:x OR has:image").usesField("tag"))
+        XCTAssertFalse(try parseBooleanNoteQuery("tag:x OR has:image").usesField("words"))
+    }
+
+    func testBooleanQueryRefusesMalformedQueries() {
+        for (query, message) in [
+            ("", "empty query"),
+            ("(alpha", "missing closing parenthesis"),
+            ("alpha)", "unexpected token: ')'"),
+            ("\"unterminated", "unterminated quoted string"),
+            (
+                "has:bogus",
+                "unknown facet has:'bogus'; choose from attachment, audio, checklist, drawing, image, "
+                    + "link, map, pdf, scan, table, url, video"
+            ),
+            ("checklist:maybe", "unknown checklist state 'maybe'; choose from done, open"),
+            ("pinned:maybe", "invalid boolean value 'maybe' (use true/false)"),
+            ("words:>x", "invalid number filter '>x'; use e.g. words:>250"),
+            ("created:2025-13-01", "invalid date '2025-13-01'; use YYYY-MM-DD"),
+        ] {
+            XCTAssertThrowsError(try parseBooleanNoteQuery(query), query) { error in
+                XCTAssertEqual((error as? NotesSearchQueryError)?.message, message, query)
+            }
+        }
+    }
+
+    func testBooleanDateSpans() throws {
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("created:2025"),
+            .and(
+                .term(BooleanNoteTerm(field: "created", op: ">=", value: .day(dayDate(2025, 1, 1)))),
+                .term(BooleanNoteTerm(field: "created", op: "<", value: .day(dayDate(2026, 1, 1))))
+            )
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("created:>2025"),
+            .term(BooleanNoteTerm(field: "created", op: ">=", value: .day(dayDate(2026, 1, 1))))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("modified:<=2025-03"),
+            .term(BooleanNoteTerm(field: "modified", op: "<", value: .day(dayDate(2025, 4, 1))))
+        )
+        XCTAssertEqual(
+            try parseBooleanNoteQuery("modified:2025-03-15"),
+            .term(BooleanNoteTerm(field: "modified", op: "=", value: .day(dayDate(2025, 3, 15))))
+        )
+    }
+
+    func testBooleanEvaluatorAgainstOneNote() throws {
+        var view = BooleanNoteView()
+        view.title = "Trip Plan"
+        view.body = "Book the flights and hotel"
+        view.folder = "Personal"
+        view.folderIdentifier = "FOLDER-UUID-1"
+        view.account = "iCloud"
+        view.accountIdentifier = "ACC-1"
+        view.tags = ["#Travel", "work"]
+        view.pinned = true
+        view.hasLink = true
+        view.attachmentKinds = ["image"]
+        view.checklistOpen = true
+        view.words = 42
+        view.created = Calendar.current.date(
+            from: DateComponents(year: 2025, month: 3, day: 15, hour: 12)
+        )
+        view.modified = Calendar.current.date(
+            from: DateComponents(year: 2026, month: 1, day: 2, hour: 9)
+        )
+        func matches(_ query: String) throws -> Bool {
+            try parseBooleanNoteQuery(query).evaluate(view: view)
+        }
+        XCTAssertTrue(try matches("trip"))
+        XCTAssertTrue(try matches("body:hotel"))
+        XCTAssertFalse(try matches("body:trip"))
+        XCTAssertFalse(try matches("title:hotel"))
+        XCTAssertTrue(try matches("folder:personal"))
+        XCTAssertTrue(try matches("folder:FOLDER-UUID-1"))
+        XCTAssertTrue(try matches("account:acc-1"))
+        XCTAssertTrue(try matches("tag:travel"))
+        XCTAssertFalse(try matches("tag:#missing"))
+        XCTAssertTrue(try matches("pinned"))
+        XCTAssertFalse(try matches("pinned:false"))
+        XCTAssertTrue(try matches("has:image"))
+        XCTAssertFalse(try matches("has:pdf"))
+        XCTAssertTrue(try matches("checklist:open"))
+        XCTAssertFalse(try matches("checklist:done"))
+        XCTAssertTrue(try matches("words:>40"))
+        XCTAssertFalse(try matches("words:>100"))
+        XCTAssertTrue(try matches("created:2025-03"))
+        XCTAssertTrue(try matches("created:>=2025-03-15"))
+        XCTAssertFalse(try matches("created:>2025-03-15"))
+        XCTAssertTrue(try matches("modified:2026"))
+        XCTAssertTrue(try matches("trip OR missingword"))
+        XCTAssertFalse(try matches("trip AND NOT hotel"))
+        view.words = nil
+        XCTAssertFalse(try matches("words:>1"))
+    }
+
+    func testHexFloatMatchesPythonFormatting() {
+        for (value, text) in [
+            (0.0, "0x0.0p+0"),
+            (1.0, "0x1.0000000000000p+0"),
+            (0.5, "0x1.0000000000000p-1"),
+            (978307200.0, "0x1.d27e440000000p+29"),
+            (790000000.25, "0x1.78b38c0200000p+29"),
+            (123456789.12345679, "0x1.d6f34547e6b75p+26"),
+            (-541228980.0, "-0x1.0213fda000000p+29"),
+        ] {
+            XCTAssertEqual(hexFloatString(value), text)
+            XCTAssertEqual(parseHexFloat(text) ?? .nan, value, accuracy: 0.000001)
+        }
+        XCTAssertNil(parseHexFloat("hello"))
+        XCTAssertNil(parseHexFloat("0xzz"))
+        XCTAssertNil(parseHexFloat("0x1p"))
+        XCTAssertNil(parseHexFloat(""))
+        XCTAssertEqual(
+            appleCheckpointToken(for: Date(timeIntervalSinceReferenceDate: 978307200)),
+            "apple:0x1.d27e440000000p+29"
+        )
+        XCTAssertNil(appleCheckpointToken(for: nil))
+    }
+
+    func testRecentChangePagingAndBounds() throws {
+        func date(_ seconds: Double) -> Date {
+            Date(timeIntervalSinceReferenceDate: seconds)
+        }
+        let rows = [
+            RecentChangeRow(id: "A", modified: date(100)),
+            RecentChangeRow(id: "B", modified: date(200)),
+            RecentChangeRow(id: "C", modified: date(200)),
+            RecentChangeRow(id: "D", modified: nil),
+            RecentChangeRow(id: "E", modified: date(50)),
+        ]
+        XCTAssertEqual(
+            try recentChangePage(rows: rows, limit: 10, since: nil, changedAfter: nil).map(\.id),
+            ["C", "B", "A", "E", "D"]
+        )
+        XCTAssertEqual(
+            try recentChangePage(rows: rows, limit: 10, since: 100, changedAfter: nil).map(\.id),
+            ["C", "B"]
+        )
+        XCTAssertEqual(
+            try recentChangePage(rows: rows, limit: 10, since: 200, changedAfter: nil).map(\.id),
+            []
+        )
+        XCTAssertThrowsError(
+            try recentChangePage(rows: rows, limit: 10, since: 0, changedAfter: .start)
+        ) { error in
+            XCTAssertEqual(
+                (error as? RecentChangeError)?.message,
+                "Use either since or changed_after, not both"
+            )
+        }
+        // Oldest-first paging with this tool's own cursors reaches every row once,
+        // even where timestamps repeat.
+        var collected: [String] = []
+        var bound: RecentChangeBound = .start
+        for _ in 0 ..< 10 {
+            let page = try recentChangePage(rows: rows, limit: 2, since: nil, changedAfter: bound)
+            if page.isEmpty { break }
+            collected.append(contentsOf: page.map(\.id))
+            let last = page[page.count - 1]
+            bound = try recentChangeBound(
+                from: changeCursorToken(id: last.id, modified: last.modified)
+            )
+        }
+        XCTAssertEqual(collected, ["D", "E", "A", "B", "C"])
+        XCTAssertEqual(Set(collected).count, collected.count)
+        XCTAssertEqual(
+            try recentChangePage(rows: rows, limit: 10, since: nil, changedAfter: .timestamp(200))
+                .map(\.id),
+            []
+        )
+        // Bounds parse as the engine writes them.
+        XCTAssertEqual(try recentChangeBound(from: "start"), .start)
+        guard
+            case .timestamp(let engineTimestamp) =
+                try recentChangeBound(from: "notesctl-changes-v1:0x1.0000000000000p+8:42")
+        else {
+            return XCTFail("engine cursor should read as its timestamp")
+        }
+        XCTAssertEqual(engineTimestamp, 256, accuracy: 0.000001)
+        guard
+            case .timestamp(let checkpoint) =
+                try recentChangeBound(from: "apple:0x1.d27e440000000p+29")
+        else {
+            return XCTFail("checkpoint should read as its timestamp")
+        }
+        XCTAssertEqual(checkpoint, 978307200, accuracy: 0.001)
+        XCTAssertEqual(try appleSeconds(fromSinceText: "2001-01-01T00:00:00Z"), 0, accuracy: 0.001)
+        XCTAssertThrowsError(try recentChangeBound(from: "notesctl-changes-v1:0xzz:12")) { error in
+            XCTAssertTrue((error as? RecentChangeError)?.message.contains("Invalid change cursor") ?? false)
+        }
+        XCTAssertThrowsError(try recentChangeBound(from: "imcp-changes-v1:0x1.0000000000000p+0:")) { error in
+            XCTAssertTrue((error as? RecentChangeError)?.message.contains("Invalid change cursor") ?? false)
+        }
+        XCTAssertThrowsError(try appleSeconds(fromSinceText: "not-a-date")) { error in
+            XCTAssertTrue((error as? RecentChangeError)?.message.contains("Invalid since value") ?? false)
+        }
+    }
+
+    func testFirstImageIndexPicksTheLeadVisual() {
+        XCTAssertEqual(firstImageIndex(kinds: ["drawing", "table", "image", "image"]), 2)
+        XCTAssertEqual(firstImageIndex(kinds: ["table", "scannedDocument", "drawing"]), 1)
+        XCTAssertEqual(firstImageIndex(kinds: ["drawing", "scannedDocument"]), 0)
+        XCTAssertNil(firstImageIndex(kinds: ["table", "file"]))
+        XCTAssertNil(firstImageIndex(kinds: []))
+    }
+
+    func testChecklistCounts() {
+        let content = Content(paragraphs: [
+            Paragraph(
+                style: .init(kind: .checklist, isChecked: true),
+                runs: [Run(text: "Done")]
+            ),
+            Paragraph(style: .init(kind: .checklist), runs: [Run(text: "Open")]),
+            Paragraph(runs: [Run(text: "Body")]),
+        ])
+        let counts = checklistCounts(in: content)
+        XCTAssertEqual(counts.total, 2)
+        XCTAssertEqual(counts.done, 1)
+    }
+
+    func testNoteDeepLinkValue() {
+        let value = noteDeepLinkValue(identifier: "ABC-123", title: "Trip")
+        XCTAssertEqual(value.objectValue?["deepLink"]?.stringValue, "applenotes://showNote?identifier=ABC-123")
+        XCTAssertEqual(value.objectValue?["identifier"]?.stringValue, "ABC-123")
+        XCTAssertEqual(value.objectValue?["name"]?.stringValue, "Trip")
+        XCTAssertEqual(
+            noteDeepLinkValue(identifier: "ABC-123", title: "").objectValue?["name"]?.stringValue,
+            "New Note"
+        )
+    }
 }
