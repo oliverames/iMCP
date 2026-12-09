@@ -13,13 +13,14 @@ enum NotesOrganizeTools {
     static let writeToolNames: Set<String> = [
         "notes_update", "notes_append", "notes_delete", "notes_move", "notes_rename_folder",
         "notes_delete_folder", "notes_batch_delete", "notes_batch_move", "notes_add_attachment",
-        "notes_save_attachment",
+        "notes_save_attachment", "notes_export_to_downloads", "notes_save_saved_search",
+        "notes_delete_saved_search",
     ]
 
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
-        "notes_list_attachments", "notes_markdown", "notes_export",
+        "notes_list_attachments", "notes_markdown", "notes_export", "notes_list_saved_searches",
     ]
 
     /// The tools that bring Notes to the front with something open. They change nothing in Notes,
@@ -47,6 +48,8 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        savedSearchFile: URL = NotesSavedSearchStore.defaultFile,
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
@@ -56,11 +59,14 @@ enum NotesOrganizeTools {
         folderEngine: NotesFolderEngine = .unavailable,
         folderTree: any NotesFolderTreeReading = NoNotesFolderTree()
     ) -> [Tool] {
-        readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup)
+        let savedSearches = NotesSavedSearchStore(file: savedSearchFile)
+        return readTools(runner: runner, mapper: mapper, linkCardLookup: linkCardLookup, savedSearches: savedSearches)
             + writeTools(
                 isEnabled: isEnabled,
                 runner: runner,
                 attachmentFolder: attachmentFolder,
+                downloadsFolder: downloadsFolder,
+                savedSearches: savedSearches,
                 mapper: mapper,
                 traitLookup: traitLookup,
                 attachmentGuard: attachmentGuard,
@@ -76,7 +82,8 @@ enum NotesOrganizeTools {
     static func readTools(
         runner: any NotesScriptRunning,
         mapper: any NotesIDMapping,
-        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] }
+        linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
+        savedSearches: NotesSavedSearchStore = NotesSavedSearchStore()
     ) -> [Tool] {
         [
             Tool(
@@ -433,6 +440,11 @@ enum NotesOrganizeTools {
                                 "Notes to export, by UUID or x-coredata:// id, at most \(NotesOrganizeInput.maximumBatch)",
                             items: .string()
                         ),
+                        "identifiers": .array(
+                            description:
+                                "The same notes as ids, under the spelling the Notes engine's export_notes took",
+                            items: .string()
+                        ),
                         "folder": .string(description: "A folder to export, written as Parent/Child, in place of ids"),
                         "account": accountValue,
                         "limit": .integer(
@@ -447,45 +459,108 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(title: "Export Notes", readOnlyHint: true, openWorldHint: false)
             ) { arguments in
-                guard let name = try string("format", in: arguments), let format = NotesExportFormat(rawValue: name)
-                else {
-                    let choices = NotesExportFormat.allCases.map(\.rawValue).joined(separator: ", ")
-                    throw NotesWriteError.invalid("format must be one of: \(choices)")
-                }
-                var ids: [String]
-                if let given = try strings("ids", in: arguments) {
-                    let references = try NotesOrganizeInput.validatedNoteReferences(given)
-                    ids = []
-                    for result in await mapper.resolve(references, kind: .note) {
-                        ids.append(try result.get().scriptID)
-                    }
-                } else if let folder = try string("folder", in: arguments) {
-                    let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
-                    let path = try await NotesFolderResolver.resolvedPath(
-                        try NotesOrganizeInput.requiredFolderPath(folder),
-                        account: account,
-                        runner: runner
-                    )
-                    let limit = min(try int("limit", in: arguments) ?? 25, NotesOrganizeInput.maximumBatch)
-                    let fields = try await runner.run(
-                        NotesOrganizeScripts.source,
-                        calling: NotesOrganizeScripts.listNotes(account: account, folder: path)
-                    )
-                    ids = NotesScriptSummary.recent(try NotesScriptSummary.list(from: fields), limit: limit).map(\.id)
-                } else {
-                    throw NotesWriteError.invalid("give ids or a folder")
-                }
-                var notes: [NotesScriptNote] = []
-                for id in ids { notes.append(try await fetchNote(id, runner: runner)) }
-                let uuids = await mapper.uuids(forResultIDs: notes.map(\.id))
-                let items = notes.map { NotesExportItem($0, uuid: uuids[$0.id]) }
+                let format = try exportFormat(in: arguments)
+                let selection = try await exportItems(
+                    from: arguments,
+                    runner: runner,
+                    mapper: mapper,
+                    maximum: NotesOrganizeInput.maximumBatch,
+                    folderLimitDefault: 25
+                )
                 return [
                     "format": .string(format.rawValue),
-                    "numberOfItems": .int(items.count),
-                    "text": .string(try NotesExporter.export(items, as: format)),
+                    "numberOfItems": .int(selection.items.count),
+                    "text": .string(try NotesExporter.export(selection.items, as: format)),
                 ] as Value
             },
+
+            Tool(
+                name: "notes_list_saved_searches",
+                description:
+                    "List the saved searches: named Boolean queries, in the Notes query syntax notes_fetch's structuredQuery takes. Save one with notes_save_saved_search and use its query with notes_fetch.",
+                inputSchema: .object(properties: [:], additionalProperties: false),
+                annotations: .init(title: "List Saved Searches", readOnlyHint: true, openWorldHint: false)
+            ) { _ in
+                savedSearchesValue(savedSearches.items())
+            },
         ]
+    }
+
+    /// The export format an export tool's arguments name, or the refusal for any other.
+    private static func exportFormat(in arguments: [String: Value]) throws -> NotesExportFormat {
+        guard let name = try string("format", in: arguments), let format = NotesExportFormat(rawValue: name)
+        else {
+            let choices = NotesExportFormat.allCases.map(\.rawValue).joined(separator: ", ")
+            throw NotesWriteError.invalid("format must be one of: \(choices)")
+        }
+        return format
+    }
+
+    /// The notes an export takes, and the title a written export file is named by: the one
+    /// note's title, "Notes Export" for several notes, or the folder's name for a folder.
+    ///
+    /// Notes are named by ids (or identifiers), at most `maximum`, or by a folder whose
+    /// newest `folderLimitDefault` notes the limit argument can lower.
+    private static func exportItems(
+        from arguments: [String: Value],
+        runner: any NotesScriptRunning,
+        mapper: any NotesIDMapping,
+        maximum: Int,
+        folderLimitDefault: Int
+    ) async throws -> (items: [NotesExportItem], baseTitle: String) {
+        let givenIDs = try strings("ids", in: arguments)
+        let givenIdentifiers = try strings("identifiers", in: arguments)
+        let ids: [String]
+        let folderTitle: String?
+        if givenIDs != nil, givenIdentifiers != nil {
+            throw NotesWriteError.invalid("give ids or identifiers, not both")
+        } else if let given = givenIDs ?? givenIdentifiers {
+            let references = try NotesOrganizeInput.validatedNoteReferences(given, maximum: maximum)
+            var resolved: [String] = []
+            for result in await mapper.resolve(references, kind: .note) {
+                resolved.append(try result.get().scriptID)
+            }
+            ids = resolved
+            folderTitle = nil
+        } else if let folder = try string("folder", in: arguments) {
+            let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+            let path = try await NotesFolderResolver.resolvedPath(
+                try NotesOrganizeInput.requiredFolderPath(folder),
+                account: account,
+                runner: runner
+            )
+            let limit = min(try int("limit", in: arguments) ?? folderLimitDefault, maximum)
+            let fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.listNotes(account: account, folder: path)
+            )
+            ids = NotesScriptSummary.recent(try NotesScriptSummary.list(from: fields), limit: limit).map(\.id)
+            folderTitle = path.components.last ?? folder
+        } else {
+            throw NotesWriteError.invalid("give ids or a folder")
+        }
+        var notes: [NotesScriptNote] = []
+        for id in ids { notes.append(try await fetchNote(id, runner: runner)) }
+        let uuids = await mapper.uuids(forResultIDs: notes.map(\.id))
+        let items = notes.map { NotesExportItem($0, uuid: uuids[$0.id]) }
+        let baseTitle: String
+        if let folderTitle {
+            baseTitle = folderTitle
+        } else {
+            baseTitle = items.count == 1 ? items[0].title : "Notes Export"
+        }
+        return (items, baseTitle)
+    }
+
+    /// The saved searches as the result the saved-search tools answer with.
+    private static func savedSearchesValue(_ searches: [NotesSavedSearch]) -> Value {
+        .object([
+            "items": .array(
+                searches.map { search in
+                    .object(["id": .string(search.id), "name": .string(search.name), "query": .string(search.query)])
+                }
+            )
+        ])
     }
 
     // MARK: - Changing
@@ -494,6 +569,8 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
+        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
@@ -1451,7 +1528,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_save_attachment",
                 description:
-                    "Have the Notes app save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)). Paths outside that folder, and paths of files that already exist, are refused. List the attachment ids with notes_list_attachments. \(changesNotice)",
+                    "Have the Notes app save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)), or, with inDownloads, inside the Downloads folder (\(downloadsFolder.path)). Paths outside that folder, and paths of files that already exist, are refused. List the attachment ids with notes_list_attachments. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1460,7 +1537,13 @@ enum NotesOrganizeTools {
                                 "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
                         ),
                         "path": .string(
-                            description: "The absolute path of the new file to write, inside \(attachmentFolder.path)"
+                            description:
+                                "The absolute path of the new file to write, inside \(attachmentFolder.path), or inside \(downloadsFolder.path) with inDownloads"
+                        ),
+                        "inDownloads": .boolean(
+                            description:
+                                "Write inside the Downloads folder (\(downloadsFolder.path)) instead of the attachments folder",
+                            default: false
                         ),
                     ],
                     required: ["id", "attachmentId", "path"],
@@ -1476,12 +1559,13 @@ enum NotesOrganizeTools {
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let id = try await requiredNote(in: arguments, mapper: mapper).scriptID
                 let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
+                let folder = try bool("inDownloads", in: arguments) ?? false ? downloadsFolder : attachmentFolder
                 let path = try NotesAttachmentFolder.resolveNew(
                     try NotesOrganizeInput.validatedPath(
                         try requiredString("path", in: arguments),
                         called: "path"
                     ),
-                    in: attachmentFolder
+                    in: folder
                 )
                 guard !FileManager.default.fileExists(atPath: path) else {
                     throw NotesWriteError.invalid("a file already exists at path")
@@ -1498,6 +1582,123 @@ enum NotesOrganizeTools {
                     )
                 }
                 return ["saved": .string(path), "name": .string(fields.dropFirst().first ?? "")] as Value
+            },
+
+            Tool(
+                name: "notes_export_to_downloads",
+                description:
+                    "Export notes to a new Markdown, HTML, or JSON file in the Downloads folder (\(downloadsFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. Name the notes by id (UUID or x-coredata:// id), or give a folder to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "format": .string(
+                            description: "The export format",
+                            enum: NotesExportFormat.allCases.map { .string($0.rawValue) }
+                        ),
+                        "ids": .array(
+                            description:
+                                "Notes to export, by UUID or x-coredata:// id, at most \(NotesExportLimits.maximumNotes)",
+                            items: .string()
+                        ),
+                        "identifiers": .array(
+                            description:
+                                "The same notes as ids, under the spelling the Notes engine's export_notes took",
+                            items: .string()
+                        ),
+                        "folder": .string(description: "A folder to export, written as Parent/Child, in place of ids"),
+                        "account": accountValue,
+                        "limit": .integer(
+                            description: "The most notes to export from a folder",
+                            default: .int(NotesExportLimits.maximumNotes),
+                            minimum: 1,
+                            maximum: NotesExportLimits.maximumNotes
+                        ),
+                    ],
+                    required: ["format"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Export Notes to Downloads",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try NotesWriteTools.requireEnabled(isEnabled())
+                let format = try exportFormat(in: arguments)
+                let selection = try await exportItems(
+                    from: arguments,
+                    runner: runner,
+                    mapper: mapper,
+                    maximum: NotesExportLimits.maximumNotes,
+                    folderLimitDefault: NotesExportLimits.maximumNotes
+                )
+                let content = try NotesExporter.export(selection.items, as: format)
+                guard content.utf8.count <= NotesExportLimits.maximumBytes else {
+                    throw NotesWriteError.invalid("This export is larger than 96 MiB; export fewer notes at a time.")
+                }
+                let filename = NotesExportFilename.fileName(baseTitle: selection.baseTitle, format: format)
+                let written = try NotesDownloadsWriter(directory: downloadsFolder)
+                    .write(Data(content.utf8), named: filename)
+                return [
+                    "path": .string(written.path),
+                    "filename": .string(written.lastPathComponent),
+                    "format": .string(format.rawValue),
+                    "count": .int(selection.items.count),
+                ] as Value
+            },
+
+            Tool(
+                name: "notes_save_saved_search",
+                description:
+                    "Save a named Boolean search, in the Notes query syntax notes_fetch's structuredQuery takes, or update the saved search id names. The name and query are trimmed and must not be empty, and the query must parse. At most \(NotesSavedSearchStore.maximumCount) saved searches are kept. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "id": .string(
+                            description: "The saved search to update, from notes_list_saved_searches; omit to add one",
+                            maxLength: 64
+                        ),
+                        "name": .string(description: "The saved search's name", minLength: 1, maxLength: 120),
+                        "query": .string(description: "The Boolean Notes query", minLength: 1, maxLength: 4096),
+                    ],
+                    required: ["name", "query"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Save a Saved Search",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try NotesWriteTools.requireEnabled(isEnabled())
+                let searches = try savedSearches.save(
+                    id: try string("id", in: arguments),
+                    name: try requiredString("name", in: arguments),
+                    query: try requiredString("query", in: arguments)
+                )
+                return savedSearchesValue(searches)
+            },
+
+            Tool(
+                name: "notes_delete_saved_search",
+                description:
+                    "Delete one saved search, by the id notes_list_saved_searches reports. An id that names no saved search deletes nothing. \(changesNotice)",
+                inputSchema: .object(
+                    properties: [
+                        "id": .string(description: "The saved search to delete", minLength: 1, maxLength: 64)
+                    ],
+                    required: ["id"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Delete a Saved Search",
+                    readOnlyHint: false,
+                    destructiveHint: true,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try NotesWriteTools.requireEnabled(isEnabled())
+                return savedSearchesValue(try savedSearches.delete(id: try requiredString("id", in: arguments)))
             },
         ]
     }

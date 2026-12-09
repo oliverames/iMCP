@@ -437,3 +437,121 @@ enum NotesExporter {
         return string.replacingOccurrences(of: "\\/", with: "/")
     }
 }
+
+// MARK: - Export files
+
+/// The limits of an export written to a file, as the Notes engine's workspace export sets them.
+enum NotesExportLimits {
+    /// The most notes one written export holds.
+    static let maximumNotes = 500
+    /// The largest written export, in bytes.
+    static let maximumBytes = 96 * 1024 * 1024
+}
+
+/// File names for written exports: one safe name, from the title the export is named by.
+///
+/// This port follows the engine plugin's `_sanitize_filename` (MIT, Federico Viticci;
+/// see App/THIRD-PARTY-NOTICES.md): no separators, control characters, or leading dots,
+/// and a name no longer than 180 characters before its suffix.
+enum NotesExportFilename {
+    static func suffix(for format: NotesExportFormat) -> String {
+        switch format {
+        case .markdown: ".md"
+        case .html: ".html"
+        case .json: ".json"
+        }
+    }
+
+    static func fileName(baseTitle: String, format: NotesExportFormat) -> String {
+        sanitize(baseTitle, fallback: "Notes Export") + suffix(for: format)
+    }
+
+    /// One safe file name: no path separators, control characters, or leading dots or spaces.
+    static func sanitize(_ value: String, fallback: String) -> String {
+        let flattened = value.replacingOccurrences(of: "\0", with: "")
+        var name = String(flattened.split(separator: "/", omittingEmptySubsequences: false).last ?? "")
+        let allowedMarks: Set<Character> = [" ", ".", ",", "(", ")", "+", "&", "'", "@", "#", "-"]
+        name = String(
+            name.map { character in
+                character.isLetter || character.isNumber || character == "_" || allowedMarks.contains(character)
+                    ? character : "_"
+            }
+        )
+        while name.first == " " || name.first == "." { name.removeFirst() }
+        while name.last == " " || name.last == "." { name.removeLast() }
+        if name.isEmpty { name = fallback }
+        let (stem, suffix) = split(name)
+        let keptSuffix = String(suffix.prefix(20))
+        return String(stem.prefix(180 - keptSuffix.count)) + keptSuffix
+    }
+
+    /// Splits a file name into stem and suffix at its last dot, as Python's `splitext` does:
+    /// a leading dot is part of the stem, not a suffix.
+    static func split(_ name: String) -> (stem: String, suffix: String) {
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return (name, "") }
+        return (String(name[..<dot]), String(name[dot...]))
+    }
+}
+
+/// Writes export files into one folder, creating a new file each time and never replacing one.
+///
+/// Used for the Downloads folder: the first file takes the export's name, and a name that is
+/// already taken gets " 2", " 3", and so on, as the Notes engine's workspace export does. Files
+/// are created with mode 0600 and removed again when a write fails part way through.
+struct NotesDownloadsWriter: Sendable {
+    let directory: URL
+
+    /// The Downloads folder FileManager offers this process. In the sandboxed app that is the
+    /// app container's Downloads folder, not the person's own: writing there needs a
+    /// user-selected security-scoped bookmark this tool does not take.
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+    }
+
+    /// Writes `data` as a new file named `filename` in the directory, or the next free
+    /// numbered name when that name is taken. Returns the file written.
+    func write(_ data: Data, named filename: String) throws -> URL {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (stem, suffix) = NotesExportFilename.split(filename)
+        for index in 1 ..< 1000 {
+            let name = index == 1 ? filename : "\(stem) \(index)\(suffix)"
+            let path = directory.appendingPathComponent(name).path
+            let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            if descriptor < 0 {
+                if errno == EEXIST { continue }
+                throw Self.failure("could not create \(name) in \(directory.path): \(String(cString: strerror(errno)))")
+            }
+            do {
+                try data.withUnsafeBytes { buffer in
+                    var written = 0
+                    while written < buffer.count {
+                        let count = Darwin.write(
+                            descriptor,
+                            buffer.baseAddress!.advanced(by: written),
+                            buffer.count - written
+                        )
+                        guard count > 0 else {
+                            throw Self.failure(
+                                "could not write \(name) in \(directory.path): \(String(cString: strerror(errno)))"
+                            )
+                        }
+                        written += count
+                    }
+                }
+                let closed = close(descriptor)
+                guard closed == 0 else { throw Self.failure("could not finish \(name) in \(directory.path)") }
+            } catch {
+                close(descriptor)
+                try? FileManager.default.removeItem(atPath: path)
+                throw error
+            }
+            return directory.appendingPathComponent(name)
+        }
+        throw NotesWriteError.invalid("Downloads already has too many files named \(filename)")
+    }
+
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "NotesDownloadsWriter", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}

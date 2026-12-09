@@ -226,10 +226,10 @@ enum NotesOrganizeInput {
         try NotesReference.parse(id, label: "id", kind: .note)
     }
 
-    static func validatedNoteReferences(_ ids: [String]) throws -> [NotesReference] {
+    static func validatedNoteReferences(_ ids: [String], maximum: Int = maximumBatch) throws -> [NotesReference] {
         guard !ids.isEmpty else { throw NotesWriteError.invalid("ids can't be empty") }
-        guard ids.count <= maximumBatch else {
-            throw NotesWriteError.invalid("ids can have at most \(maximumBatch) notes")
+        guard ids.count <= maximum else {
+            throw NotesWriteError.invalid("ids can have at most \(maximum) notes")
         }
         return try ids.map(validatedNoteReference)
     }
@@ -288,6 +288,134 @@ enum NotesOrganizeInput {
             throw NotesWriteError.invalid("\(label) must be an absolute path")
         }
         return path
+    }
+}
+
+/// One saved search: a name for a Boolean query, as the Notes workspace keeps them.
+struct NotesSavedSearch: Equatable, Sendable {
+    let id: String
+    var name: String
+    var query: String
+}
+
+/// The saved searches, kept in one JSON file in iMCP's Application Support folder.
+///
+/// This is the Notes engine plugin's own store shape (`searches.json`: `{"items": [...]}`),
+/// kept here rather than in Notes smart folders: a saved search is a named Boolean query for
+/// the workspace, not a folder Notes collects notes into. Saving validates the query with the
+/// same Boolean parser `notes_fetch`'s structuredQuery uses, refuses a 51st search, and a
+/// damaged file reads as no searches, as the plugin's tolerant reader does.
+final class NotesSavedSearchStore: @unchecked Sendable {
+    /// The most saved searches kept at once.
+    static let maximumCount = 50
+
+    /// The file the saved searches are kept in, in iMCP's own Application Support folder.
+    static var defaultFile: URL {
+        let support =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent("iMCP/NotesSavedSearches.json")
+    }
+
+    let file: URL
+    private let lock = NSLock()
+
+    init(file: URL = NotesSavedSearchStore.defaultFile) {
+        self.file = file
+    }
+
+    /// The saved searches, oldest first. A missing or damaged file is no searches.
+    func items() -> [NotesSavedSearch] {
+        lock.lock()
+        defer { lock.unlock() }
+        return load()
+    }
+
+    /// Saves a search, or updates the one `id` names, and returns every saved search.
+    ///
+    /// The name and query are trimmed; both must be non-empty, and the query must parse.
+    /// A new search gets a fresh 16-character hex id. Saving a 51st, or updating an id that
+    /// is gone, is refused.
+    func save(id: String?, name: String, query: String) throws -> [NotesSavedSearch] {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !query.isEmpty else {
+            throw NotesWriteError.invalid("A saved search needs a name and a query")
+        }
+        do {
+            _ = try parseBooleanNoteQuery(query)
+        } catch let error as NotesSearchQueryError {
+            throw NotesWriteError.invalid("invalid query: \(error.message)")
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var items = load()
+        if let id {
+            guard let index = items.firstIndex(where: { $0.id == id }) else {
+                throw NotesWriteError.invalid("That saved search no longer exists")
+            }
+            items[index].name = name
+            items[index].query = query
+        } else {
+            guard items.count < Self.maximumCount else {
+                throw NotesWriteError.invalid("Keep at most \(Self.maximumCount) saved searches")
+            }
+            items.append(NotesSavedSearch(id: freshID(notIn: items), name: name, query: query))
+        }
+        try persist(items)
+        return items
+    }
+
+    /// Deletes the saved search `id` names and returns what is left. An unknown id deletes
+    /// nothing and is not an error, as the plugin's delete is.
+    func delete(id: String) throws -> [NotesSavedSearch] {
+        lock.lock()
+        defer { lock.unlock() }
+        let items = load().filter { $0.id != id }
+        try persist(items)
+        return items
+    }
+
+    private func freshID(notIn items: [NotesSavedSearch]) -> String {
+        var candidate: String
+        repeat {
+            candidate = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
+        } while items.contains { $0.id == candidate }
+        return candidate
+    }
+
+    /// The file's searches: entries that are not id/name/query strings are dropped, and at
+    /// most the first `maximumCount` are kept. Anything unreadable is no searches.
+    private func load() -> [NotesSavedSearch] {
+        guard let data = try? Data(contentsOf: file),
+            let object = try? JSONSerialization.jsonObject(with: data),
+            let dictionary = object as? [String: Any],
+            let entries = dictionary["items"] as? [[String: Any]]
+        else { return [] }
+        return entries.compactMap { entry in
+            guard let id = entry["id"] as? String,
+                let name = entry["name"] as? String,
+                let query = entry["query"] as? String
+            else { return nil }
+            return NotesSavedSearch(id: id, name: name, query: query)
+        }
+        .prefix(Self.maximumCount)
+        .map { $0 }
+    }
+
+    /// Rewrites the file with `items`, atomically, in a 0700 folder as a 0600 file.
+    private func persist(_ items: [NotesSavedSearch]) throws {
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let entries: [[String: Any]] = items.map { ["id": $0.id, "name": $0.name, "query": $0.query] }
+        let data = try JSONSerialization.data(withJSONObject: ["items": entries], options: [.sortedKeys])
+        try data.write(to: file, options: [.atomic])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }
 
