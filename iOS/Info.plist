@@ -47,6 +47,10 @@
 	<string>iMCP+ reads the health records you choose and sends them to iMCP+ on your Mac, where the AI apps you connect can use them.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>iMCP+ only reads the health data you choose to share. It doesn't write to or change your Health data.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>iMCP+ reads this device's location while it's open and sends fixes to iMCP+ on your Mac for the AI apps you approve there.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>iMCP+ reads motion activity from this device and sends it to iMCP+ on your Mac for the AI apps you approve there.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

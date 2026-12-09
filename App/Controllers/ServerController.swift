@@ -67,6 +67,7 @@ enum ServiceRegistry {
             CalendarService.shared,
             CaptureService.shared,
             ContactsService.shared,
+            DeviceService.shared,
             FilesService.shared,
             HealthService.shared,
             HomeService.shared,
@@ -99,6 +100,7 @@ enum ServiceRegistry {
         calendarEnabled: Binding<Bool>,
         captureEnabled: Binding<Bool>,
         contactsEnabled: Binding<Bool>,
+        deviceEnabled: Binding<Bool>,
         filesEnabled: Binding<Bool>,
         healthEnabled: Binding<Bool>,
         homeEnabled: Binding<Bool>,
@@ -151,6 +153,14 @@ enum ServiceRegistry {
                 color: .brown,
                 service: ContactsService.shared,
                 binding: contactsEnabled
+            ),
+            ServiceConfig(
+                name: "Device",
+                summary: "Read battery, Focus, motion activity, and location from your iPhone or iPad.",
+                iconName: "iphone",
+                color: .yellow,
+                service: DeviceService.shared,
+                binding: deviceEnabled
             ),
             ServiceConfig(
                 name: "Files",
@@ -317,6 +327,7 @@ enum ServiceRegistry {
         case is CalendarService: return "Calendar"
         case is CaptureService: return "Capture"
         case is ContactsService: return "Contacts"
+        case is DeviceService: return "Device"
         case is FilesService: return "Files"
         case is HealthService: return "Health"
         case is HomeService: return "Home"
@@ -364,6 +375,7 @@ final class ServerController: ObservableObject {
     @AppStorage("calendarEnabled") private var calendarEnabled = false
     @AppStorage("captureEnabled") private var captureEnabled = false
     @AppStorage("contactsEnabled") private var contactsEnabled = false
+    @AppStorage("deviceEnabled") private var deviceEnabled = false
     @AppStorage("filesEnabled") private var filesEnabled = false
     @AppStorage("healthEnabled") private var healthEnabled = false
     @AppStorage("homeEnabled") private var homeEnabled = false
@@ -423,6 +435,7 @@ final class ServerController: ObservableObject {
             calendarEnabled: $calendarEnabled,
             captureEnabled: $captureEnabled,
             contactsEnabled: $contactsEnabled,
+            deviceEnabled: $deviceEnabled,
             filesEnabled: $filesEnabled,
             healthEnabled: $healthEnabled,
             homeEnabled: $homeEnabled,
@@ -1362,7 +1375,8 @@ final class ServerController: ObservableObject {
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if !Self.isCapturingSettings,
-                self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice
+                self.alarmsEnabled || self.deviceEnabled || self.healthEnabled
+                    || MobileService.shared.hasPairedDevice
             {
                 try? await MobileService.shared.start()
             }
@@ -2945,6 +2959,7 @@ actor ServerNetworkManager {
         case is CalendarService: return "Calendar"
         case is CaptureService: return "Capture"
         case is ContactsService: return "Contacts"
+        case is DeviceService: return "Device"
         case is FilesService: return "Files"
         case is HealthService: return "Health"
         case is HomeService: return "Home"

@@ -27,6 +27,7 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .device: return "Device"
         }
     }
 
@@ -39,6 +40,9 @@ extension MobileDomain {
         case .alarms:
             return
                 "Lets AI apps that you approve in iMCP+ set alarms and timers on this device. They sound even in silent mode and Focus, and you can cancel them here."
+        case .device:
+            return
+                "Sends this device's battery level, Focus status, motion activity, and location fixes to iMCP+ on your Mac, for the AI apps you approve there. Location asks for When In Use permission and is only read while iMCP+ is open here."
         }
     }
 }
@@ -71,6 +75,7 @@ actor PhoneBackend: MobileBackend {
     nonisolated let services: [MobileDomain: any PhoneService] = [
         .health: HealthPhoneService(),
         .alarms: AlarmsPhoneService(),
+        .device: DevicePhoneService(),
     ]
     private var outbox: MobileOutbox?
     /// Syncs in progress, and domains that changed again while one ran.

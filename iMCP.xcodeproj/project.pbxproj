@@ -13,6 +13,8 @@
 		158948D22D0E610E83A4433C /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B75D49165A453E912E36DBFE /* Sparkle */; };
 		1A4EBB7CECB525CCC26EE438 /* ../../App/Services/MobileCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BC3F2481A2BC3DA6FCD135F /* ../../App/Services/MobileCache.swift */; };
 		2338670AAB836453A859F214 /* MobileToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */; };
+		857E21AF5D874849B79B16FE /* DeviceToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */; };
+		98B8E6B299354F8A9D665364 /* ../../Shared/Mobile/DeviceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */; };
 		485454500000000000000020 /* RemoteAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000010 /* RemoteAccessTests.swift */; };
 		485454500000000000000021 /* ../../App/Shared/HTTPMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */; };
 		485454500000000000000022 /* ../../App/Models/AccessToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = 485454500000000000000012 /* ../../App/Models/AccessToken.swift */; };
@@ -363,6 +365,8 @@
 /* Begin PBXFileReference section */
 		09284CEAE710F67F75A9D584 /* ../../Shared/Mobile/MobileSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileSync.swift; sourceTree = "<group>"; };
 		273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileToolsTests.swift; sourceTree = "<group>"; };
+		0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceToolsTests.swift; sourceTree = "<group>"; };
+		AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/DeviceTools.swift; sourceTree = "<group>"; };
 		30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Mobile/MobileOutbox.swift; sourceTree = "<group>"; };
 		485454500000000000000010 /* RemoteAccessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAccessTests.swift; sourceTree = "<group>"; };
 		485454500000000000000011 /* ../../App/Shared/HTTPMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Shared/HTTPMessage.swift; sourceTree = "<group>"; };
@@ -632,6 +636,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Mobile/DevBootstrap.swift,
+				Mobile/DeviceTools.swift,
 				Mobile/GeneratedBootstrapSecrets.swift,
 				Mobile/MobileActivity.swift,
 				Mobile/MobileAlarmRequest.swift,
@@ -922,6 +927,8 @@
 				98166DE39243B5BB0D2EA812 /* ../../Shared/Mobile/MobileTools.swift */,
 				E70399C0AD0A7EF1C0755801 /* MobileCacheTests.swift */,
 				273A40A00FB6B45F6E05FAC1 /* MobileToolsTests.swift */,
+				0464137F8442446DB6D78B72 /* DeviceToolsTests.swift */,
+				AC0059CF7FC74B428A9FF1D5 /* ../../Shared/Mobile/DeviceTools.swift */,
 				A40000000000000000000011 /* ../../Shared/Services/Home.swift */,
 				A40000000000000000000019 /* ../../Shared/Services/HomeHelperLocator.swift */,
 				B13500000000000000000010 /* NotesWriteTests.swift */,
@@ -1598,6 +1605,8 @@
 				6BF018C12FF02CEE36315400 /* ../../Shared/Mobile/MobileTools.swift in Sources */,
 				0C442369FEFC71CA64EFDDCD /* MobileCacheTests.swift in Sources */,
 				2338670AAB836453A859F214 /* MobileToolsTests.swift in Sources */,
+				857E21AF5D874849B79B16FE /* DeviceToolsTests.swift in Sources */,
+				98B8E6B299354F8A9D665364 /* ../../Shared/Mobile/DeviceTools.swift in Sources */,
 				A40000000000000000000021 /* ../../Shared/Services/Home.swift in Sources */,
 				A40000000000000000000029 /* ../../Shared/Services/HomeHelperLocator.swift in Sources */,
 				B13500000000000000000020 /* NotesWriteTests.swift in Sources */,

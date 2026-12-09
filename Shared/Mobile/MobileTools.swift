@@ -191,6 +191,25 @@ enum MobileTools {
                     destructive: true
                 ),
             ]
+        case .device:
+            tools = [
+                tool(
+                    "device_status",
+                    "Read the paired iPhone or iPad's battery level and charging state, whether Low Power Mode is on, and whether Focus is on. Battery level is null while the device reports no level. Focus needs the Focus Status entitlement, which this build doesn't carry, so focus is null with a note until that entitlement is added. \(sync)",
+                    read: true
+                ),
+                tool(
+                    "device_motion_activity",
+                    "Fetch motion activity intervals (stationary, walking, running, cycling, automotive) from the paired iPhone or iPad for a date range, newest first. Core Motion keeps only the last seven days. \(sync)",
+                    ["start": start, "end": end, "limit": limit],
+                    read: true
+                ),
+                tool(
+                    "device_location",
+                    "Get the paired iPhone or iPad's most recent location fix. A live fix needs iMCP+ open on that device and Location permission (When In Use) turned on; continuous background location isn't tracked. \(sync)",
+                    read: true
+                ),
+            ]
         }
         tools.append(
             tool(
@@ -207,6 +226,7 @@ enum MobileTools {
         switch tool {
         case "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch": return .health
         case "alarms_list", "alarms_create", "timers_create", "alarms_cancel": return .alarms
+        case "device_status", "device_motion_activity", "device_location": return .device
         default: return nil
         }
     }
@@ -306,6 +326,7 @@ enum MobileEnvelope {
     static let staleAfter: [MobileDomain: TimeInterval] = [
         .health: 4 * 3_600,
         .alarms: 3_600,
+        .device: 3_600,
     ]
 
     static let emptyHealthNote =

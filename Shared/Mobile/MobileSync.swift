@@ -9,6 +9,7 @@ import Foundation
 enum MobileDomain: String, CaseIterable, Codable, Sendable {
     case health
     case alarms
+    case device
 }
 
 /// The kinds of data that the phone sends to the Mac's cache.
@@ -18,11 +19,15 @@ enum MobileKind: String, Codable, CaseIterable, Sendable {
     case workout = "health.workout"
     case clinicalRecord = "health.clinical"
     case alarm = "alarm"
+    case deviceStatus = "device.status"
+    case motionActivity = "device.motion"
+    case locationFix = "device.location"
 
     var domain: MobileDomain {
         switch self {
         case .healthSample, .healthStatistic, .workout, .clinicalRecord: return .health
         case .alarm: return .alarms
+        case .deviceStatus, .motionActivity, .locationFix: return .device
         }
     }
 }
