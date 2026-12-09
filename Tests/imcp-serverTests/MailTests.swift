@@ -3711,8 +3711,10 @@ final class MailRunReadsTests: XCTestCase {
 
         let result = try await call("mail_messages_send_later")
         XCTAssertEqual(rowIDs(result), [5])
+        // The engine's send-later list reports the message row itself; the
+        // scheduled date is not one of its row fields, so it is not added here.
         let row = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
-        XCTAssertEqual(row["sendLaterDate"], "2026-02-05T09:00:00Z")
+        XCTAssertEqual(row["subject"], "Follow up later")
 
         // The scheduled message is in INBOX, so the Archive scope keeps none.
         let scoped = try await call("mail_messages_send_later", ["mailbox": "Archive"])
@@ -3813,12 +3815,14 @@ final class MailRunReadsTests: XCTestCase {
     }
 
     func testBusinessesListAndSearch() async throws {
-        let absent = try await call("mail_businesses_list")
-        XCTAssertEqual(absent.objectValue?["count"], .int(0))
-        XCTAssertTrue(
-            absent.objectValue?["unavailable"]?.objectValue?["businesses"]?.stringValue?
-                .contains("businesses table") ?? false
-        )
+        // Like the engine, a store whose index has no businesses table refuses
+        // the read by naming the table instead of inventing an empty list.
+        do {
+            _ = try await call("mail_businesses_list")
+            XCTFail("A store without a businesses table must refuse.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("businesses table"), "\(error)")
+        }
 
         try fixture.createBusinessesAndSendersTables()
 
@@ -3869,7 +3873,7 @@ final class MailRunReadsTests: XCTestCase {
     }
 
     func testStoreSchemaCensus() async throws {
-        let result = try await call("mail_store_schema")
+        let result = try await call("mail_index_schema")
         XCTAssertEqual(result.objectValue?["status"], "ok")
         let store = try XCTUnwrap(result.objectValue?["store"]?.objectValue)
         XCTAssertEqual(store["version"], .string("V10"))
@@ -3902,7 +3906,7 @@ final class MailRunReadsTests: XCTestCase {
 
         // An empty events table reports present-but-empty, as the engine does.
         try fixture.createEventsTable(populated: false)
-        let withEvents = try await call("mail_store_schema")
+        let withEvents = try await call("mail_index_schema")
         XCTAssertEqual(withEvents.objectValue?["features"]?.objectValue?["events"], "table_present_empty")
         XCTAssertEqual(withEvents.objectValue?["tables"]?.objectValue?["events"]?.objectValue?["count"], .int(0))
     }
@@ -3926,7 +3930,7 @@ final class MailRunReadsTests: XCTestCase {
 
         let vips = try await call("mail_vips_list")
         XCTAssertEqual(vips.objectValue?["count"], .int(2))
-        let entries = try XCTUnwrap(vips.objectValue?["itemListElement"]?.arrayValue)
+        let entries = try XCTUnwrap(vips.objectValue?["vips"]?.arrayValue)
         let alice = try XCTUnwrap(
             entries.first { $0.objectValue?["email"] == .string("alice@example.com") }?.objectValue
         )
@@ -3947,7 +3951,7 @@ final class MailRunReadsTests: XCTestCase {
             ]
         )
         let flags = try await call("mail_flags_list")
-        let flagItems = try XCTUnwrap(flags.objectValue?["itemListElement"]?.arrayValue)
+        let flagItems = try XCTUnwrap(flags.objectValue?["flags"]?.arrayValue)
         XCTAssertEqual(flagItems.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2])
         XCTAssertEqual(flagItems.map { $0.objectValue?["unreadCount"] }, [.int(2), .int(5)])
         XCTAssertEqual(flagItems.first?.objectValue?["key"], "flag-1")

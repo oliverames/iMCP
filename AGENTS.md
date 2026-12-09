@@ -8,7 +8,7 @@ This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/i
 | Folder (beside this checkout) | What it is | Public |
 |---|---|---|
 | `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
-| `../engines` | Assembles the Notes and Mail engines that iMCP Helper runs in builds from source; builds read `../engines/dist` (public builds embed none) | no |
+| `../engines` | Used to assemble the Notes and Mail engines iMCP Helper ran; the current assembly carries none (builds still read `../engines/dist`) | no |
 | `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
 | `../research` | Dated research notes and finished plans | no |
 | `../iMCP-worktrees`, `../engines-worktrees` | Worktrees for branches | - |
@@ -52,12 +52,11 @@ bundled inside `iMCP.app`. New protected work goes into that helper. A build sig
 with a team that has the HomeKit capability carries Home in it; the public download's
 helper has no HomeKit entitlement, and its Home tools explain that and change nothing.
 
-Notes and Mail control is native in the app now. Builds from source also embed engines
-that the helper runs as child processes, assembled outside the repository in `../engines`:
-the Notes engine's tools are all covered by native tools and retired, and the Mail engine
-stays bundled for `mail_run` and `mail_cli` and other pinned remainders, which have no
-native cover yet. Public builds embed no engines. Reminders has no engine since M8: the
-app does that work itself, in the sandbox.
+Notes and Mail control is native in the app. The engines that used to be assembled
+outside the repository in `../engines` are retired: every tool they offered is covered by
+a native tool, and a call to an old name is refused with its replacements. No build
+bundles engines now. Reminders has no engine since M8: the app does that work itself,
+in the sandbox.
 
 ## Invariants
 
@@ -122,7 +121,7 @@ The fork carries work that is not going upstream:
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
-  the engine tools appended to Notes and Mail, and `Scripts/embed-engines.sh`.
+  the retired Notes and Mail engine maps, and `Scripts/embed-engines.sh`.
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
   `TerminalSettingsView`. They run in the unsandboxed helper and use a private
   call to keep iMCP's permissions away from a program.
@@ -228,7 +227,7 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
   from 1Password, and leaves a draft release on `oliverames/iMCP-plus`. Publish it with `VERSION=<x.y.z>
   Scripts/release.sh publish` only after Oliver says so. Apps check
   `https://github.com/oliverames/imcp_plus/releases/latest/download/appcast.xml`; Debug builds and builds with the dev
-  bootstrap (Oliver's Macs, which keep the Notes and Mail engines) never check.
+  bootstrap (Oliver's Macs) never check.
 - An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
   Before pushing, this prints nothing:
   `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP+|Assets/m\.svg|blueprint-grid'`

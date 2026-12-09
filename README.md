@@ -57,7 +57,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Safari** | Not yet | Tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List |
 | **Music** | Playback, the catalog and your playlists | Also create playlists and add or remove their tracks |
 | **Terminal** | No | Offer your own command-line tools to AI apps, each with typed arguments and no shell |
-| **Helper** | A Home helper | One helper outside the sandbox that runs Terminal tools and, in builds from source, the Notes and Mail engines; the public download's copy has no HomeKit entitlement, so its Home tools explain that and change nothing |
+| **Helper** | A Home helper | One helper outside the sandbox that runs Terminal tools; the public download's copy has no HomeKit entitlement, so its Home tools explain that and change nothing |
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
 | **iPhone and iPad** | In progress | An app that shares Health, Alarms and Device data, shows every tool call, and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
@@ -256,7 +256,7 @@ Then follow the instructions for your AI app:
 
 Download `iMCP.zip` from [GitHub Releases](https://github.com/oliverames/iMCP-plus/releases/latest), unzip it, and move `iMCP.app` to Applications.
 The app file is still named `iMCP.app`, so the paths in the client settings below don't change.
-The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)), and no Notes or Mail engines: the Notes and Mail tools in the download are native.
+The public download includes iMCP+ Helper in the app, without the HomeKit entitlement (see [iMCP+ Helper](#imcp-helper)). The Notes and Mail tools are native in every build; the engines they replaced are retired.
 On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad.
 You can also [build it from source](#quick-start) with your own Apple Developer team.
 
@@ -1703,21 +1703,16 @@ In this fork, iMCP+ Helper is the one privileged process.
 It isn't sandboxed.
 A build signed with a team that has the HomeKit capability carries Home in it;
 the public download's helper has no HomeKit entitlement, so its Home tools explain that and change nothing.
-Builds from source can also carry engines in the helper: MCP servers whose tools join the Notes and Mail services.
-The Notes and Mail tools in the public download are native instead, and the download carries no engines.
+The Notes and Mail tools are native in every build, and no engines are bundled.
 Reminders has no engine: the app does that work itself with EventKit and ReminderKit,
 ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PARTY-NOTICES.md`).
-The Notes and Mail engines are assembled from local files that aren't part of this repository.
 
-A build from source reads engines from `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`):
-a Python 3.13 runtime in `python` and one folder per engine with its `engine.json`.
-[`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper,
-signs them with the app's identity, and fails the build when that folder is stale.
-The Notes engine's tools are all covered by native tools now and are retired:
+The Notes and Mail engines used to be assembled from local files outside this repository.
+Every tool they offered is covered by a native tool now, and its old name is retired:
 a call to one is refused with the native tools that replace it.
-The Mail engine stays bundled for `mail_run` and `mail_cli` and other pinned remainders,
-which have no native cover yet; its retired map is not active.
-A build without engines has no engine tools.
+A build from source still reads `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`)
+and [`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) still fails the build when that folder is stale,
+but the current assembly carries no engines, so a build has no engine tools.
 In the public download the helper still runs Terminal tools and the Voice Memos rename,
 and its Home tools explain the missing entitlement.
 
