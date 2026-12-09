@@ -77,6 +77,7 @@
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
 		A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */; };
 		ECF000000000000000000011 /* EngineCoverageConformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */; };
+		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
 		F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A700000000000000000010 /* NotesFixtureTests.swift */; };
 		F1A800000000000000000011 /* MailFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A800000000000000000010 /* MailFixtureTests.swift */; };
 		ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000020 /* ../../App/Services/Notes.swift */; };
@@ -428,6 +429,7 @@
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
 		A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineNeedsAppTests.swift; sourceTree = "<group>"; };
 		ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineCoverageConformanceTests.swift; sourceTree = "<group>"; };
+		NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesSharedSelectorProbeTests.swift; sourceTree = "<group>"; };
 		F1A700000000000000000010 /* NotesFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFixtureTests.swift; sourceTree = "<group>"; };
 		F1A800000000000000000010 /* MailFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailFixtureTests.swift; sourceTree = "<group>"; };
 		ECF000000000000000000020 /* ../../App/Services/Notes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Notes.swift; sourceTree = "<group>"; };
@@ -1052,6 +1054,7 @@
 				A50000000000000000000010 /* MailTests.swift */,
 				A50000000000000000000011 /* ../../App/Services/Mail.swift */,
 				ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */,
+				NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */,
 				F1A700000000000000000010 /* NotesFixtureTests.swift */,
 				F1A800000000000000000010 /* MailFixtureTests.swift */,
 				ECF000000000000000000020 /* ../../App/Services/Notes.swift */,
@@ -1750,6 +1753,7 @@
 				A30000000000000000000020 /* HomeToolsTests.swift in Sources */,
 				E7C200000000000000000010 /* EngineTests.swift in Sources */,
 				ECF000000000000000000011 /* EngineCoverageConformanceTests.swift in Sources */,
+				NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */,
 				F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */,
 				F1A800000000000000000011 /* MailFixtureTests.swift in Sources */,
 				ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */,
