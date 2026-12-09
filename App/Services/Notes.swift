@@ -1151,6 +1151,117 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The engine-shaped record a templated export renders for a note named by its scripting id,
+    /// built from one database snapshot: the note's contents as blocks, its snapshot tags, and each
+    /// attachment's file as TopoText finds it. Tables carry the rows TopoText decoded (none when it
+    /// could not, and the renderer warns `table_decode_failed`); drawings carry SVG decoded through
+    /// the NotesShared bridge (`drawing.get`, as `notes_list_drawings` reads it, then
+    /// `NotesDrawingSVG`), and a drawing with no strokes decoded — Private Notes features off, the
+    /// bridge missing or refusing, or a Paper fallback image — carries none, so the renderer warns
+    /// `drawing_decode_failed` instead of fabricating an asset. Nil when the note has no database
+    /// record or is locked; the caller then falls back to the note's scripting body.
+    func templateRecord(ofScriptedNote scriptingID: String) async throws -> [String: Any]? {
+        guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
+            let id = TopoText.Note.ID(uuid)
+        else { return nil }
+        try checkDatabaseAccess()
+        let gathered = try await withStore { store in
+            try await store.withSnapshot {
+                snapshot
+                    -> (
+                        note: TopoText.Note, content: TopoText.Note.Content, folders: [TopoText.Folder],
+                        tags: [TopoText.Note.Tag], fileURLs: [String: URL], attachmentIDs: [String]
+                    )?
+                in
+                let note = try snapshot.note(for: id)
+                guard !note.isLocked else { return nil }
+                let content = try snapshot.content(for: id)
+                let folders = try snapshot.folders()
+                // A database that can't supply tags still gives the record without them;
+                // the caller's tag fallback below reads the body's own hashtags.
+                let tags = try readIfSupported { try snapshot.tags(for: [id]) }?[id] ?? []
+                var fileURLs: [String: URL] = [:]
+                var attachmentIDs: [String] = []
+                var seen: Set<TopoText.Note.Attachment.ID> = []
+                for paragraph in content.paragraphs {
+                    for attachment in paragraph.runs.compactMap(\.attachment)
+                    where !attachment.kind.isInline && seen.insert(attachment.id).inserted {
+                        attachmentIDs.append(attachment.id.description.uppercased())
+                        // A missing file is normal: Notes keeps some attachments only in iCloud.
+                        if let url = try? snapshot.fileURL(for: attachment.id) {
+                            fileURLs[attachment.id.description.uppercased()] = url
+                        }
+                    }
+                }
+                return (note, content, folders, tags, fileURLs, attachmentIDs)
+            }
+        }
+        guard let gathered else { return nil }
+        let (note, content, folders, tags, fileURLs, attachmentIDs) = gathered
+
+        // Drawing SVG, decoded by the bridge the way notes_list_drawings decodes it. Only a note
+        // with a drawing asks the bridge, and any failure leaves the drawing without SVG (the
+        // renderer warns and omits it), never a fabricated asset.
+        var drawingSVG: [String: String] = [:]
+        let hasDrawing = content.paragraphs.contains { paragraph in
+            paragraph.runs.contains { $0.attachment?.kind == .drawing }
+        }
+        if hasDrawing, NotesPrivate.isEnabled(),
+            let result = try? await NotesPrivate.perform(
+                NotesPrivate.Request(action: "drawing.get", args: ["id": scriptingID])
+            )
+        {
+            for entry in NotesPrivate.drawingsWithSVG(result)["drawings"] as? [[String: Any]] ?? [] {
+                guard let identifier = entry["attachmentIdentifier"] as? String,
+                    let svg = entry["svg"] as? String, !svg.isEmpty
+                else { continue }
+                drawingSVG[identifier.uppercased()] = svg
+            }
+        }
+
+        // The numeric ids the renderer orders an export's attachments by (creation order), from
+        // the scripting ids the mapper already knows; a note or attachment the mapper can't name
+        // keeps the record's body order instead.
+        var attachmentNumericIDs: [String: Int64] = [:]
+        if !attachmentIDs.isEmpty,
+            let scripts = try? await idMapper.scriptIDs(forUUIDs: attachmentIDs, kind: .attachment)
+        {
+            for (uuid, scriptID) in scripts {
+                if let parsed = NotesScriptID(scriptID) {
+                    attachmentNumericIDs[uuid.uppercased()] = parsed.primaryKey
+                }
+            }
+        }
+        var numericID: Int64?
+        if let scripts = try? await idMapper.scriptIDs(forUUIDs: [id.description], kind: .note),
+            let scriptID = scripts[id.description.uppercased()], let parsed = NotesScriptID(scriptID)
+        {
+            numericID = parsed.primaryKey
+        }
+
+        let folder = note.folderID.flatMap { folderID in folders.first { $0.id == folderID } }
+        // Snapshot tag records first; a database that supplied none still has the body's hashtags.
+        let tagNames =
+            tags.isEmpty
+            ? NoteTraits(content: content).tags.map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
+            : tags.map(\.name)
+        return NotesTemplateExporter.topoRecord(
+            identifier: id.description,
+            numericID: numericID,
+            title: note.title,
+            folder: folder?.name ?? "",
+            account: folder?.account?.name ?? "iCloud",
+            created: note.creationDate,
+            modified: note.modificationDate,
+            tags: tagNames,
+            folderIdentifier: note.folderID?.description,
+            content: content,
+            fileURLs: fileURLs,
+            attachmentNumericIDs: attachmentNumericIDs,
+            drawingSVG: drawingSVG
+        )
+    }
+
     func traits(ofScriptedNote scriptingID: String) async throws -> NoteTraits {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)

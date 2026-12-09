@@ -1332,6 +1332,397 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: writtenPath))
     }
 
+    // MARK: - Template records from TopoText
+
+    private func topoRun(
+        _ id: String,
+        type: String,
+        text: String? = nil,
+        title: String? = nil,
+        fileName: String? = nil,
+        table: TopoText.Note.Table? = nil
+    ) -> Run {
+        Run(
+            text: "\u{FFFC}",
+            attachment: TopoText.Note.Attachment(
+                id: TopoText.Note.Attachment.ID(id)!,
+                typeIdentifier: type,
+                displayText: text,
+                title: title,
+                fileName: fileName,
+                table: table
+            )
+        )
+    }
+
+    private func topoRecord(
+        _ paragraphs: [Paragraph],
+        fileURLs: [String: URL] = [:],
+        attachmentNumericIDs: [String: Int64] = [:],
+        drawingSVG: [String: String] = [:]
+    ) -> [String: Any] {
+        NotesTemplateExporter.topoRecord(
+            identifier: noteUUID,
+            numericID: 12,
+            title: "Plan",
+            folder: "Work",
+            account: "iCloud",
+            created: Date(timeIntervalSince1970: 0),
+            modified: Date(timeIntervalSince1970: 60),
+            tags: ["travel"],
+            folderIdentifier: folderUUID,
+            content: Content(paragraphs: paragraphs),
+            fileURLs: fileURLs,
+            attachmentNumericIDs: attachmentNumericIDs,
+            drawingSVG: drawingSVG
+        )
+    }
+
+    /// A record dictionary is not Sendable, so a fake lookup hands it over in a box.
+    private final class TemplateRecordBox: @unchecked Sendable {
+        let record: [String: Any]?
+        init(_ record: [String: Any]?) { self.record = record }
+    }
+
+    private func recordLookup(_ record: [String: Any]?) -> NotesTemplateRecordLookup {
+        let box = TemplateRecordBox(record)
+        return { _ in box.record }
+    }
+
+    private func topoTable(_ rows: [[String]]) -> TopoText.Note.Table {
+        TopoText.Note.Table(
+            rows: rows.map { row in
+                row.map { Content(paragraphs: [Paragraph(runs: [Run(text: $0)])]) }
+            }
+        )
+    }
+
+    func testTopoTemplateRecordCarriesBlocksTagsTokensAndDecodedBlobs() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-topo-record-\(UUID().uuidString)")
+        let source = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = source.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M 0 0 L 1 1\"/></svg>"
+        let record = topoRecord(
+            [
+                Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+                Paragraph(style: .init(kind: .heading), runs: [Run(text: "Heading")]),
+                Paragraph(runs: [
+                    Run(text: "Book "),
+                    Run(text: "flights", isBold: true),
+                    topoRun(
+                        "T1",
+                        type: "com.apple.notes.inlinetextattachment.hashtag",
+                        text: "#Travel"
+                    ),
+                    Run(text: " now"),
+                ]),
+                Paragraph(style: .init(kind: .checklist, isChecked: true), runs: [Run(text: "Passport")]),
+                Paragraph(runs: [
+                    Run(text: "Table: "),
+                    topoRun(
+                        "TB1",
+                        type: "com.apple.notes.table",
+                        table: topoTable([["Feature", "Status"], ["Templates", "Ready"]])
+                    ),
+                ]),
+                Paragraph(runs: [
+                    Run(text: "Draw: "),
+                    topoRun("D1", type: "com.apple.paper", fileName: "sketch"),
+                ]),
+                Paragraph(runs: [
+                    Run(text: "Pic: "),
+                    topoRun("I1", type: "public.png", fileName: "photo.png"),
+                ]),
+                Paragraph(runs: [topoRun("M1", type: "public.png", fileName: "gone.png")]),
+            ],
+            fileURLs: ["I1": photo],
+            attachmentNumericIDs: ["I1": 41, "TB1": 42, "D1": 43],
+            drawingSVG: ["D1": svg]
+        )
+
+        XCTAssertEqual(record["identifier"] as? String, noteUUID)
+        XCTAssertEqual((record["id"] as? NSNumber)?.intValue, 12)
+        XCTAssertEqual(record["tags"] as? [String], ["travel"])
+        let blocks = record["blocks"] as? [[String: Any]] ?? []
+        XCTAssertEqual(
+            blocks.map { $0["style"] as? String },
+            ["title", "heading", "body", "checklist", "body", "body", "body", "body"]
+        )
+        XCTAssertEqual(blocks[3]["checked"] as? Bool, true)
+        XCTAssertEqual((blocks[3]["index"] as? NSNumber)?.intValue, 0)
+        XCTAssertEqual(blocks[3]["identifier"] as? String, noteUUID)
+        XCTAssertEqual(blocks[3]["folderIdentifier"] as? String, folderUUID)
+        let bodyRuns = blocks[2]["runs"] as? [[String: Any]] ?? []
+        XCTAssertEqual(bodyRuns[1]["bold"] as? Bool, true)
+        XCTAssertEqual(bodyRuns[2]["attachmentIdentifier"] as? String, "T1")
+
+        let tokens = record["tokenRuns"] as? [[String: Any]] ?? []
+        XCTAssertEqual(tokens.count, 1)
+        XCTAssertEqual(tokens.first?["uti"] as? String, "com.apple.notes.inlinetextattachment.hashtag")
+        XCTAssertEqual(tokens.first?["tokenContentIdentifier"] as? String, "#Travel")
+        XCTAssertEqual(tokens.first?["displayText"] as? String, "#Travel")
+
+        let attachments = record["attachments"] as? [[String: Any]] ?? []
+        XCTAssertEqual(attachments.map { $0["identifier"] as? String }, ["TB1", "D1", "I1", "M1"])
+        XCTAssertEqual(attachments.map { $0["kind"] as? String }, ["table", "drawing", "image", "image"])
+        XCTAssertEqual(
+            attachments[0]["rows"] as? [[String]],
+            [["Feature", "Status"], ["Templates", "Ready"]]
+        )
+        XCTAssertEqual(attachments[1]["svg"] as? String, svg)
+        XCTAssertEqual((attachments[2]["id"] as? NSNumber)?.intValue, 41)
+        XCTAssertEqual(attachments[2]["paths"] as? [String], [photo.path])
+        XCTAssertNil(attachments[3]["paths"], "a missing file carries no path for the resolver")
+
+        // The record renders blocks, runs, the hashtag token, the decoded table, the drawing
+        // SVG asset, and the identified image inline; the missing image warns once, by id.
+        let rendered = try NotesTemplateExporter.render(
+            template: try qaTemplate(),
+            records: [record],
+            outputParent: root
+        )
+        XCTAssertTrue(rendered.markdown.contains("## Heading"), rendered.markdown)
+        XCTAssertTrue(rendered.markdown.contains("Book **flights**#Travel now"), rendered.markdown)
+        XCTAssertTrue(rendered.markdown.contains("- [x] Passport"), rendered.markdown)
+        XCTAssertTrue(
+            rendered.markdown.contains("| Feature | Status |\n| --- | --- |\n| Templates | Ready |"),
+            rendered.markdown
+        )
+        XCTAssertTrue(rendered.markdown.contains("Pic: ![photo.png]("), rendered.markdown)
+        XCTAssertEqual(rendered.warnings.map(\.code), ["missing_asset"])
+        XCTAssertEqual(rendered.warnings.map(\.attachmentIdentifier), ["M1"])
+        XCTAssertEqual(rendered.warnings.first?.noteId, "12")
+        let drawingAsset = try XCTUnwrap(rendered.assets.first { $0.hasSuffix(".svg") }, "\(rendered.assets)")
+        XCTAssertEqual(try String(contentsOfFile: drawingAsset, encoding: .utf8), svg)
+        let imageAsset = try XCTUnwrap(rendered.assets.first { $0.hasSuffix(".png") }, "\(rendered.assets)")
+        XCTAssertEqual(try String(contentsOfFile: imageAsset, encoding: .utf8), "PNGDATA")
+
+        // The scripting body fallback renders the same note as plain lines: no heading mark,
+        // no checklist state, no table.
+        let item = NotesExportItem(try NotesScriptNote(fields: noteFields()), uuid: noteUUID)
+        let fallback = try NotesTemplateExporter.render(
+            template: try qaTemplate(),
+            items: [item]
+        )
+        XCTAssertEqual(fallback.markdown, "# Plan\n\nline\n")
+        XCTAssertNotEqual(rendered.markdown, fallback.markdown)
+    }
+
+    func testTopoTemplateRecordWithoutDecodesWarnsAndOmits() throws {
+        let record = topoRecord([
+            Paragraph(runs: [
+                Run(text: "T "),
+                topoRun("TB1", type: "com.apple.notes.table"),
+            ]),
+            Paragraph(runs: [
+                Run(text: "D "),
+                topoRun("D1", type: "com.apple.paper", fileName: "sketch"),
+            ]),
+        ])
+        let attachments = record["attachments"] as? [[String: Any]] ?? []
+        XCTAssertNil(attachments.first { $0["identifier"] as? String == "TB1" }?["rows"])
+        XCTAssertNil(attachments.first { $0["identifier"] as? String == "D1" }?["svg"])
+
+        let rendered = try NotesTemplateExporter.render(
+            template: try qaTemplate(),
+            records: [record]
+        )
+        XCTAssertEqual(rendered.markdown, "# Plan\n\nT \n\nD \n")
+        XCTAssertEqual(rendered.warnings.map(\.code), ["table_decode_failed", "drawing_decode_failed"])
+        XCTAssertEqual(rendered.warnings.map(\.attachmentIdentifier), ["TB1", "D1"])
+        XCTAssertEqual(rendered.assets, [], "no fabricated assets")
+    }
+
+    func testExportToDownloadsWithTemplateRecordLookupRendersTheRecord() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let templateDirectory = root.appendingPathComponent("Templates")
+        let photo = root.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M 0 0 L 2 2\"/></svg>"
+        let record = topoRecord(
+            [
+                Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+                Paragraph(runs: [
+                    Run(text: "Scripting says "),
+                    Run(text: "different", isBold: true),
+                ]),
+                Paragraph(style: .init(kind: .checklist), runs: [Run(text: "Pack")]),
+                Paragraph(runs: [
+                    topoRun(
+                        "TB1",
+                        type: "com.apple.notes.table",
+                        table: topoTable([["Feature", "Status"], ["Templates", "Ready"]])
+                    )
+                ]),
+                Paragraph(runs: [topoRun("D1", type: "com.apple.paper", fileName: "sketch")]),
+                Paragraph(runs: [
+                    Run(text: "Pic: "),
+                    topoRun("I1", type: "public.png", fileName: "photo.png"),
+                ]),
+            ],
+            fileURLs: ["I1": photo],
+            drawingSVG: ["D1": svg]
+        )
+        let runner = FakeRunner(
+            plain: "Plan\nline",
+            html: "<div><h1>Plan</h1></div><div>line</div>",
+            attachmentCount: 3
+        )
+        let recorded = recordLookup(record)
+        let all = tools(
+            runner: runner,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateDirectory: templateDirectory,
+            templateRecordLookup: recorded
+        )
+
+        let exported = try await all["notes_export_to_downloads"]!([
+            "template": "standard-markdown", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(exported?["filename"]?.stringValue, "Plan.md")
+        XCTAssertNil(exported?["warnings"]?.objectValue, "\(String(describing: exported))")
+        let writtenPath = try XCTUnwrap(exported?["path"]?.stringValue)
+        let written = try String(contentsOfFile: writtenPath, encoding: .utf8)
+        XCTAssertTrue(
+            written.hasPrefix("# Plan\n\nScripting says **different**\n\n- [ ] Pack\n"),
+            written
+        )
+        XCTAssertTrue(
+            written.contains("| Feature | Status |\n| --- | --- |\n| Templates | Ready |"),
+            written
+        )
+        XCTAssertTrue(written.contains("Pic: ![photo.png](Plan.assets/photo-"), written)
+        let assets = exported?["assets"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        let drawingAsset = try XCTUnwrap(assets.first { $0.hasSuffix(".svg") }, "\(assets)")
+        XCTAssertEqual(try String(contentsOfFile: drawingAsset, encoding: .utf8), svg)
+        XCTAssertTrue(assets.contains { $0.hasSuffix(".png") }, "\(assets)")
+
+        // The same export with no record renders the scripting body instead: plain lines,
+        // no checklist state, no decoded table or drawing.
+        let fallbackTools = tools(
+            runner: runner,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateDirectory: templateDirectory
+        )
+        let fallbackExport = try await fallbackTools["notes_export_to_downloads"]!([
+            "template": "standard-markdown", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        let fallbackPath = try XCTUnwrap(fallbackExport?["path"]?.stringValue)
+        XCTAssertEqual(try String(contentsOfFile: fallbackPath, encoding: .utf8), "# Plan\n\nline\n")
+        let fallbackWarnings = fallbackExport?["warnings"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(fallbackWarnings.map { $0["code"]?.stringValue }, ["missing_asset"])
+    }
+
+    func testExportWithTemplateRecordLookupWarnsOnceAndFallsBackOnFailure() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let templateDirectory = root.appendingPathComponent("Templates")
+        let record = topoRecord([
+            Paragraph(style: .init(kind: .title), runs: [Run(text: "Plan")]),
+            Paragraph(style: .init(kind: .heading), runs: [Run(text: "Record heading")]),
+            Paragraph(runs: [topoRun("M1", type: "public.png", fileName: "gone.png")]),
+        ])
+        let runner = FakeRunner(
+            plain: "Plan\nline",
+            html: "<div><h1>Plan</h1></div><div>line</div>",
+            attachmentCount: 1
+        )
+        let recorded = recordLookup(record)
+        let all = tools(
+            runner: runner,
+            templateDirectory: templateDirectory,
+            templateRecordLookup: recorded
+        )
+        let exported = try await all["notes_export"]!([
+            "template": "standard-markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        let text = try XCTUnwrap(exported?["text"]?.stringValue)
+        XCTAssertTrue(text.contains("## Record heading"), text)
+        let warnings = try XCTUnwrap(exported?["warnings"]?.arrayValue).compactMap(\.objectValue)
+        XCTAssertEqual(warnings.map { $0["code"]?.stringValue }, ["missing_asset"])
+        XCTAssertEqual(warnings.first?["attachmentIdentifier"]?.stringValue, "M1")
+        XCTAssertEqual(warnings.first?["noteId"]?.intValue, 12)
+
+        // A record that can't be read falls back to the scripting body, warned per note.
+        let failed: NotesTemplateRecordLookup = { _ in throw LookupFailed() }
+        let fallbackTools = tools(
+            runner: runner,
+            templateDirectory: templateDirectory,
+            templateRecordLookup: failed
+        )
+        let fallback = try await fallbackTools["notes_export"]!([
+            "template": "standard-markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(fallback?["text"]?.stringValue, "# Plan\n\nline\n")
+        let fallbackWarnings = try XCTUnwrap(fallback?["warnings"]?.arrayValue).compactMap(\.objectValue)
+        XCTAssertEqual(fallbackWarnings.map { $0["code"]?.stringValue }, ["missing_asset"])
+        XCTAssertEqual(fallbackWarnings.first?["noteId"]?.stringValue, noteUUID)
+        XCTAssertNil(fallbackWarnings.first?["attachmentIdentifier"]?.stringValue)
+    }
+
+    func testTemplateRecordGalleryAndTrailingAttachmentsThroughDownloads() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let templateDirectory = root.appendingPathComponent("Templates")
+        let first = root.appendingPathComponent("one.png")
+        let second = root.appendingPathComponent("two.png")
+        try Data("ONE".utf8).write(to: first)
+        try Data("TWO".utf8).write(to: second)
+        // A record whose gallery carries its children, plus a link no block placed: the
+        // gallery renders in place of its (absent) marker as a trailing attachment, then
+        // the unplaced link trails it, in creation order.
+        var record = try qaRecord(
+            blocks: #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"body","text":"Body"}]"#
+        )
+        record["attachments"] = [
+            [
+                "id": 10, "identifier": "GAL", "kind": "other", "uti": "com.apple.notes.gallery",
+                "children": [
+                    [
+                        "id": 21, "identifier": "G1", "kind": "image", "uti": "public.png",
+                        "filename": "one.png", "paths": [first.path],
+                    ] as [String: Any],
+                    [
+                        "id": 22, "identifier": "G2", "kind": "image", "uti": "public.png",
+                        "filename": "two.png", "paths": [second.path],
+                    ] as [String: Any],
+                ] as [Any],
+            ] as [String: Any],
+            [
+                "id": 11, "identifier": "LINK1", "kind": "url", "uti": "public.url",
+                "title": "Site", "url": "https://example.com/a b",
+            ] as [String: Any],
+        ]
+        record["title"] = "Plan"
+        let recorded = recordLookup(record)
+        let all = tools(
+            runner: FakeRunner(attachmentCount: 2),
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateDirectory: templateDirectory,
+            templateRecordLookup: recorded
+        )
+        let exported = try await all["notes_export_to_downloads"]!([
+            "template": "standard-markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertNil(exported?["warnings"]?.objectValue, "\(String(describing: exported))")
+        let writtenPath = try XCTUnwrap(exported?["path"]?.stringValue)
+        let written = try String(contentsOfFile: writtenPath, encoding: .utf8)
+        let oneRange = try XCTUnwrap(written.range(of: "![one.png]("), written)
+        let twoRange = try XCTUnwrap(written.range(of: "![two.png]("), written)
+        let linkRange = try XCTUnwrap(written.range(of: "[Site](https://example.com/a%20b)"), written)
+        XCTAssertTrue(oneRange.lowerBound < twoRange.lowerBound, written)
+        XCTAssertTrue(twoRange.lowerBound < linkRange.lowerBound, written)
+        let assets = exported?["assets"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertEqual(assets.count, 2, "\(assets)")
+    }
+
     // MARK: - Tools
 
     private final class FakeRunner: NotesScriptRunning {
@@ -1413,6 +1804,7 @@ final class NotesOrganizeTests: XCTestCase {
         savedSearchFile: URL? = nil,
         mapper: FakeNotesIDMapper? = nil,
         exportAssetLookup: NotesExportAssetLookup? = nil,
+        templateRecordLookup: NotesTemplateRecordLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
@@ -1435,6 +1827,7 @@ final class NotesOrganizeTests: XCTestCase {
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
                 exportAssetLookup: exportAssetLookup,
+                templateRecordLookup: templateRecordLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
                 rich: rich,
