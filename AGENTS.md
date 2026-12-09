@@ -205,7 +205,7 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
-  bootstrap and with no engines (Reminders is native since M8; the Helper joins public builds with #54), and
+  bootstrap and with no engines (Reminders is native since M8; the Helper ships in public builds), and
   refuses an app that carries the bootstrap or any engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
   back, even after a failure. It notarizes (keychain profile, or the Ames Consulting
   App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "imcp_plus Sparkle EdDSA"

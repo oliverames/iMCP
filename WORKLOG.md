@@ -1,3 +1,23 @@
+## 2026-12-09 - Remote sessions: stale streams no longer strand the session cap
+
+**What changed**: Remote sessions leaked until Claude's connector lost its tools mid-conversation (reported with a screenshot 2026-12-09). A session whose SSE stream stayed open was never idle-closed (`openStreams == 0` was required) and never evictable (capacity eviction also only considered zero-stream sessions), so streams whose client vanished into a dead relay accumulated to the 16-session cap and every new session got 503. The idle sweep now closes any session silent past the timeout — requests, not open streams, are the liveness signal — capacity evicts the stalest session even with open streams (503 only when every slot is a session still starting), and both paths log. Also fixed a scheduling race in `NotesTranscription.withTimeout` made visible under load by giving the operation a deterministic head start over the timer, with the test clock suspending briefly instead of returning instantly.
+
+**Verified**: RemoteAccessBindingTests pass including two new regressions (stale open-stream session swept at next start; capacity evicts stalest open-stream session instead of refusing); NotesTranscriptionTests pass three consecutive runs.
+
+**Not verified**: nothing live was done against a real Claude session. The hub relay's own stream-close handling (whether the Worker closes the Mac-side stream when the browser side dies) is the remaining half to audit; live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - Notes drawing reads: strokes and SVG (engines#10)
+
+**What changed**: Drawing reads are native. A new bridge `drawing.get` action decodes classic drawings (`PKDrawing` from their mergeable data, mirroring the engine helper's caps and drops) and Paper attachments (system drawings helper first, stored blob as fallback), returning engine-shaped stroke JSON; `notes_list_drawings` shapes it with a Swift port of the engine's drawing-to-SVG conversion (cross-checked byte-identical on fixtures) and a joined `svg`. `notes_structure` objects now carry `drawing`/`paper` kinds so attachments are discoverable, and `notes_status` reports paper vector decode available. Paper shapes are not read (the engine's own macOS 27 path is strokes-only too), and when nothing vector-decodes the entry reports `raster-fallback` with no SVG rather than faking one. Built by a subagent in its own worktree and integrated here.
+
+**Verified**: targeted Notes/NotesPrivate/NotesEdit/NotesRecover suites pass (241 tests); changed files format-clean.
+
+**Not verified**: no live call was made. The `drawingsForAttachment:` helper path and `attachmentInContext:` resolution are compile-verified only, and the preview PNG size check can refuse renderings PencilKit rounds differently; live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Notes Tier 4: escape-hatch reads and templates (engines#10)
 
 **What changed**: The read side of the escape hatches is native. `notes_attachment_bytes` returns any attachment's bytes (base64, size, SHA-256; previews refused, locked notes refused, 8 MiB default / 25 MiB max enforced before reading). Templates are a native store mirroring the engine's (slug rules, no-replace without force, a Swift port of its validator) behind list/show/validate/save/delete tools; template files and stdin stay refused. The full read/run command audit is recorded on engines#10: most commands map fully; drawing/paper SVG reads, sync nudge/push, and the export template renderer remain named blockers, and `notes_read_command`/`notes_run` stay until those land.

@@ -331,7 +331,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 15)
+        XCTAssertEqual(listed.count, 17)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -2479,6 +2479,197 @@ final class NotesPrivateTests: XCTestCase {
         let create = try XCTUnwrap(tools.first { $0.name == "notes_create_smart_folder" })
         XCTAssertEqual(create.annotations.destructiveHint, false)
     }
+
+    // MARK: Sync nudge and push
+
+    func testSyncToolsAreWrites() {
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_nudge", arguments: [:]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_nudge", arguments: ["ids": [id]]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_push", arguments: [:]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_sync_push", arguments: ["timeout": 5]))
+    }
+
+    /// Stand-in Notes for the sync tools: pending reads are scripted, touches recorded, and Notes starts
+    /// (and stays) running unless a test says otherwise. Nothing real is asked of Notes.
+    private func syncNudgeEnvironment(recorder: SyncFake) -> NotesUploadNudge.Environment {
+        .init(
+            isNotesRunning: { recorder.running },
+            pendingNoteIDs: { [recorder] among in
+                recorder.recordAsk(among)
+                return recorder.next()?.filter { among.contains($0) }
+            },
+            allPendingNoteIDs: { [recorder] in recorder.next() },
+            touch: { [recorder] ids in
+                recorder.recordTouch(ids)
+                return ids
+            },
+            sleep: { _ in }
+        )
+    }
+
+    private func syncPushEnvironment(recorder: SyncFake) -> NotesSyncPush.Environment {
+        .init(
+            isNotesRunning: { recorder.running },
+            quitNotes: {
+                recorder.quitCalls += 1
+                recorder.running = false
+            },
+            launchNotes: {
+                recorder.launchCalls += 1
+                recorder.running = true
+            },
+            syncStatus: {
+                recorder.statusCalls += 1
+                return ["uploadPending": 0]
+            },
+            sleep: { _ in }
+        )
+    }
+
+    private func syncDefaults(writes: Bool) -> UserDefaults {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        NotesWriteTools.setWritesEnabled(writes, in: defaults)
+        return defaults
+    }
+
+    func testSyncNudgeRunsThroughTheGateAndReportsTheOutcome() async throws {
+        let recorder = SyncFake(script: [[id], []])
+        let result = try await NotesPrivate.run(
+            tool: "notes_sync_nudge",
+            arguments: ["timeout": 30, "wait": 0],
+            defaults: syncDefaults(writes: true),
+            syncNudgeEnvironment: syncNudgeEnvironment(recorder: recorder)
+        )
+        XCTAssertEqual(result["status"] as? String, "uploaded")
+        XCTAssertEqual(result["verified"] as? Bool, true)
+        XCTAssertEqual(result["touched"] as? [String], [id])
+        XCTAssertEqual(result["pending"] as? [String], [])
+        XCTAssertEqual(recorder.touched, [[id]])
+    }
+
+    func testSyncNudgeTimedOutIsUnverifiedAndWarns() async throws {
+        let recorder = SyncFake(script: [[id]])
+        let result = try await NotesPrivate.run(
+            tool: "notes_sync_nudge",
+            arguments: ["ids": [id], "timeout": 1, "wait": 0],
+            defaults: syncDefaults(writes: true),
+            syncNudgeEnvironment: syncNudgeEnvironment(recorder: recorder)
+        )
+        XCTAssertEqual(result["status"] as? String, "timed_out")
+        XCTAssertEqual(result["verified"] as? Bool, false)
+        XCTAssertNotNil(result["warning"] as? String)
+        XCTAssertEqual(result["pending"] as? [String], [id])
+    }
+
+    func testSyncPushRunsThroughTheGateAndReportsTheRelaunch() async throws {
+        let recorder = SyncFake(script: [])
+        let result = try await NotesPrivate.run(
+            tool: "notes_sync_push",
+            arguments: ["timeout": 30],
+            defaults: syncDefaults(writes: true),
+            syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+        )
+        XCTAssertEqual(result["status"] as? String, "scheduled")
+        XCTAssertEqual(result["uploadVerified"] as? Bool, false)
+        XCTAssertEqual(result["verified"] as? Bool, true)
+        XCTAssertEqual(result["timeout"] as? Int, 30)
+        XCTAssertEqual(recorder.quitCalls, 1)
+        XCTAssertEqual(recorder.launchCalls, 1)
+        XCTAssertEqual(recorder.statusCalls, 1)
+    }
+
+    func testSyncToolsRefuseWhileWritesAreOffWithoutTouchingAnything() async {
+        for (tool, arguments) in [
+            ("notes_sync_nudge", ["timeout": 30] as [String: Any]),
+            ("notes_sync_push", ["timeout": 30] as [String: Any]),
+        ] {
+            let recorder = SyncFake(script: [[id]])
+            do {
+                _ = try await NotesPrivate.run(
+                    tool: tool,
+                    arguments: arguments,
+                    defaults: syncDefaults(writes: false),
+                    syncNudgeEnvironment: syncNudgeEnvironment(recorder: recorder),
+                    syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+                )
+                XCTFail("expected writes_disabled for \(tool)")
+            } catch let error as NotesPrivate.Failure {
+                XCTAssertEqual(error.code, "writes_disabled", tool)
+            } catch { XCTFail("\(error)") }
+            XCTAssertTrue(recorder.touched.isEmpty, tool)
+            XCTAssertEqual(recorder.quitCalls, 0, tool)
+            XCTAssertEqual(recorder.launchCalls, 0, tool)
+        }
+    }
+
+    func testSyncToolArgumentsAreValidatedBeforeAnythingRuns() async {
+        let recorder = SyncFake(script: [[id]])
+        let environment = syncNudgeEnvironment(recorder: recorder)
+        let push = syncPushEnvironment(recorder: recorder)
+        func code(_ tool: String, _ arguments: [String: Any]) async -> String? {
+            do {
+                _ = try await NotesPrivate.run(
+                    tool: tool,
+                    arguments: arguments,
+                    defaults: syncDefaults(writes: true),
+                    syncNudgeEnvironment: environment,
+                    syncPushEnvironment: push
+                )
+                return nil
+            } catch let error as NotesPrivate.Failure { return error.code } catch { return "\(error)" }
+        }
+        func check(_ tool: String, _ arguments: [String: Any], _ expected: String?) async {
+            let actual = await code(tool, arguments)
+            XCTAssertEqual(actual, expected, "\(tool) \(arguments)")
+        }
+        await check("notes_sync_nudge", ["timeout": 0], "invalid_timeout")
+        await check("notes_sync_nudge", ["timeout": 601], "invalid_timeout")
+        await check("notes_sync_nudge", ["timeout": 1.5], "invalid_timeout")
+        await check("notes_sync_nudge", ["timeout": "30"], "invalid_timeout")
+        await check("notes_sync_nudge", ["wait": -1], "invalid_wait")
+        await check("notes_sync_nudge", ["wait": 61], "invalid_wait")
+        await check("notes_sync_nudge", ["ids": []], "invalid_ids")
+        await check("notes_sync_nudge", ["ids": ["nope"]], "invalid_id")
+        XCTAssertTrue(recorder.touched.isEmpty)
+        await check(
+            "notes_sync_nudge",
+            ["ids": ["8f3c2d10-1111-4222-8333-444455556666", "8F3C2D10-1111-4222-8333-444455556666"]],
+            nil
+        )
+        await check("notes_sync_nudge", ["bogus": 1], "unknown_property")
+        await check("notes_sync_push", ["timeout": 0], "invalid_timeout")
+        await check("notes_sync_push", ["verifyFolders": ["F"]], "unknown_property")
+    }
+
+    func testSyncToolsAreOfferedAsWrites() throws {
+        let tools = NotesPrivateTools.all(defaults: suite())
+        let nudge = try XCTUnwrap(tools.first { $0.name == "notes_sync_nudge" })
+        XCTAssertEqual(nudge.annotations.readOnlyHint, false)
+        XCTAssertEqual(nudge.annotations.destructiveHint, false)
+        let push = try XCTUnwrap(tools.first { $0.name == "notes_sync_push" })
+        XCTAssertEqual(push.annotations.readOnlyHint, false)
+        XCTAssertEqual(push.annotations.destructiveHint, true)
+        for tool in [nudge, push] {
+            let data = try JSONEncoder().encode(tool.inputSchema)
+            let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], tool.name)
+            XCTAssertEqual(schema["type"] as? String, "object", tool.name)
+            let properties = try XCTUnwrap(schema["properties"] as? [String: Any], tool.name)
+            XCTAssertNotNil(properties["timeout"], tool.name)
+        }
+        XCTAssertTrue(String(describing: push.description).contains("quits Notes.app"))
+    }
+
+    func testSyncToolsAreRefusedByTheServiceGateWhileWritesAreOff() async throws {
+        let service = privateNotes(writes: false)
+        let tools = Dictionary(uniqueKeysWithValues: service.tools.map { ($0.name, $0) })
+        for name in ["notes_sync_nudge", "notes_sync_push"] {
+            let tool = try XCTUnwrap(tools[name])
+            let result = await outcome(tool, ["timeout": .int(30)], in: service)
+            XCTAssertEqual(result, "refused", name)
+        }
+    }
+
 }
 
 /// A note held in memory, which records every change that iMCP asks Notes for.
@@ -2771,4 +2962,33 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_status", arguments: [:]))
     }
 
+}
+
+/// Records what the sync tools asked of their stand-in Notes. Pending reads come from a script (the last
+/// entry repeats, nil reads as unreadable); the sync logic counts the sleeps it asked for, so the fake
+/// clock ends its waits without any real waiting. Nothing here reaches Notes or the Notes app.
+private final class SyncFake: @unchecked Sendable {
+    private let lock = NSLock()
+    private var script: [[String]?]
+    var running = true
+    var quitCalls = 0
+    var launchCalls = 0
+    var statusCalls = 0
+    private var _touched: [[String]] = []
+    private var _askedAbout: [[String]] = []
+
+    init(script: [[String]?]) { self.script = script }
+
+    var touched: [[String]] { lock.withLock { _touched } }
+    var askedAbout: [[String]] { lock.withLock { _askedAbout } }
+
+    func next() -> [String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !script.isEmpty else { return [] }
+        return script.count == 1 ? script[0] : script.removeFirst()
+    }
+
+    func recordTouch(_ ids: [String]) { lock.withLock { _touched.append(ids) } }
+    func recordAsk(_ ids: [String]) { lock.withLock { _askedAbout.append(ids) } }
 }

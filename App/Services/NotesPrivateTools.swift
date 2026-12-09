@@ -132,6 +132,7 @@ enum NotesPrivateTools {
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults, attachmentGuard: attachmentGuard),
             link(defaults: defaults), storedTranscript(defaults: defaults), drawings(defaults: defaults),
+            syncNudge(defaults: defaults), syncPush(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor, attachmentGuard: attachmentGuard),
             recover(defaults: defaults, attachmentGuard: attachmentGuard),
@@ -516,6 +517,58 @@ enum NotesPrivateTools {
             ],
             required: ["id"],
             readOnly: true,
+            defaults: defaults
+        )
+    }
+
+    static func syncNudge(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_sync_nudge",
+            title: "Nudge Notes Sync",
+            description:
+                "Ask Notes to upload, now, the notes that wait to upload. It finds every note whose upload is pending (or only the notes named by ids), asks Notes itself to save each one by moving it into the folder it is already in — the same touch iMCP+ makes after its own writes, which changes no text — then polls until none of them is pending or timeout passes. This is iMCP+'s own answer to the Notes engine's sync-nudge command, which created and trashed a throwaway note to wake sync: that note uploaded only itself, so iMCP+ touches the pending notes themselves instead, verifies that none is left pending, and leaves nothing behind. wait (default 3, at most 60) is the pause after touching before the first check, the engine's --wait. timeout (default 120, at most 600) bounds the whole wait. verified is true only when nothing is left pending; a timed-out result lists the still-pending notes under pending. Refuses when Notes is not running (its next launch uploads everything) or when the pending notes cannot be read. Needs Private Notes features and Allow tools that make changes.",
+            properties: [
+                "ids": .array(
+                    description:
+                        "Only nudge these notes (ids as the other Notes tools return them, up to 200). Left out, every note that waits to upload is nudged",
+                    items: .string()
+                ),
+                "timeout": .integer(
+                    description: "How long, in seconds, to wait for the uploads to finish (1 to 600, default 120)",
+                    default: .int(120),
+                    minimum: 1,
+                    maximum: 600
+                ),
+                "wait": .integer(
+                    description:
+                        "Seconds to wait after touching the notes before the first check (0 to 60, default 3)",
+                    default: .int(3),
+                    minimum: 0,
+                    maximum: 60
+                ),
+            ],
+            required: [],
+            defaults: defaults
+        )
+    }
+
+    static func syncPush(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_sync_push",
+            title: "Relaunch Notes to Sync",
+            description:
+                "Quit and relaunch the Notes app so its launch-time sync picks up changes written outside Notes. This quits Notes.app gracefully, like quitting it by hand, and relaunches it hidden: Notes windows close and reopen, and unsaved editing state in Notes can be lost if Notes cannot save it on quit. Ask the person before using it. It refuses when Notes is not running, and it never forces Notes to quit. Afterwards it verifies that Notes quit, relaunched, and that the sync status can be read; uploadVerified is always false, because a relaunch starts the sweep without proving any upload finished — check the change on another device before calling it synced. This is iMCP+'s own answer to the Notes engine's sync-push command, without its --verify-folder check, which has no native readout yet. timeout (default 60, at most 600) bounds each wait, for Notes to quit and to relaunch. Needs Private Notes features and Allow tools that make changes.",
+            properties: [
+                "timeout": .integer(
+                    description:
+                        "How long, in seconds, each wait may take: for Notes to quit, and to relaunch (1 to 600, default 60)",
+                    default: .int(60),
+                    minimum: 1,
+                    maximum: 600
+                )
+            ],
+            required: [],
+            destructive: true,
             defaults: defaults
         )
     }

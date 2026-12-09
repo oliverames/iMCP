@@ -197,6 +197,8 @@
 		D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000040 /* NotesAttachmentTrashTests.swift */; };
 		D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */; };
 		D17900000000000000000061 /* ../../App/Services/NotesAttachmentTrash.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */; };
+		F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000010 /* NotesTranscriptionTests.swift */; };
+		F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */; };
 		D17E00000000000000000A02 /* ../../App/Controllers/ConnectionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */; };
 		D17E00000000000000000B02 /* ConnectionNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17E00000000000000000B01 /* ConnectionNotificationTests.swift */; };
 		D1A5E00000000000000000A2 /* ClientPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A5E00000000000000000A1 /* ClientPairing.swift */; };
@@ -523,6 +525,8 @@
 		D17900000000000000000040 /* NotesAttachmentTrashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesAttachmentTrashTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesRecover.swift; sourceTree = "<group>"; };
 		D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesAttachmentTrash.swift; sourceTree = "<group>"; };
+		F29A00000000000000000010 /* NotesTranscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTranscriptionTests.swift; sourceTree = "<group>"; };
+		F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesTranscription.swift; sourceTree = "<group>"; };
 		D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ConnectionNotifications.swift; sourceTree = "<group>"; };
 		D17E00000000000000000B01 /* ConnectionNotificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionNotificationTests.swift; sourceTree = "<group>"; };
 		D1A5E00000000000000000A1 /* ClientPairing.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ClientPairing.swift; path = ../../CLI/ClientPairing.swift; sourceTree = "<group>"; };
@@ -927,6 +931,8 @@
 				D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */,
 				D17900000000000000000040 /* NotesAttachmentTrashTests.swift */,
 				D17900000000000000000030 /* NotesRecoverTests.swift */,
+				F29A00000000000000000010 /* NotesTranscriptionTests.swift */,
+				F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */,
 				B13600000000000000000010 /* ServiceWritesTests.swift */,
 				B13600000000000000000020 /* ../../Shared/Services/ServiceWrites.swift */,
 				7E2A00000000000000000010 /* TerminalTests.swift */,
@@ -1601,6 +1607,8 @@
 				D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */,
 				D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */,
 				D17900000000000000000031 /* NotesRecoverTests.swift in Sources */,
+				F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */,
+				F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */,
 				B13600000000000000000011 /* ServiceWritesTests.swift in Sources */,
 				B13600000000000000000021 /* ../../Shared/Services/ServiceWrites.swift in Sources */,
 				7E2A00000000000000000011 /* TerminalTests.swift in Sources */,
