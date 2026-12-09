@@ -17,16 +17,24 @@ struct ContentView: View {
     @State private var menuPanel = MenuPanelController()
 
     private static let aboutCredits: NSAttributedString = {
-        let credits = NSMutableAttributedString(
-            string: "Report an Issue",
-            attributes: [
-                .link: URL(string: "https://github.com/mattt/iMCP/issues/new")!,
-                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-            ]
-        )
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let lines: [(String, String?)] = [
+            ("Made by Ames Consulting", "https://ames.consulting"),
+            ("Based on iMCP, created by Mattt", "https://github.com/mattt/iMCP"),
+            ("MIT License and Third-Party Notices", "https://github.com/oliverames/imcp_plus/blob/main/App/THIRD-PARTY-NOTICES.md"),
+            ("Report an Issue", "https://github.com/oliverames/imcp_plus/issues/new"),
+        ]
+        let credits = NSMutableAttributedString()
+        for (index, (text, link)) in lines.enumerated() {
+            if index > 0 { credits.append(NSAttributedString(string: "\n", attributes: [.font: font])) }
+            var attributes: [NSAttributedString.Key: Any] = [.font: font]
+            if let link { attributes[.link] = URL(string: link)! }
+            credits.append(NSAttributedString(string: text, attributes: attributes))
+        }
         credits.setAlignment(.center, range: NSRange(location: 0, length: credits.length))
         return credits
     }()
+
 
     init(
         serverManager: ServerController,

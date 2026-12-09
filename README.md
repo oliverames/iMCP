@@ -36,7 +36,7 @@
 
 ---
 
-iMCP+ lets Claude and other AI apps work with what's on your Mac, so they can check your calendar, find a note, read a message thread or add a reminder. It's a fork of [iMCP](https://github.com/mattt/iMCP) by Mattt, and it adds the things iMCP leaves out on purpose: deeper control of Notes and Reminders through Apple's private frameworks, Safari, Terminal tools, an iPhone app, and a way to reach your Mac from anywhere.
+iMCP+ lets Claude and other AI apps work with what's on your Mac, so they can check your calendar, find a note, read a message thread or add a reminder. [Ames Consulting](https://ames.consulting) makes iMCP+. It's built on [iMCP](https://github.com/mattt/iMCP), which Mattt created, and it adds the things iMCP leaves out on purpose: deeper control of Notes and Reminders through Apple's private frameworks, Safari, Terminal tools, an iPhone app, and a way to reach your Mac from anywhere.
 
 It works with [Claude Desktop][claude-app], the [ChatGPT desktop app][chatgpt-app], local models served by [llama.cpp][llama-cpp], and the [growing list of clients][mcp-clients] that support the [Model Context Protocol (MCP)][mcp].
 
@@ -1967,6 +1967,8 @@ Here's how to connect it to iMCP+:
 
 ## Acknowledgments
 
+- [Mattt](https://mat.tt) ([@mattt](https://github.com/mattt)),
+  who created [iMCP](https://github.com/mattt/iMCP): the idea, the design, and the app iMCP+ is built on.
 - [Justin Spahr-Summers](https://jspahrsummers.com/)
   ([@jspahrsummers](https://github.com/jspahrsummers)),
   David Soria Parra
@@ -1988,8 +1990,11 @@ Here's how to connect it to iMCP+:
 
 ## License
 
-This project is available under the MIT license.
-See the LICENSE file for more info.
+iMCP+ is available under the MIT license, like iMCP.
+iMCP+ is made by [Ames Consulting](https://ames.consulting).
+The LICENSE file covers Mattt's original iMCP and Ames Consulting's changes.
+The packages and projects iMCP+ uses keep their own licenses,
+listed in full in [`App/THIRD-PARTY-NOTICES.md`](/App/THIRD-PARTY-NOTICES.md), which ships inside the app.
 
 ## Legal
 
