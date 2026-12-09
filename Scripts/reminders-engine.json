@@ -588,6 +588,18 @@
         "reminders_get",
         "reminders_get_private"
       ]
+    },
+    {
+      "tool": "reminders_workspace_query",
+      "by": [
+        "reminders_smart_list_items"
+      ]
+    },
+    {
+      "tool": "reminders_preview_smart_filter",
+      "by": [
+        "reminders_smart_filter_preview"
+      ]
     }
   ],
   "retired": [

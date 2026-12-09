@@ -32,7 +32,8 @@ Apple's private frameworks and private API use belong to this fork only:
   `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,
   `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_recently_deleted`,
   `reminders_flagged`, `reminders_urgent`, `reminders_assign`, `reminders_early_reminder`,
-  `reminders_messaging_contact`, `reminders_attachments`, `reminders_attachment_add`.
+  `reminders_messaging_contact`, `reminders_attachments`, `reminders_attachment_add`, `reminders_move`,
+  `reminders_smart_list_items`, `reminders_smart_filter_preview`.
 
 Pull requests to `mattt/iMCP` carry public frameworks (EventKit, Notes scripting,
 AppleScript, and the rest). When a branch has a private commit, that commit stays on an

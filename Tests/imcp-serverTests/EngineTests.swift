@@ -570,6 +570,11 @@ final class EngineGuardTests: XCTestCase {
                     tool: "reminders_workspace_detail",
                     by: ["reminders_get", "reminders_get_private"]
                 ),
+                EngineCoverage(tool: "reminders_workspace_query", by: ["reminders_smart_list_items"]),
+                EngineCoverage(
+                    tool: "reminders_preview_smart_filter",
+                    by: ["reminders_smart_filter_preview"]
+                ),
             ]
         )
         XCTAssertFalse(spec.covered?.contains { $0.tool == "reminders_get_list" } ?? true)
@@ -744,7 +749,8 @@ final class EngineGuardTests: XCTestCase {
                 "reminders_create_reminder", "reminders_update_reminder", "reminders_set_completion",
                 "reminders_set_flagged", "reminders_delete_reminder", "reminders_search_numbered",
                 "reminders_show_list", "reminders_recently_deleted_numbered", "reminders_restore_reminder",
-                "reminders_get_reminder", "reminders_workspace_detail",
+                "reminders_get_reminder", "reminders_workspace_detail", "reminders_workspace_query",
+                "reminders_preview_smart_filter",
             ]
         )
         // A covered tool is hidden, not removed: the call handler still answers it.

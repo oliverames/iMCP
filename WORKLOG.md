@@ -1,3 +1,13 @@
+## 2026-12-08 - Reminders M6: smart lists and sections
+
+**What changed**: `reminders_smart_lists` gains `get` (one list with its filter and sections) and `edit` (replace a custom list's filter, read back), and `list` now includes the built-in smart lists Reminders exposes (Today, Scheduled, Flagged, Completed, Assigned, Urgent, All) beside the custom ones. Smart-list filters are validated by a typed pure-Swift validator ported from RemCTL (`RemindersSmartFilter`): unknown conditions and wrong value types refuse at create, edit, and preview. New `reminders_smart_list_items` returns a custom smart list's matching reminders as complete records, in pages, by evaluating its filter over the visible reminders (ReminderKit has no contents read; completed reminders stay out unless the filter asks for them). New `reminders_smart_filter_preview` validates a filter and counts its matches with a sample. `reminders_sections` lists a custom smart list's sections. The engine's workspace query and filter-preview tools are covered (stage A).
+
+**Verified**: imcp-serverTests RemindersRecord, RemindersQuery, RemindersPrivate, RemindersLists, RemindersEngineRetirement, RemindersMigration, RemindersJournal, RemindersSmartFilter, Engine, EngineGuard, and ServiceWrites classes: 316 of 316 passed; iMCP scheme builds (the filter file is excluded from the Helper target with the other Reminders pure logic); `swift format lint --strict` clean on changed files. Engines reassembled for the manifest change.
+
+**Not verified**: nothing ran against Reminders (live checks deferred to #13): built-in enumeration on a second Mac, get/edit on a custom list with sections, smart section listing, contents matching Reminders on screen for the same filter (evaluator differences would show there), and preview counts.
+
+---
+
 ## 2026-12-08 - Reminders M5: manual order, subtree restore, workspace mutation retired
 
 **What changed**: New `reminders_move` reorders a reminder in its list (first, last, before, after), among its subtask siblings, or in a custom smart list's manual order, verified by reading the order back. Restoring a reminder now reparents its whole subtask subtree into the destination list in the same save and reports `subtasksRestored`. The engine's workspace mutation tool is retired (stage B) and its relay removed: the operation journal covers its kinds, and `reminders_move` covers its move kind. The engine's numbered Recently Deleted, restore, get, and workspace-detail tools are covered (stage A). Switch migration step 5 starts `reminders_move` off when the workspace mutation tool was off.

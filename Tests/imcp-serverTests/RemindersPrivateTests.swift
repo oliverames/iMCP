@@ -509,7 +509,7 @@ final class RemindersPrivateTests: XCTestCase {
         XCTAssertEqual((inner?["exclude"] as? [String])?.count, 0)
         let raw = try request(
             "reminders_smart_lists",
-            ["action": "create", "name": "Raw", "filter": ["flagged": ["flagged": true]]]
+            ["action": "create", "name": "Raw", "filter": ["flagged": true]]
         )
         XCTAssertNotNil(raw.args["filter"] as? [String: Any])
         assertFails("reminders_smart_lists", ["action": "create", "name": "x"], code: "invalid_arguments")
@@ -768,6 +768,8 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.messagingContact,
             RemindersPrivateTools.attachments,
             RemindersPrivateTools.attachmentAdd,
+            RemindersPrivateTools.smartListItems { _ in .null },
+            RemindersPrivateTools.smartFilterPreview { _ in .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }

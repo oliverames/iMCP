@@ -94,6 +94,15 @@ static NSArray *probeTable(void) {
         @[ @"REMManualOrdering", @"i", @[ @"initWithObjectID:listType:listID:topLevelElementIDs:secondaryLevelElementIDsByTopLevelElementID:uncommitedElementsAccountID:modifiedDate:", @"topLevelElementIDs", @"secondaryLevelElementIDsByTopLevelElementID", @"remObjectID" ] ],
         @[ @"REMSmartListChangeItem", @"i", @[ @"updateManualOrdering:" ] ],
         @[ @"REMReminderChangeItem", @"i", @[ @"setListID:" ] ],
+        // Smart list contents and sections (M6). The smart-list change item's
+        // setSmartListType:/setFilterData: and the smart list's smartListType are
+        // dynamic (forwarded to storage), so they have no method for the runtime
+        // listing to find there; REMSmartListStorage implements them for real.
+        @[ @"REMSmartListsDataView", @"i", @[ @"initWithStore:", @"fetchNonCustomSmartListWithSmartListType:createIfNeeded:error:" ] ],
+        @[ @"REMSmartListSectionsDataView", @"i", @[ @"initWithStore:", @"fetchSmartListSectionsInSmartList:error:" ] ],
+        @[ @"REMStore", @"i", @[ @"fetchSmartListSectionsWithObjectIDs:error:" ] ],
+        @[ @"REMSmartListStorage", @"i", @[ @"smartListType", @"setSmartListType:", @"setFilterData:", @"unsavedSectionIDsOrdering" ] ],
+        @[ @"REMSmartListSection", @"i", @[ @"remObjectID" ] ],
     ];
 }
 

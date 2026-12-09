@@ -2135,6 +2135,8 @@ final class RemindersService: Service {
         RemindersPrivateTools.restore
         RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
         RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
+        RemindersPrivateTools.smartListItems { try await self.smartListItems($0) }
+        RemindersPrivateTools.smartFilterPreview { try await self.smartFilterPreview($0) }
         RemindersPrivateTools.move
         RemindersPrivateTools.assign
         RemindersPrivateTools.earlyReminder
@@ -3617,6 +3619,238 @@ final class RemindersService: Service {
         return Self.withNote(
             Value.object(["items": .array(records.items), "count": .int(reminders.count)]),
             records.note
+        )
+    }
+
+    /// Every reminder in the lists clients may see, with what ReminderKit adds, for filter evaluation.
+    private func smartFilterRecords() async throws -> (
+        rows: [(reminder: EKReminder, details: RemindersRecord.Details?)], note: String?
+    ) {
+        let lists = sharedLists()
+        guard !lists.isEmpty else { return ([], nil) }
+        let reminders = try await fetch(eventStore.predicateForReminders(in: lists))
+        let fetched = await RemindersPrivate.details(ids: reminders.map(\.calendarItemIdentifier))
+        let rows = reminders.map {
+            (reminder: $0, details: fetched.rows?[$0.calendarItemIdentifier.lowercased()])
+        }
+        return (rows, fetched.note)
+    }
+
+    private static func smartRecord(
+        for reminder: EKReminder,
+        details: RemindersRecord.Details?
+    ) -> RemindersSmartFilter.Record {
+        let listID = reminder.calendar?.calendarIdentifier
+        let alarms = (reminder.alarms ?? []).compactMap { alarm -> RemindersSmartFilter.LocationAlarm? in
+            guard let location = alarm.structuredLocation else { return nil }
+            let proximity: String? =
+                switch alarm.proximity {
+                case .enter: "arriving"
+                case .leave: "leaving"
+                default: nil
+                }
+            return RemindersSmartFilter.LocationAlarm(
+                latitude: location.geoLocation?.coordinate.latitude,
+                longitude: location.geoLocation?.coordinate.longitude,
+                proximity: proximity
+            )
+        }
+        return RemindersSmartFilter.Record(
+            id: reminder.calendarItemIdentifier,
+            title: reminder.title ?? "",
+            notes: reminder.notes,
+            completed: reminder.isCompleted,
+            flagged: details?.flagged ?? false,
+            urgent: details?.urgent ?? false,
+            priority: reminder.priority,
+            tags: details?.tags ?? [],
+            links: details?.links ?? [],
+            listID: listID,
+            sectionID: details?.section?.id,
+            parentID: details?.parentId,
+            hasSubtasks: !(details?.subtaskIds?.isEmpty ?? true),
+            due: reminder.dueDateComponents,
+            start: reminder.startDateComponents,
+            url: reminder.url?.absoluteString,
+            isAllDay: reminder.dueDateComponents != nil && reminder.dueDateComponents?.hour == nil,
+            listUUID: listID,
+            listName: reminder.calendar?.title,
+            display: RemindersRecord.displayComponents(
+                due: reminder.dueDateComponents,
+                absoluteAlarms: Self.absoluteAlarms(reminder),
+                calendar: .current
+            ),
+            alarms: alarms
+        )
+    }
+
+    /// The reminders a custom smart list matches, as complete records, by due date, in pages.
+    /// The filter is evaluated over the visible reminders (there is no ReminderKit contents read).
+    private func smartListItems(_ arguments: [String: Value]) async throws -> Value {
+        try Self.rejectUnknownKeys(
+            arguments,
+            allowed: ["smart_list", "smart_list_id", "limit", "offset"]
+        )
+        let name = try arguments.string("smart_list")
+        let identifier = try arguments.string("smart_list_id")
+        if (name == nil) == (identifier == nil) {
+            throw RemindersInputError(
+                code: "invalid_arguments",
+                message: "Pass exactly one of smart_list or smart_list_id."
+            )
+        }
+        if let identifier, UUID(uuidString: identifier) == nil {
+            throw RemindersInputError(
+                code: "invalid_smart_list_id",
+                message: "smart_list_id must be a smart list identifier from reminders_smart_lists."
+            )
+        }
+        let limit = try arguments.integer("limit") ?? 100
+        guard (1 ... 500).contains(limit) else {
+            throw RemindersInputError(code: "invalid_limit", message: "limit must be from 1 to 500.")
+        }
+        let offset = try arguments.integer("offset") ?? 0
+        guard offset >= 0 else {
+            throw RemindersInputError(code: "invalid_offset", message: "offset must be 0 or more.")
+        }
+        try await requireAccess()
+
+        var getArgs: [String: Any] = ["action": "get"]
+        if let name { getArgs["smart_list"] = name }
+        if let identifier { getArgs["smart_list_id"] = identifier }
+        let detail = try await RemindersPrivate.run(
+            tool: "reminders_smart_lists",
+            arguments: getArgs,
+            listGate: .open
+        )
+        let smartList = (detail["smartList"] as? [String: Any]) ?? [:]
+        guard let filter = smartList["filter"] as? [String: Any] else {
+            throw RemindersInputError(
+                code: "not_found",
+                message: "That smart list has no readable filter, so its contents cannot be matched."
+            )
+        }
+        try RemindersSmartFilter.validate(filter)
+
+        let (rows, note) = try await smartFilterRecords()
+        let now = Date()
+        let calendar = Calendar.current
+        // As in Reminders, completed reminders stay out unless the filter asks for them.
+        let visible = (filter["completed"] as? Bool) == true ? rows : rows.filter { !$0.reminder.isCompleted }
+        let matched = RemindersSmartFilter.matching(
+            filter,
+            records: visible.map { Self.smartRecord(for: $0.reminder, details: $0.details) },
+            now: now,
+            calendar: calendar
+        )
+        let byID = Dictionary(
+            rows.map { ($0.reminder.calendarItemIdentifier, $0.reminder) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let ordered =
+            matched
+            .compactMap { byID[$0.id] }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.dueDateComponents, $0.calendarItemIdentifier),
+                    ($1.dueDateComponents, $1.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
+        let page = RemindersQuery.page(ordered, limit: limit, offset: offset)
+        let records = try await completeRecords(page.items, limit: page.items.count)
+        return Self.withNote(
+            Value.object([
+                "smartListId": (smartList["id"] as? String).map { .string($0) } ?? .null,
+                "items": .array(records.items),
+                "count": .int(page.count),
+                "total": .int(page.total),
+                "offset": .int(page.offset),
+                "limit": .int(page.limit),
+                "hasMore": .bool(page.hasMore),
+                "nextOffset": page.nextOffset.map { .int($0) } ?? .null,
+            ]),
+            note ?? records.note
+        )
+    }
+
+    /// How many visible reminders a filter matches, with the first few complete records.
+    private func smartFilterPreview(_ arguments: [String: Value]) async throws -> Value {
+        try Self.rejectUnknownKeys(arguments, allowed: ["filter", "tags", "limit"])
+        let limit = try arguments.integer("limit") ?? 20
+        guard (1 ... 100).contains(limit) else {
+            throw RemindersInputError(code: "invalid_limit", message: "limit must be from 1 to 100.")
+        }
+        let hasFilter = arguments["filter"] != nil && arguments["filter"] != .null
+        let hasTags = arguments["tags"] != nil && arguments["tags"] != .null
+        guard hasFilter != hasTags else {
+            throw RemindersInputError(
+                code: "invalid_arguments",
+                message: "Pass exactly one of filter or tags."
+            )
+        }
+        let filter: [String: Any]
+        if hasTags {
+            guard case .array(let items) = arguments["tags"] else {
+                throw RemindersInputError(code: "invalid_tags", message: "tags must be an array of strings.")
+            }
+            let tags = try items.map { item -> String in
+                guard case .string(let text) = item else {
+                    throw RemindersInputError(code: "invalid_tags", message: "tags must be an array of strings.")
+                }
+                return text
+            }
+            guard !tags.isEmpty, tags.count <= 50 else {
+                throw RemindersInputError(
+                    code: "invalid_tags",
+                    message: "tags takes 1 to 50 entries."
+                )
+            }
+            filter = RemindersPrivate.tagFilter(tags)
+        } else {
+            guard let raw = try? RemindersPrivateTools.plainArguments(arguments)["filter"] as? [String: Any] else {
+                throw RemindersInputError(
+                    code: "invalid_filter",
+                    message: "filter must be a JSON object in Reminders' smart-list filter format."
+                )
+            }
+            filter = raw
+        }
+        try RemindersSmartFilter.validate(filter)
+        try await requireAccess()
+
+        let (rows, note) = try await smartFilterRecords()
+        let now = Date()
+        let calendar = Calendar.current
+        // As in Reminders, completed reminders stay out unless the filter asks for them.
+        let visible = (filter["completed"] as? Bool) == true ? rows : rows.filter { !$0.reminder.isCompleted }
+        let matched = RemindersSmartFilter.matching(
+            filter,
+            records: visible.map { Self.smartRecord(for: $0.reminder, details: $0.details) },
+            now: now,
+            calendar: calendar
+        )
+        let byID = Dictionary(
+            rows.map { ($0.reminder.calendarItemIdentifier, $0.reminder) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let ordered =
+            matched
+            .compactMap { byID[$0.id] }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.dueDateComponents, $0.calendarItemIdentifier),
+                    ($1.dueDateComponents, $1.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
+        let records = try await completeRecords(Array(ordered.prefix(limit)), limit: limit)
+        return Self.withNote(
+            Value.object([
+                "count": .int(matched.count),
+                "items": .array(records.items),
+            ]),
+            note ?? records.note
         )
     }
 

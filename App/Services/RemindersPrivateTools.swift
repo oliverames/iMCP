@@ -144,11 +144,13 @@ enum RemindersPrivateTools {
             name: "reminders_sections",
             title: "Reminder Sections",
             description:
-                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), assign (put a reminder, by id, in a section), and unassign (take a reminder, by id, out of the section it is in, which leaves it in its list). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from.",
+                "Manage a list's sections. Actions: list, create (name), rename (section or section_id, then name), delete (reminders in it move out, they are not deleted), assign (put a reminder, by id, in a section), and unassign (take a reminder, by id, out of the section it is in, which leaves it in its list). Pick a list by list (name) or list_id, and a section by section (name) or section_id; a duplicate name is refused with the ids to choose from. With smart_list or smart_list_id instead of a list, action list shows a custom smart list's sections.",
             properties: [
                 "action": actions(["list", "create", "rename", "delete", "assign", "unassign"]),
                 "list": .string(description: "List name"),
                 "list_id": .string(description: "List identifier"),
+                "smart_list": .string(description: "Custom smart list name, for list"),
+                "smart_list_id": .string(description: "Custom smart list identifier, for list"),
                 "section": .string(description: "Section name"),
                 "section_id": .string(description: "Section identifier from action list"),
                 "name": .string(description: "New section name, for create and rename"),
@@ -235,9 +237,9 @@ enum RemindersPrivateTools {
             name: "reminders_smart_lists",
             title: "Custom Smart Lists",
             description:
-                "Manage custom smart lists. Actions: list (with their filters), create (name, then tags for a list of reminders carrying any of those tags, or filter with a raw payload in Reminders' own smart-list format), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created lists are read back, including the filter.",
+                "Manage custom smart lists. Actions: list (custom lists with their filters, and built-in ones when Reminders exposes them), get (smart_list or smart_list_id; one list with its filter and sections), create (name, then tags for a list of reminders carrying any of those tags, or filter with a raw payload in Reminders' own smart-list format), edit (smart_list or smart_list_id, then filter: the new filter replaces the old one), and delete (smart_list or smart_list_id). Built-in smart lists are never changed. Needs an iCloud Reminders account. Created and edited lists are read back, including the filter.",
             properties: [
-                "action": actions(["list", "create", "delete"]),
+                "action": actions(["list", "get", "create", "edit", "delete"]),
                 "name": .string(description: "Name of the new smart list"),
                 "tags": .array(description: "Match reminders with any of these tags", items: .string()),
                 "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
@@ -372,6 +374,59 @@ enum RemindersPrivateTools {
             title: "Urgent Reminders",
             description:
                 "Every incomplete reminder that is marked urgent, in shared lists, by due date with the undated last. Each is the complete reminder record, as reminders_flagged returns. Needs Private Reminders features.",
+            read: read
+        )
+    }
+
+    /// A smart-list view the service builds itself (contents, filter preview), like the flagged view.
+    private static func smartView(
+        name: String,
+        title: String,
+        description: String,
+        properties: OrderedDictionary<String, JSONSchema>,
+        read: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        Tool(
+            name: name,
+            description: description,
+            inputSchema: .object(properties: properties, additionalProperties: false),
+            annotations: .init(title: title, readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            try await read(arguments)
+        }
+    }
+
+    static func smartListItems(
+        _ read: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        smartView(
+            name: "reminders_smart_list_items",
+            title: "Smart List Contents",
+            description:
+                "The reminders in a custom smart list: the complete records its filter matches, by due date, in pages (limit and offset, with nextOffset while hasMore). Pass smart_list or smart_list_id. The filter is evaluated over the reminders iMCP+ can see; with Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+            properties: [
+                "smart_list": .string(description: "Custom smart list name"),
+                "smart_list_id": .string(description: "Custom smart list identifier, from reminders_smart_lists"),
+                "limit": .integer(description: "How many to return, 1 to 500 (100 by default)"),
+                "offset": .integer(description: "How many to skip, from nextOffset"),
+            ],
+            read: read
+        )
+    }
+
+    static func smartFilterPreview(
+        _ read: @escaping @Sendable ([String: Value]) async throws -> Value
+    ) -> Tool {
+        smartView(
+            name: "reminders_smart_filter_preview",
+            title: "Preview Smart List Filter",
+            description:
+                "Preview a smart-list filter without saving anything: pass filter in Reminders' own smart-list format, or tags for a tags filter, and get how many visible reminders it matches plus the first few complete records. An invalid filter is refused with the reason. With Private Reminders features off only EventKit fields are matched and the reply says so in privateNote.",
+            properties: [
+                "filter": .object(description: "Raw smart-list filter payload", properties: [:]),
+                "tags": .array(description: "Match reminders with any of these tags", items: .string()),
+                "limit": .integer(description: "How many sample records to return, 1 to 100 (20 by default)"),
+            ],
             read: read
         )
     }

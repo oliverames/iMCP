@@ -381,6 +381,7 @@ final class RemindersListsTests: XCTestCase {
             ("reminders_groups", ["action": "remove_list", "group": "G", "list": "L"]),
             ("reminders_groups", ["action": "move_list", "group": "G", "list": "L", "position": "first"]),
             ("reminders_smart_lists", ["action": "create", "name": "S", "tags": ["a"]]),
+            ("reminders_smart_lists", ["action": "edit", "smart_list": "S", "filter": ["flagged": true]]),
             ("reminders_smart_lists", ["action": "delete", "smart_list": "S"]),
             ("reminders_templates", ["action": "create", "name": "T", "list": "L"]),
             ("reminders_templates", ["action": "apply", "template": "T"]),
@@ -426,7 +427,8 @@ final class RemindersListsTests: XCTestCase {
             RemindersPrivateTools.flagged { .null }, RemindersPrivateTools.urgent { .null },
             RemindersPrivateTools.move, RemindersPrivateTools.assign, RemindersPrivateTools.earlyReminder,
             RemindersPrivateTools.messagingContact, RemindersPrivateTools.attachments,
-            RemindersPrivateTools.attachmentAdd,
+            RemindersPrivateTools.attachmentAdd, RemindersPrivateTools.smartListItems { _ in .null },
+            RemindersPrivateTools.smartFilterPreview { _ in .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
         let samples = writeSamples()

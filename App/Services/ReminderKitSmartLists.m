@@ -4,11 +4,160 @@
 
 #pragma mark - Smart lists
 
+/// A smart-list summary with its kind. rkSmartSummary (ReminderKitReading.m) carries
+/// id, name, filter, badge, and pinned; the kind is added here so list/get/edit agree.
+static NSDictionary *smartSummaryWithKind(id s, NSString *kind) {
+    NSMutableDictionary *d = [rkSmartSummary(s) mutableCopy];
+    d[@"kind"] = kind;
+    return d;
+}
+
+/// Built-in smart lists have no name of their own in ReminderKit (the name is their
+/// type), so fall back to RemCTL's type names when rkNameOf finds nothing.
+static NSString *builtinSmartListName(id s) {
+    NSString *name = rkNameOf(s);
+    if (name.length) return name;
+    id type = rkSafeValue(s, @"smartListType");
+    NSDictionary *names = @{
+        @"com.apple.reminders.smartlist.all" : @"All",
+        @"com.apple.reminders.smartlist.today" : @"Today",
+        @"com.apple.reminders.smartlist.scheduled" : @"Scheduled",
+        @"com.apple.reminders.smartlist.flagged" : @"Flagged",
+        @"com.apple.reminders.smartlist.completed" : @"Completed",
+        @"com.apple.reminders.smartlist.assigned" : @"Assigned",
+        @"com.apple.reminders.smartlist.urgent" : @"Urgent",
+    };
+    if ([type isKindOfClass:[NSString class]] && names[type]) return names[type];
+    if ([type isKindOfClass:[NSString class]] && [type containsString:@"."]) return [[type componentsSeparatedByString:@"."] lastObject];
+    return name;
+}
+
+static NSDictionary *builtinSmartSummary(id s) {
+    NSMutableDictionary *d = [smartSummaryWithKind(s, @"builtin") mutableCopy];
+    NSString *name = builtinSmartListName(s);
+    if (name.length) d[@"name"] = name;
+    return d;
+}
+
+/// The built-in smart lists the account exposes, one per known type. RemCTL reads
+/// these rows from the Reminders database; through ReminderKit the way in is
+/// REMSmartListsDataView's fetchNonCustomSmartListWithSmartListType:createIfNeeded:error:,
+/// asked with createIfNeeded NO so listing never creates one. A type the account does
+/// not expose (or a macOS without the data view) is skipped, never an error: listing
+/// still answers with the custom lists.
+static NSArray *builtinSmartLists(void) {
+    Class cls = NSClassFromString(@"REMSmartListsDataView");
+    if (!cls) return @[];
+    id view = nil;
+    @try { view = [[cls alloc] initWithStore:rkTheStore()]; } @catch (NSException *ex) { return @[]; }
+    if (!view || ![view respondsToSelector:@selector(fetchNonCustomSmartListWithSmartListType:createIfNeeded:error:)]) return @[];
+    NSArray *types = @[
+        @"com.apple.reminders.smartlist.all",
+        @"com.apple.reminders.smartlist.today",
+        @"com.apple.reminders.smartlist.scheduled",
+        @"com.apple.reminders.smartlist.flagged",
+        @"com.apple.reminders.smartlist.completed",
+        @"com.apple.reminders.smartlist.assigned",
+        @"com.apple.reminders.smartlist.urgent",
+    ];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *type in types) {
+        id s = nil;
+        @try {
+            NSError *e = nil;
+            s = [view fetchNonCustomSmartListWithSmartListType:type createIfNeeded:NO error:&e];
+        } @catch (NSException *ex) { s = nil; }
+        if (s) [out addObject:s];
+    }
+    return out;
+}
+
+static NSDictionary *smartSectionSummary(id sec) {
+    NSString *sid = nil;
+    @try { sid = rkIdOf(sec); } @catch (NSException *ex) { sid = nil; }
+    if (!sid.length) return nil;
+    return @{ @"id" : sid, @"name" : rkNameOf(sec) };
+}
+
+static NSArray *smartSectionsFromObjects(id secs) {
+    NSMutableArray *out = [NSMutableArray array];
+    if (![secs isKindOfClass:[NSArray class]]) return out;
+    for (id sec in secs) {
+        NSDictionary *d = smartSectionSummary(sec);
+        if (d) [out addObject:d];
+    }
+    return out;
+}
+
+/// The sections of a custom smart list, read defensively: an empty array when they
+/// cannot be read, never a failure. RemCTL reads its section rows from the database;
+/// through ReminderKit the way in is
+/// REMSmartListSectionsDataView's fetchSmartListSectionsInSmartList:error:, which
+/// takes the smart list object itself (passing its object id throws). Fallback: the
+/// section ids recorded on the smart list's storage, fetched by object id.
+static NSArray *smartListSections(id smartList) {
+    @try {
+        Class cls = NSClassFromString(@"REMSmartListSectionsDataView");
+        if (cls) {
+            id view = [[cls alloc] initWithStore:rkTheStore()];
+            if (view && [view respondsToSelector:@selector(fetchSmartListSectionsInSmartList:error:)]) {
+                NSError *e = nil;
+                id secs = [view fetchSmartListSectionsInSmartList:smartList error:&e];
+                if ([secs isKindOfClass:[NSArray class]]) return smartSectionsFromObjects(secs);
+            }
+        }
+        id storage = [smartList respondsToSelector:@selector(storage)] ? [smartList storage] : nil;
+        id ordering = rkSafeValue(storage, @"unsavedSectionIDsOrdering");
+        if ([ordering isKindOfClass:[NSArray class]] && [ordering count]) {
+            NSMutableArray *oids = [NSMutableArray array];
+            for (id o in ordering) if ([o respondsToSelector:@selector(uuid)]) [oids addObject:o];
+            id store = rkTheStore();
+            if (oids.count && [store respondsToSelector:@selector(fetchSmartListSectionsWithObjectIDs:error:)]) {
+                NSError *e = nil;
+                id secs = [store fetchSmartListSectionsWithObjectIDs:oids error:&e];
+                if ([secs isKindOfClass:[NSArray class]]) return smartSectionsFromObjects(secs);
+            }
+        }
+    } @catch (NSException *ex) { /* sections are best-effort; see above */ }
+    return @[];
+}
+
+/// The one custom smart list named by smart_list_id (case-insensitive) or, failing
+/// that, by a unique smart_list name. Ambiguous names fail here; no match returns
+/// nil and the caller fails with its own not_found wording. This is the matching
+/// delete has always used, shared by get, edit, delete, and smart_sections.list.
+static id resolveCustomSmartList(NSDictionary *args) {
+    NSString *wantID = [args[@"smart_list_id"] isKindOfClass:[NSString class]] ? args[@"smart_list_id"] : nil;
+    NSString *wantName = [args[@"smart_list"] isKindOfClass:[NSString class]] ? args[@"smart_list"] : nil;
+    if (!wantID && !wantName) rkFail(@"invalid_arguments", @"Pass smart_list_id or smart_list.");
+    id target = nil;
+    NSMutableArray *matches = [NSMutableArray array];
+    for (id s in rkCustomSmartLists()) {
+        if (wantID) { if ([rkIdOf(s) caseInsensitiveCompare:wantID] == NSOrderedSame) target = s; }
+        else if ([rkNameOf(s) isEqualToString:wantName]) [matches addObject:s];
+    }
+    if (!target && matches.count == 1) target = matches[0];
+    if (matches.count > 1) rkFail(@"ambiguous", @"More than one smart list has that name. Pass smart_list_id.");
+    return target;
+}
+
 NSDictionary *rkActionSmartLists(NSDictionary *args) {
     NSString *mode = args[@"mode"];
     if ([mode isEqualToString:@"list"]) {
         NSMutableArray *out = [NSMutableArray array];
-        for (id s in rkCustomSmartLists()) [out addObject:rkSmartSummary(s)];
+        NSMutableSet *seen = [NSMutableSet set];
+        for (id s in rkCustomSmartLists()) {
+            [out addObject:smartSummaryWithKind(s, @"custom")];
+            NSString *sid = rkIdOf(s);
+            if (sid.length) [seen addObject:[sid lowercaseString]];
+        }
+        for (id s in builtinSmartLists()) {
+            NSString *sid = nil;
+            @try { sid = rkIdOf(s); } @catch (NSException *ex) { sid = nil; }
+            if (sid.length && [seen containsObject:[sid lowercaseString]]) continue;
+            if (sid.length) [seen addObject:[sid lowercaseString]];
+            [out addObject:builtinSmartSummary(s)];
+        }
         return @{ @"smartLists" : out };
     }
     id account = rkPrimaryAccount();
@@ -39,17 +188,35 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
         id got = nil;
         for (id s in rkCustomSmartLists()) if ([rkIdOf(s) isEqual:sid]) { found = YES; got = s; }
         BOOL verified = found && [rkDecodeJSONData(rkSafeValue(got, @"filterData")) isEqual:args[@"filter"]];
-        return @{ @"smartList" : found ? rkSmartSummary(got) : [NSNull null], @"verified" : @(verified) };
+        return @{ @"smartList" : found ? smartSummaryWithKind(got, @"custom") : [NSNull null], @"verified" : @(verified) };
+    }
+    if ([mode isEqualToString:@"get"]) {
+        id target = resolveCustomSmartList(args);
+        if (!target) rkFail(@"not_found", @"No custom smart list matches.");
+        return @{ @"smartList" : smartSummaryWithKind(target, @"custom"), @"sections" : smartListSections(target) };
+    }
+    if ([mode isEqualToString:@"edit"]) {
+        id target = resolveCustomSmartList(args);
+        if (!target) rkFail(@"not_found", @"No custom smart list matches.");
+        NSData *filter = [NSJSONSerialization dataWithJSONObject:args[@"filter"] options:0 error:nil];
+        if (!filter) rkFail(@"invalid_arguments", @"filter is not valid JSON.");
+        NSString *sid = rkIdOf(target);
+        id save = rkNewSave();
+        id sc = [save updateSmartList:target];
+        if (!sc) rkFail(@"reminderkit_changed", @"Could not create a ReminderKit smart-list change item.");
+        NEED(sc, setSmartListType:);
+        NEED(sc, setFilterData:);
+        id existingType = rkSafeValue(target, @"smartListType");
+        if ([existingType isKindOfClass:[NSString class]] && [existingType length]) [sc setSmartListType:existingType];
+        [sc setFilterData:filter];
+        rkCommit(save);
+        id got = nil;
+        for (id s in rkCustomSmartLists()) if ([rkIdOf(s) caseInsensitiveCompare:sid] == NSOrderedSame) got = s;
+        BOOL verified = got && [rkDecodeJSONData(rkSafeValue(got, @"filterData")) isEqual:args[@"filter"]];
+        return @{ @"smartList" : got ? smartSummaryWithKind(got, @"custom") : [NSNull null], @"verified" : @(verified) };
     }
     if ([mode isEqualToString:@"delete"]) {
-        id target = nil;
-        NSMutableArray *matches = [NSMutableArray array];
-        for (id s in rkCustomSmartLists()) {
-            if (args[@"smart_list_id"]) { if ([rkIdOf(s) caseInsensitiveCompare:args[@"smart_list_id"]] == NSOrderedSame) target = s; }
-            else if ([rkNameOf(s) isEqualToString:args[@"smart_list"]]) [matches addObject:s];
-        }
-        if (!target && matches.count == 1) target = matches[0];
-        if (matches.count > 1) rkFail(@"ambiguous", @"More than one smart list has that name. Pass smart_list_id.");
+        id target = resolveCustomSmartList(args);
         if (!target) rkFail(@"not_found", @"No custom smart list matches. Built-in smart lists are never deleted.");
         NSString *sid = rkIdOf(target);
         id save = rkNewSave();
@@ -64,6 +231,12 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
     }
     rkFail(@"invalid_arguments", @"Unknown smart_lists mode.");
     return nil;
+}
+
+NSDictionary *rkActionSmartSectionsList(NSDictionary *args) {
+    id target = resolveCustomSmartList(args);
+    if (!target) rkFail(@"not_found", @"No custom smart list matches.");
+    return @{ @"smartListId" : rkIdOf(target), @"sections" : smartListSections(target) };
 }
 
 #pragma mark - Templates

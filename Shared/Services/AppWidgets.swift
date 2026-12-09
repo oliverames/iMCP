@@ -84,7 +84,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "reminders_today", "reminders_overdue", "reminders_upcoming", "reminders_fetch", "reminders_search",
             "reminders_recently_deleted", "reminders_get", "reminders_subtasks", "reminders_create", "reminders_update",
             "reminders_complete", "reminders_flag", "reminders_restore", "reminders_delete_batch",
-            "reminders_flagged", "reminders_urgent", "reminders_attachments":
+            "reminders_flagged", "reminders_urgent", "reminders_attachments", "reminders_smart_list_items",
+            "reminders_smart_filter_preview":
             return "reminders"
         case "reminders_lists", "reminders_lists_get": return "reminder-lists"
         case "calendars_list": return "calendars"

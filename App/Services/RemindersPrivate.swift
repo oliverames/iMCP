@@ -33,6 +33,7 @@ enum RemindersPrivate {
         "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
         "reminders_flagged", "reminders_urgent", "reminders_assign", "reminders_early_reminder",
         "reminders_messaging_contact", "reminders_attachments", "reminders_attachment_add", "reminders_move",
+        "reminders_smart_list_items", "reminders_smart_filter_preview",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -420,9 +421,35 @@ enum RemindersPrivate {
     }
 
     private static func sections(_ args: [String: Any]) throws -> Request {
-        try reject(args, allowed: ["action", "list", "list_id", "section", "section_id", "name", "id"])
+        try reject(
+            args,
+            allowed: [
+                "action", "list", "list_id", "section", "section_id", "name", "id", "smart_list", "smart_list_id",
+            ]
+        )
         let action = try oneOf(args, "action", ["list", "create", "rename", "delete", "assign", "unassign"])
         var out: [String: Any] = ["mode": action]
+        // A smart list target (list action only for now): sections of a custom smart list.
+        let smartName = try string(args, "smart_list")
+        let smartID = try identifier(args, "smart_list_id", required: false)
+        if smartName != nil || smartID != nil {
+            if smartName != nil && smartID != nil {
+                throw fail("conflicting_smart_list", "Pass smart_list or smart_list_id, not both.")
+            }
+            guard action == "list" else {
+                throw fail(
+                    "invalid_arguments",
+                    "Smart list sections can be listed here; create one with new_section on reminders_create or reminders_update."
+                )
+            }
+            guard args["list"] == nil, args["list_id"] == nil else {
+                throw fail("invalid_arguments", "Pass a smart list or a list, not both.")
+            }
+            var smartArgs: [String: Any] = [:]
+            if let smartName { smartArgs["smart_list"] = smartName }
+            if let smartID { smartArgs["smart_list_id"] = smartID }
+            return Request(action: "smart_sections.list", args: smartArgs)
+        }
         func sectionSelector() throws {
             let name = try string(args, "section")
             let id = try identifier(args, "section_id", required: false)
@@ -1219,27 +1246,19 @@ enum RemindersPrivate {
 
     private static func smartLists(_ args: [String: Any]) throws -> Request {
         try reject(args, allowed: ["action", "name", "tags", "filter", "smart_list", "smart_list_id"])
-        let action = try oneOf(args, "action", ["list", "create", "delete"])
+        let action = try oneOf(args, "action", ["list", "get", "create", "edit", "delete"])
         var out: [String: Any] = ["mode": action]
-        switch action {
-        case "list": break
-        case "create":
-            out["name"] = try string(args, "name", required: true)!
-            let hasFilter = args["filter"] != nil && !(args["filter"] is NSNull)
-            let hasTags = args["tags"] != nil && !(args["tags"] is NSNull)
-            guard hasFilter != hasTags else { throw fail("invalid_arguments", "Pass exactly one of tags or filter.") }
-            if hasTags {
-                out["filter"] = tagFilter(try tagList(args, allowEmpty: false))
-            } else {
-                guard let filter = args["filter"] as? [String: Any], !filter.isEmpty else {
-                    throw fail(
-                        "invalid_filter",
-                        "filter must be a non-empty JSON object in Reminders' smart-list filter format."
-                    )
-                }
-                out["filter"] = filter
+        func validatedFilter() throws -> [String: Any] {
+            guard let filter = args["filter"] as? [String: Any] else {
+                throw fail(
+                    "invalid_filter",
+                    "filter must be a JSON object in Reminders' smart-list filter format."
+                )
             }
-        default:
+            try RemindersSmartFilter.validate(filter)
+            return filter
+        }
+        func selector() throws {
             let name = try string(args, "smart_list")
             let id = try identifier(args, "smart_list_id", required: false)
             if name != nil && id != nil {
@@ -1250,6 +1269,29 @@ enum RemindersPrivate {
             }
             if let name { out["smart_list"] = name }
             if let id { out["smart_list_id"] = id }
+        }
+        switch action {
+        case "list":
+            guard args["smart_list"] == nil, args["smart_list_id"] == nil, args["name"] == nil,
+                args["filter"] == nil, args["tags"] == nil
+            else {
+                throw fail("invalid_arguments", "list takes no other properties.")
+            }
+        case "create":
+            out["name"] = try string(args, "name", required: true)!
+            let hasFilter = args["filter"] != nil && !(args["filter"] is NSNull)
+            let hasTags = args["tags"] != nil && !(args["tags"] is NSNull)
+            guard hasFilter != hasTags else { throw fail("invalid_arguments", "Pass exactly one of tags or filter.") }
+            if hasTags {
+                out["filter"] = tagFilter(try tagList(args, allowEmpty: false))
+            } else {
+                out["filter"] = try validatedFilter()
+            }
+        case "edit":
+            try selector()
+            out["filter"] = try validatedFilter()
+        default:  // get, delete
+            try selector()
         }
         return Request(action: "smart_lists", args: out)
     }
@@ -1326,7 +1368,7 @@ enum RemindersPrivate {
         "reminders_sections": ["list"],
         "reminders_subtasks": ["list"],
         "reminders_groups": ["list", "get"],
-        "reminders_smart_lists": ["list"],
+        "reminders_smart_lists": ["list", "get"],
         "reminders_templates": ["list"],
     ]
 
@@ -1334,7 +1376,7 @@ enum RemindersPrivate {
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
         "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
-        "reminders_attachments",
+        "reminders_attachments", "reminders_smart_list_items", "reminders_smart_filter_preview",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.

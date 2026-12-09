@@ -53,6 +53,9 @@
 - (NSArray *)fetchListsWithError:(NSError **)error;
 - (NSArray *)fetchListsAndSublistsWithError:(NSError **)error;
 - (NSArray *)fetchCustomSmartListsWithError:(NSError **)error;
+- (id)fetchNonCustomSmartListWithSmartListType:(NSString *)t createIfNeeded:(BOOL)b error:(NSError **)error;
+- (id)fetchSmartListSectionsInSmartList:(id)s error:(NSError **)error;
+- (NSArray *)fetchSmartListSectionsWithObjectIDs:(NSArray *)ids error:(NSError **)error;
 - (NSArray *)fetchTemplatesWithError:(NSError **)error;
 - (NSArray *)fetchRemindersWithError:(NSError **)error;
 - (id)reminderIDsOrdering;
@@ -190,6 +193,7 @@ NSDictionary *rkActionSubtasksCreateMany(NSDictionary *args);
 NSDictionary *rkActionRestore(NSDictionary *args);
 NSDictionary *rkActionSections(NSDictionary *args);
 NSDictionary *rkActionSmartLists(NSDictionary *args);
+NSDictionary *rkActionSmartSectionsList(NSDictionary *args);
 NSDictionary *rkActionStatus(NSDictionary *args);
 NSDictionary *rkActionSubtasks(NSDictionary *args);
 NSDictionary *rkActionTags(NSDictionary *args);
