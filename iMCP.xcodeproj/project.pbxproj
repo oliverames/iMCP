@@ -74,6 +74,10 @@
 		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
 		A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */; };
+		ECF000000000000000000011 /* EngineCoverageConformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */; };
+		ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000020 /* ../../App/Services/Notes.swift */; };
+		ECF000000000000000000031 /* ../../App/Services/NotesWrite.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */; };
+		ECF000000000000000000041 /* ../../App/Services/NotesWorkspaceTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */; };
 		A1BA6CCAD87FD4F9DABADE3F /* ../../App/Services/Mobile.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3608360482D8D430F9A6FD /* ../../App/Services/Mobile.swift */; };
 		A20000000000000000000020 /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000010 /* MCP */; };
 		A20000000000000000000021 /* JSONSchema in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000011 /* JSONSchema */; };
@@ -415,6 +419,10 @@
 		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
 		A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineNeedsAppTests.swift; sourceTree = "<group>"; };
+		ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineCoverageConformanceTests.swift; sourceTree = "<group>"; };
+		ECF000000000000000000020 /* ../../App/Services/Notes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Notes.swift; sourceTree = "<group>"; };
+		ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWrite.swift; sourceTree = "<group>"; };
+		ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesWorkspaceTools.swift; sourceTree = "<group>"; };
 		A30000000000000000000010 /* HomeToolsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeToolsTests.swift; sourceTree = "<group>"; };
 		A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeBackend.swift; sourceTree = "<group>"; };
 		A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeError.swift; sourceTree = "<group>"; };
@@ -1026,6 +1034,10 @@
 				D2E1A00000000000000000E3 /* ../../Shared/Services/EventKitExtensions.swift */,
 				A50000000000000000000010 /* MailTests.swift */,
 				A50000000000000000000011 /* ../../App/Services/Mail.swift */,
+				ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */,
+				ECF000000000000000000020 /* ../../App/Services/Notes.swift */,
+				ECF000000000000000000030 /* ../../App/Services/NotesWrite.swift */,
+				ECF000000000000000000040 /* ../../App/Services/NotesWorkspaceTools.swift */,
 				D2E000000000000000000011 /* ../../App/Services/NotesInline.swift */,
 				E91000000000000000000001 /* ../../App/Services/NotesWorkspace.swift */,
 				E91000000000000000000003 /* ../../App/Services/NotesWorkspaceMutate.swift */,
@@ -1714,6 +1726,10 @@
 				B13400000000000000000020 /* AppleScriptTests.swift in Sources */,
 				A30000000000000000000020 /* HomeToolsTests.swift in Sources */,
 				E7C200000000000000000010 /* EngineTests.swift in Sources */,
+				ECF000000000000000000011 /* EngineCoverageConformanceTests.swift in Sources */,
+				ECF000000000000000000021 /* ../../App/Services/Notes.swift in Sources */,
+				ECF000000000000000000031 /* ../../App/Services/NotesWrite.swift in Sources */,
+				ECF000000000000000000041 /* ../../App/Services/NotesWorkspaceTools.swift in Sources */,
 				E7C200000000000000000020 /* ../../Shared/Engines/EngineModels.swift in Sources */,
 				E7C200000000000000000030 /* ../../Shared/Engines/EngineProcess.swift in Sources */,
 				E7C200000000000000000040 /* ../../Shared/Engines/EngineHost.swift in Sources */,
