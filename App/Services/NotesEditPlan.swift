@@ -47,8 +47,15 @@ enum NotesEdit {
     /// A call to `notes_edit`, once checked.
     struct Parsed {
         var id: String
-        var expectedHash: String
+        /// The content hash to hold the note to, or nil on a dry run that takes none: the preview
+        /// derives it (and mints the revision token from it) instead of being given it.
+        var expectedHash: String?
         var dryRun: Bool
+        /// The folder the note must still be in (UUID or x-coredata:// id), from `folderIdentifier`
+        /// or the engine's `folder_identifier`. The bridge refuses a note that left it.
+        var folderIdentifier: String? = nil
+        /// The token a dry run returned, when this call applies it. Its hash becomes `expectedHash`.
+        var revision: EditRevision? = nil
         /// The text edits, in order.
         var edits: [NoteEdit]
         /// For an `insert_paragraphs` edit (by its index in `edits`), the style of each of its paragraphs that
@@ -98,8 +105,27 @@ enum NotesEdit {
         var strikethrough: Bool?
         /// For `format_text`: a web or mail address to link the text to, or the removal of its links.
         var link: LinkChange?
+        /// For `format_text`: a highlight color (Notes' TTEmphasis codes 1 to 5), or its removal.
+        var highlight: Highlight?
         var checked: Bool?
     }
+
+    /// What `format_text`'s `highlight` does: set one of Notes' highlight colors, or take highlighting off.
+    enum Highlight: Equatable {
+        case set(Int)
+        case clear
+
+        /// The value the bridge takes: the TTEmphasis code, or null to remove highlighting.
+        var bridgeValue: Any {
+            switch self {
+            case .set(let code): return code
+            case .clear: return NSNull()
+            }
+        }
+    }
+
+    /// The highlight colors `format_text` takes, with the TTEmphasis code Notes stores for each.
+    static let highlightColors: [String: Int] = ["Purple": 1, "Pink": 2, "Orange": 3, "Mint": 4, "Blue": 5]
 
     /// What `format_text`'s `link` does: puts a link on the text (Notes' link attribute, as linkify sets it), or takes
     /// every link off it.
@@ -166,11 +192,14 @@ enum NotesEdit {
         NotesPrivate.Failure(code: code, message: message)
     }
 
-    static let allowedProperties: Set<String> = ["id", "expectedContentHash", "dryRun", "edits", "linkify"]
+    static let allowedProperties: Set<String> = [
+        "id", "note_uuid", "note_id", "expectedContentHash", "dryRun", "dry_run", "edits", "operations", "linkify",
+        "folderIdentifier", "folder_identifier", "revisionBefore", "revision_before",
+    ]
     static let formatOps: Set<String> = ["set_style", "format_text"]
     /// The edits to tables and attachments. Each goes alone in its call and is made by the bridge's `edit_object`.
     static let objectOps: Set<String> = [
-        "set_cell", "insert_rows", "delete_attachment", "move_attachment", "insert_attachment",
+        "set_cell", "insert_rows", "delete_row", "delete_attachment", "move_attachment", "insert_attachment",
     ]
 
     /// The properties that each `op` takes, besides `op`.
@@ -184,9 +213,12 @@ enum NotesEdit {
         "insert_paragraphs": ["paragraphs", "position"],
         "set_checked": ["paragraph", "checked"],
         "set_style": ["paragraph", "style", "clear_bold"],
-        "format_text": ["paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link"],
+        "format_text": [
+            "paragraph", "find", "occurrence", "bold", "italic", "underline", "strikethrough", "link", "highlight",
+        ],
         "set_cell": ["table", "attachment", "row", "column", "text"],
         "insert_rows": ["table", "attachment", "rows", "at"],
+        "delete_row": ["table", "attachment", "row", "key", "value"],
         "delete_attachment": ["attachment"],
         "move_attachment": ["attachment", "paragraph", "place"],
         "insert_attachment": ["path", "base64", "filename", "paragraph", "place"],
@@ -194,21 +226,80 @@ enum NotesEdit {
 
     static func parse(_ args: [String: Any]) throws -> Parsed {
         try NotesPrivate.reject(args, allowed: allowedProperties)
-        let id = try NotesPrivate.noteIdentifier(try NotesPrivate.string(args, "id", required: true, limit: 600)!)
-        guard let hash = try NotesPrivate.string(args, "expectedContentHash", required: false, limit: 128) else {
+        // The note under any of its spellings: `id` here, `note_uuid` and `note_id` as the Notes
+        // engine's edit tools take them.
+        let idText =
+            try NotesPrivate.string(args, "id", limit: 600)
+            ?? NotesPrivate.string(args, "note_uuid", limit: 600)
+            ?? NotesPrivate.string(args, "note_id", limit: 600)
+        guard let idText else { throw fail("missing_id", "id is required.") }
+        let id = try NotesPrivate.noteIdentifier(idText)
+        // The folder guard, under either spelling (the engine's `folder_identifier` included).
+        let folderCamel = try NotesPrivate.string(args, "folderIdentifier", limit: 500)
+        let folderSnake = try NotesPrivate.string(args, "folder_identifier", limit: 500)
+        if let folderCamel, let folderSnake, folderCamel.caseInsensitiveCompare(folderSnake) != .orderedSame {
+            throw fail("invalid_arguments", "Pass folderIdentifier or folder_identifier, not both.")
+        }
+        let folderIdentifier = folderCamel ?? folderSnake
+        let dryRun = try NotesPrivate.bool(args, "dryRun") ?? NotesPrivate.bool(args, "dry_run") ?? false
+        // The dry-run token: it carries the hash a real call is held to, so the caller need not
+        // pass expectedContentHash beside it.
+        let revisionText =
+            try NotesPrivate.string(args, "revisionBefore", limit: 1024)
+            ?? NotesPrivate.string(args, "revision_before", limit: 1024)
+        var revision: EditRevision?
+        if let revisionText {
+            guard !dryRun else { throw fail("invalid_arguments", "dryRun takes no revisionBefore.") }
+            do { revision = try decodeEditRevision(revisionText) } catch let error as EditRevisionError {
+                throw fail("invalid_revisionBefore", error.message)
+            }
+        }
+        var hash = try NotesPrivate.string(args, "expectedContentHash", limit: 128)
+        if let revision {
+            if let hash, hash != revision.hash {
+                throw fail(
+                    "invalid_arguments",
+                    "Pass revisionBefore or expectedContentHash, not both unless they agree."
+                )
+            }
+            hash = revision.hash
+        }
+        // A dry run may take no hash: it derives (and returns) one. A write always needs one, from
+        // the caller or from the token.
+        guard hash != nil || dryRun else {
             throw fail(
                 "missing_expectedContentHash",
-                "expectedContentHash is required: read the note with notes_get and pass its contentHash."
+                "expectedContentHash is required: read the note with notes_get and pass its contentHash, or pass the revisionBefore a dry run returned."
             )
         }
-        let dryRun = try NotesPrivate.bool(args, "dryRun") ?? false
         let linkify = try NotesPrivate.bool(args, "linkify") ?? true
-        guard let raw = args["edits"] as? [Any], !raw.isEmpty else {
-            throw fail("invalid_edits", "edits must be a non-empty array of edit objects.")
+        let editsGiven = args["edits"] != nil && !(args["edits"] is NSNull)
+        let operationsGiven = args["operations"] != nil && !(args["operations"] is NSNull)
+        guard !(editsGiven && operationsGiven) else {
+            throw fail("invalid_edits", "Pass edits or operations, not both.")
+        }
+        let raw: [Any]
+        if operationsGiven {
+            raw = try engineOperations(args["operations"])
+        } else if let given = args["edits"] as? [Any] {
+            raw = given
+        } else {
+            raw = []
+        }
+        guard !raw.isEmpty else {
+            throw fail("invalid_edits", "edits (or operations) must be a non-empty array of edit objects.")
         }
         guard raw.count <= maxEdits else { throw fail("invalid_edits", "At most \(maxEdits) edits per call.") }
         var budget = Budget(remaining: NotesPrivate.maxContentLength)
-        var parsed = Parsed(id: id, expectedHash: hash, dryRun: dryRun, edits: [], linkify: linkify)
+        var parsed = Parsed(
+            id: id,
+            expectedHash: hash,
+            dryRun: dryRun,
+            folderIdentifier: folderIdentifier,
+            revision: revision,
+            edits: [],
+            linkify: linkify
+        )
         for (index, item) in raw.enumerated() {
             guard let object = item as? [String: Any] else {
                 throw fail("invalid_edits", "Edit \(index) must be an object with an op.")
@@ -218,7 +309,7 @@ enum NotesEdit {
                     guard raw.count == 1 else {
                         throw fail(
                             "invalid_edits",
-                            "set_cell, insert_rows, delete_attachment, move_attachment and insert_attachment go alone, one edit per call."
+                            "set_cell, insert_rows, delete_row, delete_attachment, move_attachment and insert_attachment go alone, one edit per call."
                         )
                     }
                     parsed.objectEdit = try objectEdit(object, op: op, budget: &budget)
@@ -244,6 +335,506 @@ enum NotesEdit {
             } catch let error as NotesPrivate.Failure { throw fail(error.code, "Edit \(index): \(error.message)") }
         }
         return parsed
+    }
+
+    // MARK: - Revision tokens
+
+    /// What a dry run remembers: the note (by scripting id, as the bridge's snapshot names it), the
+    /// folder it was in, and a hash of its text, so the real edit can refuse a note that moved or
+    /// changed since. `table` is set only by a table object edit's dry run: a digest of the table's
+    /// rows, which a text hash cannot see change.
+    struct EditRevision: Equatable, Sendable {
+        var note: String
+        var folder: String
+        var hash: String
+        var table: String? = nil
+    }
+
+    /// An edit revision token that is not one a dry-run edit issued.
+    struct EditRevisionError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static func encodeEditRevision(_ revision: EditRevision) -> String {
+        var object: [String: String] = [
+            "v": "1",
+            "note": revision.note,
+            "folder": revision.folder,
+            "hash": revision.hash,
+        ]
+        if let table = revision.table { object["table"] = table }
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return data.base64EncodedString()
+    }
+
+    static func decodeEditRevision(_ token: String) throws -> EditRevision {
+        let refusal = EditRevisionError(
+            message: "revisionBefore is not a token from a dry-run edit; run the edit with dryRun first"
+        )
+        guard let data = Data(base64Encoded: token),
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            object["v"] as? String == "1",
+            let note = object["note"] as? String, !note.isEmpty,
+            let folder = object["folder"] as? String,
+            let hash = object["hash"] as? String, !hash.isEmpty
+        else { throw refusal }
+        var revision = EditRevision(note: note, folder: folder, hash: hash)
+        if let table = object["table"] as? String, !table.isEmpty { revision.table = table }
+        return revision
+    }
+
+    /// A digest of a table's rows as the bridge's plan gives them, for a revision token.
+    static func tableDigest(_ rows: Any?) -> String? {
+        guard let rows, let data = try? JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys])
+        else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The folder a call is held to: the one it names, or the one its token bound, when it names none.
+    static func guardedFolder(_ parsed: Parsed) -> String? {
+        let folder = parsed.folderIdentifier ?? parsed.revision?.folder
+        return folder?.isEmpty == false ? folder : nil
+    }
+
+    /// Mints the token a dry run returns, reading the note through scripting for whichever of the
+    /// hash and the folder the caller did not give (the engine's preview gives only the folder).
+    private static func mintRevision(
+        scriptID: String,
+        parsed: Parsed,
+        runner: any NotesScriptRunning,
+        table: String? = nil
+    ) async throws -> (token: String, hash: String) {
+        var hash = parsed.expectedHash
+        var folder = parsed.folderIdentifier
+        if hash == nil || folder == nil {
+            let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+            hash = hash ?? current.contentHash
+            folder = folder ?? current.folderID
+        }
+        let revision = EditRevision(
+            note: scriptID,
+            folder: folder ?? "",
+            hash: hash ?? "",
+            table: table
+        )
+        return (encodeEditRevision(revision), revision.hash)
+    }
+
+    /// Refuses a token issued for another note, or for this note in another folder. The hash half
+    /// of the token is checked by `holdingRevisions`, which reads the note again through scripting.
+    private static func verifyRevision(
+        _ revision: EditRevision,
+        scriptID: String,
+        runner: any NotesScriptRunning
+    ) async throws {
+        guard revision.note == scriptID else {
+            throw fail("invalid_revisionBefore", "revisionBefore was issued for a different note.")
+        }
+        let current = try await NotesOrganizeTools.fetchNote(scriptID, runner: runner)
+        guard revision.folder == current.folderID else {
+            throw fail(
+                "stale",
+                "the note is no longer in the folder it was in for the dry run; run the edit with dryRun again"
+            )
+        }
+    }
+
+    // MARK: - The engine's operations shape
+
+    /// Translates the Notes engine's `operations` (`notes_preview_edit` / `notes_apply_edit`) into
+    /// `edits`. The mapping, op for op, with every form `notes_edit` cannot do the same way refused
+    /// rather than dropped:
+    ///
+    /// - `replace` with a text selector and a `text` or plain-`runs` replacement: `replace_text`
+    ///   (substring) or `replace_paragraph` (equals). `expectedCount` above 1 is refused: notes_edit
+    ///   verifies one match, it does not count or replace every match.
+    /// - `replace` with `blocks`: an `insert_paragraphs` after the matched paragraph and a
+    ///   `delete_paragraph` of it (equals selectors only, as the engine requires a whole-paragraph
+    ///   match for blocks; a single title block is a `replace_paragraph`).
+    /// - `insert_after` with a text selector: `insert_paragraphs` after that paragraph. Its blocks
+    ///   must be plain text (see `engineParagraphs`).
+    /// - `replace` with an attachment selector and empty `blocks`: `delete_attachment`.
+    /// - Refused: `trim_line_breaks_before`, blank and styled selectors, attachment selectors with
+    ///   `expectedUti` or non-empty blocks, formatted runs, and selectors/scopes the native anchors
+    ///   cannot name the same way. A `body` or `all` scope searches the whole note here, title
+    ///   paragraph included; `title` searches the first paragraph only.
+    static func engineOperations(_ raw: Any?) throws -> [[String: Any]] {
+        guard let list = raw as? [Any], !list.isEmpty else {
+            throw fail("invalid_operations", "operations must be a non-empty array of operation objects.")
+        }
+        guard list.count <= 256 else {
+            throw fail("invalid_operations", "At most 256 operations per call.")
+        }
+        var out: [[String: Any]] = []
+        for (index, item) in list.enumerated() {
+            do {
+                out += try engineOperation(item)
+            } catch let error as NotesPrivate.Failure {
+                throw fail(error.code, "Operation \(index): \(error.message)")
+            }
+        }
+        return out
+    }
+
+    private static func engineCount(_ value: Any?, _ label: String) throws -> Int {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+            let count = Int(exactly: number), (1 ... 10_000).contains(count)
+        else {
+            throw fail("invalid_\(label)", "\(label) must be a whole number from 1 to 10000.")
+        }
+        return count
+    }
+
+    private static func engineText(_ value: String, _ label: String) throws -> String {
+        guard !value.contains("\r"), !value.contains("\n"), !value.contains("\u{FFFC}") else {
+            throw fail(
+                "invalid_\(label)",
+                "\(label) must stay within one paragraph and cannot contain CR, LF, or the U+FFFC attachment glyph."
+            )
+        }
+        return value
+    }
+
+    /// The joined text of runs with no formatting on them. A run that sets bold, italic, underline,
+    /// strikethrough, a highlight, a color or a link, or a note-link run, is refused: a replacement
+    /// here is plain text, and formatting is its own `format_text` edit afterwards.
+    private static func plainRunText(_ raw: Any, requireText: Bool) throws -> String {
+        guard let runs = raw as? [Any], !runs.isEmpty else {
+            throw fail("invalid_runs", "runs must be a non-empty array.")
+        }
+        var joined = ""
+        for run in runs {
+            if let text = run as? String {
+                joined += try engineText(text, "runs text")
+                continue
+            }
+            guard let object = run as? [String: Any] else {
+                throw fail("invalid_runs", "Each run must be a string or an object with text.")
+            }
+            try NotesPrivate.reject(
+                object,
+                allowed: [
+                    "text", "bold", "italic", "underline", "strikethrough", "highlight", "color", "link", "noteLink",
+                ]
+            )
+            guard let text = object["text"] as? String else {
+                throw fail("invalid_runs", "Each run must have text.")
+            }
+            let formatted =
+                ["bold", "italic", "underline", "strikethrough"].contains { (object[$0] as? Bool) == true }
+                || ["highlight", "color", "link", "noteLink"].contains { key in
+                    object[key] != nil && !(object[key] is NSNull)
+                }
+            guard !formatted else {
+                throw fail(
+                    "unsupported_runs",
+                    "Runs with formatting (bold, italic, underline, strikethrough, highlight, color or link) and note-link runs have no replacement here: the replacement is plain text. Apply formatting afterwards with a format_text edit."
+                )
+            }
+            joined += try engineText(text, "runs text")
+        }
+        if requireText, joined.isEmpty {
+            throw fail("invalid_runs", "runs must contain text.")
+        }
+        return joined
+    }
+
+    /// Compose blocks as `insert_paragraphs` paragraphs: plain text in the styles notes_edit inserts
+    /// (body, heading, subheading, monospaced, bulleted, dashed, numbered, checklist). Quote,
+    /// divider, link, table and attachment blocks are refused, as is a title block (a title is made
+    /// by replacing the title paragraph, handled by the caller).
+    private static func engineParagraphs(_ raw: Any) throws -> [[String: Any]] {
+        guard let blocks = raw as? [Any] else {
+            throw fail("invalid_blocks", "blocks must be an array.")
+        }
+        var out: [[String: Any]] = []
+        func append(_ paragraph: [String: Any]) throws {
+            out.append(paragraph)
+            guard out.count <= maxParagraphs else {
+                throw fail(
+                    "unsupported_blocks",
+                    "One operation here can insert at most \(maxParagraphs) paragraphs. Split the change into several operations."
+                )
+            }
+        }
+        func itemText(_ item: Any, _ label: String) throws -> String {
+            if let text = item as? String { return try engineText(text, label) }
+            guard let object = item as? [String: Any] else {
+                throw fail("invalid_blocks", "\(label) must be a string or an object with text.")
+            }
+            if let runs = object["runs"] {
+                return try plainRunText(runs, requireText: false)
+            }
+            guard let text = object["text"] as? String else {
+                throw fail("invalid_blocks", "\(label) must have text or runs.")
+            }
+            return try engineText(text, label)
+        }
+        for (index, block) in blocks.enumerated() {
+            let label = "blocks[\(index)]"
+            if let text = block as? String {
+                try append(["text": try engineText(text, label), "style": "body"])
+                continue
+            }
+            guard let object = block as? [String: Any] else {
+                throw fail("invalid_blocks", "\(label) must be an object.")
+            }
+            guard let rawType = object["type"] as? String, !rawType.isEmpty else {
+                throw fail("invalid_blocks", "\(label) must have a type.")
+            }
+            let type = ["paragraph": "body", "monospaced": "code"][rawType] ?? rawType
+            switch type {
+            case "title":
+                throw fail(
+                    "unsupported_block",
+                    "\(label): a title block replaces the title paragraph on its own; it is not one of several blocks."
+                )
+            case "quote":
+                throw fail(
+                    "unsupported_block",
+                    "\(label): quote blocks have no style notes_edit can insert. Use body text."
+                )
+            case "divider", "link", "table", "attachment":
+                throw fail(
+                    "unsupported_block",
+                    "\(label): \(type) blocks have no notes_edit equivalent inside an edit. Use notes_table, notes_link or insert_attachment for those."
+                )
+            case "heading", "subheading", "body", "code":
+                let text: String
+                if object["runs"] != nil {
+                    guard object["text"] == nil else {
+                        throw fail("invalid_blocks", "\(label) takes text or runs, not both.")
+                    }
+                    text = try plainRunText(object["runs"] as Any, requireText: false)
+                } else if let given = object["text"] as? String {
+                    text = try engineText(given, label)
+                } else {
+                    throw fail("invalid_blocks", "\(label) needs text or runs.")
+                }
+                try append(["text": text, "style": type == "code" ? "monospaced" : type])
+            case "bulleted", "dashed", "numbered":
+                var items: [Any]
+                if let given = object["items"] as? [Any] {
+                    items = given
+                } else if object["text"] != nil {
+                    items = [object["text"] as Any]
+                } else {
+                    throw fail("invalid_blocks", "\(label) needs items or text.")
+                }
+                guard !items.isEmpty else { throw fail("invalid_blocks", "\(label) items must not be empty.") }
+                for item in items {
+                    try append(["text": try itemText(item, label), "style": type])
+                }
+            case "checklist":
+                var items: [Any]
+                if let given = object["items"] as? [Any] {
+                    items = given
+                } else if object["text"] != nil {
+                    items = [object["text"] as Any]
+                } else {
+                    throw fail("invalid_blocks", "\(label) needs items or text.")
+                }
+                guard !items.isEmpty else { throw fail("invalid_blocks", "\(label) items must not be empty.") }
+                var parallel: [Bool]?
+                if let given = object["checked"] {
+                    guard let flags = given as? [Any],
+                        flags.allSatisfy({ $0 as? Bool != nil }),
+                        flags.isEmpty || flags.count == items.count
+                    else {
+                        throw fail("invalid_blocks", "\(label) checked must be empty or match the items.")
+                    }
+                    parallel = flags.map { ($0 as? Bool) ?? false }
+                }
+                for (itemIndex, item) in items.enumerated() {
+                    var checked = parallel?[itemIndex] ?? false
+                    if let entry = item as? [String: Any], let own = entry["checked"] as? Bool {
+                        guard parallel == nil else {
+                            throw fail(
+                                "invalid_blocks",
+                                "\(label): use either the block checked list or per-item checked, not both."
+                            )
+                        }
+                        checked = own
+                    }
+                    try append(["text": try itemText(item, label), "style": "checklist", "checked": checked])
+                }
+            default:
+                throw fail("invalid_blocks", "\(label): unknown block type '\(rawType)'.")
+            }
+        }
+        return out
+    }
+
+    private static func engineOperation(_ item: Any) throws -> [[String: Any]] {
+        guard let object = item as? [String: Any] else {
+            throw fail("invalid_operation", "Each operation must be an object.")
+        }
+        let op = object["op"] as? String ?? "replace"
+        guard ["replace", "insert_after", "trim_line_breaks_before"].contains(op) else {
+            throw fail("invalid_operation", "op must be one of replace, insert_after, trim_line_breaks_before.")
+        }
+        guard op != "trim_line_breaks_before" else {
+            throw fail(
+                "unsupported_operation",
+                "trim_line_breaks_before has no equivalent in notes_edit: a paragraph's leading line breaks cannot be set here. Delete the blank paragraphs instead."
+            )
+        }
+        try NotesPrivate.reject(object, allowed: ["id", "op", "selector", "replacement", "expectedCount"])
+        // An operation id only labels the operation in the engine's report; it changes nothing here.
+        let expectedCount = try engineCount(object["expectedCount"] ?? 1, "expectedCount")
+        guard expectedCount == 1 else {
+            throw fail(
+                "unsupported_operation",
+                "expectedCount \(expectedCount) asks notes_edit to verify \(expectedCount) matches (and, without occurrence, replace them all), which it cannot do: it verifies the one match it edits. Use expectedCount 1 with occurrence, or split the change."
+            )
+        }
+        guard let selector = object["selector"] as? [String: Any] else {
+            throw fail("missing_selector", "selector is required and must be an object.")
+        }
+        guard let replacement = object["replacement"] as? [String: Any] else {
+            throw fail("missing_replacement", "replacement is required and must be an object.")
+        }
+        try NotesPrivate.reject(replacement, allowed: ["text", "runs", "blocks"])
+        let fields = ["text", "runs", "blocks"].filter { replacement[$0] != nil }
+        guard fields.count == 1 else {
+            throw fail("invalid_replacement", "replacement requires exactly one of text, runs, or blocks.")
+        }
+        let kind = selector["kind"] as? String ?? ""
+        switch kind {
+        case "blank":
+            throw fail(
+                "unsupported_selector",
+                "A blank selector picks a paragraph by style alone, which notes_edit cannot anchor: it needs text or an index. Read the note's paragraphs and anchor on text instead."
+            )
+        case "styled":
+            throw fail(
+                "unsupported_selector",
+                "A styled selector picks a paragraph by style and position, which notes_edit cannot anchor. Anchor on the paragraph's text instead."
+            )
+        case "attachment":
+            try NotesPrivate.reject(selector, allowed: ["kind", "identifier", "expectedUti"])
+            guard op != "insert_after" else {
+                throw fail(
+                    "invalid_selector",
+                    "An attachment selector cannot anchor an insert_after; anchor a paragraph instead."
+                )
+            }
+            guard replacement["blocks"] != nil else {
+                throw fail("invalid_replacement", "An attachment selector must use blocks for its replacement.")
+            }
+            guard selector["expectedUti"] == nil else {
+                throw fail(
+                    "unsupported_selector",
+                    "expectedUti has no notes_edit equivalent: the attachment cannot be checked by type here. Name it by identifier."
+                )
+            }
+            guard let identifier = selector["identifier"] as? String, !identifier.isEmpty else {
+                throw fail("invalid_selector", "An attachment selector needs its identifier.")
+            }
+            guard let blocks = replacement["blocks"] as? [Any], blocks.isEmpty else {
+                throw fail(
+                    "unsupported_replacement",
+                    "Replacing an attachment with blocks has no notes_edit equivalent. An empty blocks replacement deletes the attachment; to put something in its place, delete it and insert paragraphs there in separate calls."
+                )
+            }
+            return [["op": "delete_attachment", "attachment": identifier]]
+        case "text":
+            break
+        default:
+            throw fail("invalid_selector", "selector.kind must be 'text', 'blank', 'styled', or 'attachment'.")
+        }
+        // A text selector.
+        try NotesPrivate.reject(selector, allowed: ["kind", "text", "scope", "match", "occurrence"])
+        guard let find = selector["text"] as? String, !find.isEmpty else {
+            throw fail("invalid_selector", "A text selector needs its text.")
+        }
+        _ = try engineText(find, "selector text")
+        guard find.utf16.count <= maxFindLength else {
+            throw fail("invalid_selector", "selector text can be at most \(maxFindLength) characters here.")
+        }
+        let scope = selector["scope"] as? String ?? "body"
+        guard ["body", "title", "all"].contains(scope) else {
+            throw fail("invalid_selector", "selector scope must be one of body, title, all.")
+        }
+        let match = selector["match"] as? String ?? "substring"
+        guard ["substring", "equals"].contains(match) else {
+            throw fail("invalid_selector", "selector match must be one of substring, equals.")
+        }
+        var occurrence: Int?
+        if let given = selector["occurrence"] {
+            occurrence = try engineCount(given, "occurrence")
+            guard occurrence! <= expectedCount else {
+                throw fail("invalid_selector", "occurrence must not exceed expectedCount.")
+            }
+        }
+        // The paragraph the selector names, as a native anchor: the first paragraph for a title
+        // scope, the one paragraph containing the text otherwise.
+        let anchor: [String: Any] = scope == "title" ? ["index": 0] : ["containing": find]
+        if op == "insert_after" {
+            guard let blocks = replacement["blocks"] as? [Any], !blocks.isEmpty else {
+                throw fail("invalid_replacement", "insert_after requires a non-empty blocks array.")
+            }
+            let paragraphs = try engineParagraphs(blocks)
+            return [["op": "insert_paragraphs", "paragraphs": paragraphs, "position": ["after": anchor]]]
+        }
+        if let text = replacement["text"] as? String {
+            _ = try engineText(text, "replacement text")
+            return [textReplacement(find: find, scope: scope, match: match, occurrence: occurrence, with: text)]
+        }
+        if let runs = replacement["runs"] {
+            let text = try plainRunText(runs, requireText: true)
+            return [textReplacement(find: find, scope: scope, match: match, occurrence: occurrence, with: text)]
+        }
+        // Blocks replace the whole matched paragraph, which needs an equals match.
+        guard match == "equals" else {
+            throw fail(
+                "unsupported_replacement",
+                "Block replacement needs a text selector that matches one whole paragraph. Use match equals, or replace the matched text with text or runs."
+            )
+        }
+        guard let blocks = replacement["blocks"] as? [Any] else {
+            throw fail("invalid_replacement", "replacement blocks must be an array.")
+        }
+        if blocks.isEmpty {
+            return [["op": "delete_paragraph", "paragraph": anchor]]
+        }
+        if blocks.count == 1, let only = blocks[0] as? [String: Any], only["type"] as? String == "title" {
+            let title: String
+            if let runs = only["runs"] {
+                title = try plainRunText(runs, requireText: true)
+            } else if let given = only["text"] as? String {
+                title = try engineText(given, "title block text")
+            } else {
+                throw fail("invalid_blocks", "A title block needs text or runs.")
+            }
+            guard !title.isEmpty else {
+                throw fail("invalid_blocks", "A title block must contain text.")
+            }
+            return [["op": "replace_paragraph", "paragraph": anchor, "with": title]]
+        }
+        let paragraphs = try engineParagraphs(blocks)
+        return [
+            ["op": "insert_paragraphs", "paragraphs": paragraphs, "position": ["after": anchor]],
+            ["op": "delete_paragraph", "paragraph": anchor],
+        ]
+    }
+
+    private static func textReplacement(
+        find: String,
+        scope: String,
+        match: String,
+        occurrence: Int?,
+        with text: String
+    ) -> [String: Any] {
+        if match == "equals" {
+            let anchor: [String: Any] = scope == "title" ? ["index": 0] : ["containing": find]
+            return ["op": "replace_paragraph", "paragraph": anchor, "with": text]
+        }
+        var edit: [String: Any] = ["op": "replace_text", "find": find, "with": text]
+        if scope == "title" { edit["in_paragraph"] = ["index": 0] }
+        if let occurrence { edit["occurrence"] = occurrence }
+        return edit
     }
 
     private static let topoTextStyles: Set<String> = ["body", "bulleted", "numbered", "checklist"]
@@ -311,11 +902,25 @@ enum NotesEdit {
                 throw fail("invalid_link", "link must be an address (a string), or null to remove links.")
             }
         }
-        let runChange = [out.bold, out.italic, out.underline, out.strikethrough].contains { $0 != nil }
+        if let raw = object["highlight"] {
+            if raw is NSNull {
+                out.highlight = .clear
+            } else if let given = raw as? String, let code = highlightColors[given] {
+                out.highlight = .set(code)
+            } else {
+                throw fail(
+                    "invalid_highlight",
+                    "highlight must be one of: \(highlightColors.keys.sorted().joined(separator: ", ")), or null to remove highlighting."
+                )
+            }
+        }
+        let runChange =
+            [out.bold, out.italic, out.underline, out.strikethrough].contains { $0 != nil }
+            || out.highlight != nil
         guard runChange || out.link != nil else {
             throw fail(
                 "invalid_arguments",
-                "format_text needs at least one of bold, italic, underline, strikethrough (true to set it, false to clear it), or link (an address, or null to remove links)."
+                "format_text needs at least one of bold, italic, underline, strikethrough (true to set it, false to clear it), link (an address, or null to remove links), or highlight (a color name, or null to remove highlighting)."
             )
         }
         return out
@@ -1187,6 +1792,15 @@ enum NotesEdit {
             out["link"] = link.bridgeValue
             changed = true
         }
+        if let highlight = format.highlight {
+            switch highlight {
+            case .set(let code):
+                out["highlight"] = highlightColors.first { $0.value == code }?.key ?? code
+            case .clear:
+                out["highlight"] = NSNull()
+            }
+            changed = true
+        }
         out["changed"] = changed
         return (out, changed)
     }
@@ -1205,6 +1819,7 @@ enum NotesEdit {
                 if let value { out[name] = value }
             }
             if let link = format.link { out["link"] = link.bridgeValue }
+            if let highlight = format.highlight { out["highlight"] = highlight.bridgeValue }
             return out
         }
     }
@@ -1236,11 +1851,13 @@ enum NotesEdit {
         if !parsed.dryRun, !NotesWriteTools.writesEnabled(in: defaults) {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
+        var snapshotArgs: [String: Any] = ["id": parsed.id]
+        if let folder = guardedFolder(parsed) { snapshotArgs["folderIdentifier"] = folder }
         let held = try await NotesPrivate.holdingRevisions(
             NotesPrivate.Request(
                 action: "edit_snapshot",
-                args: ["id": parsed.id],
-                expectedHashes: [parsed.id: parsed.expectedHash]
+                args: snapshotArgs,
+                expectedHashes: parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
             ),
             bridge: bridge,
             runner: runner
@@ -1251,6 +1868,9 @@ enum NotesEdit {
             let dataDigest = snapshot["dataSHA256"] as? String
         else {
             throw fail("bridge_failed", "The NotesShared bridge gave no stored note to plan against.")
+        }
+        if let revision = parsed.revision {
+            try await verifyRevision(revision, scriptID: scriptID, runner: runner)
         }
         let before = try paragraphs(from: snapshot["paragraphs"])
 
@@ -1290,14 +1910,24 @@ enum NotesEdit {
         let described = resolved.map { describe($0, in: after) }
         let formatsChange = described.contains { $0.1 }
 
+        // A dry run returns the revision its apply must match, minting from the note as it stands
+        // when the caller gave no hash (or no folder) to mint from.
+        var baseHash = parsed.expectedHash ?? ""
+        var mintedRevision: String?
+        if parsed.dryRun {
+            let minted = try await mintRevision(scriptID: scriptID, parsed: parsed, runner: runner)
+            mintedRevision = minted.token
+            baseHash = minted.hash
+        }
         var shown = preview(
             id: scriptID,
             before: before,
             after: after,
             plan: plan,
-            baseContentHash: parsed.expectedHash,
+            baseContentHash: baseHash,
             dryRun: parsed.dryRun
         )
+        if let mintedRevision { shown["revisionBefore"] = mintedRevision }
         if !resolved.isEmpty {
             shown["formats"] = described.map(\.0)
             shown["changed"] = !plan.hunks.isEmpty || formatsChange
@@ -1345,6 +1975,7 @@ enum NotesEdit {
         if let edited { args["dataBase64"] = edited.base64EncodedString() }
         if native != nil { args["afterText"] = after.map(\.text).joined(separator: "\n") }
         args["expectedRevisions"] = held.args["expectedRevisions"]
+        if let folder = guardedFolder(parsed) { args["folderIdentifier"] = folder }
         let written = try await bridge(NotesPrivate.Request(action: "edit_apply", args: args))
         var out = shown
         for (key, value) in written { out[key] = value }
@@ -1367,6 +1998,9 @@ extension NotesEdit {
         case setCell(table: TableReference, row: Int, column: Int, text: String)
         /// New rows before row `at`, or after the last row when `at` is nil.
         case insertRows(table: TableReference, rows: [[String]], at: Int?)
+        /// One row out: by its number (`row`), or by the exact key and value of its two cells
+        /// (`key` and `value`, the engine's delete-table-row form). Exactly one of the two.
+        case deleteRow(table: TableReference, row: Int?, key: String?, value: String?)
         case deleteAttachment(String)
         case moveAttachment(String, to: NoteEdit.ParagraphAnchor, after: Bool)
         case insertAttachment(AttachmentSource, to: NoteEdit.ParagraphAnchor?, after: Bool)
@@ -1375,6 +2009,7 @@ extension NotesEdit {
             switch self {
             case .setCell: return "set_cell"
             case .insertRows: return "insert_rows"
+            case .deleteRow: return "delete_row"
             case .deleteAttachment: return "delete_attachment"
             case .moveAttachment: return "move_attachment"
             case .insertAttachment: return "insert_attachment"
@@ -1451,6 +2086,23 @@ extension NotesEdit {
                 column: try integer(object, "column", minimum: 0),
                 text: try text(object, "text", &budget, empty: true, limit: maxCellLength)
             )
+        case "delete_row":
+            let table = try tableReference(object, op: op)
+            if let given = object["row"] {
+                guard object["key"] == nil, object["value"] == nil else {
+                    throw fail("invalid_arguments", "delete_row takes row, or key and value, not both.")
+                }
+                _ = given
+                return .deleteRow(table: table, row: try integer(object, "row", minimum: 0), key: nil, value: nil)
+            }
+            guard let key = object["key"] as? String, !key.isEmpty else {
+                throw fail("missing_key", "delete_row needs row, or key (and value) to name the row by its cells.")
+            }
+            let value = object["value"] as? String ?? ""
+            if object["value"] != nil, object["value"] as? String == nil {
+                throw fail("invalid_value", "value must be a string (it may be empty).")
+            }
+            return .deleteRow(table: table, row: nil, key: key, value: value)
         case "delete_attachment":
             return .deleteAttachment(try attachmentID(object))
         case "move_attachment":
@@ -1549,11 +2201,13 @@ extension NotesEdit {
         guard NotesWriteTools.writesEnabled(in: defaults) else {
             throw fail("writes_disabled", NotesPrivate.writesDisabledMessage)
         }
+        var snapshotArgs: [String: Any] = ["id": parsed.id]
+        if let folder = guardedFolder(parsed) { snapshotArgs["folderIdentifier"] = folder }
         let held = try await NotesPrivate.holdingRevisions(
             NotesPrivate.Request(
                 action: "edit_snapshot",
-                args: ["id": parsed.id],
-                expectedHashes: [parsed.id: parsed.expectedHash]
+                args: snapshotArgs,
+                expectedHashes: parsed.expectedHash.map { [parsed.id: $0] } ?? [:]
             ),
             bridge: bridge,
             runner: runner
@@ -1562,12 +2216,16 @@ extension NotesEdit {
         guard let scriptID = snapshot["id"] as? String else {
             throw fail("bridge_failed", "The NotesShared bridge gave no note to edit.")
         }
+        if let revision = parsed.revision {
+            try await verifyRevision(revision, scriptID: scriptID, runner: runner)
+        }
         let before = try paragraphs(from: snapshot["paragraphs"])
         var args: [String: Any] = [
             "id": parsed.id, "op": object.op, "beforeTextSHA256": textHash(before),
             "replicaID": NotesReplicaIdentity.current(in: defaults).uuidString, "linkify": parsed.linkify,
         ]
         args["expectedRevisions"] = held.args["expectedRevisions"]
+        if let folder = guardedFolder(parsed) { args["folderIdentifier"] = folder }
         var staged: URL?
         defer { staged.map { try? FileManager.default.removeItem(at: $0) } }
         switch object {
@@ -1586,6 +2244,17 @@ extension NotesEdit {
             }
             args["rows"] = rows
             if let at { args["at"] = at }
+        case .deleteRow(let table, let row, let key, let value):
+            switch table {
+            case .index(let index): args["table"] = index
+            case .attachment(let id): args["attachment"] = id
+            }
+            if let row {
+                args["row"] = row
+            } else {
+                args["key"] = key
+                args["value"] = value
+            }
         case .deleteAttachment(let id):
             args["attachment"] = id
         case .moveAttachment(let id, let to, let after):
@@ -1618,9 +2287,25 @@ extension NotesEdit {
         var plan = try await bridge(NotesPrivate.Request(action: "edit_object", args: planArgs))
         plan["replicasBefore"] = NotesPrivate.countOrUnknown(snapshot["replicas"])
         plan["planner"] = "object"
+        let plannedRows = plan["tableBefore"] ?? plan["tableRows"]
+        if let tokenTable = parsed.revision?.table {
+            guard tableDigest(plannedRows) == tokenTable else {
+                throw fail(
+                    "stale",
+                    "The table changed since the dry run that issued revisionBefore. Nothing was changed. Run the edit with dryRun again."
+                )
+            }
+        }
         if parsed.dryRun {
             plan["dryRun"] = true
             plan["changed"] = true
+            let minted = try await mintRevision(
+                scriptID: scriptID,
+                parsed: parsed,
+                runner: runner,
+                table: tableDigest(plannedRows)
+            )
+            plan["revisionBefore"] = minted.token
             return NotesPrivate.shape(plan, isWrite: false)
         }
 

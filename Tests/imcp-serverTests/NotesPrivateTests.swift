@@ -633,6 +633,41 @@ final class NotesPrivateTests: XCTestCase {
             )?.code,
             "invalid_arguments"
         )
+        XCTAssertEqual(
+            try request(
+                "notes_table",
+                ["action": "create", "id": id, "rows": [["a"]], "folder_identifier": folder]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_table",
+                ["action": "get", "id": id, "folderIdentifier": folder]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            try request(
+                "notes_link",
+                ["action": "insert_url", "id": id, "url": "https://example.com", "folder_identifier": folder]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            try request(
+                "notes_link",
+                ["action": "insert", "id": id, "target": other, "folderIdentifier": folder]
+            ).args["folderIdentifier"] as? String,
+            folder
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_link",
+                ["action": "list", "id": id, "folderIdentifier": folder]
+            )?.code,
+            "invalid_arguments"
+        )
         XCTAssertNil(
             try request("notes_native_tags", ["action": "add", "id": id, "tags": ["a"]])
                 .args["folderIdentifier"] as? String
@@ -822,7 +857,7 @@ final class NotesPrivateTests: XCTestCase {
         )
         XCTAssertEqual(failure("notes_checklist", ["action": "add", "id": id, "items": ["  "]])?.code, "invalid_items")
         XCTAssertEqual(
-            failure("notes_checklist", ["action": "add", "id": id, "items": Array(repeating: "x", count: 21)])?.code,
+            failure("notes_checklist", ["action": "add", "id": id, "items": Array(repeating: "x", count: 129)])?.code,
             "invalid_items"
         )
         XCTAssertEqual(
@@ -831,7 +866,7 @@ final class NotesPrivateTests: XCTestCase {
             "invalid_items"
         )
         XCTAssertNil(
-            failure("notes_checklist", ["action": "add", "id": id, "items": Array(repeating: "x", count: 20)])
+            failure("notes_checklist", ["action": "add", "id": id, "items": Array(repeating: "x", count: 128)])
         )
     }
 
