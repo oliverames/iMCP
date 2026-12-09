@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import TopoText
 
 // Turning the HTML that the Notes app reports for a note into Markdown, JSON, and a standalone HTML page.
 //
@@ -365,6 +366,14 @@ struct NotesExportAsset: Equatable, Sendable {
 /// It throws when the files can't be read; the export then keeps every reference and
 /// names the note in its result, rather than failing.
 typealias NotesExportAssetLookup = @Sendable (String) async throws -> [NotesExportAsset]
+
+/// The engine-shaped record of one note, by its scripting id, as a templated
+/// export renders it: blocks with runs, tags, token runs, and attachments with
+/// their placement, file paths, decoded table rows, and drawing SVG when the
+/// caller decoded them. Nil (or a throw) means no record could be built, and
+/// the export falls back to the note's scripting Markdown body for that note,
+/// as a templated export did before records existed.
+typealias NotesTemplateRecordLookup = @Sendable (String) async throws -> [String: Any]?
 
 /// Embeds attachment files in a note's HTML body as data URIs, as the Notes engine's HTML
 /// export does (`html_export.py`, MIT, Federico Viticci; see App/THIRD-PARTY-NOTICES.md):
@@ -937,13 +946,12 @@ struct NotesTemplateRenderResult: Equatable, Sendable {
 ///
 /// Ported from the engine's `template_render.py` (MIT, Federico Viticci; see
 /// App/THIRD-PARTY-NOTICES.md), which itself reads the template grammar
-/// `NotesTemplates` validates. Two engine inputs the native substrate does
-/// not have are refused with a structured warning instead of a fabricated
-/// rendering: a table attachment with no decoded rows in its record warns
-/// `table_decode_failed`, and a drawing with no SVG in its record warns
-/// `drawing_decode_failed` (the engine decodes both from the Notes database
-/// blobs; a record may carry `rows`/`content` for a table or `svg` for a
-/// drawing when a caller has decoded them). Hosted capability outputs are
+/// `NotesTemplates` validates. The engine decodes table and drawing blobs
+/// itself; here a record carries the decode when a caller made one (`rows`
+/// for a table, `svg` for a drawing, as `topoRecord` below builds them), and
+/// a table or drawing with neither warns `table_decode_failed` /
+/// `drawing_decode_failed` and is omitted instead of fabricated, mirroring
+/// the engine's warnings. Hosted capability outputs are
 /// not modelled: asset files are written directly, with the engine's direct
 /// mode protections (no writing through a symlinked assets root or onto a
 /// symlinked destination, and a template assets directory that escapes the
@@ -1061,6 +1069,157 @@ enum NotesTemplateExporter {
         if mime.hasPrefix("video/") { return "video" }
         if mime == "application/pdf" { return "pdf" }
         if uti == "public.url" { return "url" }
+        return "other"
+    }
+
+    // MARK: - Records from TopoText
+
+    /// The engine-shaped record of a note read from the Notes database through
+    /// TopoText, as `render` consumes it: the note's typed blocks (the same
+    /// builder `notes_read` formats as blocks), its tags, and its attachments
+    /// in first-seen body order with the metadata the renderer places them by
+    /// — identifier, numeric id and kind where the caller resolved them, file
+    /// name, title, URL, and the file `fileURLs` found for the asset resolver
+    /// (keyed by uppercased attachment UUID; an attachment with no entry has
+    /// no readable file and renders a `missing_asset` warning). Inline
+    /// attachments become token runs. A table attachment carries its decoded
+    /// `rows` when TopoText decoded its cells, and a drawing carries `svg`
+    /// when `drawingSVG` (keyed likewise) decoded its strokes; without them
+    /// the renderer warns and omits, as the engine does for a blob it cannot
+    /// decode. Nothing here fabricates a decode.
+    static func topoRecord(
+        identifier: String,
+        numericID: Int64?,
+        title: String,
+        folder: String,
+        account: String,
+        created: Date?,
+        modified: Date?,
+        tags: [String],
+        folderIdentifier: String?,
+        content: TopoText.Note.Content,
+        fileURLs: [String: URL] = [:],
+        attachmentNumericIDs: [String: Int64] = [:],
+        drawingSVG: [String: String] = [:]
+    ) -> [String: Any] {
+        let blocks = noteBlocks(in: content, identifier: identifier, folderIdentifier: folderIdentifier)
+            .compactMap { NotesOrganizeTools.templatePlain($0) as? [String: Any] }
+        var attachments: [[String: Any]] = []
+        var tokenRuns: [[String: Any]] = []
+        var seenAttachments: Set<TopoText.Note.Attachment.ID> = []
+        var seenTokens: Set<TopoText.Note.Attachment.ID> = []
+        for paragraph in content.paragraphs {
+            for attachment in paragraph.runs.compactMap(\.attachment) {
+                let key = attachment.id.description.uppercased()
+                if attachment.kind.isInline {
+                    guard seenTokens.insert(attachment.id).inserted else { continue }
+                    var token: [String: Any] = [
+                        "identifier": attachment.id.description,
+                        "uti": attachment.typeIdentifier ?? "",
+                    ]
+                    if let displayText = attachment.displayText {
+                        token["displayText"] = displayText
+                        token["altText"] = displayText
+                    }
+                    if let tokenContent = attachment.tokenIdentifier ?? attachment.displayText {
+                        token["tokenContentIdentifier"] = tokenContent
+                    }
+                    tokenRuns.append(token)
+                    continue
+                }
+                guard seenAttachments.insert(attachment.id).inserted else { continue }
+                attachments.append(
+                    topoAttachmentRecord(
+                        attachment,
+                        fileURL: fileURLs[key],
+                        numericID: attachmentNumericIDs[key],
+                        svg: drawingSVG[key]
+                    )
+                )
+            }
+        }
+        var record: [String: Any] = [
+            "id": numericID.map { NSNumber(value: $0) } ?? identifier,
+            "identifier": identifier,
+            "title": title,
+            "folder": folder,
+            "account": account,
+            "tags": tags,
+            "blocks": blocks,
+            "attachments": attachments,
+            "tokenRuns": tokenRuns,
+            "markdown": content.markdown(),
+        ]
+        if let created = NotesDates.iso(created) { record["created"] = created }
+        if let modified = NotesDates.iso(modified) { record["modified"] = modified }
+        return record
+    }
+
+    private static func topoAttachmentRecord(
+        _ attachment: TopoText.Note.Attachment,
+        fileURL: URL?,
+        numericID: Int64?,
+        svg: String?
+    ) -> [String: Any] {
+        let uti = attachment.typeIdentifier ?? ""
+        var record: [String: Any] = [
+            "identifier": attachment.id.description,
+            "kind": topoAttachmentKind(uti: uti, kind: attachment.kind),
+            "uti": uti,
+        ]
+        if let numericID { record["id"] = NSNumber(value: numericID) }
+        let fileName = attachment.fileName ?? attachment.title ?? fileURL?.lastPathComponent ?? ""
+        if !fileName.isEmpty { record["filename"] = fileName }
+        if let title = attachment.title, !title.isEmpty { record["title"] = title }
+        if let url = attachment.url { record["url"] = url.absoluteString }
+        if let fileURL { record["paths"] = [fileURL.path] }
+        if attachment.kind == .table, let table = attachment.table, !table.rows.isEmpty {
+            record["rows"] = table.rows.map { row in row.map(tableCellText) }
+        }
+        if let svg, !svg.isEmpty { record["svg"] = svg }
+        return record
+    }
+
+    /// The engine's `classify_attachment_kind` (MIT, Federico Viticci; see
+    /// App/THIRD-PARTY-NOTICES.md): the kind from the attachment's type
+    /// identifier. TopoText's kind, which it derives from the same identifier,
+    /// stands in only when the identifier is missing.
+    private static func topoAttachmentKind(uti: String, kind: TopoText.Note.Attachment.Kind) -> String {
+        let lowered = uti.lowercased()
+        if lowered.isEmpty {
+            switch kind {
+            case .image: return "image"
+            case .pdf: return "pdf"
+            case .audio: return "audio"
+            case .video: return "video"
+            case .drawing: return "drawing"
+            case .table: return "table"
+            case .scannedDocument: return "scan"
+            case .webLink: return "url"
+            default: return "other"
+            }
+        }
+        if lowered == "public.url" || lowered.hasPrefix("public.url") { return "url" }
+        if lowered.contains("audio") || lowered == "public.mp3" { return "audio" }
+        if lowered.contains("video") || lowered.contains("movie") || lowered.hasPrefix("public.mpeg")
+            || lowered == "public.avi"
+        {
+            return "video"
+        }
+        if lowered.contains("pdf") || lowered == "com.adobe.pdf" { return "pdf" }
+        if lowered == "com.apple.paper" || lowered.contains("drawing") || lowered.contains("pencilkit") {
+            return "drawing"
+        }
+        if lowered.contains("scan") { return "scan" }
+        if lowered.contains("table") || lowered.contains("mergable") { return "table" }
+        if lowered.contains("map") { return "map" }
+        if lowered.contains("image") || lowered == "public.tiff" || lowered == "public.heif"
+            || lowered == "com.compuserve.gif" || lowered == "org.webmproject.webp"
+            || lowered == "com.microsoft.bmp" || lowered.hasPrefix("public.jpeg")
+            || lowered.hasPrefix("public.png") || lowered.hasPrefix("public.heic")
+        {
+            return "image"
+        }
         return "other"
     }
 
