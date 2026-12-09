@@ -177,7 +177,7 @@ fi
 
 app="$work_dir/build/Build/Products/Release-iphoneos/iMCP iOS.app"
 entitlements="$(codesign -d --entitlements - --xml "$app" 2>/dev/null || true)"
-for entitlement in com.apple.developer.healthkit com.apple.security.application-groups; do
+for entitlement in com.apple.developer.healthkit com.apple.developer.homekit com.apple.security.application-groups; do
     if ! grep -q "$entitlement" <<<"$entitlements"; then
         echo "error: The built app has no $entitlement entitlement," >&2
         echo "so iOS would deny access. Check that team $team can provision it for $bundle_id." >&2

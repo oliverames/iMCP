@@ -31,9 +31,16 @@
 
 ---
 
-iMCP+ lets Claude and other AI apps work with what's on your Mac, so they can check your calendar, find a note, read a message thread or add a reminder. [Ames Consulting](https://ames.consulting) makes iMCP+. It's built on [iMCP](https://github.com/mattt/iMCP), which Mattt created, and it adds the things iMCP leaves out on purpose: deeper control of Notes and Reminders through Apple's private frameworks, Safari, Terminal tools, an iPhone app, and a way to reach your Mac from anywhere.
+iMCP+ is a Mac app for connecting your Mac with AI apps,
+so they can check your calendar, find a note, read a message thread or add a reminder.
+It works with [Claude Desktop][claude-app],
+the [ChatGPT desktop app][chatgpt-app],
+local models served by [llama.cpp][llama-cpp],
+and a [growing list of clients][mcp-clients] that support the
+[Model Context Protocol (MCP)][mcp].
 
-It works with [Claude Desktop][claude-app], the [ChatGPT desktop app][chatgpt-app], local models served by [llama.cpp][llama-cpp], and the [growing list of clients][mcp-clients] that support the [Model Context Protocol (MCP)][mcp].
+[Ames Consulting](https://ames.consulting) makes iMCP+.
+It's built on [iMCP](https://github.com/mattt/iMCP), which Mattt created, and it adds the things iMCP leaves out on purpose: deeper control of Notes and Reminders through Apple's private frameworks, Safari, Terminal tools, an iPhone app, and a way to reach your Mac from anywhere.
 
 ## Why this exists
 
@@ -54,23 +61,10 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Terminal** | No | Offer your own command-line tools to AI apps, each with typed arguments and no shell |
 | **Helper** | A Home helper | One helper outside the sandbox that keeps HomeKit working and runs the Notes and Mail engines |
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
-| **iPhone and iPad** | In progress | An app that shares Health and Alarms, shows every tool call, and answers approvals from your phone |
+| **iPhone and iPad** | In progress | An app that shares Health and Alarms, and when you turn them on there, Contacts, Location, Calendar, Reminders and Home as a serving source alongside your Macs; it shows every tool call and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
 | **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Results drawn like the Apple apps they came from, in clients that support MCP Apps |
 | **Updates** | From imcp.app | From this repository's GitHub Releases |
-
-## Quick start
-
-iMCP+ doesn't have a download yet. Until it does, build it with your own Apple Developer team:
-
-```bash
-git clone https://github.com/oliverames/imcp_plus.git
-cd imcp_plus
-IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
-open iMCP.xcodeproj
-```
-
-Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMCP+ lives in your menu bar. Turn on the services you want, then [connect an AI app](#getting-started).
 
 ## Capabilities
 
@@ -160,7 +154,7 @@ Choose your team under Signing & Capabilities, then run the **iMCP** scheme. iMC
       <img src="Assets/notes.svg" width="48" height="48" alt="" role="presentation"/>
     </th>
     <td><strong>Notes</strong></td>
-    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, tags, attachments, and counts. With the setting turned on, create notes and folders.</td>
+    <td>Search notes by text, tag, folder, date, pinned state, or what they contain (checklists, tables, links, attachments), and read them as Markdown. List accounts, folders, tags, attachments, and counts. With "Allow tools that make changes" on, create notes and folders.</td>
   </tr>
   <tr>
     <th width="48">
@@ -237,8 +231,17 @@ Then follow the instructions for your AI app:
 
 ### Download and open the app
 
-iMCP+ doesn't have a public download yet, so for now you [build it from source](#building-the-helper).
+iMCP+ doesn't have a public download yet, so for now you build it with your own Apple Developer team.
 A download on GitHub Releases is planned in [#51](https://github.com/oliverames/imcp_plus/issues/51).
+
+```console
+git clone https://github.com/oliverames/imcp_plus.git
+cd imcp_plus
+IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh
+open iMCP.xcodeproj
+```
+
+Choose your team under Signing & Capabilities, then run the **iMCP** scheme.
 The app file is still named `iMCP.app`, so the paths in the client settings below don't change.
 
 <img align="right" width="344" src="/Assets/imcp-screenshot-first-launch.png" alt="Screenshot of the iMCP+ menu, with the Enable MCP Server switch at the top and a list of services below it" />
@@ -275,7 +278,7 @@ Click "Allow Full Access" to continue.
 > [!IMPORTANT]
 > iMCP+ **does not** collect your data.
 > The only data it stores is a copy of what a paired iPhone or iPad sends
-> for the Health and Alarms services,
+> for the Health and Alarms services, and its last location fix,
 > as described in [iMCP+ for iPhone and iPad](#imcp-for-iphone-and-ipad).
 > AI apps like Claude and ChatGPT _do_ send
 > your data off device as part of tool calls.
@@ -1783,6 +1786,10 @@ if a macOS update removes it, those tools refuse to run.
 HealthKit and AlarmKit data stays on the iPhone or iPad,
 so the Health and Alarms services get it from iMCP+ for iOS,
 an app in [`iOS`](/iOS/).
+Contacts, Location, Calendar, Reminders and Home work the same way when you turn them on in the iOS app:
+the Mac routes those calls to the phone instead of answering them itself,
+in the server order you set under Settings > Remote Access,
+and the on/off preferences sync between your Macs and the phone.
 Build and install it with your own Apple Developer account:
 
 ```console
@@ -1844,7 +1851,7 @@ which advertises "\_imcp-mobile.\_tcp" with Bonjour,
 and serves the tools as an MCP server on that connection;
 iMCP+ is the MCP client.
 The Mac listens and advertises only while a pairing code is on screen,
-or while a device is paired and Health or Alarms is on.
+or while a device is paired and a service the phone shares is on.
 The connection uses TLS 1.2 with pre-shared keys:
 the one-time secret in the QR code for pairing,
 and a key for each device after that.
@@ -1883,6 +1890,16 @@ Alarms sound even in silent mode and Focus.
 A running timer shows as a Live Activity from the
 [`iOSWidgets`](/iOSWidgets/) extension.
 The iOS app lists the alarms that AI apps created and can cancel them.
+
+Contacts, Location, Calendar, Reminders and Home are answered live by the iOS app
+through the same connection, using the same tools the Mac's own services offer,
+so an answer is exactly what the Mac's tool would return.
+The private Reminders tools and `reminders_show` stay on the Mac:
+iOS has no ReminderKit, and showing a reminder opens it on the Mac's screen.
+When the phone is away, reads in those domains answer from the Mac's own stores instead,
+which iCloud and HomeKit keep in step,
+except `location_current`, which answers with the last fix the phone sent.
+Home changes are still confirmed on the Mac first.
 
 With Health or Alarms on,
 `uv run Scripts/check-ios.py <path-to-imcp-server>`
