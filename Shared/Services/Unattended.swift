@@ -84,6 +84,23 @@ enum ToolCallApproval {
         }
     }
 
+    /// `tool` as one that only reads, to ask the caller's read permissions about a call that the
+    /// arguments make a read, such as a dry run of a tool that changes things. It is never called.
+    static func reading(_ tool: Tool) -> Tool {
+        var annotations = tool.annotations
+        annotations.readOnlyHint = true
+        return Tool(
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            rawInputSchema: tool.rawInputSchema,
+            annotations: annotations,
+            meta: tool.meta
+        ) { arguments in
+            try await tool.callAsFunction(arguments)
+        }
+    }
+
     /// `tool` as one that changes things, to ask the caller's permissions about it. It is never called.
     ///
     /// Its name is one that no token lists, so a token that names its tools gets changes only through

@@ -282,6 +282,12 @@ final class NotesUploadNudgeTests: XCTestCase {
         var running = true
         var quitsWhenAsked = true
         var launchesWhenAsked = true
+        /// How many running checks after the quit still report Notes running, so a test can
+        /// cancel the push between the quit and the relaunch.
+        var quitVisibleAfterChecks = 0
+        private var _checksAfterQuit = 0
+        /// Whether a sleep throws CancellationError, as a cancelled caller's sleep does.
+        var sleepCancelled = false
         var statusError: NotesPrivate.Failure?
         /// The folders saved in the stand-in database, as the engine's store fixtures hold them.
         var folders: [NotesSyncPush.FolderRecord] = [
@@ -333,7 +339,15 @@ final class NotesUploadNudgeTests: XCTestCase {
 
         func environment() -> NotesSyncPush.Environment {
             .init(
-                isNotesRunning: { [self] in lock.withLock { running } },
+                isNotesRunning: { [self] in
+                    lock.withLock {
+                        if _quitCalls > 0 {
+                            _checksAfterQuit += 1
+                            if _checksAfterQuit <= quitVisibleAfterChecks { return true }
+                        }
+                        return running
+                    }
+                },
                 quitNotes: { [self] in
                     record("quit")
                     lock.withLock {
@@ -361,7 +375,9 @@ final class NotesUploadNudgeTests: XCTestCase {
                     record("adopt:\(name)")
                     return nextAdoption()
                 },
-                sleep: { _ in }
+                sleep: { [self] _ in
+                    if sleepCancelled { throw CancellationError() }
+                }
             )
         }
     }
@@ -434,6 +450,24 @@ final class NotesUploadNudgeTests: XCTestCase {
             XCTAssertEqual(error.code, "notes_did_not_launch")
         } catch { XCTFail("\(error)") }
         XCTAssertEqual(recorder.quitCalls, 1)
+        XCTAssertEqual(recorder.statusCalls, 0)
+    }
+
+    func testSyncPushCancelledAfterQuitStillRelaunchesNotes() async {
+        // The quit only becomes visible after one running check, and the sleep in the quit
+        // wait is cancelled, as a phone caller's budget running out cancels it.
+        let recorder = PushRecorder()
+        recorder.quitVisibleAfterChecks = 1
+        recorder.sleepCancelled = true
+        do {
+            _ = try await syncPush(recorder)
+            XCTFail("expected cancellation")
+        } catch is CancellationError {
+            // expected
+        } catch { XCTFail("\(error)") }
+        XCTAssertEqual(recorder.quitCalls, 1)
+        // The compensating relaunch ran before the cancellation propagated.
+        XCTAssertEqual(recorder.launchCalls, 1)
         XCTAssertEqual(recorder.statusCalls, 0)
     }
 

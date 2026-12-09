@@ -125,6 +125,12 @@ public enum ToolCallContext {
     /// Only `ToolCallApproval.execute` sets it, so a call that didn't come through it can't make changes.
     @TaskLocal public static var mayMakeChanges: Bool = false
 
+    /// The names of the tools offered to this client for this call, or nil when the server did not
+    /// set them (an internal call, or a test). A tool that runs other tools' changes, such as the
+    /// Notes workspace dispatcher, refuses a change whose inner tool is not in this set, as an
+    /// engine relay refuses a change to a tool the client was not offered.
+    @TaskLocal public static var offeredToolNames: Set<String>?
+
     /// Where a tool puts data that only the view of its result reads, such as calendar colors.
     @TaskLocal static var viewData: ToolViewDataBox?
 }
@@ -191,6 +197,93 @@ final class ToolReplyBox: @unchecked Sendable {
     var reply: ToolReply? { lock.withLock { stored } }
 
     func set(_ reply: ToolReply) { lock.withLock { stored = reply } }
+}
+
+/// The value a phone or Siri caller reads for a Mac tool result.
+///
+/// Text blocks decode as JSON when they are JSON, as before. A result with no text block falls
+/// back to its structured content instead of an empty list. Image, audio, and resource blocks are
+/// reported by kind, type, and size instead of being dropped silently, their data never included.
+/// Base64 payloads under a `data`, `content`, or `blob` field are cut short with a note saying
+/// how long the original was, so the result stays usable in a short Siri turn.
+enum ToolResultText {
+    /// How long a base64 field may be before it is cut short.
+    static let base64FieldLimit = 512
+    /// How much of a cut-short field is kept.
+    static let base64FieldKept = 256
+
+    static func value(from result: MCP.CallTool.Result) -> Value {
+        var texts: [String] = []
+        var notes: [String] = []
+        for item in result.content {
+            switch item {
+            case .text(let text, _, _):
+                texts.append(text)
+            case .image(let data, let mimeType, _, _):
+                notes.append("[image content: \(mimeType), \(data.count) base64 characters]")
+            case .audio(let data, let mimeType, _, _):
+                notes.append("[audio content: \(mimeType), \(data.count) base64 characters]")
+            case .resource(let resource, _, _):
+                if let text = resource.text {
+                    texts.append(text)
+                } else if let blob = resource.blob {
+                    notes.append(
+                        "[resource \(resource.uri) (\(resource.mimeType ?? "unknown type"), \(blob.count) base64 characters)]"
+                    )
+                } else {
+                    notes.append("[resource \(resource.uri)]")
+                }
+            case .resourceLink(let uri, let name, _, _, let mimeType, _):
+                notes.append("[resource link: \(name) \(uri) (\(mimeType ?? "unknown type"))]")
+            }
+        }
+        if texts.isEmpty {
+            if let structured = result.structuredContent {
+                let value = truncatingBase64(structured)
+                return notes.isEmpty ? value : .array([value] + notes.map(Value.string))
+            }
+            if notes.count == 1 { return .string(notes[0]) }
+            return notes.isEmpty ? .array([]) : .array(notes.map(Value.string))
+        }
+        var values = texts.map { text in
+            truncatingBase64((try? JSONDecoder().decode(Value.self, from: Data(text.utf8))) ?? .string(text))
+        }
+        values.append(contentsOf: notes.map(Value.string))
+        return values.count == 1 ? values[0] : .array(values)
+    }
+
+    /// The value with every long base64 field cut short, recursively.
+    static func truncatingBase64(_ value: Value) -> Value {
+        switch value {
+        case .object(let object):
+            var out: [String: Value] = [:]
+            for (key, value) in object {
+                out[key] = truncatingField(key, truncatingBase64(value))
+            }
+            return .object(out)
+        case .array(let array):
+            return .array(array.map(truncatingBase64))
+        default:
+            return value
+        }
+    }
+
+    private static func truncatingField(_ key: String, _ value: Value) -> Value {
+        guard ["data", "content", "blob", "base64", "database64"].contains(key.lowercased()),
+            let text = value.stringValue, text.count > base64FieldLimit, isBase64(text)
+        else { return value }
+        return .string("\(text.prefix(base64FieldKept))…[truncated, was \(text.count) base64 characters]")
+    }
+
+    /// Whether the text is nothing but base64 characters, so prose under a `content` key stays whole.
+    private static func isBase64(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { scalar in
+            switch scalar.value {
+            case 65 ... 90, 97 ... 122, 48 ... 57, 43, 47, 45, 95, 61: return true
+            default: return false
+            }
+        }
+    }
 }
 
 /// The text a client reads for a tool's error.

@@ -2505,6 +2505,20 @@ actor ServerNetworkManager {
             let matchedTool = matchedService?.tools.first { $0.name == params.name }
             let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
             let defaultIsWrite = matchedTool?.isWrite ?? false
+            // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
+            // even though the tool can change things, so it needs no Siri-writes allowance and
+            // no signed confirmation: the client's policy is asked about it as a reader.
+            let effectiveIsWrite =
+                matchedTool.map { workspaceCallIsWrite($0, arguments: params.arguments ?? [:]) } ?? false
+            let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
+            if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
+                effectiveAllowed = { tool in
+                    if await allowed(tool) { return true }
+                    return await allowed(ToolCallApproval.reading(tool))
+                }
+            } else {
+                effectiveAllowed = isToolAllowed
+            }
 
             func record(
                 _ outcome: MobileActivityEvent.Outcome,
@@ -2628,9 +2642,9 @@ actor ServerNetworkManager {
                 )
             }
 
-            if let isToolAllowed {
+            if let effectiveAllowed {
                 let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
-                guard let tool, await isToolAllowed(tool) else {
+                guard let tool, await effectiveAllowed(tool) else {
                     log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
                     await record(
                         .denied,
@@ -2653,7 +2667,7 @@ actor ServerNetworkManager {
             // A change from a paired phone's Siri runs only with the person's signed confirmation
             // for exactly this call, which also stands in for the Mac's own confirmation window.
             var siriConfirmed = false
-            if let confirmWrite, let tool = matchedTool, tool.isWrite {
+            if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
                 guard await confirmWrite(tool, params.arguments ?? [:], params._meta) else {
                     log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
                     await record(.denied, detail: "No confirmation from the iPhone")
@@ -2691,6 +2705,26 @@ actor ServerNetworkManager {
                 )
             }
 
+            // The workspace dispatcher runs its native tool directly, bypassing this gate, so it
+            // is told the tools this client is offered (asked about as reads, so a preview change
+            // is not refused for the write annotation of its inner tool) and gates on them itself.
+            let dispatcherOffered: Set<String>?
+            if params.name == NotesWorkspaceMutateTools.toolName {
+                let policy = isToolAllowed
+                let offered = await self.offeredTools { tool in
+                    guard let policy else { return true }
+                    return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
+                }
+                dispatcherOffered = Set(offered.map(\.tool.name)).subtracting(
+                    EngineCatalog.shared.withheldTools(
+                        listsHidden: Self.reminderListsHidden,
+                        switchedOff: await self.switchedOffReplacements()
+                    )
+                )
+            } else {
+                dispatcherOffered = nil
+            }
+
             for service in services {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)
@@ -2718,13 +2752,15 @@ actor ServerNetworkManager {
                                     ),
                                     siriConfirmed: siriConfirmed,
                                     operation: {
-                                        try await ToolCallApproval.execute(
-                                            tool: tool,
-                                            in: service,
-                                            arguments: params.arguments ?? [:],
-                                            clientName: resolvedClient,
-                                            isToolAllowed: isToolAllowed
-                                        )
+                                        try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
+                                            try await ToolCallApproval.execute(
+                                                tool: tool,
+                                                in: service,
+                                                arguments: params.arguments ?? [:],
+                                                clientName: resolvedClient,
+                                                isToolAllowed: effectiveAllowed
+                                            )
+                                        }
                                     }
                                 )
                             }

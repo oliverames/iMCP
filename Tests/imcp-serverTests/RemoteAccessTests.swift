@@ -142,6 +142,19 @@ final class AccessTokenTests: XCTestCase {
         }
     }
 
+    func testAReadingCopyOfAWriteToolReadsForSiriButCaptureStillDoesNot() {
+        // A call the arguments make a read (a dry run) is asked about as its reading copy.
+        let send = tool("messages_send", readOnly: false)
+        let reading = ToolCallApproval.reading(send)
+        XCTAssertEqual(reading.name, send.name)
+        XCTAssertTrue(reading.annotations.readOnlyHint == true)
+        XCTAssertFalse(SiriToolPolicy.allows(send))
+        XCTAssertTrue(SiriToolPolicy.allows(reading))
+        XCTAssertFalse(
+            SiriToolPolicy.allows(ToolCallApproval.reading(tool("capture_take_picture", readOnly: false)))
+        )
+    }
+
     func testCaptureAndShortcutRunsAreChangesThatAReadOnlyTokenCannotMake() async throws {
         for name in CaptureConfirmation.toolNames.sorted() {
             let capture = Tool(

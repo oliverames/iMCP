@@ -160,9 +160,9 @@ enum MacMCPClient: Sendable {
         let values = try await withClient(timeout: timeout) { client in
             var values: [Value] = []
             for call in calls {
-                let (content, isError) = try await client.callTool(name: call.name, arguments: call.arguments)
-                let value = textValue(content)
-                if isError == true {
+                let result = try await Self.callResult(client, name: call.name, arguments: call.arguments)
+                let value = ToolResultText.value(from: result)
+                if result.isError == true {
                     await client.disconnect()
                     throw MacClientError.toolFailed(
                         value.stringValue ?? "The Mac reported that \(MacClientError.spoken(call.name)) failed."
@@ -203,9 +203,9 @@ enum MacMCPClient: Sendable {
         let meta = Metadata(additionalFields: [SiriWriteConfirmation.metaKey: confirmation.metaValue])
         let value = try await bounded(timeout, what: "The Mac didn't answer in time.") {
             try await onLAN(credentials, timeout: timeout) { client in
-                let (content, isError) = try await client.callTool(name: name, arguments: received, meta: meta)
-                let value = textValue(content)
-                if isError == true {
+                let result = try await Self.callResult(client, name: name, arguments: received, meta: meta)
+                let value = ToolResultText.value(from: result)
+                if result.isError == true {
                     throw MacClientError.toolFailed(
                         value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
                     )
@@ -399,9 +399,9 @@ enum MacMCPClient: Sendable {
 
         /// Calls a tool and returns its JSON result, or throws the Mac's error.
         func call(_ name: String, _ arguments: [String: Value]) async throws -> Value {
-            let (content, isError) = try await client.callTool(name: name, arguments: arguments)
-            let value = MacMCPClient.textValue(content)
-            if isError == true {
+            let result = try await MacMCPClient.callResult(client, name: name, arguments: arguments)
+            let value = ToolResultText.value(from: result)
+            if result.isError == true {
                 throw MacClientError.toolFailed(
                     value.stringValue ?? "The Mac reported that \(MacClientError.spoken(name)) failed."
                 )
@@ -410,15 +410,17 @@ enum MacMCPClient: Sendable {
         }
     }
 
-    fileprivate static func textValue(_ content: [MCP.Tool.Content]) -> Value {
-        let texts = content.compactMap { item -> String? in
-            if case .text(let text, _, _) = item { return text }
-            return nil
-        }
-        let values = texts.map { text in
-            (try? JSONDecoder().decode(Value.self, from: Data(text.utf8))) ?? .string(text)
-        }
-        return values.count == 1 ? values[0] : .array(values)
+    /// Calls one tool and returns its whole result, structured content included, which the
+    /// client's convenience call drops. The value Siri reads is `ToolResultText`'s.
+    static func callResult(
+        _ client: MCP.Client,
+        name: String,
+        arguments: [String: Value],
+        meta: Metadata? = nil
+    ) async throws -> MCP.CallTool.Result {
+        let context: MCP.RequestContext<MCP.CallTool.Result> =
+            try await client.callTool(name: name, arguments: arguments, meta: meta)
+        return try await context.value
     }
 
     /// The arguments of a JSON object, as a tool takes them. An empty string is no arguments.

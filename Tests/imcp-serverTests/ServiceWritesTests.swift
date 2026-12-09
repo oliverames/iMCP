@@ -454,6 +454,107 @@ final class ResultCardsTests: XCTestCase {
         XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
     }
 
+    func testNativeMailAndNotesSpellingsGetTheirCards() {
+        let expected: [String: String?] = [
+            "mail_messages_flagged": "mail-list",
+            "mail_messages_urgent": "mail-list",
+            "mail_messages_follow_up": "mail-list",
+            "mail_messages_headers": "mail-message",
+            "mail_messages_body": "mail-message",
+            "mail_messages_links": "mail-message",
+            "mail_messages_attachments": "mail-message",
+            "mail_messages_unsubscribe_info": "mail-message",
+            "mail_messages_archive": "mail-change",
+            "mail_messages_move": "mail-change",
+            "mail_messages_flag": "mail-change",
+            "mail_messages_mark_read": "mail-change",
+            "mail_accounts_list": "mail-accounts",
+            "mail_store_stats": "mail-stats",
+            "mail_mailboxes_create": "done:Mailbox Created",
+            "mail_rules_list": "collection:Rules",
+            "mail_signatures_list": "collection:Signatures",
+            "mail_smart_mailboxes_list": "collection:Smart Mailboxes",
+            "mail_templates_list": "collection:Templates",
+            "mail_status": "mail-checks",
+            "notes_query_workspace": "notes-list",
+            "notes_mutate_workspace": "done:Change Applied",
+            "notes_list_saved_searches": "collection:Saved Searches",
+            "notes_save_saved_search": "done:Search Saved",
+            "notes_delete_saved_search": "done:Saved Search Deleted",
+            "notes_list_templates": "collection:Templates",
+            "notes_template": "collection:Template",
+            "notes_save_template": "done:Template Saved",
+            "notes_delete_template": "done:Template Deleted",
+            "notes_create_smart_folder": "done:Smart Folder Created",
+            "notes_delete_smart_folder": "done:Smart Folder Deleted",
+            "notes_sync_nudge": "done:Sync Started",
+            "notes_sync_push": "done:Notes Relaunched",
+            "notes_attachment_image": nil,
+        ]
+        for (name, kind) in expected {
+            XCTAssertEqual(AppWidget.kind(forTool: name), kind, name)
+        }
+    }
+
+    func testPhoneResultTextFallsBackToStructuredContent() throws {
+        let long = String(repeating: "QUJD", count: 300)
+        let result = MCP.CallTool.Result(
+            content: [],
+            structuredContent: .object(["count": .int(2), "data": .string(long)])
+        )
+        let value = ToolResultText.value(from: result)
+        XCTAssertEqual(value.objectValue?["count"], .int(2))
+        let data = try XCTUnwrap(value.objectValue?["data"]?.stringValue)
+        XCTAssertTrue(data.contains("truncated"), data)
+        XCTAssertLessThan(data.count, long.count)
+    }
+
+    func testPhoneResultTextReportsMediaInsteadOfDroppingIt() throws {
+        let imageOnly = MCP.CallTool.Result(
+            content: [
+                .image(
+                    data: String(repeating: "QQ==", count: 40),
+                    mimeType: "image/png",
+                    annotations: nil,
+                    _meta: nil
+                )
+            ]
+        )
+        let imageValue = ToolResultText.value(from: imageOnly)
+        XCTAssertTrue(imageValue.stringValue?.contains("image/png") == true, "\(imageValue)")
+        XCTAssertTrue(imageValue.stringValue?.contains("base64") == true, "\(imageValue)")
+
+        let mixed = MCP.CallTool.Result(
+            content: [
+                .text(text: "{\"ok\":true}", annotations: nil, _meta: nil),
+                .audio(
+                    data: String(repeating: "QQ==", count: 10),
+                    mimeType: "audio/mpeg",
+                    annotations: nil,
+                    _meta: nil
+                ),
+            ]
+        )
+        let mixedValue = ToolResultText.value(from: mixed)
+        let items = try XCTUnwrap(mixedValue.arrayValue)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first?.objectValue?["ok"], .bool(true))
+        XCTAssertTrue(items.last?.stringValue?.contains("audio/mpeg") == true, "\(mixedValue)")
+    }
+
+    func testPhoneResultTextLeavesLongProseAndEmptyResultsAlone() throws {
+        let prose = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 40)
+        let structured = MCP.CallTool.Result(
+            content: [],
+            structuredContent: .object(["content": .string(prose)])
+        )
+        XCTAssertEqual(
+            ToolResultText.value(from: structured).objectValue?["content"],
+            .string(prose)
+        )
+        XCTAssertEqual(ToolResultText.value(from: MCP.CallTool.Result(content: [])), .array([]))
+    }
+
     func testTheNoteCardLeavesOutATitleLineThatRepeatsTheTitle() {
         let html = "<div><h1>Plan</h1></div><div>First line</div>"
         let page = NoteCard.page(title: "Plan", html: html, folder: nil, account: nil)

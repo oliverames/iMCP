@@ -627,65 +627,83 @@ enum NotesSyncPush {
                     "Notes is not running, so there is nothing to relaunch. Open Notes first; its launch uploads everything pending.",
             )
         }
-        try await environment.quitNotes()
-        let quit = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
-            !(await environment.isNotesRunning())
-        }
-        guard quit else {
-            throw NotesPrivate.Failure(
-                code: "notes_did_not_quit",
-                message:
-                    "Notes.app did not quit in time, so it was not forced and nothing was relaunched. Inspect Notes before retrying.",
-            )
-        }
-        try await environment.launchNotes()
-        let launched = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
-            await environment.isNotesRunning()
-        }
-        guard launched else {
-            throw NotesPrivate.Failure(
-                code: "notes_did_not_launch",
-                message:
-                    "Notes.app did not relaunch in time; pending changes were not scheduled for upload by a relaunch.",
-            )
-        }
-        let totals = try await environment.syncStatus()
-        var verification: [[String: Any]] = []
-        var warnings: [String] = []
-        for folder in savedFolders {
-            let entry = try await verifyFolder(
-                folder,
-                timeout: timeout,
-                pollInterval: pollInterval,
-                environment: environment
-            )
-            verification.append(entry)
-            if entry["adoptedByNotes"] as? Bool != true {
-                var warning =
-                    "folder '\(folder.name)' (\(folder.identifier)) is saved in the local store "
-                    + "but Notes.app did not show it in account '\(folder.account)' within \(Int(timeout.components.seconds))s"
-                if entry["reason"] as? String == "scripting_unavailable" {
-                    warning += "; Notes scripting could not be read, so adoption could not be checked"
-                }
-                warning += "; quit and reopen Notes.app, then check again"
-                warnings.append(warning)
+        // Once Notes has been asked to quit, a cancelled call must not leave it quit: a phone
+        // caller whose budget runs out cancels between the quit and the relaunch, and the
+        // compensating relaunch below runs detached so the cancellation cannot stop it too.
+        var quitAttempted = false
+        do {
+            quitAttempted = true
+            try await environment.quitNotes()
+            let quit = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
+                !(await environment.isNotesRunning())
             }
+            guard quit else {
+                throw NotesPrivate.Failure(
+                    code: "notes_did_not_quit",
+                    message:
+                        "Notes.app did not quit in time, so it was not forced and nothing was relaunched. Inspect Notes before retrying.",
+                )
+            }
+            try await environment.launchNotes()
+            let launched = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
+                await environment.isNotesRunning()
+            }
+            guard launched else {
+                throw NotesPrivate.Failure(
+                    code: "notes_did_not_launch",
+                    message:
+                        "Notes.app did not relaunch in time; pending changes were not scheduled for upload by a relaunch.",
+                )
+            }
+            let totals = try await environment.syncStatus()
+            var verification: [[String: Any]] = []
+            var warnings: [String] = []
+            for folder in savedFolders {
+                let entry = try await verifyFolder(
+                    folder,
+                    timeout: timeout,
+                    pollInterval: pollInterval,
+                    environment: environment
+                )
+                verification.append(entry)
+                if entry["adoptedByNotes"] as? Bool != true {
+                    var warning =
+                        "folder '\(folder.name)' (\(folder.identifier)) is saved in the local store "
+                        + "but Notes.app did not show it in account '\(folder.account)' within \(Int(timeout.components.seconds))s"
+                    if entry["reason"] as? String == "scripting_unavailable" {
+                        warning += "; Notes scripting could not be read, so adoption could not be checked"
+                    }
+                    warning += "; quit and reopen Notes.app, then check again"
+                    warnings.append(warning)
+                }
+            }
+            let verificationFailed = !warnings.isEmpty
+            var result: [String: Any] = [
+                "status": verificationFailed ? "verification_failed" : "scheduled",
+                "sweepStarted": true,
+                "uploadVerified": false,
+                "verified": !verificationFailed,
+                "notesWasRunning": true,
+                "notesRestarted": true,
+                "syncStatus": totals,
+                "warnings": warnings,
+            ]
+            if !savedFolders.isEmpty {
+                result["folderVerification"] = verification
+            }
+            return result
+        } catch is CancellationError {
+            if quitAttempted, !(await environment.isNotesRunning()) {
+                do {
+                    try await Task.detached { try await environment.launchNotes() }.value
+                } catch {
+                    log.error(
+                        "Relaunching Notes after a cancelled sync push failed: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
+            throw CancellationError()
         }
-        let verificationFailed = !warnings.isEmpty
-        var result: [String: Any] = [
-            "status": verificationFailed ? "verification_failed" : "scheduled",
-            "sweepStarted": true,
-            "uploadVerified": false,
-            "verified": !verificationFailed,
-            "notesWasRunning": true,
-            "notesRestarted": true,
-            "syncStatus": totals,
-            "warnings": warnings,
-        ]
-        if !savedFolders.isEmpty {
-            result["folderVerification"] = verification
-        }
-        return result
     }
 
     /// Polls `condition`, sleeping `pollInterval` between checks, until it holds or `timeout` (counted in
