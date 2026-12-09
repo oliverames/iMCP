@@ -12,11 +12,32 @@ struct MailFixtureAccount {
     var email: String
 }
 
-/// A mailbox row. Its URL is `imap://<accountID>/<name>`, as Mail records it.
+/// A mailbox row. Its URL is `imap://<accountID>/<name>`, as Mail records it
+/// (each path segment percent-encoded). The stored counts are the values
+/// Mail maintains on the row itself; nil stores NULL, as an index that
+/// records no counts does.
 struct MailFixtureMailbox {
     var rowID: Int64
     var name: String
     var accountID: String
+    var totalCount: Int64? = nil
+    var unreadCount: Int64? = nil
+    var deletedCount: Int64? = nil
+    var unseenCount: Int64? = nil
+}
+
+/// One Accounts4 account record for the synthetic Accounts4 builder: the
+/// description and username the name/address inheritance reads, the type
+/// identifier, the dataclass Mail properties (role names are the engine's
+/// `*MailboxName` keys), and the identity email and aliases.
+struct MailFixtureAccountRecord {
+    var id: String
+    var name: String? = nil
+    var username: String? = nil
+    var type: String = "com.apple.account.IMAP"
+    var dataclassMail: [String: Any]? = nil
+    var identityEmail: String? = nil
+    var aliases: [String] = []
 }
 
 /// One index attachment row (`attachments`): the part id the merge joins on,
@@ -156,9 +177,16 @@ final class MailFixtureStore {
             )
             let mailboxByRow = Dictionary(mailboxes.map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first })
             for mailbox in mailboxes {
+                let encodedName = mailbox.name.split(separator: "/")
+                    .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+                    .joined(separator: "/")
                 try fixture.insert(
-                    "INSERT INTO mailboxes VALUES (?, ?)",
-                    [.int(mailbox.rowID), .text("imap://\(mailbox.accountID)/\(mailbox.name)")]
+                    "INSERT INTO mailboxes VALUES (?, ?, ?, ?, ?, ?)",
+                    [
+                        .int(mailbox.rowID), .text("imap://\(mailbox.accountID)/\(encodedName)"),
+                        .intOrNull(mailbox.totalCount), .intOrNull(mailbox.unreadCount),
+                        .intOrNull(mailbox.deletedCount), .intOrNull(mailbox.unseenCount),
+                    ]
                 )
                 let mbox = fixture.mboxURL(accountID: mailbox.accountID, name: mailbox.name)
                 try FileManager.default.createDirectory(
@@ -189,6 +217,119 @@ final class MailFixtureStore {
             withIntermediateDirectories: true
         )
         try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0).write(to: url)
+    }
+
+    /// Writes one mailbox's Info.plist (MailboxID and MailboxName), as Mail
+    /// leaves beside the mailbox folder, for the tree listing.
+    func writeInfoPlist(accountID: String, mailboxName: String, mailboxID: Int64, displayName: String) throws {
+        let url = mboxURL(accountID: accountID, name: mailboxName).appendingPathComponent("Info.plist")
+        let info: [String: Any] = ["MailboxID": NSNumber(value: mailboxID), "MailboxName": displayName]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: url)
+    }
+
+    /// A service granting this fixture's synthetic Accounts folder, for the
+    /// Accounts4-backed reads.
+    func grantedService(accountsFolder: URL, records: [MailFixtureAccountRecord]) throws -> MailService {
+        try writeAccountsDB(at: accountsFolder, records: records)
+        try FileManager.default.createDirectory(at: accountsFolder, withIntermediateDirectories: true)
+        let suite = "imcp-mail-fixture-accounts-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        let grant = MailAccountsGrant(defaults: defaults, expectedFolder: accountsFolder)
+        try grant.storeGrant(for: accountsFolder)
+        return MailService(mailDirectoryURL: root, accountsGrant: grant)
+    }
+
+    /// Builds a synthetic Accounts4.sqlite in the folder: one type row per
+    /// distinct type identifier, one account row per record (dataclass
+    /// archived under `com.apple.Dataclass.Mail`), and identity email /
+    /// alias properties where the record names them.
+    func writeAccountsDB(at folder: URL, records: [MailFixtureAccountRecord]) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dbURL = folder.appendingPathComponent("Accounts4.sqlite")
+        var connection: OpaquePointer?
+        guard sqlite3_open(dbURL.path, &connection) == SQLITE_OK else {
+            throw Failure(message: "Accounts4 could not be created.")
+        }
+        defer { sqlite3_close(connection) }
+        func exec(_ sql: String) throws {
+            guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        func bind(_ sql: String, _ values: [Binding]) throws {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for (offset, value) in values.enumerated() {
+                let index = Int32(offset + 1)
+                switch value {
+                case .null: sqlite3_bind_null(statement, index)
+                case .int(let number): sqlite3_bind_int64(statement, index, number)
+                case .text(let text): sqlite3_bind_text(statement, index, text, -1, transient)
+                case .blob(let data):
+                    _ = data.withUnsafeBytes {
+                        sqlite3_bind_blob(statement, index, $0.baseAddress, Int32(data.count), transient)
+                    }
+                }
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        try exec(
+            """
+            CREATE TABLE ZACCOUNTTYPE (Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER VARCHAR);
+            CREATE TABLE ZACCOUNT (Z_PK INTEGER PRIMARY KEY, ZACCOUNTTYPE INTEGER, ZPARENTACCOUNT INTEGER, \
+            ZACCOUNTDESCRIPTION VARCHAR, ZIDENTIFIER VARCHAR, ZUSERNAME VARCHAR, ZDATACLASSPROPERTIES BLOB);
+            CREATE TABLE ZACCOUNTPROPERTY (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZKEY VARCHAR, ZVALUE BLOB);
+            """
+        )
+        var typePKByIdentifier: [String: Int64] = [:]
+        for record in records where typePKByIdentifier[record.type] == nil {
+            let pk = Int64(typePKByIdentifier.count + 1)
+            typePKByIdentifier[record.type] = pk
+            try bind(
+                "INSERT INTO ZACCOUNTTYPE VALUES (?, ?)",
+                [.int(pk), .text(record.type)]
+            )
+        }
+        for (index, record) in records.enumerated() {
+            let pk = Int64(index + 1)
+            var dataclassBlob: Data?
+            if let dataclassMail = record.dataclassMail {
+                let wrapped: NSDictionary = ["com.apple.Dataclass.Mail": NSDictionary(dictionary: dataclassMail)]
+                dataclassBlob = try NSKeyedArchiver.archivedData(withRootObject: wrapped, requiringSecureCoding: false)
+            }
+            try bind(
+                "INSERT INTO ZACCOUNT VALUES (?, ?, NULL, ?, ?, ?, ?)",
+                [
+                    .int(pk), .int(typePKByIdentifier[record.type] ?? 1),
+                    .textOrNull(record.name), .text(record.id), .textOrNull(record.username),
+                    dataclassBlob.map(Binding.blob) ?? .null,
+                ]
+            )
+            var propertyPK = pk * 100
+            func archive(_ object: Any) throws -> Data {
+                try NSKeyedArchiver.archivedData(withRootObject: object, requiringSecureCoding: false)
+            }
+            if let identityEmail = record.identityEmail {
+                propertyPK += 1
+                try bind(
+                    "INSERT INTO ZACCOUNTPROPERTY VALUES (?, ?, 'IdentityEmailAddress', ?)",
+                    [.int(propertyPK), .int(pk), .blob(try archive(identityEmail))]
+                )
+            }
+            if !record.aliases.isEmpty {
+                propertyPK += 1
+                try bind(
+                    "INSERT INTO ZACCOUNTPROPERTY VALUES (?, ?, 'EmailAliases', ?)",
+                    [.int(propertyPK), .int(pk), .blob(try archive(record.aliases as NSArray))]
+                )
+            }
+        }
     }
 
     // MARK: Layout
@@ -398,7 +539,10 @@ final class MailFixtureStore {
             date_sent INTEGER, display_date INTEGER, summary INTEGER, size INTEGER, type INTEGER,
             subject_prefix TEXT, remote_id TEXT, document_id BLOB
         );
-        CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);
+        CREATE TABLE mailboxes (
+            ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER, unread_count INTEGER,
+            deleted_count INTEGER, unseen_count INTEGER
+        );
         CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
         CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT, comment TEXT);
         CREATE TABLE summaries (ROWID INTEGER PRIMARY KEY, summary TEXT);
@@ -692,6 +836,372 @@ final class MailFixtureIntegrationTests: XCTestCase {
         (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
             $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
         }
+    }
+}
+
+/// `mail_mailboxes_list` end to end over a synthetic store: stored counts
+/// (including a deleted count and a label-only mailbox no message is homed
+/// in), the account filter in every engine form, dataclass versus
+/// heuristic roleSource, and the nested tree with synthetic parents.
+final class MailMailboxesListFixtureTests: XCTestCase {
+    private var fixture: MailFixtureStore!
+
+    static let accountA = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+    static let accountB = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB"
+
+    override func setUpWithError() throws {
+        func date(_ iso: String) -> Date {
+            ISO8601DateFormatter().date(from: iso)!
+        }
+        fixture = try MailFixtureStore.makeStore(
+            accounts: [
+                MailFixtureAccount(id: Self.accountA, email: "alice@example.com"),
+                MailFixtureAccount(id: Self.accountB, email: "bob@example.com"),
+            ],
+            mailboxes: [
+                // Stored counts deliberately differ from what the message
+                // rows below compute: INBOX holds 3 rows (1 deleted) but
+                // Mail's stored deleted_count says 4.
+                MailFixtureMailbox(
+                    rowID: 1,
+                    name: "INBOX",
+                    accountID: Self.accountA,
+                    totalCount: 5,
+                    unreadCount: 2,
+                    deletedCount: 4,
+                    unseenCount: 2
+                ),
+                MailFixtureMailbox(
+                    rowID: 2,
+                    name: "Archive",
+                    accountID: Self.accountA,
+                    totalCount: 1,
+                    unreadCount: 0,
+                    deletedCount: 0,
+                    unseenCount: 0
+                ),
+                MailFixtureMailbox(
+                    rowID: 3,
+                    name: "Brouillons",
+                    accountID: Self.accountA,
+                    totalCount: 2,
+                    unreadCount: 0,
+                    deletedCount: 0,
+                    unseenCount: 0
+                ),
+                MailFixtureMailbox(
+                    rowID: 4,
+                    name: "Drafts",
+                    accountID: Self.accountA,
+                    totalCount: 1,
+                    unreadCount: 0,
+                    deletedCount: 0,
+                    unseenCount: 0
+                ),
+                MailFixtureMailbox(rowID: 5, name: "Receipts", accountID: Self.accountA),
+                MailFixtureMailbox(
+                    rowID: 6,
+                    name: "Receipts/2026",
+                    accountID: Self.accountA,
+                    totalCount: 3,
+                    unreadCount: 1,
+                    deletedCount: 0,
+                    unseenCount: 1
+                ),
+                MailFixtureMailbox(
+                    rowID: 7,
+                    name: "Receipts/2026/Tax",
+                    accountID: Self.accountA,
+                    totalCount: 1,
+                    unreadCount: 0,
+                    deletedCount: 0,
+                    unseenCount: 0
+                ),
+                MailFixtureMailbox(
+                    rowID: 8,
+                    name: "Projects/2026",
+                    accountID: Self.accountA,
+                    totalCount: 2,
+                    unreadCount: 2,
+                    deletedCount: 0,
+                    unseenCount: 2
+                ),
+                MailFixtureMailbox(
+                    rowID: 9,
+                    name: "[Gmail]",
+                    accountID: Self.accountA,
+                    totalCount: 0,
+                    unreadCount: 0,
+                    deletedCount: 0,
+                    unseenCount: 0
+                ),
+                // No message is homed in All Mail; one is only labelled
+                // into it. Its stored counts still report Mail's numbers.
+                MailFixtureMailbox(
+                    rowID: 10,
+                    name: "[Gmail]/All Mail",
+                    accountID: Self.accountA,
+                    totalCount: 7,
+                    unreadCount: 3,
+                    deletedCount: 0,
+                    unseenCount: 3
+                ),
+                MailFixtureMailbox(
+                    rowID: 11,
+                    name: "INBOX",
+                    accountID: Self.accountB,
+                    totalCount: 4,
+                    unreadCount: 1,
+                    deletedCount: 0,
+                    unseenCount: 1
+                ),
+            ],
+            messages: [
+                MailFixtureMessage(
+                    rowID: 1,
+                    mailboxRowID: 1,
+                    subject: "Inbox unread",
+                    sender: "alice@example.com",
+                    date: date("2026-01-15T09:00:00Z")
+                ),
+                MailFixtureMessage(
+                    rowID: 2,
+                    mailboxRowID: 1,
+                    subject: "Deleted inbox",
+                    sender: "alice@example.com",
+                    date: date("2026-01-15T10:00:00Z"),
+                    isRead: true,
+                    deleted: true
+                ),
+                MailFixtureMessage(
+                    rowID: 3,
+                    mailboxRowID: 1,
+                    subject: "Labelled everywhere",
+                    sender: "alice@example.com",
+                    date: date("2026-01-16T09:00:00Z"),
+                    labels: [10]
+                ),
+                MailFixtureMessage(
+                    rowID: 4,
+                    mailboxRowID: 11,
+                    subject: "Bob inbox",
+                    sender: "bob@example.com",
+                    date: date("2026-01-16T10:00:00Z")
+                ),
+            ]
+        )
+    }
+
+    override func tearDown() {
+        fixture = nil
+    }
+
+    private var accountRecords: [MailFixtureAccountRecord] {
+        [
+            MailFixtureAccountRecord(
+                id: Self.accountA,
+                name: "Widget IMAP",
+                username: "alice@example.com",
+                dataclassMail: [
+                    "DraftsMailboxName": "Brouillons",
+                    "SentMessagesMailboxName": "Sent Messages",
+                    "JunkMailboxName": "Junk",
+                    "TrashMailboxName": "Deleted Messages",
+                    "ArchiveMailboxName": "Archive",
+                    "OutboxMailboxName": "Outbox",
+                    "ShouldUseGmailLabelStores": NSNumber(value: true),
+                    "HasServerDefinedAllMailMailbox": NSNumber(value: true),
+                ],
+                identityEmail: "alice@example.com",
+                aliases: ["alice-alt@example.com"]
+            ),
+            MailFixtureAccountRecord(
+                id: Self.accountB,
+                name: "On My Mac",
+                type: "com.apple.account.OnMyDevice",
+                dataclassMail: ["OutboxMailboxName": "Outbox"]
+            ),
+        ]
+    }
+
+    private func grantedService() throws -> MailService {
+        try fixture.grantedService(
+            accountsFolder: fixture.root.appendingPathComponent("Accounts"),
+            records: accountRecords
+        )
+    }
+
+    func testFlatListStoredCountsRowOrderAndHeuristicRoles() async throws {
+        let service = fixture.service()
+        let result = try await call("mail_mailboxes_list", service: service)
+        XCTAssertEqual(result.objectValue?["count"], .int(11))
+        let boxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(boxes.compactMap { $0.objectValue?["id"]?.intValue }, (1 ... 11).map { $0 })
+        XCTAssertEqual(boxes.compactMap { $0.objectValue?["@id"]?.stringValue }, (1 ... 11).map { "V10:\($0)" })
+
+        let byRow = Dictionary(
+            boxes.compactMap { box in box.objectValue?["id"]?.intValue.map { ($0, box.objectValue ?? [:]) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // Stored counts pass through verbatim: the deleted count is Mail's
+        // stored 4, not the one deleted message row; the label-only All
+        // Mail mailbox reports its stored counts with no homed messages.
+        let inboxCounts = try XCTUnwrap(byRow[1]?["counts"]?.objectValue)
+        XCTAssertEqual(inboxCounts["total"], .int(5))
+        XCTAssertEqual(inboxCounts["unread"], .int(2))
+        XCTAssertEqual(inboxCounts["deleted"], .int(4))
+        XCTAssertEqual(inboxCounts["unseen"], .int(2))
+        let allMailCounts = try XCTUnwrap(byRow[10]?["counts"]?.objectValue)
+        XCTAssertEqual(allMailCounts["total"], .int(7))
+        XCTAssertEqual(allMailCounts["unread"], .int(3))
+        XCTAssertEqual(allMailCounts["deleted"], .int(0))
+        XCTAssertEqual(allMailCounts["unseen"], .int(3))
+        // No stored counts recorded: the counts object is present, all null.
+        let receiptsCounts = try XCTUnwrap(byRow[5]?["counts"]?.objectValue)
+        XCTAssertEqual(receiptsCounts["total"], .null)
+        XCTAssertEqual(receiptsCounts["unread"], .null)
+        XCTAssertEqual(receiptsCounts["deleted"], .null)
+        XCTAssertEqual(receiptsCounts["unseen"], .null)
+
+        // Without the grant every role is the name heuristic.
+        XCTAssertEqual(byRow[3]?["role"], .null)
+        XCTAssertEqual(byRow[3]?["roleSource"], .string("heuristic"))
+        XCTAssertEqual(byRow[4]?["role"], .string("drafts"))
+        XCTAssertEqual(byRow[4]?["roleSource"], .string("heuristic"))
+        XCTAssertEqual(byRow[10]?["role"], .string("all-mail"))
+        XCTAssertEqual(byRow[10]?["roleSource"], .string("heuristic"))
+        XCTAssertEqual(byRow[10]?["path"], .string("[Gmail]/All Mail"))
+        XCTAssertEqual(byRow[1]?["accountID"], .string(Self.accountA))
+        XCTAssertEqual(byRow[1]?["account"]?.objectValue?["email"], "alice@example.com")
+        XCTAssertTrue(
+            result.objectValue?["unavailable"]?.objectValue?["accountsDatabase"]?.stringValue?
+                .contains("Grant Accounts Access") ?? false,
+            "\(result)"
+        )
+        XCTAssertNil(result.objectValue?["warnings"])
+    }
+
+    func testAccountFilterFormsWithoutGrant() async throws {
+        let service = fixture.service()
+        for token in [Self.accountA, "alice@example.com", "alice@"] {
+            let result = try await call("mail_mailboxes_list", ["account": .string(token)], service: service)
+            let ids = (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+                $0.objectValue?["id"]?.intValue
+            }
+            XCTAssertEqual(ids, Array(1 ... 10), "token \(token)")
+        }
+        for token in ["Widget IMAP", "no-such-account"] {
+            do {
+                _ = try await call("mail_mailboxes_list", ["account": .string(token)], service: service)
+                XCTFail("Token \(token) must fail without the Accounts grant.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains("unknown account"), "\(token): \(error)")
+            }
+        }
+    }
+
+    func testAccountFilterAndRoleSourceWithGrant() async throws {
+        let service = try grantedService()
+        for token in ["Widget IMAP", "Widget", "alice-alt@example.com", "alice@example.com", Self.accountA] {
+            let result = try await call("mail_mailboxes_list", ["account": .string(token)], service: service)
+            let ids = (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+                $0.objectValue?["id"]?.intValue
+            }
+            XCTAssertEqual(ids, Array(1 ... 10), "token \(token)")
+            XCTAssertNil(result.objectValue?["unavailable"], "token \(token)")
+        }
+        let bobOnly = try await call("mail_mailboxes_list", ["account": "On My Mac"], service: service)
+        XCTAssertEqual(
+            (bobOnly.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+                $0.objectValue?["id"]?.intValue
+            },
+            [11]
+        )
+
+        let result = try await call("mail_mailboxes_list", service: service)
+        let boxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        let byRow = Dictionary(
+            boxes.compactMap { box in box.objectValue?["id"]?.intValue.map { ($0, box.objectValue ?? [:]) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        // The dataclass names Brouillons as this account's drafts: a role
+        // no name heuristic guesses, sourced to the account record.
+        XCTAssertEqual(byRow[3]?["role"], .string("drafts"))
+        XCTAssertEqual(byRow[3]?["roleSource"], .string("accounts"))
+        XCTAssertEqual(byRow[2]?["role"], .string("archive"))
+        XCTAssertEqual(byRow[2]?["roleSource"], .string("accounts"))
+        // The generically named Drafts mailbox is not the mapped one, so
+        // it stays a heuristic guess in the same account, as does INBOX
+        // (the dataclass names no inbox).
+        XCTAssertEqual(byRow[4]?["role"], .string("drafts"))
+        XCTAssertEqual(byRow[4]?["roleSource"], .string("heuristic"))
+        XCTAssertEqual(byRow[1]?["role"], .string("inbox"))
+        XCTAssertEqual(byRow[1]?["roleSource"], .string("heuristic"))
+        XCTAssertNil(result.objectValue?["unavailable"])
+    }
+
+    func testTreeNestingSyntheticParentsInfoNamesAndOrdering() async throws {
+        try fixture.writeInfoPlist(
+            accountID: Self.accountA,
+            mailboxName: "Receipts/2026",
+            mailboxID: 6,
+            displayName: "Taxes 2026"
+        )
+        try fixture.writeInfoPlist(
+            accountID: Self.accountA,
+            mailboxName: "[Gmail]/All Mail",
+            mailboxID: 10,
+            displayName: "All Mail"
+        )
+        let service = try grantedService()
+
+        let result = try await call("mail_mailboxes_list", ["tree": true], service: service)
+        XCTAssertEqual(result.objectValue?["count"], .int(11))
+        let roots = try XCTUnwrap(result.objectValue?["tree"]?.arrayValue)
+        let rootA = try XCTUnwrap(roots.first { $0.objectValue?["account"] == .string(Self.accountA) }?.objectValue)
+        XCTAssertEqual(rootA["path"], .string(""))
+        let children = try XCTUnwrap(rootA["children"]?.arrayValue)
+        XCTAssertEqual(
+            children.compactMap { $0.objectValue?["path"]?.stringValue },
+            ["Archive", "Brouillons", "Drafts", "INBOX", "Projects", "Receipts", "[Gmail]"]
+        )
+
+        func child(_ path: String, under parent: [String: Value]) throws -> [String: Value] {
+            let kids = try XCTUnwrap(parent["children"]?.arrayValue)
+            return try XCTUnwrap(kids.first { $0.objectValue?["path"] == .string(path) }?.objectValue)
+        }
+
+        let receipts = try child("Receipts", under: rootA)
+        XCTAssertNotEqual(receipts["mailbox"], .null)
+        let taxes = try child("Receipts/2026", under: receipts)
+        // The Info.plist MailboxName names the tree node and its mailbox.
+        XCTAssertEqual(taxes["name"], .string("Taxes 2026"))
+        XCTAssertEqual(taxes["mailbox"]?.objectValue?["name"], .string("Taxes 2026"))
+        XCTAssertEqual(taxes["mailbox"]?.objectValue?["path"], .string("Receipts/2026"))
+        XCTAssertEqual(taxes["mailbox"]?.objectValue?["info"]?.objectValue?["MailboxName"], .string("Taxes 2026"))
+        let tax = try child("Receipts/2026/Tax", under: taxes)
+        XCTAssertEqual(tax["name"], .string("Tax"))
+        XCTAssertNotEqual(tax["mailbox"], .null)
+
+        // Projects has no mailbox row: a synthetic parent node.
+        let projects = try child("Projects", under: rootA)
+        XCTAssertEqual(projects["mailbox"], .null)
+        XCTAssertEqual(projects["name"], .string("Projects"))
+        let projects2026 = try child("Projects/2026", under: projects)
+        XCTAssertNotEqual(projects2026["mailbox"], .null)
+
+        let gmail = try child("[Gmail]", under: rootA)
+        let allMail = try child("[Gmail]/All Mail", under: gmail)
+        XCTAssertEqual(allMail["mailbox"]?.objectValue?["role"], .string("all-mail"))
+        XCTAssertEqual(allMail["mailbox"]?.objectValue?["roleSource"], .string("accounts"))
+        // Found through the percent-decoded folder name, as the engine's
+        // locator unquotes the URL segments.
+        XCTAssertEqual(allMail["mailbox"]?.objectValue?["info"]?.objectValue?["MailboxName"], .string("All Mail"))
+    }
+
+    private func call(_ tool: String, _ arguments: [String: Value] = [:], service: MailService) async throws -> Value {
+        let result = try await service.call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
     }
 }
 
