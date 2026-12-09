@@ -1,3 +1,23 @@
+## 2026-12-09 - Notes escape hatches retired; Mail mailboxes parity; mutate preview depth (engines#10)
+
+**What changed**: The Notes escape hatches are retired. `notes_read_command` and `notes_run` are covered by their native tools in the manifest and refused by name from the retirement map, after the last audit residuals closed: `--unguarded` acceptance on the append/move tools, folderless locked drafts listed by `notes_fetch`, tombstoned trash rows read from the database, sync-status shape alignment on `notes_stats`, a `notes_paragraph_link_status` diagnostic replacing `url-handler`, and live transcription locale normalization. Mail mailboxes reach engine parity (directory-first account filtering behind the Accounts grant, Info.plist name overrides, always-present stored counts). Mutate previews now refuse note-dependent targets up front (missing/ambiguous headings and after-match paragraphs, missing section targets, checklist bounds) and tokens bind change arguments for tags/checklist/link/table kinds. Manifests now read Notes 55/55 offered and Mail 39/41 (`mail_cli`/`mail_run` remain, with the Mail retirement map still inert until they land).
+
+**Verified**: targeted suites pass on the integrated branch (conformance, retirement, private/notes/organize/transcription/upload-nudge/mail suites at each integration); `engines/assemble.sh` and `check.sh` pass. Built by subagents in their own worktrees and integrated here.
+
+**Not verified**: no live call was made. Preview refusals for cross-note section targets and the tombstoned-row reads are fake/fixture-tested only; live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - iOS parity fixes for the native tools (engines#10 follow-up)
+
+**What changed**: Fixes from the iOS parity audit (reported 2026-12-09): the workspace mutate dispatcher now refuses inner tools this client was not offered (the per-tool switch can no longer be bypassed through the dispatcher, journaled like any other refusal); `notes_sync_push` relaunches Notes even when the calling task is cancelled after quit, and phone-callable sync waits are clamped; `AppWidgets` maps the native Mail/Notes spellings to their cards (and excludes attachment images from widget meta); phone result handling surfaces structured content and media presence instead of dropping them, truncating base64 fields before handing results to Siri; and dry-run/preview calls at the Siri gate no longer require Siri-writes or a signed confirmation.
+
+**Verified**: targeted workspace/upload-nudge/service-writes/access-token suites pass on the integrated branch; iOS simulator build succeeded in the subagent worktree. Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no device calls were made; phone timeout behavior and the sync-push relaunch remain for the approved live run.
+
+---
+
 ## 2026-12-09 - Remote sessions: stale streams no longer strand the session cap
 
 **What changed**: Remote sessions leaked until Claude's connector lost its tools mid-conversation (reported with a screenshot 2026-12-09). A session whose SSE stream stayed open was never idle-closed (`openStreams == 0` was required) and never evictable (capacity eviction also only considered zero-stream sessions), so streams whose client vanished into a dead relay accumulated to the 16-session cap and every new session got 503. The idle sweep now closes any session silent past the timeout — requests, not open streams, are the liveness signal — capacity evicts the stalest session even with open streams (503 only when every slot is a session still starting), and both paths log. Also fixed a scheduling race in `NotesTranscription.withTimeout` made visible under load by giving the operation a deterministic head start over the timer, with the test clock suspending briefly instead of returning instantly.
