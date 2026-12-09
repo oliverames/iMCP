@@ -1081,6 +1081,34 @@ final class NotesTests: XCTestCase {
         }
     }
 
+    func testSniffImageMimeTypeAndLimits() {
+        XCTAssertEqual(sniffImageMimeType(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])), "image/png")
+        XCTAssertEqual(sniffImageMimeType(Data([0xFF, 0xD8, 0xFF, 0xE0])), "image/jpeg")
+        XCTAssertEqual(sniffImageMimeType(Data("GIF89a".utf8)), "image/gif")
+        XCTAssertEqual(sniffImageMimeType(Data([0x49, 0x49, 0x2A, 0x00])), "image/tiff")
+        XCTAssertEqual(sniffImageMimeType(Data("BMxxxx".utf8)), "image/bmp")
+        XCTAssertEqual(
+            sniffImageMimeType(Data([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])),
+            "image/webp"
+        )
+        XCTAssertEqual(
+            sniffImageMimeType(Data([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])),
+            "image/heic"
+        )
+        XCTAssertEqual(sniffImageMimeType(Data("%PDF-1.7".utf8)), "application/pdf")
+        XCTAssertNil(sniffImageMimeType(Data("hello".utf8)))
+        XCTAssertNil(sniffImageMimeType(Data()))
+        XCTAssertEqual(
+            sha256Hex(Data("abc".utf8)),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+        XCTAssertEqual(noteImageByteLimit(original: true, requested: nil), 8 * 1024 * 1024)
+        XCTAssertEqual(noteImageByteLimit(original: true, requested: 100 * 1024 * 1024), 8 * 1024 * 1024)
+        XCTAssertEqual(noteImageByteLimit(original: true, requested: 1024), 1024)
+        XCTAssertEqual(noteImageByteLimit(original: false, requested: nil), 25 * 1024 * 1024)
+        XCTAssertEqual(noteImageByteLimit(original: false, requested: 1024), 1024)
+    }
+
     func testMoveRevisionTokenRoundTripsAndRefusesForeignTokens() throws {
         let revision = MoveRevision(
             note: "x-coredata://X/ICNote/p1",

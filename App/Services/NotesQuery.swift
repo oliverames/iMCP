@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TopoText
 
@@ -1912,6 +1913,49 @@ func noteLinkEntries(
         }
     }
     return entries
+}
+
+// MARK: - Attachment images
+
+/// The SHA-256 of data as lowercase hex, as attach and fetch results report it.
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+/// The largest original the attachment-image reader will read: 8 MiB for an original
+/// return, 25 MiB otherwise, capped by what the caller asked for.
+func noteImageByteLimit(original: Bool, requested: Int?) -> Int {
+    if original {
+        return min(requested ?? 8 * 1024 * 1024, 8 * 1024 * 1024)
+    }
+    return requested ?? 25 * 1024 * 1024
+}
+
+/// The MIME type an image's opening bytes name, as the engine's fetch sniffs it, or `nil`.
+func sniffImageMimeType(_ data: Data) -> String? {
+    func hasPrefix(_ bytes: [UInt8], at offset: Int = 0) -> Bool {
+        guard data.count >= offset + bytes.count else { return false }
+        return [UInt8](data.dropFirst(offset).prefix(bytes.count)) == bytes
+    }
+    if hasPrefix([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "image/png" }
+    if hasPrefix([0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+    if hasPrefix([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || hasPrefix([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) {
+        return "image/gif"
+    }
+    if hasPrefix([0x49, 0x49, 0x2A, 0x00]) || hasPrefix([0x4D, 0x4D, 0x00, 0x2A]) { return "image/tiff" }
+    if hasPrefix([0x42, 0x4D]) { return "image/bmp" }
+    if hasPrefix([0x52, 0x49, 0x46, 0x46]) && hasPrefix([0x57, 0x45, 0x42, 0x50], at: 8) { return "image/webp" }
+    if hasPrefix([0x66, 0x74, 0x79, 0x70], at: 4) {
+        let brand = Data(data.dropFirst(8).prefix(4))
+        if brand == Data([0x68, 0x65, 0x69, 0x63]) || brand == Data([0x68, 0x65, 0x69, 0x78])
+            || brand == Data([0x68, 0x65, 0x76, 0x63])
+        {
+            return "image/heic"
+        }
+        if brand == Data([0x6D, 0x69, 0x66, 0x31]) { return "image/heif" }
+    }
+    if hasPrefix([0x25, 0x50, 0x44, 0x46, 0x2D]) { return "application/pdf" }
+    return nil
 }
 
 // MARK: - Compose blocks to Markdown

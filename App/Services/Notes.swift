@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import PDFKit
 import TopoText
 
 private let log = Logger.service("notes")
@@ -547,6 +548,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
         linksTool
 
+        fetchImageTool
+
         Tool(
             name: "notes_recent_changes",
             description:
@@ -718,6 +721,78 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.linkListResult(arguments)
+        }
+    }
+
+    /// The `notes_attachment_image` tool, kept out of the `readTools` builder above.
+    private var fetchImageTool: Tool {
+        Tool(
+            name: "notes_attachment_image",
+            description:
+                "Return one image attached to a note as image content, without writing any file. Get the attachment identifier from notes_attachments. By default the image is scaled down so its long edge is at most maxDimension pixels (2048) and sent as JPEG or PNG, so full-size camera photos and large screenshots work (originals up to 25 MiB); the structured result gives the original and returned sizes and the returned data's sha256. Pass original=true for the original bytes unchanged (at most 8 MiB; save larger ones to a file with notes_save_attachment). Refuses an attachment that isn't an image, a locked note, and an original that isn't downloaded to this Mac. A scanned document returns one page (page, 1 by default) drawn as an image; original=true returns its PDF as a resource (at most 8 MiB). This is iMCP+'s own answer to the Notes engine's notes_fetch_image tool, which it replaces.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_uuid": .string(
+                        description:
+                            "The note's UUID, under the spelling the Notes engine's notes_fetch_image took; the same value id takes"
+                    ),
+                    "attachmentId": .string(
+                        description:
+                            "The attachment's @id from notes_attachments, or its x-coredata:// id from notes_list_attachments"
+                    ),
+                    "attachmentIdentifier": .string(
+                        description:
+                            "The attachment's identifier, under the spelling the Notes engine's notes_fetch_image took"
+                    ),
+                    "attachment_identifier": .string(
+                        description:
+                            "The attachment's identifier, under the spelling the Notes engine's notes_fetch_image took."
+                    ),
+                    "maxDimension": .integer(
+                        description:
+                            "Longest edge of the returned image in pixels; a larger image is scaled down to it. Ignored with original=true",
+                        default: .int(2048),
+                        minimum: 64,
+                        maximum: 8192
+                    ),
+                    "max_dimension": .integer(
+                        description: "The same limit as maxDimension, under the spelling the Notes engine took."
+                    ),
+                    "original": .boolean(
+                        description:
+                            "Return the original bytes unchanged instead of a scaled copy; refused above maxBytes",
+                        default: false
+                    ),
+                    "page": .integer(
+                        description:
+                            "For a scanned PDF, which page to draw as the image (1 is the first); the result gives pageCount",
+                        default: .int(1),
+                        minimum: 1,
+                        maximum: 1000
+                    ),
+                    "maxBytes": .integer(
+                        description:
+                            "Refuse an original larger than this. At most 25 MiB, which is the default for a scaled copy; with original=true the default is 8 MiB and the most is 8 MiB",
+                        minimum: 1,
+                        maximum: 25_000_000
+                    ),
+                    "max_bytes": .integer(
+                        description: "The same limit as maxBytes, under the spelling the Notes engine took."
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Fetch Note Attachment Image",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            try await self.fetchAttachmentImageResult(arguments)
         }
     }
 
@@ -984,7 +1059,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // moving from an engine tool to its native replacement keeps its argument.
         let idArgument = try self.argument("id", in: arguments, as: \.stringValue)
         let noteIDArgument = try self.argument("note_id", in: arguments, as: \.stringValue)
-        guard let argument = idArgument ?? noteIDArgument else {
+        let noteUUIDArgument = try self.argument("note_uuid", in: arguments, as: \.stringValue)
+        guard let argument = idArgument ?? noteIDArgument ?? noteUUIDArgument else {
             throw ArgumentError.invalid("id is required")
         }
         let text = argument.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1110,6 +1186,199 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             result["markedForDeletionNote"] = .string(markedForDeletionNote)
         }
         return .object(result)
+    }
+
+    /// The `notes_attachment_image` result: one image attachment (or one page of a scan) as image
+    /// content, with its sizes and digest as structured content, as the engine's `notes_fetch_image`
+    /// answers. The file TopoText finds may be a preview when the original is not downloaded here.
+    private func fetchAttachmentImageResult(_ arguments: [String: Value]) async throws -> Value {
+        let attachmentArgument = try self.argument("attachmentId", in: arguments, as: \.stringValue)
+        let attachmentIdentifierArgument = try self.argument(
+            "attachmentIdentifier",
+            in: arguments,
+            as: \.stringValue
+        )
+        let attachmentEngineArgument = try self.argument(
+            "attachment_identifier",
+            in: arguments,
+            as: \.stringValue
+        )
+        guard
+            let attachmentText =
+                (attachmentArgument ?? attachmentIdentifierArgument ?? attachmentEngineArgument)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !attachmentText.isEmpty
+        else {
+            throw ArgumentError.invalid("attachmentId is required")
+        }
+        let maxDimensionArgument = try self.argument("maxDimension", in: arguments, as: \.intValue)
+        let maxDimensionEngineArgument = try self.argument("max_dimension", in: arguments, as: \.intValue)
+        let maxDimension = maxDimensionArgument ?? maxDimensionEngineArgument ?? 2048
+        guard (64 ... 8192).contains(maxDimension) else {
+            throw ArgumentError.invalid("maxDimension must be between 64 and 8192")
+        }
+        let maxBytesArgument = try self.argument("maxBytes", in: arguments, as: \.intValue)
+        let maxBytesEngineArgument = try self.argument("max_bytes", in: arguments, as: \.intValue)
+        let maxBytesRequested = maxBytesArgument ?? maxBytesEngineArgument
+        if let maxBytesRequested, !(1 ... 25_000_000).contains(maxBytesRequested) {
+            throw ArgumentError.invalid("maxBytes must be between 1 and 25000000")
+        }
+        let original = try self.argument("original", in: arguments, as: \.boolValue) ?? false
+        let page = try self.argument("page", in: arguments, as: \.intValue) ?? 1
+        guard (1 ... 1000).contains(page) else {
+            throw ArgumentError.invalid("page must be between 1 and 1000")
+        }
+        let id = try await self.noteID(from: arguments)
+        var wanted = attachmentText
+        if let parsed = NotesScriptID(wanted), parsed.kind == .attachment,
+            let uuid = try await idMapper.uuids(forScriptIDs: [wanted])[wanted]
+        {
+            wanted = uuid
+        }
+        try self.checkDatabaseAccess()
+        let (isScan, data, attachmentID) = try await self.withStore { store in
+            try await store.withSnapshot { snapshot -> (Bool, Data, String) in
+                let content = try snapshot.content(for: id)
+                var found: TopoText.Note.Attachment?
+                var seen: Set<TopoText.Note.Attachment.ID> = []
+                for paragraph in content.paragraphs {
+                    for run in paragraph.runs {
+                        guard let attachment = run.attachment, seen.insert(attachment.id).inserted else {
+                            continue
+                        }
+                        if attachment.id.description.caseInsensitiveCompare(wanted) == .orderedSame {
+                            found = attachment
+                        }
+                    }
+                }
+                guard let attachment = found else {
+                    throw ArgumentError.invalid(
+                        "no attachment has the id \(attachmentText); use notes_attachments to list them"
+                    )
+                }
+                guard attachment.kind == .image || attachment.kind == .scannedDocument else {
+                    throw ArgumentError.invalid("that attachment is not an image")
+                }
+                guard let url = try snapshot.fileURL(for: attachment.id) else {
+                    throw ArgumentError.invalid(
+                        "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
+                    )
+                }
+                let data: Data
+                do {
+                    data = try Data(contentsOf: url)
+                } catch {
+                    throw ArgumentError.invalid(
+                        "could not read that attachment: \(error.localizedDescription)"
+                    )
+                }
+                return (attachment.kind == .scannedDocument, data, attachment.id.description)
+            }
+        }
+        let limit = noteImageByteLimit(original: original, requested: maxBytesRequested)
+        guard data.count <= limit else {
+            throw ArgumentError.invalid(
+                "that attachment is \(data.count) bytes, over the \(limit)-byte limit; "
+                    + "save it to a file with notes_save_attachment"
+            )
+        }
+        var structured: [String: Value] = [
+            "attachmentIdentifier": .string(attachmentID),
+            "identifier": .string(id.description),
+            "originalBytes": .int(data.count),
+            "sha256": .string(sha256Hex(data)),
+        ]
+        let mime: String
+        let returned: Data
+        let block: Value
+        if isScan {
+            guard let pdf = PDFDocument(data: data) else {
+                throw ArgumentError.invalid("could not read that scanned document")
+            }
+            structured["pageCount"] = .int(pdf.pageCount)
+            if original {
+                mime = "application/pdf"
+                returned = data
+                block = .object([
+                    "type": .string("resource"),
+                    "resource": .object([
+                        "uri": .string("notes-attachment://\(attachmentID).pdf"),
+                        "mimeType": .string(mime),
+                        "blob": .string(data.base64EncodedString()),
+                    ]),
+                ])
+            } else {
+                guard page <= pdf.pageCount, let pdfPage = pdf.page(at: page - 1) else {
+                    throw ArgumentError.invalid(
+                        "page \(page) is beyond the scan's \(pdf.pageCount) pages"
+                    )
+                }
+                let box = pdfPage.bounds(for: .mediaBox)
+                let longest = max(box.width, box.height, 1)
+                let scale = min(1, Double(maxDimension) / Double(longest))
+                let size = NSSize(width: max(1, box.width * scale), height: max(1, box.height * scale))
+                let image = pdfPage.thumbnail(of: size, for: .mediaBox)
+                guard let tiff = image.tiffRepresentation,
+                    let bitmap = NSBitmapImageRep(data: tiff),
+                    let png = bitmap.representation(using: .png, properties: [:])
+                else {
+                    throw ArgumentError.invalid("could not draw that page as an image")
+                }
+                mime = "image/png"
+                returned = png
+                structured["page"] = .int(page)
+                structured["width"] = .int(Int(size.width.rounded()))
+                structured["height"] = .int(Int(size.height.rounded()))
+                block = .object([
+                    "type": .string("image"),
+                    "data": .string(png.base64EncodedString()),
+                    "mimeType": .string(mime),
+                ])
+            }
+        } else if original {
+            guard let sniffed = sniffImageMimeType(data) else {
+                throw ArgumentError.invalid(
+                    "that attachment isn't an image this tool can return (PNG, JPEG, GIF, WebP, TIFF, BMP, or HEIC)"
+                )
+            }
+            mime = sniffed
+            returned = data
+            block = .object([
+                "type": .string("image"),
+                "data": .string(data.base64EncodedString()),
+                "mimeType": .string(mime),
+            ])
+        } else {
+            guard
+                let scaled = ImageDownscale.scaled(
+                    data,
+                    maxDimension: maxDimension,
+                    mimeType: sniffImageMimeType(data)
+                )
+            else {
+                throw ArgumentError.invalid(
+                    "could not read that image; call again with original=true for its own bytes "
+                        + "(up to 8 MiB), or save it to a file with notes_save_attachment"
+                )
+            }
+            mime = scaled.mimeType
+            returned = scaled.data
+            structured["width"] = .int(scaled.width)
+            structured["height"] = .int(scaled.height)
+            structured["originalWidth"] = .int(scaled.originalWidth)
+            structured["originalHeight"] = .int(scaled.originalHeight)
+            block = .object([
+                "type": .string("image"),
+                "data": .string(scaled.data.base64EncodedString()),
+                "mimeType": .string(mime),
+            ])
+        }
+        structured["mimeType"] = .string(mime)
+        structured["bytes"] = .int(returned.count)
+        let structuredValue = Value.object(structured)
+        ToolCallContext.reply?.set(
+            ToolReply(content: [block], structuredContent: structuredValue, meta: nil, isError: false)
+        )
+        return structuredValue
     }
 
     /// What a result says about attachments it left out because Notes marked them for deletion.

@@ -107,6 +107,29 @@ enum NotesFolderResolver {
         return try resolvedPath(path, in: entries, allowMissingLeaves: allowMissingLeaves)
     }
 
+    /// The path components of the folder a reference names, found through the account's folder tree.
+    static func components(
+        forReference reference: NotesReference,
+        account: String?,
+        runner: any NotesScriptRunning,
+        mapper: any NotesIDMapping
+    ) async throws -> [String] {
+        let resolved = try await mapper.resolve(reference, kind: .folder)
+        let fields = try await runner.run(
+            NotesOrganizeScripts.source,
+            calling: NotesOrganizeScripts.listFolders(account: account)
+        )
+        let entries = try NotesScriptFolder.list(from: fields).map {
+            Entry(id: $0.id, name: $0.name, parentID: $0.parentID)
+        }
+        guard let entry = entries.first(where: { $0.id == resolved.scriptID }) else {
+            throw NotesWriteError.invalid(
+                "no folder has the id \(reference.text); use notes_folders to find its path"
+            )
+        }
+        return components(of: entry, in: entries)
+    }
+
     static func resolvedPath(
         _ path: NotesFolderPath,
         in entries: [Entry],

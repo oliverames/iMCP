@@ -82,7 +82,7 @@ enum NotesWriteTools {
             Tool(
                 name: "notes_create",
                 description:
-                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
+                    "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier is the note's UUID (when the Notes database can be read) and scriptIdentifier is the Notes app's id; every Notes tool accepts either. Notes keeps less than Markdown can say: a link becomes its text followed by its address, which is made a tappable link unless linkify is false, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. With macPath or dataBase64, the file is attached to the new note before it reports back, and the result carries attachmentIdentifier with sha256 and size; if attaching fails the note still exists and the result carries attachmentError instead of failing. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Notes settings.",
                 inputSchema: .object(
                     properties: [
                         "title": .string(
@@ -113,6 +113,26 @@ enum NotesWriteTools {
                             default: false
                         ),
                         "linkify": NotesWriteTools.linkifyValue,
+                        "macPath": .string(
+                            description:
+                                "Attach this file to the new note: its absolute path, inside the attachments folder (\(NotesAttachmentFolder.defaultURL.path)). Give macPath or dataBase64, not both"
+                        ),
+                        "mac_path": .string(
+                            description: "The same path as macPath, under the spelling the Notes engine took."
+                        ),
+                        "dataBase64": .string(
+                            description: "Attach this file instead: its contents, base64 encoded, with filename"
+                        ),
+                        "data_base64": .string(
+                            description: "The same contents as dataBase64, under the spelling the Notes engine took."
+                        ),
+                        "filename": .string(
+                            description: "The attached file's name, with its extension, for dataBase64 contents"
+                        ),
+                        "uti": .string(
+                            description:
+                                "Accepted for compatibility with the Notes engine's attach tools; Notes infers the type from the file itself"
+                        ),
                     ],
                     required: ["title"],
                     additionalProperties: false
@@ -151,6 +171,54 @@ enum NotesWriteTools {
                 object.merge(NotesIdentifiers.fields(result[0], uuids: uuids)) { $1 }
                 if object["identifier"] == nil {
                     object["description"] = .string(Self.unresolvedNote)
+                }
+                // Attach before reporting back, as the engine's create-with-attachment does in one
+                // save: the note exists from here on, so a failed attach is reported on it, not thrown.
+                let macPathArgument = try string("macPath", in: arguments)
+                let macPathEngineArgument = try string("mac_path", in: arguments)
+                let givenAttachPath = macPathArgument ?? macPathEngineArgument
+                let dataBase64Argument = try string("dataBase64", in: arguments)
+                let dataBase64EngineArgument = try string("data_base64", in: arguments)
+                let encodedAttach = dataBase64Argument ?? dataBase64EngineArgument
+                if givenAttachPath != nil || encodedAttach != nil {
+                    _ = try string("uti", in: arguments)
+                    var cleanup: URL?
+                    do {
+                        let attachPath: String
+                        if let givenAttachPath {
+                            guard encodedAttach == nil else {
+                                throw NotesWriteError.invalid("Give macPath or dataBase64, not both")
+                            }
+                            let absolute = try NotesOrganizeInput.validatedPath(givenAttachPath, called: "path")
+                            attachPath = try NotesAttachmentFolder.resolveExisting(
+                                absolute,
+                                in: NotesAttachmentFolder.defaultURL
+                            )
+                        } else if let encodedAttach {
+                            let staged = try NotesAttachmentStaging.stage(
+                                base64: encodedAttach,
+                                filename: try requiredString("filename", in: arguments)
+                            )
+                            attachPath = staged.path
+                            cleanup = staged.deletingLastPathComponent()
+                        } else {
+                            attachPath = ""
+                        }
+                        let data = try Data(contentsOf: URL(fileURLWithPath: attachPath))
+                        let fields = try await runner.run(
+                            NotesOrganizeScripts.source,
+                            calling: NotesOrganizeScripts.addAttachment(id: result[0], path: attachPath)
+                        )
+                        object["attachmentIdentifier"] = .string(fields.first ?? "")
+                        if let name = fields.dropFirst().first {
+                            object["attachmentName"] = .string(name)
+                        }
+                        object["sha256"] = .string(sha256Hex(data))
+                        object["size"] = .int(data.count)
+                    } catch {
+                        object["attachmentError"] = .string(error.localizedDescription)
+                    }
+                    cleanup.map { try? FileManager.default.removeItem(at: $0) }
                 }
                 NoteCard.show(
                     title: result[1],
@@ -201,21 +269,12 @@ enum NotesWriteTools {
                     let target = try? NotesOrganizeInput.moveTarget(parentText),
                     case .folder(let reference) = target
                 {
-                    let resolvedFolder = try await mapper.resolve(reference, kind: .folder)
-                    let fields = try await runner.run(
-                        NotesOrganizeScripts.source,
-                        calling: NotesOrganizeScripts.listFolders(account: accountText)
-                    )
-                    let entries = try NotesScriptFolder.list(from: fields).map {
-                        NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID)
-                    }
-                    guard let entry = entries.first(where: { $0.id == resolvedFolder.scriptID }) else {
-                        throw NotesWriteError.invalid(
-                            "no folder has the id \(parentText); use notes_folders to find its path"
-                        )
-                    }
-                    parentValue = NotesFolderResolver.components(of: entry, in: entries)
-                        .joined(separator: "/")
+                    parentValue = try await NotesFolderResolver.components(
+                        forReference: reference,
+                        account: accountText,
+                        runner: runner,
+                        mapper: mapper
+                    ).joined(separator: "/")
                 }
                 let request = try NotesFolderRequest(
                     name: try requiredString("name", in: arguments),
