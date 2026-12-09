@@ -38,18 +38,38 @@ enum RemindersQuery {
     ///   given calendar's time zone.
     /// - A trailing `Z` or `+HH:MM` offset is honored and converted to the
     ///   calendar's time zone.
+    /// - Otherwise a natural phrase (`today`, `today at 3pm`, `friday 5pm`,
+    ///   `+3d`, `in 2 days`, ...) relative to `now` in `calendar`; see
+    ///   `parseNaturalDue`.
     static func parseDue(
         _ string: String,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        now: Date = Date()
     ) throws -> ParsedDue {
         let text = string.trimmingCharacters(in: .whitespaces)
         let invalid = RemindersInputError(
             code: "invalid_due_date",
             message:
-                "Invalid date \"\(string)\". Use YYYY-MM-DD for an all-day reminder or YYYY-MM-DD HH:MM for a timed one (an ISO 8601 offset such as Z or +02:00 is also accepted)."
+                "Invalid date \"\(string)\". Use YYYY-MM-DD for an all-day reminder or YYYY-MM-DD HH:MM for a timed one (an ISO 8601 offset such as Z or +02:00 is also accepted), or a phrase such as \"tomorrow\", \"today at 3pm\", \"friday 5pm\", or \"+3d\"."
         )
+        if let iso = try parseISODue(text, calendar: calendar, invalid: invalid) {
+            return iso
+        }
+        if let natural = parseNaturalDue(text, calendar: calendar, now: now) {
+            return natural
+        }
+        throw invalid
+    }
+
+    /// The ISO path of `parseDue`: nil when the text is not ISO-shaped, and
+    /// `invalid` when it is shaped like an ISO date but not a real one.
+    private static func parseISODue(
+        _ text: String,
+        calendar: Calendar,
+        invalid: RemindersInputError
+    ) throws -> ParsedDue? {
         let range = NSRange(text.startIndex..., in: text)
-        guard let match = dueExpression.firstMatch(in: text, range: range) else { throw invalid }
+        guard let match = dueExpression.firstMatch(in: text, range: range) else { return nil }
 
         func group(_ index: Int) -> String? {
             guard let range = Range(match.range(at: index), in: text) else { return nil }
@@ -126,6 +146,206 @@ enum RemindersQuery {
         return sign * (hours * 3600 + minutes * 60)
     }
 
+    // Natural due phrases, ported from RemCTL's `parse_due` and
+    // `due_spec_is_all_day` (branches 1-6 in that order): exact shortcuts,
+    // today/tomorrow with a clock time, tonight with a clock time, compact
+    // relatives, weekday names, and "in N ...". Branch 8, the parsedatetime
+    // library fallback, is not ported (native Swift has no equivalent), so a
+    // bare "tonight" and other free-form text are rejected; in RemCTL a bare
+    // "tonight" reaches only that fallback.
+    private static let clockExpression = try! NSRegularExpression(
+        pattern: #"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$"#
+    )
+    private static let todayTomorrowExpression = try! NSRegularExpression(
+        pattern: #"^(today|tomorrow)(?:\s+at)?\s+(.+)$"#
+    )
+    private static let tonightExpression = try! NSRegularExpression(
+        pattern: #"^tonight(?:\s+at)?\s+(.+)$"#
+    )
+    private static let compactRelativeExpression = try! NSRegularExpression(
+        pattern: #"^[+]?(\d+)([dwmh])$"#
+    )
+    private static let weekdayExpression = try! NSRegularExpression(
+        pattern: #"^(?:(next|this)\s+)?(\w+)(?:\s+(?:at\s+)?(.+))?$"#
+    )
+    private static let inExpression = try! NSRegularExpression(
+        pattern: #"^in\s+(\d+)\s+(day|days|week|weeks|hour|hours|month|months)$"#
+    )
+
+    /// RemCTL weekday names (full and three-letter) as Python weekdays:
+    /// Monday is 0 through Sunday is 6.
+    private static let naturalWeekdays: [String: Int] = [
+        "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+        "friday": 4, "saturday": 5, "sunday": 6,
+        "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+    ]
+
+    /// `^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$` with minute at most 59; with
+    /// am/pm the hour is 1 to 12 (12am is 0, 12pm is 12), without at most 23.
+    private static func parseClockTime(
+        _ text: String
+    ) -> (hour: Int, minute: Int, hasAMPM: Bool)? {
+        let value = text.trimmingCharacters(in: .whitespaces).lowercased()
+        let range = NSRange(value.startIndex..., in: value)
+        guard let match = clockExpression.firstMatch(in: value, range: range),
+            let hour = matchGroup(1, in: match, text: value).flatMap(Int.init)
+        else { return nil }
+        let minute = matchGroup(2, in: match, text: value).flatMap(Int.init) ?? 0
+        guard minute <= 59 else { return nil }
+        if let ampm = matchGroup(3, in: match, text: value) {
+            guard (1 ... 12).contains(hour) else { return nil }
+            var adjusted = hour
+            if ampm == "pm", adjusted < 12 { adjusted += 12 }
+            if ampm == "am", adjusted == 12 { adjusted = 0 }
+            return (adjusted, minute, true)
+        }
+        guard hour <= 23 else { return nil }
+        return (hour, minute, false)
+    }
+
+    private static func matchGroup(_ index: Int, in match: NSTextCheckingResult, text: String) -> String? {
+        guard let range = Range(match.range(at: index), in: text) else { return nil }
+        return String(text[range])
+    }
+
+    private static func parseNaturalDue(_ text: String, calendar: Calendar, now: Date) -> ParsedDue? {
+        let sl = text.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !sl.isEmpty else { return nil }
+        let today = calendar.startOfDay(for: now)
+        // Python weekday(): Monday 0 through Sunday 6.
+        let todayWeekday = (calendar.component(.weekday, from: today) + 5) % 7
+
+        func groups(_ expression: NSRegularExpression) -> [String?]? {
+            let range = NSRange(sl.startIndex..., in: sl)
+            guard let match = expression.firstMatch(in: sl, range: range) else { return nil }
+            return (0 ..< match.numberOfRanges).map { matchGroup($0, in: match, text: sl) }
+        }
+        func allDay(_ date: Date) -> ParsedDue {
+            var components = calendar.dateComponents([.year, .month, .day], from: date)
+            components.calendar = calendar
+            return ParsedDue(components: components, isAllDay: true)
+        }
+        func timed(_ date: Date) -> ParsedDue {
+            var components = calendar.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second],
+                from: date
+            )
+            components.calendar = calendar
+            components.timeZone = calendar.timeZone
+            return ParsedDue(components: components, isAllDay: false)
+        }
+        func daysFromToday(_ days: Int) -> Date? {
+            calendar.date(byAdding: .day, value: days, to: today)
+        }
+        func scaled(_ count: Int, by factor: Int) -> Int? {
+            let (value, overflow) = count.multipliedReportingOverflow(by: factor)
+            return overflow ? nil : value
+        }
+        func atTime(_ day: Date, hour: Int, minute: Int) -> Date? {
+            calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day)
+        }
+
+        // Exact shortcuts: today, tomorrow, eod (17:00), eow (next Friday;
+        // Friday itself rolls a week).
+        if sl == "today" { return allDay(today) }
+        if sl == "tomorrow", let date = daysFromToday(1) { return allDay(date) }
+        if sl == "eod", let date = atTime(today, hour: 17, minute: 0) { return timed(date) }
+        if sl == "eow" {
+            var daysAhead = 4 - todayWeekday
+            if daysAhead <= 0 { daysAhead += 7 }
+            guard let date = daysFromToday(daysAhead) else { return nil }
+            return allDay(date)
+        }
+
+        // today|tomorrow [at] clock.
+        if let parts = groups(todayTomorrowExpression), let timeText = parts[2] {
+            guard let clock = parseClockTime(timeText) else { return nil }
+            guard let base = parts[1] == "tomorrow" ? daysFromToday(1) : today,
+                let date = atTime(base, hour: clock.hour, minute: clock.minute)
+            else { return nil }
+            return timed(date)
+        }
+
+        // tonight [at] clock: a bare hour 1 to 11 is evening, and a time at
+        // or before now rolls to tomorrow.
+        if let parts = groups(tonightExpression), let timeText = parts[1] {
+            guard var clock = parseClockTime(timeText) else { return nil }
+            if !clock.hasAMPM, (1 ... 11).contains(clock.hour) { clock.hour += 12 }
+            guard var date = atTime(today, hour: clock.hour, minute: clock.minute) else { return nil }
+            if date <= now {
+                guard let next = calendar.date(byAdding: .day, value: 1, to: date) else { return nil }
+                date = next
+            }
+            return timed(date)
+        }
+
+        // [+]?N(d|w|m|h): d and w from today's midnight, h from now, m in
+        // 30-day units. All-day except h.
+        if let parts = groups(compactRelativeExpression), let digits = parts[1],
+            let unit = parts[2], let count = Int(digits)
+        {
+            switch unit {
+            case "d":
+                guard let date = daysFromToday(count) else { return nil }
+                return allDay(date)
+            case "w":
+                guard let days = scaled(count, by: 7), let date = daysFromToday(days) else { return nil }
+                return allDay(date)
+            case "h":
+                return timed(now.addingTimeInterval(Double(count) * 3600))
+            case "m":
+                guard let days = scaled(count, by: 30), let date = daysFromToday(days) else { return nil }
+                return allDay(date)
+            default:
+                return nil
+            }
+        }
+
+        // [(next|this)] weekday [(at) clock]: with no clock it is all-day on
+        // that weekday this week (today when it matches); with a clock at or
+        // before now it rolls a week unless the qualifier is "next".
+        if let parts = groups(weekdayExpression), let dayName = parts[2],
+            let target = naturalWeekdays[dayName]
+        {
+            let qualifier = parts[1]
+            var daysAhead = (target - todayWeekday) % 7
+            if daysAhead < 0 { daysAhead += 7 }
+            if qualifier == "next", daysAhead == 0 { daysAhead = 7 }
+            guard let base = daysFromToday(daysAhead) else { return nil }
+            guard let timeText = parts[3] else { return allDay(base) }
+            guard let clock = parseClockTime(timeText),
+                var date = atTime(base, hour: clock.hour, minute: clock.minute)
+            else { return nil }
+            if qualifier != "next", date <= now {
+                guard let next = calendar.date(byAdding: .day, value: 7, to: date) else { return nil }
+                date = next
+            }
+            return timed(date)
+        }
+
+        // in N day(s)|week(s)|hour(s)|month(s): hours from now, months in
+        // 30-day units. All-day except hours.
+        if let parts = groups(inExpression), let digits = parts[1], let unit = parts[2],
+            let count = Int(digits)
+        {
+            if unit.contains("day") {
+                guard let date = daysFromToday(count) else { return nil }
+                return allDay(date)
+            }
+            if unit.contains("week") {
+                guard let days = scaled(count, by: 7), let date = daysFromToday(days) else { return nil }
+                return allDay(date)
+            }
+            if unit.contains("hour") {
+                return timed(now.addingTimeInterval(Double(count) * 3600))
+            }
+            guard let days = scaled(count, by: 30), let date = daysFromToday(days) else { return nil }
+            return allDay(date)
+        }
+
+        return nil
+    }
+
     /// Parses a completion date: `YYYY-MM-DD` or `YYYY-MM-DD HH:MM`. A
     /// date-only value means local midnight.
     static func parseCompletionDate(
@@ -134,7 +354,14 @@ enum RemindersQuery {
     ) throws -> Date {
         let parsed: ParsedDue
         do {
-            parsed = try parseDue(string, calendar: calendar)
+            // Completion dates stay ISO-only, as in RemCTL; the natural
+            // phrases are a due-date grammar only.
+            let text = string.trimmingCharacters(in: .whitespaces)
+            let invalid = RemindersInputError(code: "invalid_due_date", message: "")
+            guard let iso = try parseISODue(text, calendar: calendar, invalid: invalid) else {
+                throw RemindersInputError(code: "invalid_completion_date", message: "")
+            }
+            parsed = iso
         } catch {
             throw RemindersInputError(
                 code: "invalid_completion_date",

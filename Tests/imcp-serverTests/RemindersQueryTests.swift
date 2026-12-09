@@ -77,9 +77,187 @@ final class RemindersQueryTests: XCTestCase {
     }
 
     func testInvalidDatesAreRejected() {
-        for text in ["tomorrow", "2026-02-30", "2026-13-01", "2026-04-15 25:00", "2026-04-15 10:61", "", "15/04/2026"] {
+        // "tomorrow" was rejected here before natural due phrases were
+        // accepted; it is covered by the natural-phrase tests below.
+        for text in ["2026-02-30", "2026-13-01", "2026-04-15 25:00", "2026-04-15 10:61", "", "15/04/2026"] {
             XCTAssertThrowsError(try RemindersQuery.parseDue(text, calendar: calendar), text) { error in
                 XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_due_date")
+            }
+        }
+    }
+
+    // MARK: - Natural due phrases
+
+    /// Tuesday 2026-06-09 10:00 in New York.
+    private var naturalNow: Date {
+        calendar.date(from: DateComponents(year: 2026, month: 6, day: 9, hour: 10))!
+    }
+
+    /// Friday 2026-06-12 10:00 in New York.
+    private var fridayNow: Date {
+        calendar.date(from: DateComponents(year: 2026, month: 6, day: 12, hour: 10))!
+    }
+
+    private func naturalDue(_ text: String, now: Date? = nil) throws -> RemindersQuery.ParsedDue {
+        try RemindersQuery.parseDue(text, calendar: calendar, now: now ?? naturalNow)
+    }
+
+    func testNaturalExactShortcuts() throws {
+        let today = try naturalDue("today")
+        XCTAssertTrue(today.isAllDay)
+        XCTAssertEqual(today.components.year, 2026)
+        XCTAssertEqual(today.components.month, 6)
+        XCTAssertEqual(today.components.day, 9)
+        XCTAssertNil(today.components.hour)
+        XCTAssertNil(today.components.timeZone, "an all-day due is floating")
+        XCTAssertNotNil(today.components.calendar)
+
+        let tomorrow = try naturalDue("tomorrow")
+        XCTAssertTrue(tomorrow.isAllDay)
+        XCTAssertEqual(tomorrow.components.day, 10)
+
+        let eod = try naturalDue("eod")
+        XCTAssertFalse(eod.isAllDay)
+        XCTAssertEqual(eod.components.day, 9)
+        XCTAssertEqual(eod.components.hour, 17)
+        XCTAssertEqual(eod.components.minute, 0)
+        XCTAssertEqual(eod.components.timeZone, calendar.timeZone)
+
+        // From Tuesday the next Friday is June 12; from Friday itself eow
+        // rolls a week.
+        let eow = try naturalDue("eow")
+        XCTAssertTrue(eow.isAllDay)
+        XCTAssertEqual(eow.components.day, 12)
+        XCTAssertEqual(try naturalDue("eow", now: fridayNow).components.day, 19)
+    }
+
+    func testNaturalTodayAndTomorrowTimes() throws {
+        let afternoon = try naturalDue("today at 3pm")
+        XCTAssertFalse(afternoon.isAllDay)
+        XCTAssertEqual(afternoon.components.day, 9)
+        XCTAssertEqual(afternoon.components.hour, 15)
+        XCTAssertEqual(afternoon.components.minute, 0)
+        XCTAssertEqual(afternoon.components.second, 0)
+
+        let halfPast = try naturalDue("today 15:30")
+        XCTAssertEqual(halfPast.components.hour, 15)
+        XCTAssertEqual(halfPast.components.minute, 30)
+
+        let tomorrowMorning = try naturalDue("tomorrow 09:30")
+        XCTAssertEqual(tomorrowMorning.components.day, 10)
+        XCTAssertEqual(tomorrowMorning.components.hour, 9)
+        XCTAssertEqual(tomorrowMorning.components.minute, 30)
+    }
+
+    func testNaturalTonight() throws {
+        // A bare hour 1 to 11 is evening; a time at or before now rolls to
+        // tomorrow. At 10:00 both of these stay today.
+        let eleven = try naturalDue("tonight at 11")
+        XCTAssertFalse(eleven.isAllDay)
+        XCTAssertEqual(eleven.components.day, 9)
+        XCTAssertEqual(eleven.components.hour, 23)
+
+        let eight = try naturalDue("tonight 8pm")
+        XCTAssertEqual(eight.components.day, 9)
+        XCTAssertEqual(eight.components.hour, 20)
+
+        // At 21:00, 8pm tonight has passed, so it lands tomorrow.
+        let evening = calendar.date(from: DateComponents(year: 2026, month: 6, day: 9, hour: 21))!
+        let rolled = try naturalDue("tonight 8pm", now: evening)
+        XCTAssertEqual(rolled.components.day, 10)
+        XCTAssertEqual(rolled.components.hour, 20)
+
+        // Bare "tonight" has no deterministic RemCTL branch: it reaches
+        // only the parsedatetime fallback, which is not ported.
+        XCTAssertThrowsError(try naturalDue("tonight")) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_due_date")
+        }
+    }
+
+    func testNaturalWeekdayNames() throws {
+        let friday = try naturalDue("friday")
+        XCTAssertTrue(friday.isAllDay)
+        XCTAssertEqual(friday.components.day, 12)
+
+        let fridayEvening = try naturalDue("friday 5pm")
+        XCTAssertFalse(fridayEvening.isAllDay)
+        XCTAssertEqual(fridayEvening.components.day, 12)
+        XCTAssertEqual(fridayEvening.components.hour, 17)
+
+        // No clock: the weekday this week, so Monday from Tuesday is the
+        // Monday six days ahead, all-day at midnight.
+        let monday = try naturalDue("monday")
+        XCTAssertTrue(monday.isAllDay)
+        XCTAssertEqual(monday.components.day, 15)
+
+        // With a clock already past today, a plain weekday rolls a week.
+        let tuesdayMorning = try naturalDue("tuesday 9am")
+        XCTAssertEqual(tuesdayMorning.components.day, 16)
+        XCTAssertEqual(tuesdayMorning.components.hour, 9)
+
+        // From Friday itself: plain friday is today, next friday is a week
+        // out, and a "next" clock time does not roll again.
+        XCTAssertEqual(try naturalDue("friday", now: fridayNow).components.day, 12)
+        let nextFriday = try naturalDue("next friday", now: fridayNow)
+        XCTAssertTrue(nextFriday.isAllDay)
+        XCTAssertEqual(nextFriday.components.day, 19)
+        let nextFridayFive = try naturalDue("next friday 5pm", now: fridayNow)
+        XCTAssertEqual(nextFridayFive.components.day, 19)
+        XCTAssertEqual(nextFridayFive.components.hour, 17)
+    }
+
+    func testNaturalCompactRelatives() throws {
+        let threeDays = try naturalDue("+3d")
+        XCTAssertTrue(threeDays.isAllDay)
+        XCTAssertEqual(threeDays.components.day, 12)
+
+        let twoWeeks = try naturalDue("2w")
+        XCTAssertTrue(twoWeeks.isAllDay)
+        XCTAssertEqual(twoWeeks.components.day, 23)
+
+        // h counts from now and stays timed.
+        let oneHour = try naturalDue("1h")
+        XCTAssertFalse(oneHour.isAllDay)
+        XCTAssertEqual(oneHour.components.day, 9)
+        XCTAssertEqual(oneHour.components.hour, 11)
+
+        // m is 30 days per unit, all-day: 1m is June 9 plus 30 days.
+        let oneMonth = try naturalDue("1m")
+        XCTAssertTrue(oneMonth.isAllDay)
+        XCTAssertEqual(oneMonth.components.month, 7)
+        XCTAssertEqual(oneMonth.components.day, 9)
+
+        let thirtyMonths = try naturalDue("30m")
+        XCTAssertTrue(thirtyMonths.isAllDay)
+        XCTAssertEqual(thirtyMonths.components.year, 2028)
+        XCTAssertEqual(thirtyMonths.components.month, 11)
+        XCTAssertEqual(thirtyMonths.components.day, 25)
+    }
+
+    func testNaturalInRelatives() throws {
+        let twoDays = try naturalDue("in 2 days")
+        XCTAssertTrue(twoDays.isAllDay)
+        XCTAssertEqual(twoDays.components.day, 11)
+
+        let threeHours = try naturalDue("in 3 hours")
+        XCTAssertFalse(threeHours.isAllDay)
+        XCTAssertEqual(threeHours.components.day, 9)
+        XCTAssertEqual(threeHours.components.hour, 13)
+
+        let oneMonth = try naturalDue("in 1 month")
+        XCTAssertTrue(oneMonth.isAllDay)
+        XCTAssertEqual(oneMonth.components.month, 7)
+        XCTAssertEqual(oneMonth.components.day, 9)
+
+        let twoWeeks = try naturalDue("in 2 weeks")
+        XCTAssertTrue(twoWeeks.isAllDay)
+        XCTAssertEqual(twoWeeks.components.day, 23)
+    }
+
+    func testNaturalInvalidPhrasesAreRejected() {
+        for text in ["", "nextweek", "5pm-ish", "in a bit", "friday at 25:00", "13pm"] {
+            XCTAssertThrowsError(try naturalDue(text), text) { error in
+                XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_due_date", text)
             }
         }
     }

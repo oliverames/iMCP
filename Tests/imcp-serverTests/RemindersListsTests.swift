@@ -708,4 +708,276 @@ final class RemindersListsTests: XCTestCase {
         XCTAssertEqual(group["counts"] as? [String: Int], ["active": 1, "completed": 1, "total": 2])
         XCTAssertFalse(String(describing: result).contains("Secret"))
     }
+
+    // MARK: - Private fields on create and update (M4)
+
+    private func fields(
+        _ arguments: [String: Value],
+        isUpdate: Bool = false,
+        reminderID: String? = nil,
+        listID: String? = nil,
+        performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
+        lookup: RemindersPrivate.MessagingLookup = { _ in [] }
+    ) async throws -> RemindersService.PrivateFields {
+        try await RemindersService().parsePrivateFields(
+            arguments,
+            isUpdate: isUpdate,
+            reminderID: reminderID,
+            listID: listID,
+            performer: performer,
+            resolver: { _ in ["93.184.216.34"] },
+            messagingLookup: lookup
+        )
+    }
+
+    private func assertFieldsFail(
+        _ arguments: [String: Value],
+        code: String,
+        isUpdate: Bool = false,
+        reminderID: String? = nil,
+        listID: String? = nil,
+        performer: @escaping (RemindersPrivate.Request) async throws -> [String: Any] = { _ in [:] },
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            _ = try await fields(
+                arguments,
+                isUpdate: isUpdate,
+                reminderID: reminderID,
+                listID: listID,
+                performer: performer
+            )
+            XCTFail("expected \(code)", file: file, line: line)
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, code, "\(error)", file: file, line: line)
+        }
+    }
+
+    func testAlarmSugarFoldsIntoAlarms() throws {
+        let single = try RemindersService.applyingAlarmSugar(["alarm": .string("15m")], isUpdate: false)
+        XCTAssertEqual(single["alarms"], .array([.string("15m")]))
+        XCTAssertNil(single["alarm"])
+        XCTAssertThrowsError(
+            try RemindersService.applyingAlarmSugar(
+                ["alarm": .string("15m"), "alarms": .array([])],
+                isUpdate: false
+            )
+        ) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
+        }
+        let located = try RemindersService.applyingAlarmSugar(
+            ["latitude": .double(37.3), "longitude": .double(-122.0)],
+            isUpdate: true
+        )
+        XCTAssertNotNil(located["location_alarm"])
+        XCTAssertNil(located["latitude"])
+        let created = try RemindersService.applyingAlarmSugar(
+            ["location_address": .string("1 Apple Park Way, Cupertino")],
+            isUpdate: false
+        )
+        XCTAssertEqual(
+            created["alarms"],
+            .array([
+                .object([
+                    "type": .string("proximity"),
+                    "address": .string("1 Apple Park Way, Cupertino"),
+                ])
+            ])
+        )
+        XCTAssertThrowsError(
+            try RemindersService.applyingAlarmSugar(["latitude": .double(1)], isUpdate: false)
+        ) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
+        }
+        XCTAssertThrowsError(
+            try RemindersService.applyingAlarmSugar(
+                ["location_address": .string("x"), "latitude": .double(1), "longitude": .double(2)],
+                isUpdate: false
+            )
+        ) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_arguments")
+        }
+    }
+
+    func testPrivateTagModes() async throws {
+        let created = try await fields(["tags": .array([.string("#Work"), .string("work"), .string("Home")])])
+        XCTAssertEqual(created.tagsSet, ["Work", "Home"])
+        let cleared = try await fields(
+            ["clear_tags": .bool(true)],
+            isUpdate: true,
+            reminderID: id1
+        )
+        XCTAssertEqual(cleared.tagsSet, [])
+        let replaced = try await fields(
+            ["set_tags": .array([.string("a")])],
+            isUpdate: true,
+            reminderID: id1
+        )
+        XCTAssertEqual(replaced.tagsSet, ["a"])
+        await assertFieldsFail(
+            ["set_tags": .array([])],
+            code: "invalid_arguments",
+            isUpdate: true,
+            reminderID: id1
+        )
+        await assertFieldsFail(
+            ["tags": .array([.string("a")]), "set_tags": .array([.string("b")])],
+            code: "invalid_arguments",
+            isUpdate: true,
+            reminderID: id1
+        )
+        await assertFieldsFail(
+            ["set_tags": .array([.string("a")]), "clear_tags": .bool(true)],
+            code: "invalid_arguments",
+            isUpdate: true,
+            reminderID: id1
+        )
+        // Add and remove build on the tags the reminder has now (read through the fake bridge).
+        let performer: (RemindersPrivate.Request) async throws -> [String: Any] = { _ in
+            ["records": [["id": self.id1, "found": true, "tags": ["a", "b"]]]]
+        }
+        let added = try await fields(
+            ["tags": .array([.string("b"), .string("c")])],
+            isUpdate: true,
+            reminderID: id1,
+            performer: performer
+        )
+        XCTAssertEqual(added.tagsSet, ["a", "b", "c"])
+        let removed = try await fields(
+            ["remove_tags": .array([.string("A")])],
+            isUpdate: true,
+            reminderID: id1,
+            performer: performer
+        )
+        XCTAssertEqual(removed.tagsSet, ["b"])
+    }
+
+    func testPrivateAssignKinds() async throws {
+        let byID = try await fields(["assign": .string(id2)])
+        XCTAssertEqual(byID.assignSpec?["sharee_id"] as? String, id2)
+        let byAddress = try await fields(["assign": .string("ada@example.com")])
+        XCTAssertEqual(byAddress.assignSpec?["address"] as? String, "ada@example.com")
+        let byName = try await fields(["assign": .string("Ada Lovelace")])
+        XCTAssertEqual(byName.assignSpec?["name"] as? String, "Ada Lovelace")
+        await assertFieldsFail(
+            ["assign": .string("Ada"), "unassign": .bool(true)],
+            code: "invalid_arguments",
+            isUpdate: true,
+            reminderID: id1
+        )
+    }
+
+    func testPrivateFieldsRefuseWhilePrivateFeaturesAreOff() async throws {
+        let defaults = try defaults(private: false)
+        do {
+            _ = try await RemindersService().privateFieldsForWrite(
+                ["tags": .array([.string("a")])],
+                isUpdate: false,
+                reminderID: nil,
+                listID: nil,
+                defaults: defaults
+            )
+            XCTFail("expected private_disabled")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "private_disabled")
+        }
+        // EventKit-only arguments parse to nothing while the setting is off.
+        let empty = try await RemindersService().privateFieldsForWrite(
+            ["title": .string("x")],
+            isUpdate: false,
+            reminderID: nil,
+            listID: nil,
+            defaults: defaults
+        )
+        XCTAssertFalse(empty.hasAny)
+    }
+
+    func testPrivateSectionResolution() async throws {
+        let sections: [[String: Any]] = [
+            ["id": id1, "name": "Plan"],
+            ["id": id2, "name": "Plan"],
+        ]
+        let performer: (RemindersPrivate.Request) async throws -> [String: Any] = { _ in
+            ["sections": sections]
+        }
+        await assertFieldsFail(
+            ["section": .string("Plan")],
+            code: "ambiguous_section",
+            listID: id1,
+            performer: performer
+        )
+        await assertFieldsFail(
+            ["section": .string("Missing")],
+            code: "section_not_found",
+            listID: id1,
+            performer: performer
+        )
+        await assertFieldsFail(
+            ["section_id": .string(group1)],
+            code: "section_not_found",
+            listID: id1,
+            performer: performer
+        )
+        let one: (RemindersPrivate.Request) async throws -> [String: Any] = { _ in
+            ["sections": [["id": self.id1, "name": "Plan"]]]
+        }
+        let resolved = try await fields(["section": .string("plan")], listID: id1, performer: one)
+        XCTAssertEqual(resolved.sectionMode, "assign")
+        XCTAssertEqual(resolved.sectionID, id1)
+    }
+
+    func testPrivateSubtaskParsing() async throws {
+        let parsed = try await fields([
+            "subtasks": .array([
+                .object([
+                    "title": .string("  Buy milk "),
+                    "due": .string("tomorrow"),
+                    "tags": .array([.string("#home")]),
+                    "flagged": .bool(true),
+                ])
+            ])
+        ])
+        XCTAssertEqual(parsed.subtasks.count, 1)
+        XCTAssertEqual(parsed.subtasks[0].title, "Buy milk")
+        XCTAssertEqual(parsed.subtasks[0].tags, ["home"])
+        XCTAssertEqual(parsed.subtasks[0].flagged, true)
+        XCTAssertEqual(parsed.subtasks[0].ekArguments["due"], .string("tomorrow"))
+        await assertFieldsFail(
+            ["subtasks": .array([.object(["title": .string("x"), "subtasks": .array([])])])],
+            code: "invalid_subtask"
+        )
+        await assertFieldsFail(
+            ["subtasks": .array([.object(["notes": .string("x")])])],
+            code: "invalid_subtask"
+        )
+        await assertFieldsFail(
+            [
+                "subtasks": .array([
+                    .object([
+                        "title": .string("x"), "early_reminder": .string("1h"),
+                    ])
+                ])
+            ],
+            code: "early_reminder_requires_due_date"
+        )
+    }
+
+    func testPrivateMessagingResolution() async throws {
+        let lookup: RemindersPrivate.MessagingLookup = { _ in
+            [.init(identifier: "c1", name: "Ada Lovelace", phones: ["+1 555 0100"], emails: [])]
+        }
+        let parsed = try await fields(
+            ["messaging_contact": .array([.string("ada@example.com"), .string("Ada Lovelace")])],
+            lookup: lookup
+        )
+        XCTAssertEqual(parsed.messaging?.phones, ["+1 555 0100"])
+        XCTAssertEqual(parsed.messaging?.emails, ["ada@example.com"])
+        await assertFieldsFail(
+            ["messaging_contact": .array([.string("Ada Lovelace")]), "clear_messaging_contact": .bool(true)],
+            code: "invalid_arguments",
+            isUpdate: true,
+            reminderID: id1
+        )
+    }
 }

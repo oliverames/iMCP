@@ -218,6 +218,8 @@
 		D2E1A0000000000000000115 /* RemindersEngineRetirementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */; };
 		D2E1A0000000000000000121 /* ../../Shared/Services/RemindersRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */; };
 		D2E1A0000000000000000123 /* RemindersRecordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000122 /* RemindersRecordTests.swift */; };
+		D2E1A0000000000000000141 /* ../../Shared/Services/RemindersJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000140 /* ../../Shared/Services/RemindersJournal.swift */; };
+		D2E1A0000000000000000143 /* RemindersJournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000142 /* RemindersJournalTests.swift */; };
 		D2E1A0000000000000000106 /* ../../Shared/Services/RemindersMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */; };
 		D2E1A0000000000000000108 /* RemindersMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A0000000000000000107 /* RemindersMigrationTests.swift */; };
 		E16A5C000000000000000002 /* ../../App/Services/NotesPrivateTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = E16A5C000000000000000001 /* ../../App/Services/NotesPrivateTools.swift */; };
@@ -528,6 +530,8 @@
 		D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersEngineRetirementTests.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersRecord.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000122 /* RemindersRecordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersRecordTests.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000140 /* ../../Shared/Services/RemindersJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersJournal.swift; sourceTree = "<group>"; };
+		D2E1A0000000000000000142 /* RemindersJournalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersJournalTests.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/RemindersMigration.swift; sourceTree = "<group>"; };
 		D2E1A0000000000000000107 /* RemindersMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersMigrationTests.swift; sourceTree = "<group>"; };
 		D623AA705C646B58688D52F0 /* MobileLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileLinkTests.swift; sourceTree = "<group>"; };
@@ -999,6 +1003,8 @@
 				D2E1A0000000000000000114 /* RemindersEngineRetirementTests.swift */,
 				D2E1A0000000000000000120 /* ../../Shared/Services/RemindersRecord.swift */,
 				D2E1A0000000000000000122 /* RemindersRecordTests.swift */,
+				D2E1A0000000000000000140 /* ../../Shared/Services/RemindersJournal.swift */,
+				D2E1A0000000000000000142 /* RemindersJournalTests.swift */,
 				D2E1A0000000000000000105 /* ../../Shared/Services/RemindersMigration.swift */,
 				D2E1A0000000000000000107 /* RemindersMigrationTests.swift */,
 				D2E1A00000000000000000C3 /* ../../Shared/Services/Reminders.swift */,
@@ -1661,6 +1667,8 @@
 				D2E1A0000000000000000115 /* RemindersEngineRetirementTests.swift in Sources */,
 				D2E1A0000000000000000121 /* ../../Shared/Services/RemindersRecord.swift in Sources */,
 				D2E1A0000000000000000123 /* RemindersRecordTests.swift in Sources */,
+				D2E1A0000000000000000141 /* ../../Shared/Services/RemindersJournal.swift in Sources */,
+				D2E1A0000000000000000143 /* RemindersJournalTests.swift in Sources */,
 				D2E1A0000000000000000106 /* ../../Shared/Services/RemindersMigration.swift in Sources */,
 				D2E1A0000000000000000108 /* RemindersMigrationTests.swift in Sources */,
 				D2E1A00000000000000000C4 /* ../../Shared/Services/Reminders.swift in Sources */,

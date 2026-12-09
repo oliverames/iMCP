@@ -514,10 +514,10 @@ final class EngineGuardTests: XCTestCase {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
         // Stage A of the plan to replace the engine (oliverames/iMCP#18): the list tools, the four views, the
-        // two attachment tools, the address lookup, and the doctor are left out of the list. They still answer
-        // a call unless the person switches off the tool that replaces them. reminders_get_list stays uncovered
-        // until the section and sharee identifiers have been compared with ReminderKit's on a throwaway list.
-        // Only the free-form command tool is retired.
+        // two attachment tools, the reminder write tools, the address lookup, and the doctor are left out of
+        // the list. They still answer a call unless the person switches off the tool that replaces them.
+        // reminders_get_list stays uncovered until the section and sharee identifiers have been compared
+        // with ReminderKit's on a throwaway list. Only the free-form command tool is retired.
         XCTAssertEqual(
             spec.covered,
             [
@@ -547,6 +547,16 @@ final class EngineGuardTests: XCTestCase {
                 EngineCoverage(tool: "reminders_doctor", by: ["reminders_status"]),
                 EngineCoverage(tool: "reminders_export_attachment", by: ["reminders_attachments"]),
                 EngineCoverage(tool: "reminders_workspace_attach_image", by: ["reminders_attachment_add"]),
+                EngineCoverage(tool: "reminders_create_reminder", by: ["reminders_create"]),
+                EngineCoverage(tool: "reminders_update_reminder", by: ["reminders_update"]),
+                EngineCoverage(tool: "reminders_set_completion", by: ["reminders_complete"]),
+                EngineCoverage(tool: "reminders_set_flagged", by: ["reminders_flag"]),
+                EngineCoverage(
+                    tool: "reminders_delete_reminder",
+                    by: ["reminders_delete", "reminders_delete_batch"]
+                ),
+                EngineCoverage(tool: "reminders_search_numbered", by: ["reminders_search"]),
+                EngineCoverage(tool: "reminders_show_list", by: ["reminders_fetch"]),
             ]
         )
         XCTAssertFalse(spec.covered?.contains { $0.tool == "reminders_get_list" } ?? true)
@@ -686,8 +696,14 @@ final class EngineGuardTests: XCTestCase {
                 XCTAssertTrue(native.contains(tool), "\(entry.tool) is covered by \(tool), which is not offered")
             }
             // Each list option that only ReminderKit can set is covered by a private tool, so the engine tool
-            // comes back while Private Reminders features is off. The address lookup and the status need none.
-            let needsPrivate = !["reminders_geocode_address", "reminders_doctor"].contains(entry.tool)
+            // comes back while Private Reminders features is off. The address lookup, the status, and the
+            // write tools covered by public EventKit tools need none (create and update refuse their private
+            // fields while it is off, which is the accepted change).
+            let needsPrivate = ![
+                "reminders_geocode_address", "reminders_doctor", "reminders_create_reminder",
+                "reminders_update_reminder", "reminders_set_completion", "reminders_delete_reminder",
+                "reminders_search_numbered", "reminders_show_list",
+            ].contains(entry.tool)
             XCTAssertEqual(!Set(entry.by).isDisjoint(with: RemindersPrivate.toolNames), needsPrivate, entry.tool)
         }
         let catalog = try catalog(covered: covered)
@@ -695,7 +711,14 @@ final class EngineGuardTests: XCTestCase {
         let offered = Set(covered.flatMap(\.by))
         settings.set(false, forKey: RemindersPrivate.settingKey)
         let hiddenOff = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
-        XCTAssertEqual(hiddenOff, ["reminders_geocode_address", "reminders_doctor"])
+        XCTAssertEqual(
+            hiddenOff,
+            [
+                "reminders_geocode_address", "reminders_doctor", "reminders_create_reminder",
+                "reminders_update_reminder", "reminders_set_completion", "reminders_delete_reminder",
+                "reminders_search_numbered", "reminders_show_list",
+            ]
+        )
         settings.set(true, forKey: RemindersPrivate.settingKey)
         let hiddenOn = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: settings))
         XCTAssertEqual(
@@ -705,6 +728,9 @@ final class EngineGuardTests: XCTestCase {
                 "reminders_today_numbered", "reminders_upcoming_numbered", "reminders_overdue_numbered",
                 "reminders_flagged_numbered", "reminders_geocode_address", "reminders_doctor",
                 "reminders_export_attachment", "reminders_workspace_attach_image",
+                "reminders_create_reminder", "reminders_update_reminder", "reminders_set_completion",
+                "reminders_set_flagged", "reminders_delete_reminder", "reminders_search_numbered",
+                "reminders_show_list",
             ]
         )
         // A covered tool is hidden, not removed: the call handler still answers it.

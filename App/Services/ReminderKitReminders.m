@@ -140,7 +140,7 @@ static NSString *assignmentShareeAddress(id sharee) {
     return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
 }
 
-static id assignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
+id rkAssignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
     NSString *shareeID = [args[@"sharee_id"] isKindOfClass:[NSString class]] ? args[@"sharee_id"] : nil;
     NSString *address = [args[@"address"] isKindOfClass:[NSString class]] ? args[@"address"] : nil;
     NSString *name = [args[@"name"] isKindOfClass:[NSString class]] ? args[@"name"] : nil;
@@ -207,7 +207,7 @@ static id assignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
     return nil;
 }
 
-static id shareeObjectID(id sharee) {
+id rkShareeObjectID(id sharee) {
     Class cls = rkCls(@"REMObjectID");
     NEED(cls, objectIDWithURL:);
     NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDSharee/" stringByAppendingString:rkIdOf(sharee)]];
@@ -226,10 +226,10 @@ NSDictionary *rkActionAssignment(NSDictionary *args) {
     id assigneeOID = nil;
     id originatorOID = nil;
     if (isSet) {
-        sharee = assignmentShareeFor(args, reminder, &owner);
+        sharee = rkAssignmentShareeFor(args, reminder, &owner);
         if (!owner) rkFail(@"not_found", @"The list's owner could not be found, so the reminder cannot be assigned.");
-        assigneeOID = shareeObjectID(sharee);
-        originatorOID = shareeObjectID(owner);
+        assigneeOID = rkShareeObjectID(sharee);
+        originatorOID = rkShareeObjectID(owner);
     }
     id save = rkNewSave();
     id change = [save updateReminder:reminder];
@@ -253,19 +253,12 @@ NSDictionary *rkActionAssignment(NSDictionary *args) {
     return @{ @"id" : args[@"id"], @"assignment" : assignment ?: [NSNull null], @"verified" : @(verified) };
 }
 
-NSDictionary *rkActionEarlyAlert(NSDictionary *args) {
-    NSString *mode = args[@"mode"];
-    BOOL isSet = [mode isEqualToString:@"set"];
-    if (!isSet && ![mode isEqualToString:@"clear"]) rkFail(@"invalid_arguments", @"mode must be set or clear.");
-    id reminder = rkFetchReminder(args[@"id"]);
-    NSInteger unit = [args[@"unit"] integerValue];
-    NSInteger count = [args[@"count"] integerValue];
+/// Sets or clears the early reminder on a reminder change item already in a save request.
+void rkApplyEarlyAlert(id change, id reminder, BOOL isSet, NSInteger unit, NSInteger count) {
     if (isSet) {
         id due = rkSafeValue(reminder, @"dueDateComponents") ?: rkSafeValue(reminder, @"dueDate");
         if (!due) rkFail(@"early_reminder_requires_due_date", @"An early reminder needs a due date.");
     }
-    id save = rkNewSave();
-    id change = [save updateReminder:reminder];
     id ctx = [change dueDateDeltaAlertContext];
     NEED(ctx, removeAllFetchedDueDateDeltaAlerts);
     [ctx removeAllFetchedDueDateDeltaAlerts];
@@ -278,6 +271,18 @@ NSDictionary *rkActionEarlyAlert(NSDictionary *args) {
         NEED(ctx, addDueDateDeltaAlertWithDueDateDelta:);
         [ctx addDueDateDeltaAlertWithDueDateDelta:interval];
     }
+}
+
+NSDictionary *rkActionEarlyAlert(NSDictionary *args) {
+    NSString *mode = args[@"mode"];
+    BOOL isSet = [mode isEqualToString:@"set"];
+    if (!isSet && ![mode isEqualToString:@"clear"]) rkFail(@"invalid_arguments", @"mode must be set or clear.");
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSInteger unit = [args[@"unit"] integerValue];
+    NSInteger count = [args[@"count"] integerValue];
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    rkApplyEarlyAlert(change, reminder, isSet, unit, count);
     rkCommit(save);
     NSArray *early = rkEarlyRemindersOf(rkFetchReminder(args[@"id"]));
     BOOL verified = NO;
@@ -293,7 +298,7 @@ NSDictionary *rkActionEarlyAlert(NSDictionary *args) {
     return @{ @"id" : args[@"id"], @"earlyReminders" : early, @"verified" : @(verified) };
 }
 
-static NSArray *stringValuesOf(id value) {
+NSArray *rkStringValuesOf(id value) {
     NSMutableArray *out = [NSMutableArray array];
     if ([value isKindOfClass:[NSArray class]]) {
         for (id v in value) if ([v isKindOfClass:[NSString class]]) [out addObject:v];
@@ -301,12 +306,8 @@ static NSArray *stringValuesOf(id value) {
     return out;
 }
 
-NSDictionary *rkActionMessagingContact(NSDictionary *args) {
-    id reminder = rkFetchReminder(args[@"id"]);
-    NSArray *phones = stringValuesOf(args[@"phones"]);
-    NSArray *emails = stringValuesOf(args[@"emails"]);
-    id save = rkNewSave();
-    id change = [save updateReminder:reminder];
+/// Sets the messaging contact on a reminder change item already in a save request; no handles clears it.
+void rkApplyMessagingContact(id change, NSArray *phones, NSArray *emails) {
     id handles = nil;
     if (phones.count || emails.count) {
         Class cls = rkCls(@"REMContactRepresentation");
@@ -317,6 +318,15 @@ NSDictionary *rkActionMessagingContact(NSDictionary *args) {
     }
     NEED(change, setContactHandles:);
     [change setContactHandles:handles];
+}
+
+NSDictionary *rkActionMessagingContact(NSDictionary *args) {
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSArray *phones = rkStringValuesOf(args[@"phones"]);
+    NSArray *emails = rkStringValuesOf(args[@"emails"]);
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    rkApplyMessagingContact(change, phones, emails);
     rkCommit(save);
     NSDictionary *contact = rkMessagingContactOf(rkFetchReminder(args[@"id"]));
     NSMutableSet *wantEmails = [NSMutableSet set];

@@ -25,6 +25,7 @@
 //   ReminderKitRecords.m         many reminders at once: private fields, flagged, links, account tags,
 //                                assignment, early reminders, messaging contact, attachments
 //   ReminderKitSections.m        list sections
+//   ReminderKitWrites.m          reminder private-field writes, subtask creation, clone moves
 //   ReminderKitLists.m           list details, appearance, Groceries, pinning, sharees, sharing
 //   ReminderKitGroups.m          list groups
 //   ReminderKitSmartLists.m      custom smart lists and templates
@@ -74,6 +75,9 @@
     if ([action isEqualToString:@"attachments.data"]) return rkActionAttachmentData(args);
     if ([action isEqualToString:@"sections"]) return rkActionSections(args);
     if ([action isEqualToString:@"subtasks"]) return rkActionSubtasks(args);
+    if ([action isEqualToString:@"reminder.fields"]) return rkActionReminderFields(args);
+    if ([action isEqualToString:@"subtasks.create_many"]) return rkActionSubtasksCreateMany(args);
+    if ([action isEqualToString:@"reminder.clone"]) return rkActionReminderClone(args);
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);
     if ([action isEqualToString:@"lists.info"]) return rkActionListInfo(args);
     if ([action isEqualToString:@"list.configure"]) return rkActionListConfigure(args);

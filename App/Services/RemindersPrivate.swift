@@ -195,6 +195,26 @@ enum RemindersPrivate {
         case linksTool:
             try reject(args, allowed: ["list_ids"])
             return Request(action: linksAction, args: args)
+        case fieldsTool:
+            try reject(
+                args,
+                allowed: [
+                    "id", "tagsSet", "linksSet", "linksAdd", "flagged", "urgent", "sectionMode", "sectionName",
+                    "sectionID", "newSectionName", "smartListID", "assign", "unassign", "early", "earlyClear",
+                    "messaging",
+                ]
+            )
+            _ = try identifier(args, "id")
+            return Request(action: "reminder.fields", args: args)
+        case subtaskCreateTool:
+            try reject(args, allowed: ["parent_id", "titles"])
+            _ = try identifier(args, "parent_id")
+            return Request(action: "subtasks.create_many", args: args)
+        case cloneTool:
+            try reject(args, allowed: ["id", "list_id"])
+            _ = try identifier(args, "id")
+            _ = try identifier(args, "list_id")
+            return Request(action: "reminder.clone", args: args)
         case "reminders_assign": return try assign(args)
         case "reminders_early_reminder": return try earlyReminder(args)
         case "reminders_messaging_contact": return try messagingContact(args)
@@ -1363,10 +1383,40 @@ enum RemindersPrivate {
         messagingLookup: MessagingLookup = defaultMessagingLookup,
         listGate: ReminderListGate? = nil
     ) async throws -> [String: Any] {
+        // An operation_id makes the call at-most-once: the same call replays its first result,
+        // a started-but-unfinished one refuses, and one reused for different arguments refuses.
+        var journalArgs = arguments
+        var journal: (operationID: String, digest: String)?
+        if let raw = arguments["operation_id"] {
+            guard let operationID = raw as? String, RemindersJournal.operationIDValid(operationID) else {
+                throw fail(
+                    "invalid_operation_id",
+                    "operation_id must be 12 to 128 letters, digits, hyphens, or underscores."
+                )
+            }
+            let digest = RemindersJournal.digest(tool: tool, arguments: arguments)
+            switch try RemindersJournal.lookup(operationID: operationID, digest: digest) {
+            case .miss:
+                journal = (operationID, digest)
+            case .replay(let result):
+                return result
+            case .uncertain:
+                throw fail(
+                    "operation_uncertain",
+                    "This change was already started with the same operation_id. Read the result back, for example with reminders_get, before making another change."
+                )
+            case .conflict:
+                throw fail(
+                    "operation_conflict",
+                    "operation_id has already been used for a different change. Use a new operation_id."
+                )
+            }
+            journalArgs.removeValue(forKey: "operation_id")
+        }
         // Names in a messaging contact are resolved to phone numbers and email addresses first.
         let arguments =
             tool == "reminders_messaging_contact"
-            ? try resolvedMessagingArguments(arguments, lookup: messagingLookup) : arguments
+            ? try resolvedMessagingArguments(journalArgs, lookup: messagingLookup) : journalArgs
         let request = try preflight(tool: tool, arguments: arguments, defaults: defaults)
         if tool == "reminders_add_link", let link = request.args["url"] as? String {
             try await verifyResolution(of: link, resolver: resolver)
@@ -1374,6 +1424,10 @@ enum RemindersPrivate {
         // The reminder lists that the person chose not to share stay out of reach here too.
         let gate = listGate ?? .live(defaults: defaults)
         try await gate.check(request, performer: performer)
+        // The journal entry is written before the change runs, so a crash mid-write replays as uncertain.
+        if let journal {
+            try RemindersJournal.reserve(operationID: journal.operationID, digest: journal.digest)
+        }
         // Inviting someone reaches another person, so it waits for the person at the Mac, every time.
         let reply: [String: Any]
         if request.action == sharingAction {
@@ -1395,7 +1449,11 @@ enum RemindersPrivate {
                 offset: request.args["offset"] as? Int ?? 0
             )
         }
-        return shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+        let shaped = shape(result, isWrite: isWrite(tool: tool, arguments: arguments))
+        if let journal {
+            try? RemindersJournal.store(operationID: journal.operationID, result: shaped)
+        }
+        return shaped
     }
 
     /// What a call needs before it may reach ReminderKit: the setting, valid arguments, and the per-tool switch.
@@ -1826,6 +1884,10 @@ extension RemindersPrivate {
     /// They are never listed.
     static let recordsTool = "reminders_records"
     static let linksTool = "reminders_links"
+    /// Internal tools the create and update writes go through, never listed.
+    static let fieldsTool = "reminders_fields"
+    static let subtaskCreateTool = "reminders_subtask_create"
+    static let cloneTool = "reminders_clone"
     /// The reminders that the bridge reads in one call.
     static let recordBatch = 100
 

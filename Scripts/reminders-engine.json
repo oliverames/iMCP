@@ -519,6 +519,49 @@
       "by": [
         "reminders_attachment_add"
       ]
+    },
+    {
+      "tool": "reminders_create_reminder",
+      "by": [
+        "reminders_create"
+      ]
+    },
+    {
+      "tool": "reminders_update_reminder",
+      "by": [
+        "reminders_update"
+      ]
+    },
+    {
+      "tool": "reminders_set_completion",
+      "by": [
+        "reminders_complete"
+      ]
+    },
+    {
+      "tool": "reminders_set_flagged",
+      "by": [
+        "reminders_flag"
+      ]
+    },
+    {
+      "tool": "reminders_delete_reminder",
+      "by": [
+        "reminders_delete",
+        "reminders_delete_batch"
+      ]
+    },
+    {
+      "tool": "reminders_search_numbered",
+      "by": [
+        "reminders_search"
+      ]
+    },
+    {
+      "tool": "reminders_show_list",
+      "by": [
+        "reminders_fetch"
+      ]
     }
   ],
   "retired": [

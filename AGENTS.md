@@ -71,7 +71,7 @@ The fork carries work that is not going upstream:
   ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`, `RemindersLists`,
   `RemindersMigration`, `RemindersRecord`, `RemindersDeepLink`, `RemindersShow`, and the bridge in `ReminderKitBridge.m`,
   `ReminderKitBridgeInternal.h`, `ReminderKitCore.m`, `ReminderKitReading.m`,
-  `ReminderKitReminders.m`, `ReminderKitRecords.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
+  `ReminderKitReminders.m`, `ReminderKitRecords.m`, `ReminderKitWrites.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
   `ReminderKitGroups.m`, `ReminderKitSmartLists.m`, `ReminderKitProbe.m`, and
   `ReminderKitDebug.m`). The list options on `reminders_lists_create` and
   `reminders_lists_update` in `Reminders.swift` stay on the fork too; EventKit-only

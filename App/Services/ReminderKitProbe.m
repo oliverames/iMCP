@@ -78,6 +78,12 @@ static NSArray *probeTable(void) {
         @[ @"REMContactRepresentation", @"i", @[ @"initWithPhones:emails:" ] ],
         @[ @"REMReminderAttachmentContextChangeItem", @"i", @[ @"addImageAttachmentWithURL:width:height:error:" ] ],
         @[ @"REMObjectID", @"c", @[ @"objectIDWithURL:" ] ],
+        // Reminder field writes, batch subtasks, smart-list sections, and clone moves (M4).
+        @[ @"REMReminderAttachmentContextChangeItem", @"i", @[ @"removeURLAttachments" ] ],
+        @[ @"REMReminderSubtaskContextChangeItem", @"i", @[ @"insertReminderChangeItem:afterReminderChangeItem:" ] ],
+        @[ @"REMSaveRequest", @"i", @[ @"_copyReminder:toListChangeItem:", @"_copyReminder:toReminderSubtaskContextChangeItem:", @"addReminderWithTitle:toReminderSubtaskContextChangeItem:", @"addSmartListSectionWithDisplayName:toSmartListSectionContextChangeItem:" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"subtaskContext" ] ],
+        @[ @"REMStore", @"i", @[ @"fetchSmartListSectionWithObjectID:error:", @"fetchRemindersWithParentReminderIDs:error:" ] ],
     ];
 }
 
