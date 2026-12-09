@@ -1698,6 +1698,41 @@ final class MailTierDTests: XCTestCase {
         XCTAssertFalse(MailMailboxPath.isGmailEmail("me@example.com"))
     }
 
+    func testMailboxURLPathAndAccountDerivation() {
+        // Account URLs keep the engine's host-plus-segments derivation.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "imap://ACCT/INBOX"), "INBOX")
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "imap://ACCT/%5BGmail%5D/All%20Mail"), "[Gmail]/All Mail")
+        XCTAssertEqual(MailAccountsDirectory.accountID(ofURL: "imap://ACCT/INBOX"), "ACCT")
+        // A file URL names the account folder after the version folder and
+        // the mailbox folders after it, with `.mbox` stripped.
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Drafts.mbox"),
+            "Drafts"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.accountID(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Drafts.mbox"),
+            "LOCAL"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Receipts/2026.mbox"),
+            "Receipts/2026"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Sent%20Messages.mbox"),
+            "Sent Messages"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/%5BGmail%5D/All%20Mail.mbox"),
+            "[Gmail]/All Mail"
+        )
+        // A file URL with a host names that host as the account.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "file://ACCT/Drafts.mbox"), "Drafts")
+        XCTAssertEqual(MailAccountsDirectory.accountID(ofURL: "file://ACCT/Drafts.mbox"), "ACCT")
+        // No URL, no derivation.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: nil), "")
+        XCTAssertNil(MailAccountsDirectory.accountID(ofURL: nil))
+    }
+
     func testAddressing() {
         XCTAssertEqual(MailAddressing.extract("Sender <sender@example.com>"), "sender@example.com")
         XCTAssertEqual(MailAddressing.extract("sender@example.com"), "sender@example.com")
