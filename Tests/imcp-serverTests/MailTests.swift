@@ -68,6 +68,138 @@ final class MailTests: XCTestCase {
         XCTAssertEqual(opened, url)
         XCTAssertEqual(try MailComposition().url.absoluteString, "mailto:")
     }
+
+    func testMailboxRoleHeuristic() {
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "INBOX", url: "imap://u/INBOX"), .inbox)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Inbox", url: nil), .inbox)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Drafts", url: "imap://u/Drafts"), .drafts)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Sent Messages", url: nil), .sent)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Spam", url: nil), .junk)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Deleted Messages", url: nil), .trash)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Archive", url: nil), .archive)
+        XCTAssertEqual(
+            MailMailboxRole.heuristic(name: "All Mail", url: "imap://u/[Gmail]/All%20Mail"),
+            .allMail
+        )
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "INBOX.mbox", url: "file:///M/V10/ABC/INBOX.mbox"), .inbox)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Receipts", url: "imap://u/Receipts"), nil)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: "Receipts/2026", url: "imap://u/Receipts/2026"), nil)
+        XCTAssertEqual(MailMailboxRole.heuristic(name: nil, url: nil), nil)
+    }
+
+    func testMailViewsMatchByRoleAndReadState() {
+        let roles = MailViews.rolesByMailboxRowID([(1, .inbox), (2, .archive), (3, nil)])
+        XCTAssertEqual(roles, [1: .inbox, 2: .archive])
+        XCTAssertTrue(
+            MailViews.matches(MailViews.Row(mailboxRowID: 1, isRead: true), view: .inbox, rolesByRowID: roles)
+        )
+        XCTAssertFalse(
+            MailViews.matches(MailViews.Row(mailboxRowID: 2, isRead: false), view: .inbox, rolesByRowID: roles)
+        )
+        XCTAssertFalse(
+            MailViews.matches(MailViews.Row(mailboxRowID: 3, isRead: false), view: .inbox, rolesByRowID: roles)
+        )
+        XCTAssertTrue(
+            MailViews.matches(MailViews.Row(mailboxRowID: 9, isRead: false), view: .recent, rolesByRowID: roles)
+        )
+        XCTAssertTrue(
+            MailViews.matches(MailViews.Row(mailboxRowID: 9, isRead: false), view: .unread, rolesByRowID: roles)
+        )
+        XCTAssertFalse(
+            MailViews.matches(MailViews.Row(mailboxRowID: 9, isRead: true), view: .unread, rolesByRowID: roles)
+        )
+        XCTAssertEqual(MailView.drafts.role, .drafts)
+        XCTAssertNil(MailView.recent.role)
+    }
+
+    func testMailLinksExtraction() {
+        let text =
+            "See https://example.com/a, then (https://example.com/b). "
+            + "Mail HTTP://EXAMPLE.COM/C \"https://example.com/a\" and end https://x.test/d)."
+        XCTAssertEqual(
+            MailLinks.urls(in: text),
+            ["https://example.com/a", "https://example.com/b", "HTTP://EXAMPLE.COM/C", "https://x.test/d"]
+        )
+        XCTAssertEqual(MailLinks.urls(in: "no links mailto:a@example.com"), [])
+        XCTAssertEqual(MailLinks.urls(in: "https://a.test https://b.test", limit: 1), ["https://a.test"])
+        XCTAssertEqual(MailLinks.urls(in: "https://a.test", limit: 0), [])
+    }
+
+    func testMailTextTruncation() {
+        XCTAssertEqual(MailTextTruncation.truncated("abcdef", maxChars: 3).text, "abc")
+        XCTAssertTrue(MailTextTruncation.truncated("abcdef", maxChars: 3).truncated)
+        XCTAssertEqual(MailTextTruncation.truncated("abc", maxChars: 3).text, "abc")
+        XCTAssertFalse(MailTextTruncation.truncated("abc", maxChars: 3).truncated)
+        XCTAssertFalse(MailTextTruncation.truncated("abc", maxChars: nil).truncated)
+    }
+
+    func testMailAccountListGroupsByAccount() {
+        let accounts = MailAccountList.list(from: [
+            MailAccountList.Row(accountID: "B", email: nil, mailboxID: "V10:3"),
+            MailAccountList.Row(accountID: "A", email: "a@example.com", mailboxID: "V10:1"),
+            MailAccountList.Row(accountID: nil, email: nil, mailboxID: "V10:9"),
+            MailAccountList.Row(accountID: "A", email: "other@example.com", mailboxID: "V10:2"),
+            MailAccountList.Row(accountID: "B", email: "b@example.com", mailboxID: "V10:4"),
+        ])
+        XCTAssertEqual(accounts.map(\.id), ["A", "B"])
+        XCTAssertEqual(accounts.first?.email, "a@example.com")
+        XCTAssertEqual(accounts.first?.mailboxIDs, ["V10:1", "V10:2"])
+        // The first address the index names for an account wins; a later one does not replace it.
+        XCTAssertEqual(accounts.last?.email, "b@example.com")
+        XCTAssertEqual(accounts.last?.value.objectValue?["mailboxCount"], .int(2))
+    }
+
+    func testMailStatusReportShaping() {
+        let ready = MailStatus.report(readable: true, indexPresent: true, storeName: "V10", mailboxCount: 7)
+        XCTAssertEqual(ready.objectValue?["ok"], .bool(true))
+        XCTAssertEqual(ready.objectValue?["store"]?.objectValue?["readable"], .bool(true))
+        XCTAssertEqual(ready.objectValue?["store"]?.objectValue?["indexPresent"], .bool(true))
+        XCTAssertEqual(ready.objectValue?["store"]?.objectValue?["version"], .string("V10"))
+        XCTAssertEqual(ready.objectValue?["mailboxes"], .int(7))
+        XCTAssertEqual(ready.objectValue?["accessLevel"], .string("read"))
+        let features = ready.objectValue?["features"]?.objectValue
+        XCTAssertEqual(features?["messageSearch"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["compose"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(features?["timeSensitive"]?.objectValue?["available"], .bool(false))
+        XCTAssertEqual(features?["categories"]?.objectValue?["available"], .bool(false))
+        XCTAssertTrue(features?["categories"]?.objectValue?["reason"]?.stringValue?.contains("Envelope") ?? false)
+        XCTAssertEqual(ready.objectValue?["writes"]?.objectValue?["available"], .bool(false))
+        XCTAssertEqual(ready.objectValue?["capabilityHost"]?.objectValue?["available"], .bool(false))
+        let checks = ready.objectValue?["checks"]?.arrayValue
+        XCTAssertEqual(checks?.first?.objectValue?["status"], .string("ok"))
+
+        let unreadable = MailStatus.report(readable: false, indexPresent: false, storeName: nil, mailboxCount: nil)
+        XCTAssertEqual(unreadable.objectValue?["ok"], .bool(false))
+        XCTAssertEqual(unreadable.objectValue?["mailboxes"], .null)
+        let downFeatures = unreadable.objectValue?["features"]?.objectValue
+        XCTAssertEqual(downFeatures?["messageSearch"]?.objectValue?["available"], .bool(false))
+        XCTAssertTrue(
+            downFeatures?["messageSearch"]?.objectValue?["reason"]?.stringValue?.contains("not readable") ?? false
+        )
+        // Compose needs no folder access, so it stays available when reading does not.
+        XCTAssertEqual(downFeatures?["compose"]?.objectValue?["available"], .bool(true))
+        XCTAssertEqual(unreadable.objectValue?["checks"]?.arrayValue?.first?.objectValue?["status"], .string("failed"))
+    }
+
+    func testMailStoreStatsShaping() {
+        let value = MailStoreStats.value(
+            indexedMessageCount: 4,
+            mailboxes: [
+                MailStoreStats.MailboxRow(id: "V10:1", name: "INBOX", role: .inbox, indexedMessageCount: 3),
+                MailStoreStats.MailboxRow(id: "V10:2", name: "Archive", role: .archive, indexedMessageCount: nil),
+            ],
+            accountCount: 1
+        )
+        XCTAssertEqual(value.objectValue?["indexedMessageCount"], .int(4))
+        XCTAssertEqual(value.objectValue?["mailboxCount"], .int(2))
+        XCTAssertEqual(value.objectValue?["accountCount"], .int(1))
+        let mailboxes = value.objectValue?["mailboxes"]?.arrayValue
+        XCTAssertEqual(mailboxes?.first?.objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes?.last?.objectValue?["indexedMessageCount"], .null)
+        XCTAssertTrue(
+            value.objectValue?["unavailable"]?.objectValue?["flagged"]?.stringValue?.contains("Envelope") ?? false
+        )
+    }
 }
 
 /// Tests that run the Mail tools against a synthetic Mail folder.
@@ -309,6 +441,166 @@ final class MailIndexTests: XCTestCase {
             XCTFail("A message without a file must fail.")
         } catch {
             XCTAssertTrue(error is MailToolError)
+        }
+    }
+
+    func testStatusReadsTheFixtureIndex() async throws {
+        let result = try await call("mail_status")
+        XCTAssertEqual(result.objectValue?["ok"], .bool(true))
+        XCTAssertEqual(result.objectValue?["store"]?.objectValue?["version"], .string("V10"))
+        XCTAssertEqual(result.objectValue?["store"]?.objectValue?["indexPresent"], .bool(true))
+        XCTAssertEqual(result.objectValue?["mailboxes"], .int(2))
+        XCTAssertEqual(
+            result.objectValue?["features"]?.objectValue?["messageSearch"]?.objectValue?["available"],
+            .bool(true)
+        )
+    }
+
+    func testAccountsListAndStoreStats() async throws {
+        let accounts = try await call("mail_accounts_list")
+        let rows = try XCTUnwrap(accounts.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.objectValue?["@id"], .string(MailFixture.accountID))
+        XCTAssertEqual(rows.first?.objectValue?["email"], "alice@example.com")
+        XCTAssertEqual(rows.first?.objectValue?["mailboxCount"], .int(2))
+
+        let stats = try await call("mail_store_stats")
+        XCTAssertEqual(stats.objectValue?["indexedMessageCount"], .int(4))
+        XCTAssertEqual(stats.objectValue?["mailboxCount"], .int(2))
+        XCTAssertEqual(stats.objectValue?["accountCount"], .int(1))
+        let boxes = try XCTUnwrap(stats.objectValue?["mailboxes"]?.arrayValue)
+        XCTAssertEqual(boxes.count, 2)
+        // Ordered by URL: Archive (2, one message) before INBOX (1, three messages).
+        XCTAssertEqual(boxes.first?.objectValue?["@id"], "V10:2")
+        XCTAssertEqual(boxes.first?.objectValue?["role"], .string("archive"))
+        XCTAssertEqual(boxes.first?.objectValue?["indexedMessageCount"], .int(1))
+        XCTAssertEqual(boxes.last?.objectValue?["@id"], "V10:1")
+        XCTAssertEqual(boxes.last?.objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(boxes.last?.objectValue?["indexedMessageCount"], .int(3))
+    }
+
+    func testMailboxListGuessesRoles() async throws {
+        let result = try await call("mail_mailboxes_list")
+        let mailboxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(mailboxes[0].objectValue?["role"], .string("archive"))
+        XCTAssertEqual(mailboxes[1].objectValue?["role"], .string("inbox"))
+    }
+
+    func testSearchViews() async throws {
+        let recent = try await call("mail_messages_search", ["view": "recent"])
+        XCTAssertEqual(rowIDs(recent), [3, 2, 1, 4])
+
+        let unread = try await call("mail_messages_search", ["view": "unread"])
+        XCTAssertEqual(rowIDs(unread), [3, 1])
+
+        let inbox = try await call("mail_messages_search", ["view": "inbox"])
+        XCTAssertEqual(rowIDs(inbox), [3, 2, 1])
+
+        let drafts = try await call("mail_messages_search", ["view": "drafts"])
+        XCTAssertEqual(rowIDs(drafts), [])
+        XCTAssertEqual(drafts.objectValue?["nextCursor"], .null)
+
+        do {
+            _ = try await call("mail_messages_search", ["view": "unread", "isRead": true])
+            XCTFail("view unread with isRead true must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("view unread"))
+        }
+
+        do {
+            _ = try await call("mail_messages_search", ["view": "flagged"])
+            XCTFail("An unknown view must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("view must be"))
+        }
+
+        do {
+            _ = try await call("mail_messages_search", ["view": "inbox", "limit": 0])
+            XCTFail("A role view with limit 0 must fail as a plain search does.")
+        } catch {
+            XCTAssertEqual(String(describing: error), "Invalid argument: limit must be 1 through 100")
+        }
+    }
+
+    func testInboxViewPagingContinuation() async throws {
+        let first = try await call("mail_messages_search", ["view": "inbox", "limit": 2])
+        XCTAssertEqual(rowIDs(first), [3, 2])
+        let cursor = try XCTUnwrap(first.objectValue?["nextCursor"]?.stringValue)
+
+        let second = try await call(
+            "mail_messages_search",
+            ["view": "inbox", "limit": 2, "cursor": .string(cursor)]
+        )
+        XCTAssertEqual(rowIDs(second), [1])
+    }
+
+    func testHeadersBodyLinksAndAttachmentsTools() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+                List-Unsubscribe: <mailto:list@example.com>
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                The draft budget is at https://example.com/report, really.
+                --b
+                Content-Type: text/csv
+                Content-Disposition: attachment; filename="budget.csv"
+
+                item,amount
+                --b--
+                """
+        )
+
+        let headers = try await call("mail_messages_headers", ["id": "V10:1:1"])
+        let headerRows = try XCTUnwrap(headers.objectValue?["headers"]?.arrayValue)
+        XCTAssertTrue(headerRows.contains(["name": "Subject", "value": "Quarterly budget"]))
+        XCTAssertTrue(headerRows.contains(["name": "List-Unsubscribe", "value": "<mailto:list@example.com>"]))
+
+        let body = try await call("mail_messages_body", ["id": "V10:1:1"])
+        XCTAssertEqual(body.objectValue?["text"], "The draft budget is at https://example.com/report, really.")
+        XCTAssertEqual(body.objectValue?["encodingFormat"], "text/plain")
+        XCTAssertEqual(body.objectValue?["truncated"], .bool(false))
+
+        let cut = try await call("mail_messages_body", ["id": "V10:1:1", "maxChars": 10])
+        XCTAssertEqual(cut.objectValue?["text"], "The draft ")
+        XCTAssertEqual(cut.objectValue?["truncated"], .bool(true))
+
+        let links = try await call("mail_messages_links", ["id": "V10:1:1"])
+        XCTAssertEqual(
+            links.objectValue?["links"]?.arrayValue,
+            [["source": .string("body"), "url": .string("https://example.com/report")]]
+        )
+
+        let attachments = try await call("mail_messages_attachments", ["id": "V10:1:1"])
+        XCTAssertEqual(
+            attachments.objectValue?["attachment"]?.arrayValue,
+            [
+                [
+                    "index": .int(0), "name": .string("budget.csv"),
+                    "encodingFormat": .string("text/csv"), "isStoredSeparately": .bool(false),
+                ]
+            ]
+        )
+    }
+
+    func testReadMaxChars() async throws {
+        try fixture.writeMessage(rowID: 1, mime: "Message-ID: <message-1@example.com>\n\nHello world")
+        let result = try await call("mail_messages_read", ["id": "V10:1:1", "maxChars": 5])
+        XCTAssertEqual(result.objectValue?["text"], "Hello")
+        XCTAssertEqual(result.objectValue?["truncated"], .bool(true))
+
+        do {
+            _ = try await call("mail_messages_read", ["id": "V10:1:1", "maxChars": 0])
+            XCTFail("maxChars 0 must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("maxChars"))
         }
     }
 
