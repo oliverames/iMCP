@@ -163,7 +163,10 @@ final class MailTests: XCTestCase {
         XCTAssertEqual(features?["timeSensitive"]?.objectValue?["available"], .bool(false))
         XCTAssertEqual(features?["categories"]?.objectValue?["available"], .bool(false))
         XCTAssertTrue(features?["categories"]?.objectValue?["reason"]?.stringValue?.contains("Envelope") ?? false)
-        XCTAssertEqual(ready.objectValue?["writes"]?.objectValue?["available"], .bool(false))
+        XCTAssertEqual(ready.objectValue?["writes"]?.objectValue?["available"], .bool(true))
+        XCTAssertTrue(
+            ready.objectValue?["writes"]?.objectValue?["reason"]?.stringValue?.contains("Automation") ?? false
+        )
         XCTAssertEqual(ready.objectValue?["capabilityHost"]?.objectValue?["available"], .bool(false))
         let checks = ready.objectValue?["checks"]?.arrayValue
         XCTAssertEqual(checks?.first?.objectValue?["status"], .string("ok"))
@@ -1330,5 +1333,1127 @@ private final class MailFixture {
     /// Returns the date for an ISO 8601 timestamp with a time zone.
     static func date(_ string: String) -> Date {
         ISO8601DateFormatter().date(from: string) ?? .distantPast
+    }
+}
+
+// MARK: - Tier D writes (engines#10)
+
+/// A fake Mail scripting runner: records every call, answers from queued
+/// responses per handler, and sends nothing to Mail.app.
+private final class FakeMailRunner: MailScriptRunning, @unchecked Sendable {
+    struct Call {
+        let handler: String
+        let parameters: [NSAppleScript.Subroutine.Parameter]
+    }
+
+    private(set) var calls: [Call] = []
+    var responses: [String: [[String]]] = [:]
+    var errors: [String: Error] = [:]
+
+    func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+        calls.append(Call(handler: subroutine.name, parameters: subroutine.parameters))
+        XCTAssertEqual(source, MailScript.source)
+        if let error = errors[subroutine.name] {
+            throw error
+        }
+        guard var queue = responses[subroutine.name], !queue.isEmpty else { return [] }
+        let next = queue.removeFirst()
+        responses[subroutine.name] = queue
+        return next
+    }
+
+    var handlers: [String] { calls.map(\.handler) }
+    var applyCount: Int { calls.filter { $0.handler == "applyToMessage" }.count }
+}
+
+final class MailTierDTests: XCTestCase {
+    private let fixedDate = Date(timeIntervalSince1970: 1_767_000_000)
+
+    // MARK: helpers
+
+    private func snapshot(
+        rowID: Int64 = 101,
+        mailboxRowID: Int64 = 12,
+        path: [String] = ["INBOX"],
+        subject: String? = "Hello",
+        sender: String? = "sender@example.com",
+        messageID: String? = "abc123@example.com",
+        accountID: String? = "uuid-1",
+        accountEmail: String? = "me@example.com",
+        mailboxRole: MailMailboxRole? = .inbox,
+        isRead: Bool = false
+    ) -> MailMessageSnapshot {
+        MailMessageSnapshot(
+            envelopeID: "V10:\(mailboxRowID):\(rowID)",
+            store: "V10",
+            rowID: rowID,
+            mailboxRowID: mailboxRowID,
+            mailboxURL: "imap://uuid-1/\(path.joined(separator: "/"))",
+            subject: subject,
+            sender: sender,
+            date: fixedDate,
+            isRead: isRead,
+            messageID: messageID,
+            accountID: accountID,
+            accountEmail: accountEmail,
+            mailboxName: path.last,
+            mailboxRole: mailboxRole,
+            mailboxPathParts: path
+        )
+    }
+
+    private func mailboxRows() -> [MailMailboxSnapshot] {
+        [
+            MailMailboxSnapshot(
+                rowID: 12,
+                store: "V10",
+                name: "INBOX",
+                url: "imap://uuid-1/INBOX",
+                role: .inbox,
+                accountID: "uuid-1",
+                accountEmail: "me@example.com"
+            ),
+            MailMailboxSnapshot(
+                rowID: 13,
+                store: "V10",
+                name: "Archive",
+                url: "imap://uuid-1/Archive",
+                role: .archive,
+                accountID: "uuid-1",
+                accountEmail: "me@example.com"
+            ),
+            MailMailboxSnapshot(
+                rowID: 14,
+                store: "V10",
+                name: "Drafts",
+                url: "imap://uuid-1/Drafts",
+                role: .drafts,
+                accountID: "uuid-1",
+                accountEmail: "me@example.com"
+            ),
+        ]
+    }
+
+    private func accountsFields() -> [String] {
+        ["iCloud", "uuid-1", "me@example.com", "iCloud"]
+    }
+
+    private func candidateFields(
+        mailID: Int64 = 101,
+        subject: String = "Hello",
+        sender: String = "sender@example.com",
+        date: Date? = nil,
+        read: Bool = false,
+        flagged: Bool = false
+    ) -> [String] {
+        let components = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second],
+            from: date ?? fixedDate
+        )
+        return [
+            "\(mailID)", subject, sender,
+            "\(components.year ?? 0)", "\(components.month ?? 0)", "\(components.day ?? 0)",
+            "\(components.hour ?? 0)", "\(components.minute ?? 0)", "\(components.second ?? 0)",
+            read ? "true" : "false", flagged ? "true" : "false",
+        ]
+    }
+
+    private func candidate(
+        mailID: Int64 = 101,
+        subject: String = "Hello",
+        sender: String = "sender@example.com"
+    ) -> MailCandidate {
+        MailCandidate(
+            mailID: mailID,
+            subject: subject,
+            senderAddress: sender,
+            date: fixedDate,
+            isRead: false,
+            isFlagged: false
+        )
+    }
+
+    private func tempDirectory() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("MailTierDTests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func changePayload(
+        runner: FakeMailRunner,
+        snapshots: [MailMessageSnapshot],
+        action: MailChangeAction,
+        expectations: [MailExpectation]? = nil,
+        reread: Bool? = nil,
+        newID: String? = nil,
+        account: String? = nil
+    ) async throws -> Value {
+        try await MailMessageWrites.change(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: snapshots, mailboxes: mailboxRows(), versionURL: nil),
+            action: action,
+            accountToken: account,
+            expectations: expectations,
+            rereadIsRead: { _ in reread },
+            scanDestination: { _, _ in newID }
+        )
+    }
+
+    // MARK: resolver (pure)
+
+    func testResolverPrefersRowIDWhenTripleAgrees() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(),
+            byID: [candidate()],
+            byTriple: [],
+            headers: [101: "abc123@example.com"]
+        )
+        XCTAssertEqual(result, .resolved(mailID: 101, tier: "id"))
+    }
+
+    func testResolverRefusesWhenRowIDHitDisagreesWithRecord() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(),
+            byID: [candidate(subject: "Changed subject")],
+            byTriple: [],
+            headers: [:]
+        )
+        guard case .mismatch = result else {
+            return XCTFail("expected mismatch, got \(result)")
+        }
+    }
+
+    func testResolverRefusesOnMessageIDHeaderMismatch() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(),
+            byID: [candidate()],
+            byTriple: [],
+            headers: [101: "someone-else@example.com"]
+        )
+        guard case .mismatch = result else {
+            return XCTFail("expected mismatch, got \(result)")
+        }
+    }
+
+    func testResolverFallsBackToUniqueTriple() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(messageID: "42"),
+            byID: [],
+            byTriple: [candidate(mailID: 555)],
+            headers: [:]
+        )
+        XCTAssertEqual(result, .resolved(mailID: 555, tier: "date-sender-subject"))
+    }
+
+    func testResolverRefusesAmbiguousTriple() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(messageID: "42"),
+            byID: [],
+            byTriple: [candidate(mailID: 555), candidate(mailID: 556)],
+            headers: [:]
+        )
+        guard case .ambiguous = result else {
+            return XCTFail("expected ambiguous, got \(result)")
+        }
+    }
+
+    func testResolverHeaderTierPicksUniqueHeaderMatch() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(),
+            byID: [],
+            byTriple: [candidate(mailID: 555), candidate(mailID: 556)],
+            headers: [555: "other@example.com", 556: "<abc123@example.com>"]
+        )
+        XCTAssertEqual(result, .resolved(mailID: 556, tier: "message-id"))
+    }
+
+    func testResolverHeaderTierRefusesWhenNoHeaderMatches() {
+        let result = MailResolver.resolve(
+            snapshot: snapshot(),
+            byID: [],
+            byTriple: [candidate(mailID: 555), candidate(mailID: 556)],
+            headers: [555: "x@example.com", 556: "y@example.com"]
+        )
+        guard case .mismatch = result else {
+            return XCTFail("expected mismatch, got \(result)")
+        }
+    }
+
+    func testResolverNotFound() {
+        let result = MailResolver.resolve(snapshot: snapshot(), byID: [], byTriple: [], headers: [:])
+        guard case .notFound = result else {
+            return XCTFail("expected notFound, got \(result)")
+        }
+    }
+
+    func testCandidateRowParsing() throws {
+        let candidates = try MailCandidate.list(from: candidateFields(read: true, flagged: true))
+        XCTAssertEqual(candidates.count, 1)
+        XCTAssertEqual(candidates[0].mailID, 101)
+        XCTAssertEqual(candidates[0].subject, "Hello")
+        XCTAssertEqual(candidates[0].date, fixedDate)
+        XCTAssertTrue(candidates[0].isRead)
+        XCTAssertTrue(candidates[0].isFlagged)
+        XCTAssertThrowsError(try MailCandidate.list(from: ["1", "2"]))
+    }
+
+    // MARK: references, expectations, paths, addresses
+
+    func testReferenceParsing() throws {
+        XCTAssertEqual(
+            try MailMessageReference.parse("V10:12:101"),
+            .envelopeID(Envelope.Message.Identifier("V10:12:101")!)
+        )
+        XCTAssertEqual(try MailMessageReference.parse("101"), .rowID(101))
+        XCTAssertEqual(try MailMessageReference.parse("mid:abc@example.com"), .messageID("abc@example.com"))
+        XCTAssertEqual(try MailMessageReference.parse("gid:7001"), .globalID("gid:7001"))
+        XCTAssertThrowsError(try MailMessageReference.parse("not a reference"))
+        XCTAssertThrowsError(try MailMessageReference.parse("mid:"))
+    }
+
+    func testExpectationParseAndMismatch() throws {
+        let byRow = try MailExpectation.parse(["id": .int(101)])
+        XCTAssertEqual(byRow.rowID, 101)
+        XCTAssertNil(byRow.mismatch(snapshot: snapshot(), mailboxes: mailboxRows()))
+        XCTAssertNotNil(byRow.mismatch(snapshot: snapshot(rowID: 102), mailboxes: mailboxRows()))
+
+        let byAtID = try MailExpectation.parse(["id": .string("V10:12:101")])
+        XCTAssertEqual(byAtID.envelopeID, "V10:12:101")
+
+        let byMailbox = try MailExpectation.parse(["mailbox": .string("Archive"), "isRead": .bool(false)])
+        XCTAssertTrue(
+            byMailbox.mismatch(snapshot: snapshot(), mailboxes: mailboxRows())?.contains("expected mailbox") ?? false
+        )
+        XCTAssertNil(
+            try MailExpectation.parse(["mailbox": .string("inbox")])
+                .mismatch(snapshot: snapshot(), mailboxes: mailboxRows())
+        )
+
+        XCTAssertThrowsError(try MailExpectation.parse(["gid": .int(7001)])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("global id"))
+        }
+        XCTAssertThrowsError(try MailExpectation.parse(.object([:])))
+        XCTAssertThrowsError(try MailExpectation.parse(["flagged": .bool(true)]))
+    }
+
+    func testMailboxPathParts() {
+        XCTAssertEqual(
+            MailMailboxPath.parts(url: "imap://uuid-1/%5BGmail%5D/All%20Mail", name: "All Mail", versionURL: nil),
+            ["[Gmail]", "All Mail"]
+        )
+        let version = URL(fileURLWithPath: "/Users/x/Library/Mail/V10")
+        XCTAssertEqual(
+            MailMailboxPath.parts(
+                url: "file:///Users/x/Library/Mail/V10/uuid-1/INBOX.mbox",
+                name: "INBOX",
+                versionURL: version
+            ),
+            ["INBOX"]
+        )
+        XCTAssertEqual(
+            MailMailboxPath.parts(
+                url: "file:///Users/x/Library/Mail/V10/uuid-1/Receipts/2026.mbox",
+                name: nil,
+                versionURL: version
+            ),
+            ["Receipts", "2026"]
+        )
+        XCTAssertTrue(MailMailboxPath.isSuperhuman(pathText: "[Superhuman]/Is Snoozed"))
+        XCTAssertTrue(MailMailboxPath.isSuperhuman(pathText: "Archive/Muted"))
+        XCTAssertFalse(MailMailboxPath.isSuperhuman(pathText: "Archive"))
+        XCTAssertTrue(MailMailboxPath.isGmailEmail("me@gmail.com"))
+        XCTAssertFalse(MailMailboxPath.isGmailEmail("me@example.com"))
+    }
+
+    func testAddressing() {
+        XCTAssertEqual(MailAddressing.extract("Sender <sender@example.com>"), "sender@example.com")
+        XCTAssertEqual(MailAddressing.extract("sender@example.com"), "sender@example.com")
+        XCTAssertTrue(MailAddressing.equal("A <SENDER@example.com>", "sender@example.com"))
+        XCTAssertTrue(MailAddressing.isValidAddress("Sender <a@b.example>"))
+        XCTAssertFalse(MailAddressing.isValidAddress("not-an-address"))
+        XCTAssertFalse(MailAddressing.isValidAddress("@example.com"))
+        XCTAssertFalse(MailAddressing.isValidAddress("a@"))
+        XCTAssertFalse(MailAddressing.isValidAddress("a@b.example\nBcc: x@y.example"))
+        XCTAssertThrowsError(try MailAddressing.validated(["nope"], field: "to"))
+    }
+
+    // MARK: message writes over the fake runner
+
+    func testFlagWriteHappyPathReadsBack() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: <abc123@example.com>\nFrom: sender@example.com\n\nbody"]]
+        runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "false", "true", "INBOX"]]
+
+        let payload = try await changePayload(runner: runner, snapshots: [snapshot()], action: .setFlagged(true))
+        let results = payload.objectValue?["results"]?.arrayValue
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(payload.objectValue?["changed"], .int(1))
+        XCTAssertEqual(results?.first?.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(results?.first?.objectValue?["flagged"], .bool(true))
+        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageSource", "applyToMessage"])
+    }
+
+    func testExpectationFailureRunsNoScript() async {
+        let runner = FakeMailRunner()
+        do {
+            _ = try await changePayload(
+                runner: runner,
+                snapshots: [snapshot()],
+                action: .setRead(true),
+                expectations: [MailExpectation(rowID: 999)]
+            )
+            XCTFail("expected expectation_failed")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("expectation_failed"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testGmailMoveRefusalRunsNoScript() async {
+        let runner = FakeMailRunner()
+        do {
+            _ = try await changePayload(
+                runner: runner,
+                snapshots: [snapshot(accountEmail: "me@gmail.com")],
+                action: .move(mailboxToken: "Archive")
+            )
+            XCTFail("expected gmail_label_store")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("gmail_label_store"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testArchiveUsesAccountArchiveMailboxAndReportsNewID() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["applyToMessage"] = [
+            ["ok", "101", "Hello", "sender@example.com", "false", "false", "Archive"]
+        ]
+
+        let payload = try await changePayload(
+            runner: runner,
+            snapshots: [snapshot()],
+            action: .archive(mailboxToken: nil),
+            newID: "V10:13:202"
+        )
+        let row = payload.objectValue?["results"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["destination"], .string("Archive"))
+        XCTAssertEqual(row?["newId"], .string("V10:13:202"))
+        XCTAssertEqual(row?["verified"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+    }
+
+    func testMarkReadEnvelopeReadBackMismatchIsPartial() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "true", "false", "INBOX"]]
+
+        let payload = try await changePayload(
+            runner: runner,
+            snapshots: [snapshot()],
+            action: .setRead(true),
+            reread: false
+        )
+        let row = payload.objectValue?["results"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["envelopeIsRead"], .bool(false))
+        XCTAssertEqual(row?["verified"], .bool(false))
+        XCTAssertEqual(payload.objectValue?["status"], .string("partial"))
+    }
+
+    func testApplyTimeoutIsOutcomeUnknown() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.errors["applyToMessage"] = MailWriteError.scriptFailedNumber(number: -1712, message: "timed out")
+
+        let payload = try await changePayload(runner: runner, snapshots: [snapshot()], action: .setFlagged(true))
+        let row = payload.objectValue?["results"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["changed"], .null)
+        XCTAssertEqual(row?["code"], .string("outcome_unknown"))
+        XCTAssertEqual(payload.objectValue?["unknown"], .int(1))
+        XCTAssertEqual(payload.objectValue?["status"], .string("error"))
+    }
+
+    func testAmbiguousResolutionRefusesBeforeApply() async {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [
+            [],
+            candidateFields(mailID: 555) + candidateFields(mailID: 556),
+        ]
+
+        do {
+            _ = try await changePayload(runner: runner, snapshots: [snapshot(messageID: "42")], action: .setRead(true))
+            XCTFail("expected reference_ambiguous")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("reference_ambiguous"))
+        }
+        XCTAssertEqual(runner.applyCount, 0)
+    }
+
+    func testWritesDisabledRefusesBeforeScript() async {
+        let runner = FakeMailRunner()
+        do {
+            _ = try await MailMessageWrites.change(
+                runner: runner,
+                writesEnabled: false,
+                context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows()),
+                action: .setRead(true),
+                accountToken: nil,
+                expectations: nil,
+                rereadIsRead: { _ in nil },
+                scanDestination: { _, _ in nil }
+            )
+            XCTFail("expected writes disabled")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testScriptValuesTravelAsParameters() {
+        let secret = "s3cr3t-subject-\(UUID().uuidString)"
+        let subroutine = MailScript.makeDraft(
+            subject: secret,
+            content: "body text",
+            sender: "",
+            to: ["a@example.com"],
+            cc: [],
+            bcc: [],
+            attachments: ["/tmp/x.pdf"]
+        )
+        XCTAssertEqual(subroutine.name, "makeDraft")
+        XCTAssertTrue(subroutine.parameters.contains(.string(secret)))
+        XCTAssertFalse(MailScript.source.contains(secret))
+        XCTAssertTrue(MailScript.source.contains("on applyToMessage"))
+        XCTAssertTrue(MailScript.source.contains("on replyDraft"))
+        XCTAssertTrue(MailScript.source.contains("on forwardDraft"))
+    }
+
+    // MARK: drafts
+
+    private func draftReadBackFields(
+        subject: String = "Hi there",
+        content: String = "Hello body",
+        to: String = "a@example.com",
+        cc: String = "",
+        bcc: String = "",
+        attachments: String = "",
+        source: String = ""
+    ) -> [String] {
+        ["ok", subject, content, "", to, cc, bcc, attachments, source]
+    }
+
+    func testDraftCreateHappyPath() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["makeDraft"] = [
+            draftReadBackFields(attachments: "notes.txt")
+        ]
+        let root = tempDirectory()
+        let payload = try await MailDraftWrites.create(
+            runner: runner,
+            writesEnabled: true,
+            fields: MailDraftFields(to: ["a@example.com"], subject: "Hi there", body: "Hello body"),
+            attachments: [MailAttachmentSpec(name: "notes.txt", data: Data("hello".utf8))],
+            stagingDirectory: root.appendingPathComponent("staging"),
+            requestStore: MailDraftRequestStore(directory: root.appendingPathComponent("requests")),
+            findDraftID: { _, _ in "V10:14:77" }
+        )
+        let object = payload.objectValue
+        XCTAssertEqual(object?["status"], .string("ok"))
+        XCTAssertEqual(object?["verified"], .bool(true))
+        XCTAssertEqual(object?["draftId"], .string("V10:14:77"))
+        let attachment = object?["attachments"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(
+            attachment?["sha256"],
+            .string("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+        )
+        // The staged file was cleaned up after success.
+        let stagedNames =
+            (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("staging").path)) ?? []
+        XCTAssertTrue(stagedNames.isEmpty)
+    }
+
+    func testDraftCreateInvalidAddressRunsNoScript() async {
+        let runner = FakeMailRunner()
+        let root = tempDirectory()
+        do {
+            _ = try await MailDraftWrites.create(
+                runner: runner,
+                writesEnabled: true,
+                fields: MailDraftFields(to: ["not-an-address"], subject: "s"),
+                attachments: [],
+                stagingDirectory: root,
+                requestStore: MailDraftRequestStore(directory: root),
+                findDraftID: { _, _ in nil }
+            )
+            XCTFail("expected invalid address")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not an email address"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testDraftCreateReadBackMismatchIsPartial() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["makeDraft"] = [
+            draftReadBackFields(content: "something else entirely")
+        ]
+        let root = tempDirectory()
+        let payload = try await MailDraftWrites.create(
+            runner: runner,
+            writesEnabled: true,
+            fields: MailDraftFields(to: ["a@example.com"], subject: "Hi there", body: "Hello body"),
+            attachments: [],
+            stagingDirectory: root,
+            requestStore: MailDraftRequestStore(directory: root),
+            findDraftID: { _, _ in nil }
+        )
+        XCTAssertEqual(payload.objectValue?["status"], .string("partial"))
+        XCTAssertEqual(payload.objectValue?["verified"], .bool(false))
+    }
+
+    func testDraftRequestIDDedupeReplays() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["makeDraft"] = [draftReadBackFields()]
+        let root = tempDirectory()
+        let store = MailDraftRequestStore(directory: root.appendingPathComponent("requests"))
+        func call() async throws -> Value {
+            try await MailDraftWrites.create(
+                runner: runner,
+                writesEnabled: true,
+                fields: MailDraftFields(
+                    to: ["a@example.com"],
+                    subject: "Hi there",
+                    body: "Hello body",
+                    requestID: "req-42"
+                ),
+                attachments: [],
+                stagingDirectory: root.appendingPathComponent("staging"),
+                requestStore: store,
+                findDraftID: { _, _ in nil }
+            )
+        }
+        let first = try await call()
+        XCTAssertEqual(first.objectValue?["replayed"], nil)
+        let second = try await call()
+        XCTAssertEqual(second.objectValue?["replayed"], .bool(true))
+        XCTAssertEqual(runner.handlers.filter { $0 == "makeDraft" }.count, 1)
+    }
+
+    func testDraftRequestIDDifferentContentRefused() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["makeDraft"] = [draftReadBackFields()]
+        let root = tempDirectory()
+        let store = MailDraftRequestStore(directory: root.appendingPathComponent("requests"))
+        _ = try await MailDraftWrites.create(
+            runner: runner,
+            writesEnabled: true,
+            fields: MailDraftFields(
+                to: ["a@example.com"],
+                subject: "Hi there",
+                body: "Hello body",
+                requestID: "req-42"
+            ),
+            attachments: [],
+            stagingDirectory: root,
+            requestStore: store,
+            findDraftID: { _, _ in nil }
+        )
+        do {
+            _ = try await MailDraftWrites.create(
+                runner: runner,
+                writesEnabled: true,
+                fields: MailDraftFields(
+                    to: ["a@example.com"],
+                    subject: "Hi there",
+                    body: "Different body",
+                    requestID: "req-42"
+                ),
+                attachments: [],
+                stagingDirectory: root,
+                requestStore: store,
+                findDraftID: { _, _ in nil }
+            )
+            XCTFail("expected request_id_reused")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("request_id_reused"))
+        }
+        XCTAssertEqual(runner.handlers.filter { $0 == "makeDraft" }.count, 1)
+    }
+
+    func testDraftRequestIDPendingClaimIsUncertain() async throws {
+        let runner = FakeMailRunner()
+        let root = tempDirectory()
+        let store = MailDraftRequestStore(directory: root.appendingPathComponent("requests"))
+        let fingerprint = MailDraftRequestStore.fingerprint(
+            verb: "draft-create",
+            to: ["a@example.com"],
+            cc: [],
+            bcc: [],
+            subject: "Hi there",
+            body: "Hello body",
+            account: nil,
+            attachmentSHA256s: [],
+            sourceKey: nil
+        )
+        _ = try store.begin(requestID: "req-pending", fingerprint: fingerprint, sourceKey: nil)
+        do {
+            _ = try await MailDraftWrites.create(
+                runner: runner,
+                writesEnabled: true,
+                fields: MailDraftFields(
+                    to: ["a@example.com"],
+                    subject: "Hi there",
+                    body: "Hello body",
+                    requestID: "req-pending"
+                ),
+                attachments: [],
+                stagingDirectory: root,
+                requestStore: store,
+                findDraftID: { _, _ in nil }
+            )
+            XCTFail("expected draft_state_uncertain")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("draft_state_uncertain"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testAttachmentSpecParsingAndDecoding() throws {
+        let encoded = Data("hello".utf8).base64EncodedString()
+        let spec = try MailAttachmentSpec.parse(
+            ["name": .string("notes.txt"), "content_base64": .string(encoded)],
+            index: 0
+        )
+        XCTAssertEqual(spec.data, Data("hello".utf8))
+        let alias = try MailAttachmentSpec.parse(
+            ["name": .string("n.txt"), "contentBase64": .string(encoded)],
+            index: 1
+        )
+        XCTAssertEqual(alias.data, spec.data)
+        XCTAssertThrowsError(try MailAttachmentSpec.parse(["path": .string("/etc/hosts")], index: 0))
+        XCTAssertThrowsError(
+            try MailAttachmentSpec.parse(
+                ["name": .string("x"), "content_base64": .string("!!!not-base64!!!")],
+                index: 0
+            )
+        )
+        let decoded = try MailDraftBuilder.decode([
+            MailAttachmentSpec(name: "a.txt", data: Data("one".utf8)),
+            MailAttachmentSpec(name: "A.TXT", data: Data("two".utf8)),
+            MailAttachmentSpec(name: "../evil/name:with:colons.txt", data: Data("three".utf8)),
+        ])
+        XCTAssertEqual(decoded.map(\.name), ["a.txt", "A-2.TXT", "evilnamewithcolons.txt"])
+        XCTAssertEqual(MailDraftBuilder.safeName("..."), "attachment")
+    }
+
+    // MARK: reply and forward
+
+    private func sourceContent(
+        body: String = "Original text here.",
+        attachments: [String] = []
+    ) -> MailSourceContent {
+        MailSourceContent(
+            headers: [
+                (name: "From", value: "Sender <sender@example.com>"),
+                (name: "Subject", value: "Hello"),
+                (name: "Date", value: "Tue, 9 Dec 2025 10:30:00 +0000"),
+                (name: "To", value: "me@example.com"),
+            ],
+            body: body,
+            attachmentNames: attachments
+        )
+    }
+
+    func testReplyDraftHappyPathThreaded() async throws {
+        let source = sourceContent()
+        let content = MailComposeText.compose(
+            verb: "reply-draft",
+            body: "Thanks!",
+            source: source,
+            original: source.body
+        )
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: <abc123@example.com>\nFrom: sender@example.com\n\nbody"]]
+        runner.responses["replyDraft"] = [
+            draftReadBackFields(
+                subject: "Re: Hello",
+                content: content,
+                to: "sender@example.com",
+                source:
+                    "In-Reply-To: <abc123@example.com>\nReferences: <abc123@example.com>\nSubject: Re: Hello\n\nquoted"
+            )
+        ]
+        let root = tempDirectory()
+        let payload = try await MailDraftWrites.reply(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows()),
+            snapshot: snapshot(),
+            source: source,
+            body: "Thanks!",
+            replyAll: false,
+            cc: [],
+            bcc: [],
+            attachments: [],
+            accountToken: nil,
+            requestID: nil,
+            expectation: nil,
+            stagingDirectory: root,
+            requestStore: MailDraftRequestStore(directory: root),
+            findDraftID: { _, _ in nil }
+        )
+        XCTAssertEqual(payload.objectValue?["threaded"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+    }
+
+    func testReplyToDraftSourceRefused() async {
+        let runner = FakeMailRunner()
+        let root = tempDirectory()
+        let draftSnapshot = snapshot(path: ["Drafts"], mailboxRole: .drafts)
+        do {
+            _ = try await MailDraftWrites.reply(
+                runner: runner,
+                writesEnabled: true,
+                context: MailWriteContext(snapshots: [draftSnapshot], mailboxes: mailboxRows()),
+                snapshot: draftSnapshot,
+                source: sourceContent(),
+                body: "hi",
+                replyAll: false,
+                cc: [],
+                bcc: [],
+                attachments: [],
+                accountToken: nil,
+                requestID: nil,
+                expectation: nil,
+                stagingDirectory: root,
+                requestStore: MailDraftRequestStore(directory: root),
+                findDraftID: { _, _ in nil }
+            )
+            XCTFail("expected source_is_draft")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("source_is_draft"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    func testForwardWithBodyReportsOriginalsNotCarried() async throws {
+        let source = sourceContent(attachments: ["a.pdf", "b.png"])
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["forwardDraft"] = [
+            draftReadBackFields(
+                subject: "Fwd: Hello",
+                content: "see below",
+                to: "other@example.com"
+            )
+        ]
+        let root = tempDirectory()
+        let payload = try await MailDraftWrites.forward(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows()),
+            snapshot: snapshot(),
+            source: source,
+            to: ["other@example.com"],
+            cc: [],
+            bcc: [],
+            body: "see below",
+            attachments: [],
+            accountToken: nil,
+            requestID: nil,
+            expectation: nil,
+            stagingDirectory: root,
+            requestStore: MailDraftRequestStore(directory: root),
+            findDraftID: { _, _ in nil }
+        )
+        let rows = payload.objectValue?["attachments"]?.arrayValue ?? []
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.objectValue?["name"], .string("a.pdf"))
+        XCTAssertEqual(rows.first?.objectValue?["carried"], .bool(false))
+        // The forward script was told to set the whole text.
+        let call = runner.calls.first(where: { $0.handler == "forwardDraft" })
+        XCTAssertTrue(call?.parameters.contains(.boolean(true)) ?? false)
+        XCTAssertEqual(payload.objectValue?["status"], .string("partial"))
+    }
+
+    func testForwardWithoutTextKeepsMailCarriedAttachments() async throws {
+        let source = sourceContent(body: "", attachments: ["a.pdf"])
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["messageRows"] = [candidateFields()]
+        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["forwardDraft"] = [
+            draftReadBackFields(
+                subject: "Fwd: Hello",
+                content: "Begin forwarded message:",
+                to: "other@example.com",
+                attachments: "a.pdf"
+            )
+        ]
+        let root = tempDirectory()
+        let payload = try await MailDraftWrites.forward(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows()),
+            snapshot: snapshot(),
+            source: source,
+            to: ["other@example.com"],
+            cc: [],
+            bcc: [],
+            body: nil,
+            attachments: [],
+            accountToken: nil,
+            requestID: nil,
+            expectation: nil,
+            stagingDirectory: root,
+            requestStore: MailDraftRequestStore(directory: root),
+            findDraftID: { _, _ in nil }
+        )
+        let rows = payload.objectValue?["attachments"]?.arrayValue ?? []
+        XCTAssertEqual(rows.first?.objectValue?["carried"], .bool(true))
+        let call = runner.calls.first(where: { $0.handler == "forwardDraft" })
+        XCTAssertTrue(call?.parameters.contains(.boolean(false)) ?? false)
+    }
+
+    func testComposeTextAndDeliveredTo() {
+        let source = sourceContent()
+        let reply = MailComposeText.compose(verb: "reply-draft", body: "Thanks!", source: source, original: source.body)
+        XCTAssertTrue(reply.hasPrefix("Thanks!\n"))
+        XCTAssertTrue(reply.contains("Sender <sender@example.com> wrote:"))
+        XCTAssertTrue(reply.contains("> Original text here."))
+
+        let forward = MailComposeText.compose(verb: "forward-draft", body: nil, source: source, original: source.body)
+        XCTAssertTrue(forward.contains("Begin forwarded message:"))
+        XCTAssertTrue(forward.contains("From: Sender <sender@example.com>"))
+        XCTAssertTrue(forward.contains("Original text here."))
+
+        let delivered = MailSourceContent(
+            headers: [
+                (name: "Original-Recipient", value: "rfc822; me@example.com"),
+                (name: "Delivered-To", value: "other@example.com"),
+            ],
+            body: "",
+            attachmentNames: []
+        )
+        XCTAssertEqual(MailComposeText.deliveredTo(delivered), ["me@example.com", "other@example.com"])
+    }
+
+    // MARK: mailbox create
+
+    func testMailboxCreateAndRefusals() async throws {
+        let runner = FakeMailRunner()
+        runner.responses["listAccounts"] = [accountsFields()]
+        runner.responses["createMailbox"] = [["created", "2026"]]
+        let payload = try await MailMailboxWrites.create(
+            runner: runner,
+            writesEnabled: true,
+            name: "Receipts/2026",
+            account: "me@example.com"
+        )
+        XCTAssertEqual(payload.objectValue?["created"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["verified"], .bool(true))
+
+        XCTAssertThrowsError(try MailMailboxWrites.validatedPath("Receipts//2026"))
+        XCTAssertThrowsError(try MailMailboxWrites.validatedPath("[Gmail]/Stuff"))
+        XCTAssertThrowsError(try MailMailboxWrites.validatedPath("[Superhuman]/Muted"))
+        XCTAssertThrowsError(try MailMailboxWrites.validatedPath(String(repeating: "a", count: 300)))
+    }
+
+    // MARK: templates
+
+    func testTemplateStoreSaveListRender() throws {
+        let store = MailTemplateStore(directory: tempDirectory().appendingPathComponent("templates"))
+        let saved = try store.save(
+            name: "Hello Template",
+            fields: MailTemplateFields(
+                subject: "Hi {{name}}",
+                body: "Dear {{name}}, about {{topic}}",
+                to: ["{{name}}@example.com"]
+            ),
+            replace: false
+        )
+        XCTAssertEqual(saved.subject, "Hi {{name}}")
+        XCTAssertThrowsError(try store.save(name: "Hello Template", fields: MailTemplateFields(), replace: false)) {
+            error in
+            XCTAssertTrue(error.localizedDescription.contains("template_exists"))
+        }
+        _ = try store.save(name: "Hello Template", fields: MailTemplateFields(subject: "New"), replace: true)
+
+        let loaded = try store.load("Hello Template")
+        XCTAssertEqual(loaded.subject, "New")
+        let summaries = store.list()
+        XCTAssertEqual(summaries.first?.objectValue?["name"], .string("Hello Template"))
+
+        let rendered = MailTemplates.render(
+            MailTemplate(
+                subject: "Hi {{name}}",
+                body: "{{name}} / {{topic}}",
+                to: [],
+                cc: [],
+                bcc: [],
+                account: "",
+                updatedAt: nil
+            ),
+            variables: ["name": "Sam", "unused": "x"]
+        )
+        XCTAssertEqual(rendered.fields.subject, "Hi Sam")
+        XCTAssertEqual(rendered.missing, ["topic"])
+        XCTAssertEqual(rendered.unused, ["unused"])
+
+        XCTAssertFalse(MailTemplates.isValidName("-bad"))
+        XCTAssertFalse(MailTemplates.isValidName("has/slash"))
+        XCTAssertFalse(MailTemplates.isValidName(String(repeating: "a", count: 65)))
+        XCTAssertTrue(MailTemplates.isValidName("Hello Template-1.0"))
+        XCTAssertThrowsError(try store.load("Missing One")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("template_not_found"))
+        }
+    }
+
+    func testEmptyAccountTokenMeansNoAccountGiven() throws {
+        let built = try MailDraftBuilder.build(MailDraftFields(to: ["a@example.com"], account: ""))
+        XCTAssertNil(built.accountToken)
+    }
+
+    func testDraftBuilderAppliesTemplateAndRefusesMissingVariables() throws {
+        let template = MailTemplate(
+            subject: "Hi {{name}}",
+            body: "Body for {{name}}",
+            to: ["team@example.com"],
+            cc: [],
+            bcc: [],
+            account: "",
+            updatedAt: nil
+        )
+        let built = try MailDraftBuilder.build(
+            MailDraftFields(template: template, templateName: "T", variables: ["name": "Sam"])
+        )
+        XCTAssertEqual(built.subject, "Hi Sam")
+        XCTAssertEqual(built.to, ["team@example.com"])
+        XCTAssertEqual(built.templateInfoName, "T")
+
+        XCTAssertThrowsError(
+            try MailDraftBuilder.build(MailDraftFields(template: template, templateName: "T", variables: [:]))
+        )
+    }
+
+    // MARK: rule toggle
+
+    func testRuleToggleTransformPreservesStoredForm() throws {
+        let wrapped: [String: Any] = ["data": ["rule-1": ["value": true, "other": 7] as [String: Any]]]
+        let updated = try MailRuleToggle.updatedActivePlist(wrapped, ruleID: "rule-1", enabled: false) as? [String: Any]
+        let entry = (updated?["data"] as? [String: Any])?["rule-1"] as? [String: Any]
+        XCTAssertEqual((entry?["value"] as? NSNumber)?.boolValue, false)
+        XCTAssertEqual((entry?["other"] as? NSNumber)?.intValue, 7)
+
+        let plain =
+            try MailRuleToggle.updatedActivePlist(["rule-2": true], ruleID: "rule-2", enabled: false) as? [String: Any]
+        XCTAssertEqual((plain?["rule-2"] as? NSNumber)?.boolValue, false)
+
+        let added =
+            try MailRuleToggle.updatedActivePlist(["data": [String: Any]()], ruleID: "rule-3", enabled: true)
+            as? [String: Any]
+        let addedEntry = (added?["data"] as? [String: Any])?["rule-3"] as? [String: Any]
+        XCTAssertEqual((addedEntry?["value"] as? NSNumber)?.boolValue, true)
+
+        XCTAssertThrowsError(try MailRuleToggle.updatedActivePlist(nil, ruleID: "r", enabled: true))
+        XCTAssertEqual(MailRuleToggle.keyString(.string("abc")), "abc")
+        XCTAssertEqual(MailRuleToggle.keyString(.int(42)), "42")
+    }
+
+    func testRuleToggleGrantBlockedAndAtomicWrite() throws {
+        let directory = tempDirectory()
+        let url = directory.appendingPathComponent("RulesActiveState.plist")
+        let stored: [String: Any] = ["data": ["rule-1": ["value": true] as [String: Any]]]
+        let data = try PropertyListSerialization.data(fromPropertyList: stored, format: .xml, options: 0)
+        try data.write(to: url)
+        let before = try Data(contentsOf: url)
+
+        XCTAssertThrowsError(
+            try MailRuleToggle.apply(
+                activePlist: stored,
+                activeURL: url,
+                ruleID: "rule-1",
+                enabled: false,
+                isWritable: false
+            )
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("read-only"))
+        }
+        XCTAssertEqual(try Data(contentsOf: url), before)
+
+        try MailRuleToggle.apply(
+            activePlist: stored,
+            activeURL: url,
+            ruleID: "rule-1",
+            enabled: false,
+            isWritable: true
+        )
+        let afterData = try Data(contentsOf: url)
+        let after =
+            try PropertyListSerialization.propertyList(from: afterData, options: [], format: nil) as? [String: Any]
+        let entry = (after?["data"] as? [String: Any])?["rule-1"] as? [String: Any]
+        XCTAssertEqual((entry?["value"] as? NSNumber)?.boolValue, false)
+        // No temporary file left behind.
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(names, ["RulesActiveState.plist"])
+    }
+
+    // MARK: tool surface and gating
+
+    func testWriteToolsListedAndGated() async throws {
+        let runner = FakeMailRunner()
+        let service = MailService(mailDirectoryURL: tempDirectory(), scriptRunner: runner)
+        let names = Set(service.tools.map(\.name))
+        for expected in [
+            "mail_messages_archive", "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read",
+            "mail_mailboxes_create", "mail_draft_create", "mail_reply_draft", "mail_forward_draft",
+            "mail_rule_set_enabled", "mail_template_save", "mail_templates_list",
+        ] {
+            XCTAssertTrue(names.contains(expected), "missing \(expected)")
+        }
+        let writeNames = service.writeToolNames
+        XCTAssertTrue(writeNames.contains("mail_messages_flag"))
+        XCTAssertFalse(writeNames.contains("mail_templates_list"))
+        XCTAssertFalse(writeNames.contains("mail_messages_search"))
+
+        let defaults = UserDefaults(suiteName: "MailTierDTests-\(UUID().uuidString)")!
+        ServiceWrites.setEnabled(false, serviceID: "MailService", defaults: defaults)
+        let listed = Set(service.listedTools(defaults: defaults).map(\.name))
+        XCTAssertFalse(listed.contains("mail_messages_flag"))
+        XCTAssertTrue(listed.contains("mail_messages_search"))
+
+        ServiceWrites.setEnabled(true, serviceID: "MailService", defaults: defaults)
+        XCTAssertTrue(Set(service.listedTools(defaults: defaults).map(\.name)).contains("mail_messages_flag"))
+
+        // A direct call while writes are off is refused before anything runs.
+        ServiceWrites.setEnabled(false, serviceID: "MailService", defaults: defaults)
+        do {
+            _ = try await service.call(
+                tool: "mail_messages_flag",
+                with: ["ids": .array([.string("V10:12:101")])],
+                defaults: defaults
+            )
+            XCTFail("expected writes disabled")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
+        }
+        XCTAssertTrue(runner.calls.isEmpty)
     }
 }
