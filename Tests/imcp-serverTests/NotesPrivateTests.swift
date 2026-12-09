@@ -637,6 +637,104 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertTrue(joined.contains("<g transform=\"translate(0 28)\">"), joined)
     }
 
+    func testListDrawingsLegacyRecoveredStrokesKeepDecodePathAndGainSVG() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let stroke: [String: Any] = [
+            "inkType": "com.apple.ink.pen",
+            "color": ["red": 0, "green": 0, "blue": 255, "alpha": 1] as [String: Any],
+            "width": 3,
+            "points": [
+                ["x": 1, "y": 2] as [String: Any],
+                ["x": 11, "y": 12] as [String: Any],
+            ],
+        ]
+        let bridge: NotesPrivate.Bridge = { _ in
+            [
+                "id": "note-1",
+                "drawings": [
+                    [
+                        "attachmentIdentifier": "P1", "uti": "com.apple.paper", "kind": "paper",
+                        "strokeCount": 1, "strokes": [stroke], "vectorDecode": "strokes-only",
+                        "decodePath": "legacy-pkdrawing-reference", "bestEffort": true,
+                        "bundlePath": "/store/Accounts/A/Paper/Bundles/P1.bundle",
+                    ] as [String: Any]
+                ] as [Any],
+            ]
+        }
+        let result = try await NotesPrivate.run(
+            tool: "notes_list_drawings",
+            arguments: ["id": id],
+            defaults: defaults,
+            bridge: bridge
+        )
+        let entries = try XCTUnwrap(result["drawings"] as? [[String: Any]])
+        XCTAssertEqual(entries.count, 1)
+        let svg = try XCTUnwrap(entries[0]["svg"] as? String)
+        XCTAssertTrue(svg.contains("<path d=\"M 1 2 L 11 12\""), svg)
+        XCTAssertEqual(entries[0]["decodePath"] as? String, "legacy-pkdrawing-reference")
+        XCTAssertEqual(entries[0]["bestEffort"] as? Bool, true)
+        XCTAssertEqual(entries[0]["vectorDecode"] as? String, "strokes-only")
+        XCTAssertEqual(result["drawingCount"] as? Int, 1)
+    }
+
+    func testListDrawingsRasterFallbackPDFKeepsPayloadAndGainsNoSVG() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let bundle: [String: Any] = [
+            "bundlePath": "/store/Accounts/A/Paper/Bundles/P2.bundle",
+            "databasePath": "/store/Accounts/A/Paper/Bundles/P2.bundle/Database/data.sqlite3",
+            "databaseExists": true,
+            "referenceCount": 7,
+            "crdtReferenceCount": 4,
+            "largestReferenceBytes": 1234,
+        ]
+        let bridge: NotesPrivate.Bridge = { _ in
+            [
+                "id": "note-1",
+                "drawings": [
+                    [
+                        "attachmentIdentifier": "P1", "uti": "com.apple.paper", "kind": "paper",
+                        "strokeCount": 0, "strokes": [Any](), "vectorDecode": "raster-fallback",
+                        "decodePath": "ICAttachmentPaperBundleModel.generateFallbackPDFDataForAttachment",
+                        "bestEffort": true, "pdfBase64": "JVBERi0xLjQK",
+                    ] as [String: Any],
+                    [
+                        "attachmentIdentifier": "P2", "uti": "com.apple.paper", "kind": "paper",
+                        "strokeCount": 0, "strokes": [Any](), "vectorDecode": "raster-fallback",
+                        "decodePath": "legacy-pkdrawing-reference", "bestEffort": true,
+                        "bundle": bundle,
+                        "error":
+                            "No vector strokes could be read for this Paper drawing, and its fallback image is not returned as SVG.",
+                    ] as [String: Any],
+                ] as [Any],
+            ]
+        }
+        let result = try await NotesPrivate.run(
+            tool: "notes_list_drawings",
+            arguments: ["id": id],
+            defaults: defaults,
+            bridge: bridge
+        )
+        let entries = try XCTUnwrap(result["drawings"] as? [[String: Any]])
+        XCTAssertEqual(entries.count, 2)
+        // The fallback PDF ride-along is preserved, never rendered as SVG.
+        XCTAssertNil(entries[0]["svg"] as? String)
+        XCTAssertNil(entries[0]["error"])
+        XCTAssertEqual(entries[0]["pdfBase64"] as? String, "JVBERi0xLjQK")
+        XCTAssertEqual(
+            entries[0]["decodePath"] as? String,
+            "ICAttachmentPaperBundleModel.generateFallbackPDFDataForAttachment"
+        )
+        // A legacy scan that found nothing keeps its bundle metadata and error.
+        XCTAssertNil(entries[1]["svg"] as? String)
+        XCTAssertNotNil(entries[1]["error"] as? String)
+        XCTAssertEqual(entries[1]["decodePath"] as? String, "legacy-pkdrawing-reference")
+        XCTAssertEqual((entries[1]["bundle"] as? [String: Any])?["crdtReferenceCount"] as? Int, 4)
+        XCTAssertEqual(result["svg"] as? String, "")
+        XCTAssertEqual(result["drawingCount"] as? Int, 2)
+    }
+
     func testCreateMarkdownFromBlocksRendersAndRefusesConflicts() throws {
         let blocks: [Any] = [
             ["type": "title", "text": "Trip"],
