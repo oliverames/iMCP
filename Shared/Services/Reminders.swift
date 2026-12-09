@@ -1786,6 +1786,11 @@ final class RemindersService: Service {
         RemindersPrivateTools.restore
         RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
         RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
+        RemindersPrivateTools.assign
+        RemindersPrivateTools.earlyReminder
+        RemindersPrivateTools.messagingContact
+        RemindersPrivateTools.attachments
+        RemindersPrivateTools.attachmentAdd
     }
 
     // MARK: - Shared helpers for the views, search, and batch tools
@@ -2176,6 +2181,49 @@ final class RemindersService: Service {
         }
         if let ids = details.subtaskIds { fields["subtaskCount"] = .int(ids.count) }
         if let subtasks, !subtasks.isEmpty { fields["subtasks"] = .array(subtasks) }
+        if let assignment = details.assignment {
+            func person(_ who: RemindersRecord.Person) -> Value {
+                var row: [String: Value] = ["id": .string(who.id), "name": .string(who.name)]
+                if let address = who.address { row["address"] = .string(address) }
+                return .object(row)
+            }
+            var row: [String: Value] = [
+                "assignee": person(assignment.assignee),
+                "originator": person(assignment.originator),
+            ]
+            if let status = assignment.status { row["status"] = .int(status) }
+            fields["assignment"] = .object(row)
+        }
+        if let early = details.earlyReminders, !early.isEmpty {
+            let rows: [Value] = early.map { item in
+                .object([
+                    "unitCode": .int(item.unitCode),
+                    "count": .int(item.count),
+                    "value": .int(item.value),
+                    "unit": .string(item.unitName),
+                    "direction": .string(item.direction),
+                    "label": .string(item.label),
+                ])
+            }
+            fields["earlyReminder"] = rows[0]
+            fields["earlyReminders"] = .array(rows)
+        }
+        if let messaging = details.messagingContact {
+            var row: [String: Value] = [:]
+            if !messaging.phones.isEmpty { row["phones"] = .array(messaging.phones.map { .string($0) }) }
+            if !messaging.emails.isEmpty { row["emails"] = .array(messaging.emails.map { .string($0) }) }
+            if !row.isEmpty { fields["messagingContact"] = .object(row) }
+        }
+        if let attachments = details.attachments, !attachments.isEmpty {
+            fields["attachments"] = .array(
+                attachments.map { item in
+                    var row: [String: Value] = ["filename": .string(item.filename), "type": .string(item.type)]
+                    if let width = item.width { row["width"] = .int(width) }
+                    if let height = item.height { row["height"] = .int(height) }
+                    return Value.object(row)
+                }
+            )
+        }
         return .object(fields)
     }
 

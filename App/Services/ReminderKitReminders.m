@@ -5,6 +5,7 @@
 // See THIRD-PARTY-NOTICES.md. They are the parameters of Reminders' Recently Deleted query
 // (the account, 30 days, no prefetch, completed reminders counted) and the shape of its answer.
 #import "ReminderKitBridgeInternal.h"
+#import <AppKit/AppKit.h>
 
 #pragma mark - Reminder metadata actions
 
@@ -112,6 +113,293 @@ NSDictionary *rkActionFlags(NSDictionary *args) {
     if ([flagged isKindOfClass:[NSNumber class]]) ok = ok && (rkIsFlagged(after) == [flagged boolValue]);
     if ([urgent isKindOfClass:[NSNumber class]]) ok = ok && (rkIsUrgent(after) == [urgent boolValue]);
     return @{ @"id" : args[@"id"], @"flagged" : @(rkIsFlagged(after)), @"urgent" : @(rkIsUrgent(after)), @"verified" : @(ok) };
+}
+
+#pragma mark - Assignment, early reminders, messaging contacts, and attachments
+
+static NSString *assignmentShareeName(id sharee) {
+    id v = rkSafeValue(sharee, @"displayName");
+    if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[ @"firstName", @"lastName" ]) {
+        id part = rkSafeValue(sharee, key);
+        if ([part isKindOfClass:[NSString class]] && [part length]) [parts addObject:part];
+    }
+    if (parts.count) return [parts componentsJoinedByString:@" "];
+    id address = rkSafeValue(sharee, @"address");
+    return [address isKindOfClass:[NSString class]] ? address : @"";
+}
+
+static NSString *assignmentShareeID(id sharee) {
+    if (!sharee || ![sharee respondsToSelector:@selector(remObjectID)]) return nil;
+    @try { return rkUuidString([sharee remObjectID]); } @catch (NSException *ex) { return nil; }
+}
+
+static NSString *assignmentShareeAddress(id sharee) {
+    id v = rkSafeValue(sharee, @"address");
+    return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
+}
+
+static id assignmentShareeFor(NSDictionary *args, id reminder, id *ownerOut) {
+    NSString *shareeID = [args[@"sharee_id"] isKindOfClass:[NSString class]] ? args[@"sharee_id"] : nil;
+    NSString *address = [args[@"address"] isKindOfClass:[NSString class]] ? args[@"address"] : nil;
+    NSString *name = [args[@"name"] isKindOfClass:[NSString class]] ? args[@"name"] : nil;
+    NSString *descriptor = shareeID ?: address ?: name ?: @"";
+    id store = rkTheStore();
+    NEED(store, fetchListWithObjectID:error:);
+    NSString *lid = rkListIDOfReminder(reminder);
+    id list = lid ? [store fetchListWithObjectID:rkObjectIDFor(@"REMList", lid) error:nil] : nil;
+    if (!list) rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+    NEED(list, shareeContext);
+    id ctx = [list shareeContext];
+    NEED(ctx, sharees);
+    NEED(ctx, sharedOwner);
+    id owner = [ctx sharedOwner];
+    if (ownerOut) *ownerOut = owner;
+    NSArray *sharees = [ctx sharees] ?: @[];
+    if (shareeID.length) {
+        for (id s in sharees) {
+            NSString *sid = assignmentShareeID(s);
+            if (sid && [sid caseInsensitiveCompare:shareeID] == NSOrderedSame) return s;
+        }
+        rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+    }
+    if (address.length) {
+        for (id s in sharees) {
+            NSString *stored = assignmentShareeAddress(s);
+            if (!stored) continue;
+            if ([stored caseInsensitiveCompare:address] == NSOrderedSame) return s;
+            NSRange colon = [stored rangeOfString:@":"];
+            NSString *suffix = colon.location != NSNotFound ? [stored substringFromIndex:colon.location + 1] : stored;
+            if ([suffix caseInsensitiveCompare:address] == NSOrderedSame) return s;
+        }
+        rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+    }
+    if (name.length) {
+        if ([name caseInsensitiveCompare:@"me"] == NSOrderedSame) {
+            for (id s in sharees) {
+                id current = rkSafeValue(s, @"isCurrentUser");
+                if ([current respondsToSelector:@selector(boolValue)] && [current boolValue]) return s;
+            }
+            if (owner) return owner;
+            rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+        }
+        NSMutableArray *exact = [NSMutableArray array];
+        NSMutableArray *partial = [NSMutableArray array];
+        for (id s in sharees) {
+            NSString *display = assignmentShareeName(s);
+            if ([display caseInsensitiveCompare:name] == NSOrderedSame) [exact addObject:s];
+            else if ([display rangeOfString:name options:NSCaseInsensitiveSearch].location != NSNotFound) [partial addObject:s];
+        }
+        NSArray *matches = exact.count ? exact : partial;
+        if (matches.count == 1) return matches[0];
+        if (matches.count > 1) {
+            NSMutableArray *names = [NSMutableArray array];
+            for (id m in matches) {
+                NSString *n = assignmentShareeName(m);
+                [names addObject:[n length] ? n : (assignmentShareeAddress(m) ?: @"")];
+            }
+            rkFail(@"ambiguous", [NSString stringWithFormat:@"More than one person matching '%@' shares this list: %@. Pass sharee_id.", name, [names componentsJoinedByString:@", "]]);
+        }
+        rkFail(@"not_found", [NSString stringWithFormat:@"No one matching '%@' shares this list. reminders_sharees lists the people.", descriptor]);
+    }
+    rkFail(@"invalid_arguments", @"Pass sharee_id, address, or name to assign the reminder.");
+    return nil;
+}
+
+static id shareeObjectID(id sharee) {
+    Class cls = rkCls(@"REMObjectID");
+    NEED(cls, objectIDWithURL:);
+    NSURL *url = [NSURL URLWithString:[@"x-apple-reminderkit://REMCDSharee/" stringByAppendingString:rkIdOf(sharee)]];
+    id oid = [cls objectIDWithURL:url];
+    if (!oid) rkFail(@"reminderkit_changed", @"Could not build a ReminderKit sharee identifier.");
+    return oid;
+}
+
+NSDictionary *rkActionAssignment(NSDictionary *args) {
+    NSString *mode = args[@"mode"];
+    BOOL isSet = [mode isEqualToString:@"set"];
+    if (!isSet && ![mode isEqualToString:@"clear"]) rkFail(@"invalid_arguments", @"mode must be set or clear.");
+    id reminder = rkFetchReminder(args[@"id"]);
+    id sharee = nil;
+    id owner = nil;
+    id assigneeOID = nil;
+    id originatorOID = nil;
+    if (isSet) {
+        sharee = assignmentShareeFor(args, reminder, &owner);
+        if (!owner) rkFail(@"not_found", @"The list's owner could not be found, so the reminder cannot be assigned.");
+        assigneeOID = shareeObjectID(sharee);
+        originatorOID = shareeObjectID(owner);
+    }
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    id ctx = [change assignmentContext];
+    NEED(ctx, removeAllAssignments);
+    [ctx removeAllAssignments];
+    if (isSet) {
+        NEED(ctx, addAssignmentWithAssigneeID:originatorID:status:);
+        [ctx addAssignmentWithAssigneeID:assigneeOID originatorID:originatorOID status:1];
+    }
+    rkCommit(save);
+    NSDictionary *assignment = rkAssignmentOf(rkFetchReminder(args[@"id"]));
+    BOOL verified;
+    if (isSet) {
+        NSString *wantID = rkIdOf(sharee);
+        NSString *gotID = [assignment[@"assignee"] isKindOfClass:[NSDictionary class]] ? assignment[@"assignee"][@"id"] : nil;
+        verified = gotID && [gotID caseInsensitiveCompare:wantID] == NSOrderedSame;
+    } else {
+        verified = assignment == nil;
+    }
+    return @{ @"id" : args[@"id"], @"assignment" : assignment ?: [NSNull null], @"verified" : @(verified) };
+}
+
+NSDictionary *rkActionEarlyAlert(NSDictionary *args) {
+    NSString *mode = args[@"mode"];
+    BOOL isSet = [mode isEqualToString:@"set"];
+    if (!isSet && ![mode isEqualToString:@"clear"]) rkFail(@"invalid_arguments", @"mode must be set or clear.");
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSInteger unit = [args[@"unit"] integerValue];
+    NSInteger count = [args[@"count"] integerValue];
+    if (isSet) {
+        id due = rkSafeValue(reminder, @"dueDateComponents") ?: rkSafeValue(reminder, @"dueDate");
+        if (!due) rkFail(@"early_reminder_requires_due_date", @"An early reminder needs a due date.");
+    }
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    id ctx = [change dueDateDeltaAlertContext];
+    NEED(ctx, removeAllFetchedDueDateDeltaAlerts);
+    [ctx removeAllFetchedDueDateDeltaAlerts];
+    if (isSet) {
+        Class cls = rkCls(@"REMDueDateDeltaInterval");
+        id interval = [cls alloc];
+        NEED(interval, initWithUnit:count:);
+        interval = [interval initWithUnit:unit count:count];
+        if (!interval) rkFail(@"reminderkit_changed", @"Could not create an early reminder interval.");
+        NEED(ctx, addDueDateDeltaAlertWithDueDateDelta:);
+        [ctx addDueDateDeltaAlertWithDueDateDelta:interval];
+    }
+    rkCommit(save);
+    NSArray *early = rkEarlyRemindersOf(rkFetchReminder(args[@"id"]));
+    BOOL verified = NO;
+    if (isSet) {
+        if (early.count) {
+            NSDictionary *first = early[0];
+            verified = [first[@"unitCode"] respondsToSelector:@selector(intValue)] && [first[@"count"] respondsToSelector:@selector(intValue)]
+                && [first[@"unitCode"] intValue] == unit && [first[@"count"] intValue] == count;
+        }
+    } else {
+        verified = early.count == 0;
+    }
+    return @{ @"id" : args[@"id"], @"earlyReminders" : early, @"verified" : @(verified) };
+}
+
+static NSArray *stringValuesOf(id value) {
+    NSMutableArray *out = [NSMutableArray array];
+    if ([value isKindOfClass:[NSArray class]]) {
+        for (id v in value) if ([v isKindOfClass:[NSString class]]) [out addObject:v];
+    }
+    return out;
+}
+
+NSDictionary *rkActionMessagingContact(NSDictionary *args) {
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSArray *phones = stringValuesOf(args[@"phones"]);
+    NSArray *emails = stringValuesOf(args[@"emails"]);
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    id handles = nil;
+    if (phones.count || emails.count) {
+        Class cls = rkCls(@"REMContactRepresentation");
+        handles = [cls alloc];
+        NEED(handles, initWithPhones:emails:);
+        handles = [handles initWithPhones:phones emails:emails];
+        if (!handles) rkFail(@"reminderkit_changed", @"Could not create messaging contact handles.");
+    }
+    NEED(change, setContactHandles:);
+    [change setContactHandles:handles];
+    rkCommit(save);
+    NSDictionary *contact = rkMessagingContactOf(rkFetchReminder(args[@"id"]));
+    NSMutableSet *wantEmails = [NSMutableSet set];
+    for (NSString *e in emails) [wantEmails addObject:[e lowercaseString]];
+    NSMutableSet *gotEmails = [NSMutableSet set];
+    for (NSString *e in [contact[@"emails"] isKindOfClass:[NSArray class]] ? contact[@"emails"] : @[]) [gotEmails addObject:[e lowercaseString]];
+    BOOL verified = [[NSSet setWithArray:phones] isEqualToSet:[NSSet setWithArray:[contact[@"phones"] isKindOfClass:[NSArray class]] ? contact[@"phones"] : @[]]]
+        && [wantEmails isEqualToSet:gotEmails];
+    return @{ @"id" : args[@"id"], @"messagingContact" : contact ?: [NSNull null], @"verified" : @(verified) };
+}
+
+NSDictionary *rkActionAttachmentsList(NSDictionary *args) {
+    id reminder = rkFetchReminder(args[@"id"]);
+    return @{ @"id" : args[@"id"], @"attachments" : rkAttachmentsOf(reminder) };
+}
+
+static NSString *mimeTypeForFilename(NSString *filename) {
+    NSString *ext = [[filename pathExtension] lowercaseString];
+    if ([ext isEqualToString:@"png"]) return @"image/png";
+    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"]) return @"image/jpeg";
+    if ([ext isEqualToString:@"heic"]) return @"image/heic";
+    if ([ext isEqualToString:@"webp"]) return @"image/webp";
+    return @"application/octet-stream";
+}
+
+NSDictionary *rkActionAttachmentAdd(NSDictionary *args) {
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSString *base64 = [args[@"dataBase64"] isKindOfClass:[NSString class]] ? args[@"dataBase64"] : @"";
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
+    if (!data) rkFail(@"invalid_image_data", @"data is not valid base64.");
+    if (data.length == 0 || data.length > 8 * 1024 * 1024) rkFail(@"image_too_large", @"That image is empty or larger than 8 MB.");
+    NSString *filename = [args[@"filename"] isKindOfClass:[NSString class]] ? args[@"filename"] : @"";
+    NSString *ext = @"";
+    NSRange dot = [filename rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound && dot.location + 1 < filename.length) ext = [filename substringFromIndex:dot.location + 1];
+    NSString *tempName = [[NSUUID UUID] UUIDString];
+    if (ext.length) tempName = [tempName stringByAppendingFormat:@".%@", ext];
+    NSString *tempPath = [NSTemporaryDirectory() stringByAppendingPathComponent:tempName];
+    if (![data writeToFile:tempPath atomically:YES]) rkFail(@"attachment_failed", @"That image could not be written to a temporary file.");
+    NSURL *url = [NSURL fileURLWithPath:tempPath];
+    NSImage *image = [[NSImage alloc] initWithContentsOfURL:url];
+    if (!image || image.size.width <= 0 || image.size.height <= 0) {
+        [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+        rkFail(@"invalid_image", @"That data is not a readable image.");
+    }
+    NSInteger beforeCount = rkAttachmentsOf(reminder).count;
+    id save = rkNewSave();
+    id change = [save updateReminder:reminder];
+    id ctx = [change attachmentContext];
+    NEED(ctx, addImageAttachmentWithURL:width:height:error:);
+    NSError *e = nil;
+    id attachment = [ctx addImageAttachmentWithURL:url width:(NSUInteger)lrint(image.size.width) height:(NSUInteger)lrint(image.size.height) error:&e];
+    if (!attachment || e) {
+        [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+        rkFail(@"attachment_failed", [NSString stringWithFormat:@"That image could not be attached: %@", rkErrText(e)]);
+    }
+    rkCommit(save);
+    [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+    NSArray *attachments = rkAttachmentsOf(rkFetchReminder(args[@"id"]));
+    // ReminderKit may store the image under the temporary file's name, so a new attachment is the proof.
+    BOOL verified = NO;
+    for (NSDictionary *a in attachments) {
+        id name = a[@"filename"];
+        if ([name isKindOfClass:[NSString class]] && [name caseInsensitiveCompare:filename] == NSOrderedSame) verified = YES;
+    }
+    verified = verified || attachments.count > beforeCount;
+    return @{ @"id" : args[@"id"], @"filename" : filename, @"attachments" : attachments, @"verified" : @(verified) };
+}
+
+NSDictionary *rkActionAttachmentData(NSDictionary *args) {
+    id reminder = rkFetchReminder(args[@"id"]);
+    NSArray *items = rkAttachmentItems(reminder);
+    NSInteger index = [args[@"index"] integerValue];
+    if (index < 0 || index >= (NSInteger)items.count) rkFail(@"invalid_index", [NSString stringWithFormat:@"There is no attachment at index %ld.", (long)index]);
+    NSDictionary *pair = items[index];
+    NSDictionary *info = pair[@"info"];
+    NSURL *url = [pair[@"url"] isKindOfClass:[NSURL class]] ? pair[@"url"] : nil;
+    if (!url || ![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    if (!data) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
+    if (data.length > 8 * 1024 * 1024) rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");
+    NSString *filename = [info[@"filename"] isKindOfClass:[NSString class]] ? info[@"filename"] : url.lastPathComponent;
+    return @{ @"filename" : filename ?: @"", @"mimeType" : mimeTypeForFilename(filename ?: @""), @"dataBase64" : [data base64EncodedStringWithOptions:0], @"bytes" : @(data.length) };
 }
 
 #pragma mark - Subtasks

@@ -376,6 +376,91 @@ enum RemindersPrivateTools {
         )
     }
 
+    static var assign: Tool {
+        make(
+            name: "reminders_assign",
+            title: "Assign Reminder",
+            description:
+                "Assign a reminder to a person the list is shared with, or clear its assignment. Actions: set (id, and exactly one of sharee_id from reminders_sharees, address, or name; \"me\" names the list's owner) and clear (id only). Works only on shared lists, where the person must be one of its sharees. Verified by reading the assignment back. The complete record carries the assignment as assignee and originator.",
+            properties: [
+                "action": actions(["set", "clear"]),
+                "id": .string(description: idHelp),
+                "sharee_id": .string(description: "For set: the person's id from reminders_sharees"),
+                "address": .string(description: "For set: their email address or phone number"),
+                "name": .string(
+                    description: "For set: their name as reminders_sharees shows it, or me for the list's owner"
+                ),
+            ],
+            required: ["action", "id"]
+        )
+    }
+
+    static var earlyReminder: Tool {
+        make(
+            name: "reminders_early_reminder",
+            title: "Early Reminder",
+            description:
+                "Set or clear a reminder's early reminder: the extra alert before its due date (\"15m\", \"1h\", \"2d\", \"1w\", \"1mo\", or clear). The reminder needs a due date. This is separate from its alarms and from the urgent state. Verified by reading it back. The complete record carries it as earlyReminder and earlyReminders.",
+            properties: [
+                "id": .string(description: idHelp),
+                "early_reminder": .string(description: "Like 15m, 1h, 2d, 1w, or 1mo, or clear to remove it"),
+            ],
+            required: ["id", "early_reminder"]
+        )
+    }
+
+    static var messagingContact: Tool {
+        make(
+            name: "reminders_messaging_contact",
+            title: "When Messaging a Person",
+            description:
+                "Set who Reminders suggests when you message someone about this reminder (its When Messaging a Person trigger), or clear it. Actions: set (id, and messaging_contact: up to 10 names, phone numbers, or email addresses; a name is looked up in Contacts and all of its phone numbers and email addresses are used, which needs Contacts access in System Settings > Privacy & Security > Contacts) and clear (id only). Verified by reading it back. The complete record carries it as messagingContact.",
+            properties: [
+                "action": actions(["set", "clear"]),
+                "id": .string(description: idHelp),
+                "messaging_contact": .array(
+                    description: "Names, phone numbers, or email addresses, up to 10",
+                    items: .string(description: "A name, phone number, or email address")
+                ),
+            ],
+            required: ["action", "id"]
+        )
+    }
+
+    static var attachments: Tool {
+        make(
+            name: "reminders_attachments",
+            title: "Reminder Attachments",
+            description:
+                "List a reminder's image and file attachments, or read one attachment's bytes. Actions: list (id) shows each attachment's filename, type, and size in pixels when known, in order; get (id, index from list) returns filename, mimeType, and dataBase64, at most 8 MB, when the file is on this Mac. Rich links are not attachments here; reminders_get carries them as links. Needs Private Reminders features.",
+            properties: [
+                "action": actions(["list", "get"]),
+                "id": .string(description: idHelp),
+                "index": .integer(description: "For get: the attachment's position from action list"),
+            ],
+            required: ["action", "id"],
+            readOnly: true
+        )
+    }
+
+    static var attachmentAdd: Tool {
+        make(
+            name: "reminders_attachment_add",
+            title: "Add Image Attachment",
+            description:
+                "Attach an image to a reminder. Pass id, mimeType (image/png, image/jpeg, image/webp, or image/heic), and data as base64, at most 8 MB decoded. No file path is accepted: the bytes arrive with the call, safe for clients on other devices. Verified by reading the attachments back. Needs Private Reminders features.",
+            properties: [
+                "id": .string(description: idHelp),
+                "mimeType": .string(
+                    description: "The image type",
+                    enum: [.string("image/png"), .string("image/jpeg"), .string("image/webp"), .string("image/heic")]
+                ),
+                "data": .string(description: "The image bytes as base64"),
+            ],
+            required: ["id", "mimeType", "data"]
+        )
+    }
+
     static var restore: Tool {
         make(
             name: "reminders_restore",

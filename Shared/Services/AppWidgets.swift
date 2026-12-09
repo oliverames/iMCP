@@ -84,7 +84,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "reminders_today", "reminders_overdue", "reminders_upcoming", "reminders_fetch", "reminders_search",
             "reminders_recently_deleted", "reminders_get", "reminders_subtasks", "reminders_create", "reminders_update",
             "reminders_complete", "reminders_flag", "reminders_restore", "reminders_delete_batch",
-            "reminders_flagged", "reminders_urgent":
+            "reminders_flagged", "reminders_urgent", "reminders_attachments":
             return "reminders"
         case "reminders_lists", "reminders_lists_get": return "reminder-lists"
         case "calendars_list": return "calendars"
@@ -159,6 +159,10 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_paragraph_links": return "collection:Paragraph Links"
         case "notes_paragraph_link": return "collection:Paragraph Link"
         case "notes_list_attachments": return "notes-attachments"
+        case "reminders_assign": return "done:Assigned"
+        case "reminders_early_reminder": return "done:Early Reminder Updated"
+        case "reminders_messaging_contact": return "done:Messaging Contact Updated"
+        case "reminders_attachment_add": return "done:Image Attached"
         case "reminders_status": return "reminders-status"
         case "notes_structure": return "notes-structure"
         case "messages_export": return "document-text"

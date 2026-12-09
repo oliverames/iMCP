@@ -95,6 +95,16 @@ final class RemindersPrivateTests: XCTestCase {
                 "reminders_groups", ["action": "move_list", "group": "G", "list": "Inbox", "position": "first"],
                 "reminders_lists_update"
             ),
+            ("reminders_assign", ["action": "set", "id": id1, "sharee_id": id2], "reminders_update"),
+            ("reminders_early_reminder", ["id": id1, "early_reminder": "1h"], "reminders_update"),
+            (
+                "reminders_messaging_contact", ["action": "set", "id": id1, "phones": ["+1 555 0100"]],
+                "reminders_update"
+            ),
+            (
+                "reminders_attachment_add",
+                ["id": id1, "mimeType": "image/png", "data": "aGVsbG8="], "reminders_update"
+            ),
         ]
     }
 
@@ -751,8 +761,216 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.recentlyDeleted,
             RemindersPrivateTools.flagged { .null },
             RemindersPrivateTools.urgent { .null },
+            RemindersPrivateTools.assign,
+            RemindersPrivateTools.earlyReminder,
+            RemindersPrivateTools.messagingContact,
+            RemindersPrivateTools.attachments,
+            RemindersPrivateTools.attachmentAdd,
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
+    }
+
+    // MARK: - Assignment, early reminders, messaging contacts, attachments
+
+    func testAssignRequests() throws {
+        let byID = try request("reminders_assign", ["action": "set", "id": id1, "sharee_id": id2])
+        XCTAssertEqual(byID.action, "assignment")
+        XCTAssertEqual(byID.args["mode"] as? String, "set")
+        XCTAssertEqual(byID.args["sharee_id"] as? String, id2)
+        let byAddress = try request("reminders_assign", ["action": "set", "id": id1, "address": "ada@example.com"])
+        XCTAssertEqual(byAddress.args["address"] as? String, "ada@example.com")
+        let byName = try request("reminders_assign", ["action": "set", "id": id1, "name": "Ada Lovelace"])
+        XCTAssertEqual(byName.args["name"] as? String, "Ada Lovelace")
+        let clear = try request("reminders_assign", ["action": "clear", "id": id1])
+        XCTAssertEqual(clear.args["mode"] as? String, "clear")
+        XCTAssertNil(clear.args["sharee_id"])
+        assertFails("reminders_assign", ["action": "set", "id": id1], code: "invalid_arguments")
+        assertFails(
+            "reminders_assign",
+            ["action": "set", "id": id1, "sharee_id": id2, "name": "Ada"],
+            code: "invalid_arguments"
+        )
+        assertFails("reminders_assign", ["action": "clear", "id": id1, "sharee_id": id2], code: "invalid_arguments")
+        assertFails("reminders_assign", ["action": "set", "id": id1, "sharee_id": "x"], code: "invalid_sharee_id")
+        assertFails("reminders_assign", ["action": "bogus", "id": id1], code: "invalid_action")
+    }
+
+    func testEarlyReminderRequests() throws {
+        let minutes = try request("reminders_early_reminder", ["id": id1, "early_reminder": "15m"])
+        XCTAssertEqual(minutes.action, "early")
+        XCTAssertEqual(minutes.args["unit"] as? Int, 0)
+        XCTAssertEqual(minutes.args["count"] as? Int, -15)
+        let days = try request("reminders_early_reminder", ["id": id1, "early_reminder": "2d"])
+        XCTAssertEqual(days.args["unit"] as? Int, 2)
+        XCTAssertEqual(days.args["count"] as? Int, -2)
+        let clear = try request("reminders_early_reminder", ["id": id1, "early_reminder": "clear"])
+        XCTAssertEqual(clear.args["mode"] as? String, "clear")
+        XCTAssertNil(clear.args["unit"])
+        assertFails("reminders_early_reminder", ["id": id1, "early_reminder": "15"], code: "invalid_early_reminder")
+        assertFails("reminders_early_reminder", ["id": id1], code: "missing_early_reminder")
+        assertFails("reminders_early_reminder", ["id": id1, "early_reminder": "5x"], code: "invalid_early_reminder")
+    }
+
+    func testAttachmentsRequests() throws {
+        let list = try request("reminders_attachments", ["action": "list", "id": id1])
+        XCTAssertEqual(list.action, "attachments.list")
+        let get = try request("reminders_attachments", ["action": "get", "id": id1, "index": 2])
+        XCTAssertEqual(get.action, "attachments.data")
+        XCTAssertEqual(get.args["index"] as? Int, 2)
+        assertFails("reminders_attachments", ["action": "get", "id": id1], code: "missing_index")
+        assertFails(
+            "reminders_attachments",
+            ["action": "list", "id": id1, "index": 0],
+            code: "invalid_arguments"
+        )
+        assertFails("reminders_attachments", ["action": "get", "id": id1, "index": 501], code: "invalid_index")
+        XCTAssertFalse(
+            RemindersPrivate.isWrite(
+                tool: "reminders_attachments",
+                arguments: ["action": "get", "id": id1, "index": 0]
+            )
+        )
+    }
+
+    func testAttachmentAddRequests() throws {
+        let png = try request("reminders_attachment_add", ["id": id1, "mimeType": "image/png", "data": "aGVsbG8="])
+        XCTAssertEqual(png.action, "attachments.add")
+        XCTAssertEqual(png.args["filename"] as? String, "image.png")
+        XCTAssertEqual(png.args["dataBase64"] as? String, "aGVsbG8=")
+        let jpeg = try request("reminders_attachment_add", ["id": id1, "mimeType": "image/jpeg", "data": "aGVsbG8="])
+        XCTAssertEqual(jpeg.args["filename"] as? String, "image.jpg")
+        assertFails(
+            "reminders_attachment_add",
+            ["id": id1, "mimeType": "image/gif", "data": "aGVsbG8="],
+            code: "invalid_mimeType"
+        )
+        assertFails(
+            "reminders_attachment_add",
+            ["id": id1, "mimeType": "image/png", "data": "not base64!!"],
+            code: "invalid_image_data"
+        )
+        assertFails(
+            "reminders_attachment_add",
+            ["id": id1, "mimeType": "image/png", "data": ""],
+            code: "missing_data"
+        )
+        let tooLong = String(repeating: "A", count: 12 * 1024 * 1024 + 1)
+        assertFails(
+            "reminders_attachment_add",
+            ["id": id1, "mimeType": "image/png", "data": tooLong],
+            code: "image_too_large"
+        )
+        let tooBig = Data(repeating: 0, count: RemindersPrivate.maxImageBytes + 1).base64EncodedString()
+        assertFails(
+            "reminders_attachment_add",
+            ["id": id1, "mimeType": "image/png", "data": tooBig],
+            code: "image_too_large"
+        )
+    }
+
+    func testMessagingClassification() throws {
+        let mixed = try RemindersPrivate.classifyMessaging(["Ada Lovelace", "ada@example.com", "+1 555 0100"])
+        XCTAssertEqual(mixed.names, ["Ada Lovelace"])
+        XCTAssertEqual(mixed.emails, ["ada@example.com"])
+        XCTAssertEqual(mixed.phones, ["+1 555 0100"])
+        let commas = try RemindersPrivate.classifyMessaging(["ada@example.com, +1 555 0100"])
+        XCTAssertEqual(commas.emails, ["ada@example.com"])
+        XCTAssertEqual(commas.phones, ["+1 555 0100"])
+        XCTAssertTrue(commas.names.isEmpty)
+        let person = try RemindersPrivate.classifyMessaging(["Voorhees, John"])
+        XCTAssertEqual(person.names, ["Voorhees, John"])
+        let deduped = try RemindersPrivate.classifyMessaging(
+            ["ADA@example.com", "ada@example.com", "+1 555 0100", "+1 555 0100"]
+        )
+        XCTAssertEqual(deduped.emails, ["ADA@example.com"])
+        XCTAssertEqual(deduped.phones, ["+1 555 0100"])
+        XCTAssertThrowsError(try RemindersPrivate.classifyMessaging([String(repeating: "x", count: 513)])) { error in
+            XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_messaging_contact")
+        }
+    }
+
+    private func candidate(
+        _ name: String,
+        _ phones: [String] = [],
+        _ emails: [String] = []
+    ) -> RemindersPrivate.MessagingCandidate {
+        .init(identifier: name, name: name, phones: phones, emails: emails)
+    }
+
+    func testMessagingResolution() throws {
+        let lookup: RemindersPrivate.MessagingLookup = { name in
+            switch name {
+            case "Ada Lovelace":
+                return [
+                    self.candidate("Ada L.", ["+1 555 0101"]),
+                    self.candidate("Ada Lovelace", [], ["ada@example.com"]),
+                ]
+            case "Bob":
+                return [self.candidate("Bob Smith", ["+1 555 0102"])]
+            case "Sam":
+                return [self.candidate("Sam A", ["+1 555 0103"]), self.candidate("Sam B", ["+1 555 0104"])]
+            case "No Handles":
+                return [self.candidate("No Handles")]
+            default:
+                return []
+            }
+        }
+        let ada = try RemindersPrivate.resolveMessaging(names: ["Ada Lovelace"], lookup: lookup)
+        XCTAssertEqual(ada.emails, ["ada@example.com"])
+        XCTAssertTrue(ada.phones.isEmpty)
+        let bob = try RemindersPrivate.resolveMessaging(names: ["Bob"], lookup: lookup)
+        XCTAssertEqual(bob.phones, ["+1 555 0102"])
+        for name in ["Sam", "Nobody", "No Handles"] {
+            XCTAssertThrowsError(try RemindersPrivate.resolveMessaging(names: [name], lookup: lookup)) { error in
+                let code = (error as? RemindersInputError)?.code
+                XCTAssertEqual(code, name == "Sam" ? "contact_ambiguous" : "contact_not_found", "\(name)")
+            }
+        }
+    }
+
+    func testMessagingRequests() throws {
+        let set = try request("reminders_messaging_contact", ["action": "set", "id": id1, "phones": ["+1 555 0100"]])
+        XCTAssertEqual(set.action, "messaging")
+        XCTAssertEqual(set.args["phones"] as? [String], ["+1 555 0100"])
+        let clear = try request("reminders_messaging_contact", ["action": "clear", "id": id1])
+        XCTAssertEqual(clear.args["mode"] as? String, "clear")
+        assertFails("reminders_messaging_contact", ["action": "set", "id": id1], code: "invalid_messaging_contact")
+        assertFails(
+            "reminders_messaging_contact",
+            ["action": "clear", "id": id1, "phones": ["+1 555 0100"]],
+            code: "invalid_arguments"
+        )
+        // Names alone do not build a request: run() resolves them to handles first.
+        assertFails(
+            "reminders_messaging_contact",
+            ["action": "set", "id": id1, "messaging_contact": ["Ada"]],
+            code: "invalid_messaging_contact"
+        )
+    }
+
+    func testRunResolvesMessagingContactNames() async throws {
+        let defaults = try defaults(disabling: [])
+        final class Box: @unchecked Sendable { var request: RemindersPrivate.Request? }
+        let box = Box()
+        let lookup: RemindersPrivate.MessagingLookup = { _ in
+            [self.candidate("Ada Lovelace", ["+1 555 0100"], ["ada@example.com"])]
+        }
+        let reply = try await RemindersPrivate.run(
+            tool: "reminders_messaging_contact",
+            arguments: ["action": "set", "id": id1, "messaging_contact": ["Ada Lovelace"]],
+            defaults: defaults,
+            confirmer: Confirmations(.approved),
+            performer: { request in
+                box.request = request
+                return ["verified": true]
+            },
+            messagingLookup: lookup
+        )
+        XCTAssertEqual(reply["verified"] as? Bool, true)
+        XCTAssertEqual(box.request?.action, "messaging")
+        XCTAssertEqual(box.request?.args["phones"] as? [String], ["+1 555 0100"])
+        XCTAssertEqual(box.request?.args["emails"] as? [String], ["ada@example.com"])
+        XCTAssertNil(box.request?.args["messaging_contact"])
     }
 
     private func inputs(probe: RemindersStatus.Probe, privateEnabled: Bool = true) -> RemindersStatus.Inputs {

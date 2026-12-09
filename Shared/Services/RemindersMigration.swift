@@ -44,6 +44,20 @@ enum RemindersMigration {
             Step(engineTool: "remctl_flagged", replacements: ["reminders_flagged"]),
             Step(engineTool: "remctl_read", replacements: ["reminders_urgent"]),
         ],
+        // M3: assignment, early reminders, messaging contacts, and image attachments. The engine took
+        // assignment, early reminders, and messaging contacts on its reminder writes, and images through
+        // the workspace mutation tool; its attachment export was a reading tool.
+        3: [
+            Step(
+                engineTool: "remctl_update_reminder",
+                replacements: [
+                    "reminders_assign", "reminders_early_reminder", "reminders_messaging_contact",
+                    "reminders_attachment_add",
+                ]
+            ),
+            Step(engineTool: "remctl_workspace_mutate", replacements: ["reminders_attachment_add"]),
+            Step(engineTool: "remctl_export_attachment", replacements: ["reminders_attachments"]),
+        ],
     ]
 
     /// The newest step.

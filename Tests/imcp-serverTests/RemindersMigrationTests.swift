@@ -52,6 +52,24 @@ final class RemindersMigrationTests: XCTestCase {
         )
     }
 
+    func testAssignmentAndAttachmentsStartOffWhenTheirEngineToolsWereOff() throws {
+        let outcome = RemindersMigration.apply(from: 2, to: ["remctl_update_reminder", "remctl_export_attachment"])
+        XCTAssertEqual(
+            outcome.moved,
+            [
+                .init(tool: "reminders_assign", because: "remctl_update_reminder"),
+                .init(tool: "reminders_early_reminder", because: "remctl_update_reminder"),
+                .init(tool: "reminders_messaging_contact", because: "remctl_update_reminder"),
+                .init(tool: "reminders_attachment_add", because: "remctl_update_reminder"),
+                .init(tool: "reminders_attachments", because: "remctl_export_attachment"),
+            ]
+        )
+        XCTAssertTrue(outcome.disabled.contains("reminders_attachment_add"))
+        // The workspace mutation tool also governs image attachments, once each.
+        let mutated = RemindersMigration.apply(from: 2, to: ["remctl_workspace_mutate"])
+        XCTAssertEqual(mutated.moved, [.init(tool: "reminders_attachment_add", because: "remctl_workspace_mutate")])
+    }
+
     func testNothingMovesWhenTheEngineToolsWereOn() throws {
         let defaults = try defaults(off: ["reminders_delete"])
         XCTAssertEqual(RemindersMigration.migrate(defaults: defaults), [])

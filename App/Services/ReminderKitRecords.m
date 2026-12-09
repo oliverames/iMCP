@@ -37,8 +37,245 @@ static NSArray *remindersInScope(NSDictionary *args) {
     return out;
 }
 
+static NSString *safeIDString(id value) {
+    if (!value || value == [NSNull null]) return nil;
+    if ([value isKindOfClass:[NSString class]]) return [value length] ? value : nil;
+    if ([value isKindOfClass:[NSUUID class]]) return [(NSUUID *)value UUIDString];
+    if ([value isKindOfClass:[NSURL class]]) {
+        NSString *last = [(NSURL *)value lastPathComponent];
+        return [last length] ? last : nil;
+    }
+    if ([value respondsToSelector:@selector(remObjectID)]) {
+        @try {
+            id oid = [value remObjectID];
+            if (oid && oid != value) {
+                NSString *s = safeIDString(oid);
+                if (s) return s;
+            }
+        } @catch (NSException *ex) {
+        }
+    }
+    if ([value respondsToSelector:@selector(uuid)]) {
+        @try {
+            id u = [value uuid];
+            if ([u isKindOfClass:[NSUUID class]]) return [(NSUUID *)u UUIDString];
+            if ([u isKindOfClass:[NSString class]] && [u length]) return u;
+        } @catch (NSException *ex) {
+        }
+    }
+    return nil;
+}
+
+static NSString *personDisplayName(id person) {
+    id v = rkSafeValue(person, @"displayName");
+    if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    NSMutableArray *parts = [NSMutableArray array];
+    for (NSString *key in @[ @"firstName", @"lastName" ]) {
+        id part = rkSafeValue(person, key);
+        if ([part isKindOfClass:[NSString class]] && [part length]) [parts addObject:part];
+    }
+    if (parts.count) return [parts componentsJoinedByString:@" "];
+    id address = rkSafeValue(person, @"address");
+    return [address isKindOfClass:[NSString class]] && [address length] ? address : nil;
+}
+
+static NSString *personAddress(id person) {
+    id v = rkSafeValue(person, @"address");
+    return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
+}
+
+static NSArray *shareesOfReminder(id reminder) {
+    if (!reminder) return @[];
+    NSString *lid = safeIDString(rkSafeValue(reminder, @"listID"));
+    if (!lid) {
+        id list = [reminder respondsToSelector:@selector(list)] ? [reminder list] : nil;
+        lid = safeIDString(list);
+    }
+    if (!lid) return @[];
+    id store = nil;
+    @try { store = rkTheStore(); } @catch (NSException *ex) { return @[]; }
+    if (![store respondsToSelector:@selector(fetchListWithObjectID:error:)]) return @[];
+    id oid = nil;
+    @try { oid = rkObjectIDFor(@"REMList", lid); } @catch (NSException *ex) { return @[]; }
+    id list = [store fetchListWithObjectID:oid error:nil];
+    if (!list) return @[];
+    id ctx = [list respondsToSelector:@selector(shareeContext)] ? [list shareeContext] : nil;
+    id sharees = rkSafeValue(ctx, @"sharees");
+    return [sharees isKindOfClass:[NSArray class]] ? sharees : @[];
+}
+
+static NSDictionary *assignmentPersonDict(id assignment, NSArray *objectKeys, NSString *idKey, id reminder) {
+    id person = nil;
+    for (NSString *key in objectKeys) {
+        id v = rkSafeValue(assignment, key);
+        if (v && v != [NSNull null]) { person = v; break; }
+    }
+    NSString *pid = nil;
+    NSString *name = nil;
+    NSString *address = nil;
+    if (person) {
+        pid = safeIDString(person);
+        name = personDisplayName(person);
+        address = personAddress(person);
+    }
+    if (!pid) pid = safeIDString(rkSafeValue(assignment, idKey));
+    if (!pid) return nil;
+    if (!name || !address) {
+        for (id s in shareesOfReminder(reminder)) {
+            NSString *sid = safeIDString(s);
+            if (!sid || [sid caseInsensitiveCompare:pid] != NSOrderedSame) continue;
+            if (!name) name = personDisplayName(s);
+            if (!address) address = personAddress(s);
+            break;
+        }
+    }
+    return @{ @"id" : pid, @"name" : name ?: @"", @"address" : address ?: [NSNull null] };
+}
+
+NSDictionary *rkAssignmentOf(id reminder) {
+    if (!reminder) return nil;
+    id ctx = [reminder respondsToSelector:@selector(assignmentContext)] ? [reminder assignmentContext] : nil;
+    if (!ctx) return nil;
+    id raw = rkSafeValue(ctx, @"assignments");
+    NSArray *assignments = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : nil);
+    if (!assignments.count) return nil;
+    id a = assignments.firstObject;
+    NSDictionary *assignee = assignmentPersonDict(a, @[ @"assignee", @"assignedTo", @"sharee" ], @"assigneeID", reminder);
+    if (!assignee) return nil;
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"assignee"] = assignee;
+    d[@"originator"] = assignmentPersonDict(a, @[ @"originator" ], @"originatorID", reminder) ?: [NSNull null];
+    id status = rkSafeValue(a, @"status");
+    if ([status respondsToSelector:@selector(intValue)]) d[@"status"] = @([status intValue]);
+    return d;
+}
+
+NSArray *rkEarlyRemindersOf(id reminder) {
+    if (!reminder) return @[];
+    id ctx = [reminder respondsToSelector:@selector(dueDateDeltaAlertContext)] ? [reminder dueDateDeltaAlertContext] : nil;
+    if (!ctx) return @[];
+    id raw = rkSafeValue(ctx, @"dueDateDeltaAlerts") ?: rkSafeValue(ctx, @"fetchedDueDateDeltaAlerts") ?: rkSafeValue(ctx, @"alerts");
+    NSArray *alerts = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : @[]);
+    NSMutableArray *out = [NSMutableArray array];
+    for (id item in alerts) {
+        id interval = rkSafeValue(item, @"dueDateDeltaInterval") ?: rkSafeValue(item, @"interval") ?: item;
+        id unit = rkSafeValue(interval, @"unit") ?: rkSafeValue(item, @"dueDateDeltaUnit") ?: rkSafeValue(item, @"unitCode");
+        id count = rkSafeValue(interval, @"count") ?: rkSafeValue(item, @"dueDateDeltaCount") ?: rkSafeValue(item, @"count");
+        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+        if ([unit respondsToSelector:@selector(intValue)]) entry[@"unitCode"] = @([unit intValue]);
+        if ([count respondsToSelector:@selector(intValue)]) entry[@"count"] = @([count intValue]);
+        [out addObject:entry];
+    }
+    return out;
+}
+
+static NSArray *stringArrayValue(id value) {
+    NSMutableArray *out = [NSMutableArray array];
+    if ([value isKindOfClass:[NSArray class]]) {
+        for (id v in value) if ([v isKindOfClass:[NSString class]]) [out addObject:v];
+    }
+    return out;
+}
+
+NSDictionary *rkMessagingContactOf(id reminder) {
+    if (!reminder) return nil;
+    id handles = rkSafeValue(reminder, @"contactHandles");
+    if (!handles || handles == [NSNull null]) return nil;
+    NSArray *phones = stringArrayValue(rkSafeValue(handles, @"phones"));
+    NSArray *emails = stringArrayValue(rkSafeValue(handles, @"emails"));
+    if (!phones.count && !emails.count) return nil;
+    return @{ @"phones" : phones, @"emails" : emails };
+}
+
+static NSArray *arrayOrValues(id value) {
+    if ([value isKindOfClass:[NSArray class]]) return value;
+    if ([value isKindOfClass:[NSDictionary class]]) return [(NSDictionary *)value allValues];
+    if ([value isKindOfClass:[NSSet class]]) return [(NSSet *)value allObjects];
+    return @[];
+}
+
+static NSString *attachmentFilename(id item) {
+    for (NSString *key in @[ @"name", @"filename", @"fileName" ]) {
+        id v = rkSafeValue(item, key);
+        if ([v isKindOfClass:[NSString class]] && [v length]) return v;
+    }
+    if ([item isKindOfClass:[NSURL class]]) {
+        NSString *last = [(NSURL *)item lastPathComponent];
+        return [last length] ? last : nil;
+    }
+    if ([item isKindOfClass:[NSString class]] && [item length]) {
+        NSString *last = [(NSString *)item lastPathComponent];
+        return [last length] ? last : (NSString *)item;
+    }
+    return nil;
+}
+
+static NSURL *attachmentURL(id item) {
+    id v = rkSafeValue(item, @"url") ?: rkSafeValue(item, @"fileURL");
+    if ([v isKindOfClass:[NSURL class]]) return v;
+    if ([v isKindOfClass:[NSString class]] && [v length]) return [NSURL fileURLWithPath:v];
+    if ([item isKindOfClass:[NSURL class]]) return item;
+    if ([item isKindOfClass:[NSString class]] && [(NSString *)item length]) return [NSURL fileURLWithPath:item];
+    return nil;
+}
+
+static NSNumber *positiveNumber(id item, NSString *key) {
+    id v = rkSafeValue(item, key);
+    if ([v respondsToSelector:@selector(intValue)]) {
+        NSInteger n = [v intValue];
+        if (n > 0) return @(n);
+    }
+    return nil;
+}
+
+static NSDictionary *attachmentPair(id item, NSString *type) {
+    NSString *filename = attachmentFilename(item);
+    if (!filename.length) return nil;
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[@"filename"] = filename;
+    info[@"type"] = type;
+    NSNumber *width = positiveNumber(item, @"width");
+    if (width) info[@"width"] = width;
+    NSNumber *height = positiveNumber(item, @"height");
+    if (height) info[@"height"] = height;
+    return @{ @"info" : info, @"url" : attachmentURL(item) ?: [NSNull null] };
+}
+
+NSArray *rkAttachmentItems(id reminder) {
+    if (!reminder) return @[];
+    id ctx = [reminder respondsToSelector:@selector(attachmentContext)] ? [reminder attachmentContext] : nil;
+    if (!ctx) return @[];
+    id imageRaw = rkSafeValue(ctx, @"imageAttachments");
+    id fileRaw = rkSafeValue(ctx, @"fileAttachments");
+    NSMutableArray *out = [NSMutableArray array];
+    if (imageRaw || fileRaw) {
+        for (id item in arrayOrValues(imageRaw)) {
+            NSDictionary *pair = attachmentPair(item, @"image");
+            if (pair) [out addObject:pair];
+        }
+        for (id item in arrayOrValues(fileRaw)) {
+            NSDictionary *pair = attachmentPair(item, @"file");
+            if (pair) [out addObject:pair];
+        }
+        return out;
+    }
+    for (id item in arrayOrValues(rkSafeValue(ctx, @"attachments"))) {
+        if (!attachmentFilename(item).length) continue;
+        NSDictionary *pair = attachmentPair(item, positiveNumber(item, @"width") ? @"image" : @"file");
+        if (pair) [out addObject:pair];
+    }
+    return out;
+}
+
+NSArray *rkAttachmentsOf(id reminder) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *pair in rkAttachmentItems(reminder)) [out addObject:pair[@"info"]];
+    return out;
+}
+
 /// What ReminderKit adds to each reminder in `args[@"ids"]`. `fields` limits the work to some of
-/// tags, links, flags, section, parent, subtasks; without it every field is read.
+/// tags, links, flags, section, parent, subtasks, assignment, early, messaging, and attachments;
+/// without it every field is read.
 /// A reminder that can't be fetched comes back with found false.
 NSDictionary *rkActionRecords(NSDictionary *args) {
     NSArray *ids = [args[@"ids"] isKindOfClass:[NSArray class]] ? args[@"ids"] : @[];
@@ -70,6 +307,10 @@ NSDictionary *rkActionRecords(NSDictionary *args) {
             d[@"section"] = s ? @{ @"id" : rkIdOf(s) ?: [NSNull null], @"name" : rkNameOf(s) } : [NSNull null];
         }
         if (wants(fields, @"subtasks")) d[@"subtaskIds"] = subtaskIDsOf(reminder);
+        if (wants(fields, @"assignment")) d[@"assignment"] = rkAssignmentOf(reminder) ?: [NSNull null];
+        if (wants(fields, @"early")) d[@"early"] = rkEarlyRemindersOf(reminder);
+        if (wants(fields, @"messaging")) d[@"messaging"] = rkMessagingContactOf(reminder) ?: [NSNull null];
+        if (wants(fields, @"attachments")) d[@"attachments"] = rkAttachmentsOf(reminder);
         [records addObject:d];
     }
     return @{ @"records" : records };

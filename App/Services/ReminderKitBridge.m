@@ -20,8 +20,10 @@
 //   ReminderKitBridgeInternal.h  selector declarations and the helpers the files share
 //   ReminderKitCore.m            errors, framework loading, the store, lookup helpers
 //   ReminderKitReading.m         reminders, lists, groups, smart lists, templates as dictionaries
-//   ReminderKitReminders.m       tags, links, flags, subtasks, Recently Deleted, restore
-//   ReminderKitRecords.m         many reminders at once: private fields, flagged, links, account tags
+//   ReminderKitReminders.m       tags, links, flags, subtasks, Recently Deleted, restore, assignment,
+//                                early reminders, messaging contacts, attachments
+//   ReminderKitRecords.m         many reminders at once: private fields, flagged, links, account tags,
+//                                assignment, early reminders, messaging contact, attachments
 //   ReminderKitSections.m        list sections
 //   ReminderKitLists.m           list details, appearance, Groceries, pinning, sharees, sharing
 //   ReminderKitGroups.m          list groups
@@ -30,7 +32,8 @@
 //   ReminderKitDebug.m           DEBUG helpers for the live self-test
 //
 // Portions ported from viticci/remctl (MIT), Copyright (c) 2026 RemCTL contributors, commit 7361bbec:
-// the order of ReminderKit calls for list pinning, Groceries settings, and group membership.
+// the order of ReminderKit calls for list pinning, Groceries settings, and group membership, and the
+// assignment, early-reminder, messaging-contact, and image-attachment call order, ported from RemCTL.
 // See THIRD-PARTY-NOTICES.md. Every ReminderKit change stays on the fork (AGENTS.md).
 #import "ReminderKitBridgeInternal.h"
 
@@ -63,6 +66,12 @@
     if ([action isEqualToString:@"reminders.links"]) return rkActionLinksIndex(args);
     if ([action isEqualToString:@"link.add"]) return rkActionLinkAdd(args);
     if ([action isEqualToString:@"flags"]) return rkActionFlags(args);
+    if ([action isEqualToString:@"assignment"]) return rkActionAssignment(args);
+    if ([action isEqualToString:@"early"]) return rkActionEarlyAlert(args);
+    if ([action isEqualToString:@"messaging"]) return rkActionMessagingContact(args);
+    if ([action isEqualToString:@"attachments.list"]) return rkActionAttachmentsList(args);
+    if ([action isEqualToString:@"attachments.add"]) return rkActionAttachmentAdd(args);
+    if ([action isEqualToString:@"attachments.data"]) return rkActionAttachmentData(args);
     if ([action isEqualToString:@"sections"]) return rkActionSections(args);
     if ([action isEqualToString:@"subtasks"]) return rkActionSubtasks(args);
     if ([action isEqualToString:@"appearance"]) return rkActionAppearance(args);

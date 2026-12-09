@@ -1,3 +1,4 @@
+import Contacts
 import EventKit
 import Foundation
 import MCP
@@ -8,8 +9,9 @@ import MCP
 /// everything here is unit tested without Apple's private framework.
 ///
 /// Portions ported from viticci/remctl (MIT), Copyright (c) 2026 RemCTL contributors, commit 7361bbec.
-/// See THIRD-PARTY-NOTICES.md. They are the checks on list options (icon names, Groceries locale) and the
-/// shape of the list, group, pin, and sharee requests. Everything else follows RemCTL's documented behavior.
+/// See THIRD-PARTY-NOTICES.md. They are the checks on list options (icon names, Groceries locale), the
+/// shape of the list, group, pin, and sharee requests, and the messaging-contact classification and
+/// resolution. Everything else follows RemCTL's documented behavior.
 enum RemindersPrivate {
     /// The setting that turns the private tools on. On until the person turns it off (Oliver, 2026-12-02).
     ///
@@ -29,7 +31,8 @@ enum RemindersPrivate {
         "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
         "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
         "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
-        "reminders_flagged", "reminders_urgent",
+        "reminders_flagged", "reminders_urgent", "reminders_assign", "reminders_early_reminder",
+        "reminders_messaging_contact", "reminders_attachments", "reminders_attachment_add",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -192,6 +195,11 @@ enum RemindersPrivate {
         case linksTool:
             try reject(args, allowed: ["list_ids"])
             return Request(action: linksAction, args: args)
+        case "reminders_assign": return try assign(args)
+        case "reminders_early_reminder": return try earlyReminder(args)
+        case "reminders_messaging_contact": return try messagingContact(args)
+        case "reminders_attachments": return try attachments(args)
+        case "reminders_attachment_add": return try attachmentAdd(args)
         case "reminders_sections": return try sections(args)
         case "reminders_subtasks": return try subtasks(args)
         case "reminders_list_appearance": return try appearance(args)
@@ -457,6 +465,319 @@ enum RemindersPrivate {
             if let parent { out["parent_id"] = parent }
             return Request(action: "subtasks", args: out)
         }
+    }
+
+    // MARK: - Assignment, early reminders, messaging contacts, attachments
+
+    private static func assign(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["action", "id", "sharee_id", "address", "name"])
+        let action = try oneOf(args, "action", ["set", "clear"])
+        var out: [String: Any] = ["mode": action, "id": try identifier(args, "id")!]
+        let shareeID = try identifier(args, "sharee_id", required: false)
+        let address = try string(args, "address").map(shareAddress)
+        let name = try string(args, "name")
+        if action == "set" {
+            let given = [shareeID != nil, address != nil, name != nil].filter { $0 }.count
+            guard given == 1 else {
+                throw fail(
+                    "invalid_arguments",
+                    "set takes exactly one of sharee_id, address, or name. reminders_sharees lists the people on the list."
+                )
+            }
+            if let shareeID { out["sharee_id"] = shareeID }
+            if let address { out["address"] = address }
+            if let name {
+                guard name.count <= 512 else { throw fail("invalid_name", "name must be at most 512 characters.") }
+                out["name"] = name
+            }
+        } else if shareeID != nil || address != nil || name != nil {
+            throw fail("invalid_arguments", "clear takes only action and id.")
+        }
+        return Request(action: "assignment", args: out)
+    }
+
+    private static func earlyReminder(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["id", "early_reminder"])
+        let id = try identifier(args, "id")!
+        let raw = try string(args, "early_reminder", required: true)!
+        guard raw.count <= 64 else {
+            throw fail("invalid_early_reminder", "early_reminder must be like 15m, 1h, 2d, 1w, 1mo, or clear.")
+        }
+        switch RemindersRecord.parseEarly(raw) {
+        case .clear:
+            return Request(action: "early", args: ["id": id, "mode": "clear"])
+        case .set(let unitCode, let count):
+            return Request(action: "early", args: ["id": id, "mode": "set", "unit": unitCode, "count": count])
+        case nil:
+            throw fail("invalid_early_reminder", "early_reminder must be like 15m, 1h, 2d, 1w, 1mo, or clear.")
+        }
+    }
+
+    /// Strings from an array argument, each trimmed, or a clear error. Empty entries are dropped.
+    private static func messagingStrings(_ args: [String: Any], _ key: String, maxCount: Int) throws -> [String] {
+        guard let raw = args[key], !(raw is NSNull) else { return [] }
+        guard let list = raw as? [Any] else { throw fail("invalid_\(key)", "\(key) must be an array of strings.") }
+        guard list.count <= maxCount else {
+            throw fail("invalid_\(key)", "\(key) takes at most \(maxCount) entries.")
+        }
+        var out: [String] = []
+        for item in list {
+            guard let text = item as? String else {
+                throw fail("invalid_\(key)", "\(key) must be an array of strings.")
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { out.append(trimmed) }
+        }
+        return out
+    }
+
+    /// Phone numbers and email addresses as handles: at most 50 each, none empty or overlong.
+    private static func handleList(_ args: [String: Any], _ key: String) throws -> [String] {
+        var out: [String] = []
+        for text in try messagingStrings(args, key, maxCount: 50) {
+            guard text.count <= 254 else {
+                throw fail("invalid_\(key)", "Each entry in \(key) is too long to be a phone number or email address.")
+            }
+            if !out.contains(text) { out.append(text) }
+        }
+        return out
+    }
+
+    private static func messagingContact(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["action", "id", "messaging_contact", "phones", "emails"])
+        let action = try oneOf(args, "action", ["set", "clear"])
+        let id = try identifier(args, "id")!
+        if action == "clear" {
+            guard args["messaging_contact"] == nil, args["phones"] == nil, args["emails"] == nil else {
+                throw fail("invalid_arguments", "clear takes only action and id.")
+            }
+            return Request(action: "messaging", args: ["id": id, "mode": "clear", "phones": [], "emails": []])
+        }
+        // Names in messaging_contact are resolved to handles in `run` before this builder sees the call.
+        let phones = try handleList(args, "phones")
+        let emails = try handleList(args, "emails")
+        guard !phones.isEmpty || !emails.isEmpty else {
+            throw fail(
+                "invalid_messaging_contact",
+                "Pass messaging_contact (names, phone numbers, or email addresses), or phones and emails."
+            )
+        }
+        return Request(action: "messaging", args: ["id": id, "mode": "set", "phones": phones, "emails": emails])
+    }
+
+    /// A contact found by name, with every phone number and email address it carries.
+    struct MessagingCandidate: Equatable {
+        var identifier: String
+        var name: String
+        var phones: [String]
+        var emails: [String]
+    }
+
+    /// Looks contacts up by name. The live one reads the Contacts store; tests replace it.
+    typealias MessagingLookup = (String) throws -> [MessagingCandidate]
+
+    private static let messagingEmailPattern = "^[^@\\s,]+@[^@\\s,]+\\.[^@\\s,]+$"
+    private static let messagingPhonePattern = "^\\+[0-9 ()./-]+$|^[0-9 ()./-]+$"
+
+    /// Whether the text is an email address or a phone number (at least three digits), as RemCTL judges it.
+    static func messagingHandleKind(_ text: String) -> String? {
+        if text.range(of: messagingEmailPattern, options: .regularExpression) != nil { return "email" }
+        let digits = text.filter(\.isNumber).count
+        if digits >= 3, text.range(of: messagingPhonePattern, options: .regularExpression) != nil { return "phone" }
+        return nil
+    }
+
+    /// Splits messaging_contact values into the phone numbers and email addresses they carry and the
+    /// names left to look up. A comma joins handles only when every piece is one; otherwise the whole
+    /// value is a name, so "Voorhees, John" stays one lookup.
+    static func classifyMessaging(_ values: [String]) throws -> (phones: [String], emails: [String], names: [String]) {
+        var phones: [String] = []
+        var emails: [String] = []
+        var names: [String] = []
+        var seenPhones = Set<String>()
+        var seenEmails = Set<String>()
+        func addHandle(_ text: String) {
+            guard let kind = messagingHandleKind(text) else {
+                if !names.contains(text) { names.append(text) }
+                return
+            }
+            if kind == "email" {
+                if seenEmails.insert(text.lowercased()).inserted { emails.append(text) }
+            } else if seenPhones.insert(text).inserted {
+                phones.append(text)
+            }
+        }
+        for raw in values {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, value.count <= 512 else {
+                throw fail(
+                    "invalid_messaging_contact",
+                    "Each messaging contact must be a name, phone number, or email address of at most 512 characters."
+                )
+            }
+            let pieces = value.split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if pieces.count > 1, pieces.allSatisfy({ messagingHandleKind($0) != nil }) {
+                pieces.forEach(addHandle)
+            } else {
+                addHandle(value)
+            }
+        }
+        return (phones, emails, names)
+    }
+
+    /// The handles for each name: the contact whose name matches exactly, or the only contact found.
+    /// A contact with no phone number or email address can't be used. Pure apart from the lookup.
+    static func resolveMessaging(names: [String], lookup: MessagingLookup) throws -> (
+        phones: [String], emails: [String]
+    ) {
+        var phones: [String] = []
+        var emails: [String] = []
+        for name in names {
+            let found: [MessagingCandidate]
+            do {
+                found = try lookup(name)
+            } catch let error as RemindersInputError {
+                throw error
+            } catch {
+                throw fail("contacts_lookup_failed", "Contacts could not be looked up for \"\(name)\".")
+            }
+            let usable = found.filter { !$0.phones.isEmpty || !$0.emails.isEmpty }
+            let chosen =
+                usable.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                ?? (usable.count == 1 ? usable.first : nil)
+            guard let chosen else {
+                if usable.isEmpty {
+                    throw fail(
+                        "contact_not_found",
+                        "No contact named \"\(name)\" with a phone number or email address."
+                    )
+                }
+                let candidates = usable.prefix(10).map(\.name).joined(separator: ", ")
+                throw fail(
+                    "contact_ambiguous",
+                    "\"\(name)\" matches several contacts: \(candidates). Pass a phone number or email address instead."
+                )
+            }
+            for phone in chosen.phones where !phones.contains(phone) { phones.append(phone) }
+            for email in chosen.emails
+            where !emails.contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) {
+                emails.append(email)
+            }
+        }
+        return (phones, emails)
+    }
+
+    /// Resolves the names in a messaging_contact call to handles before the request is built.
+    /// Calls without messaging_contact, and clear calls, pass through to the builder's own checks.
+    private static func resolvedMessagingArguments(_ args: [String: Any], lookup: MessagingLookup) throws -> [String:
+        Any]
+    {
+        guard (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "set",
+            args["messaging_contact"] != nil
+        else { return args }
+        let values = try messagingStrings(args, "messaging_contact", maxCount: 10)
+        let classified = try classifyMessaging(values)
+        let resolved = try resolveMessaging(names: classified.names, lookup: lookup)
+        var phones = try handleList(args, "phones")
+        var emails = try handleList(args, "emails")
+        for phone in classified.phones + resolved.phones where !phones.contains(phone) { phones.append(phone) }
+        for email in classified.emails + resolved.emails
+        where !emails.contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { emails.append(email) }
+        guard !phones.isEmpty || !emails.isEmpty else {
+            throw fail(
+                "invalid_messaging_contact",
+                "Messaging contacts need at least one phone number or email address."
+            )
+        }
+        var out = args
+        out["phones"] = phones
+        out["emails"] = emails
+        out.removeValue(forKey: "messaging_contact")
+        return out
+    }
+
+    /// Contacts by name from the Contacts store. It never asks for access: without permission it
+    /// refuses, and the caller passes a phone number or email address instead.
+    static func defaultMessagingLookup(_ name: String) throws -> [MessagingCandidate] {
+        let status = CNContactStore.authorizationStatus(for: .contacts)
+        // The limited-access case has no name on macOS; it is authorization status 4.
+        guard status == .authorized || status.rawValue == 4 else {
+            throw fail(
+                "contacts_access_required",
+                "iMCP+ needs Contacts access to look up \"\(name)\". Allow Contacts for iMCP+ in System Settings > Privacy & Security > Contacts, or pass a phone number or email address instead."
+            )
+        }
+        let store = CNContactStore()
+        let keys: [CNKeyDescriptor] = [
+            CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor,
+            CNContactFamilyNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor,
+        ]
+        let contacts: [CNContact]
+        if let byIdentifier = try? store.unifiedContact(withIdentifier: name, keysToFetch: keys) {
+            contacts = [byIdentifier]
+        } else if let byName = try? store.unifiedContacts(
+            matching: CNContact.predicateForContacts(matchingName: name),
+            keysToFetch: keys
+        ) {
+            contacts = byName
+        } else {
+            throw fail("contacts_lookup_failed", "Contacts could not be searched for \"\(name)\".")
+        }
+        return contacts.prefix(20).map { contact in
+            let display = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+            return MessagingCandidate(
+                identifier: contact.identifier,
+                name: display.isEmpty ? name : display,
+                phones: contact.phoneNumbers.map { $0.value.stringValue },
+                emails: contact.emailAddresses.map { String($0.value) }
+            )
+        }
+    }
+
+    private static func attachments(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["action", "id", "index"])
+        let action = try oneOf(args, "action", ["list", "get"])
+        let id = try identifier(args, "id")!
+        if action == "list" {
+            guard args["index"] == nil else {
+                throw fail("invalid_arguments", "index only applies to action get.")
+            }
+            return Request(action: "attachments.list", args: ["id": id])
+        }
+        guard let index = try integer(args, "index", in: 0 ... 500) else {
+            throw fail(
+                "missing_index",
+                "index is required for action get. reminders_attachments with action list shows the order."
+            )
+        }
+        return Request(action: "attachments.data", args: ["id": id, "index": index])
+    }
+
+    /// The largest image `reminders_attachment_add` accepts, in decoded bytes.
+    static let maxImageBytes = 8 * 1024 * 1024
+
+    private static func attachmentAdd(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["id", "mimeType", "data"])
+        let id = try identifier(args, "id")!
+        let mime = try oneOf(args, "mimeType", ["image/png", "image/jpeg", "image/webp", "image/heic"])
+        let raw = try string(args, "data", required: true)!
+        guard raw.count <= 12 * 1024 * 1024 else {
+            throw fail("image_too_large", "Images can be at most 8 MB after decoding; this data is too long.")
+        }
+        guard let decoded = Data(base64Encoded: raw) else {
+            throw fail("invalid_image_data", "data is not valid base64.")
+        }
+        guard !decoded.isEmpty else { throw fail("invalid_image_data", "data is empty.") }
+        guard decoded.count <= maxImageBytes else {
+            throw fail("image_too_large", "Images can be at most 8 MB; this one is \(decoded.count) bytes.")
+        }
+        let ext = ["image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/heic": "heic"][mime]!
+        return Request(
+            action: "attachments.add",
+            args: ["id": id, "filename": "image.\(ext)", "dataBase64": decoded.base64EncodedString()]
+        )
     }
 
     /// An emblem name as Reminders' own picker writes it, such as `education3`.
@@ -938,6 +1259,7 @@ enum RemindersPrivate {
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
         "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
+        "reminders_attachments",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
@@ -987,7 +1309,8 @@ enum RemindersPrivate {
     static func governingSwitch(tool: String, arguments args: [String: Any]) -> String? {
         let action = normalizedAction(args)
         switch tool {
-        case "reminders_flag", "reminders_add_link":
+        case "reminders_flag", "reminders_add_link", "reminders_assign", "reminders_early_reminder",
+            "reminders_messaging_contact", "reminders_attachment_add":
             return "reminders_update"
         case "reminders_tags":
             return action == "list" ? nil : "reminders_update"
@@ -1037,8 +1360,13 @@ enum RemindersPrivate {
         confirmer: any OutboundConfirming = MacOutboundConfirmer(),
         performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) },
         resolver: (String) async -> [String]? = { await RemindersPrivate.resolveAddresses($0) },
+        messagingLookup: MessagingLookup = defaultMessagingLookup,
         listGate: ReminderListGate? = nil
     ) async throws -> [String: Any] {
+        // Names in a messaging contact are resolved to phone numbers and email addresses first.
+        let arguments =
+            tool == "reminders_messaging_contact"
+            ? try resolvedMessagingArguments(arguments, lookup: messagingLookup) : arguments
         let request = try preflight(tool: tool, arguments: arguments, defaults: defaults)
         if tool == "reminders_add_link", let link = request.args["url"] as? String {
             try await verifyResolution(of: link, resolver: resolver)

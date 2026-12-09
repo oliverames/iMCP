@@ -69,6 +69,15 @@ static NSArray *probeTable(void) {
         @[ @"REMStoreSwiftInvocationResult", @"i", @[ @"resultData" ] ],
         @[ @"REMAccountCapabilities", @"i", @[ @"supportsRecentlyDeletedList" ] ],
         @[ @"REMObjectID", @"i", @[ @"entityName", @"uuid" ] ],
+        // Assignment, early reminders, messaging contacts, and image attachments (M3).
+        @[ @"REMReminder", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext", @"contactHandles" ] ],
+        @[ @"REMReminderChangeItem", @"i", @[ @"assignmentContext", @"dueDateDeltaAlertContext", @"setContactHandles:" ] ],
+        @[ @"REMReminderAssignmentContextChangeItem", @"i", @[ @"removeAllAssignments", @"addAssignmentWithAssigneeID:originatorID:status:" ] ],
+        @[ @"REMReminderDueDateDeltaAlertContextChangeItem", @"i", @[ @"addDueDateDeltaAlertWithDueDateDelta:", @"removeAllFetchedDueDateDeltaAlerts" ] ],
+        @[ @"REMDueDateDeltaInterval", @"i", @[ @"initWithUnit:count:" ] ],
+        @[ @"REMContactRepresentation", @"i", @[ @"initWithPhones:emails:" ] ],
+        @[ @"REMReminderAttachmentContextChangeItem", @"i", @[ @"addImageAttachmentWithURL:width:height:error:" ] ],
+        @[ @"REMObjectID", @"c", @[ @"objectIDWithURL:" ] ],
     ];
 }
 

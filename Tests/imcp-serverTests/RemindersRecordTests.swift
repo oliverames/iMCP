@@ -396,4 +396,172 @@ final class RemindersRecordTests: XCTestCase {
         // The prompts still find the tools that they name.
         XCTAssertEqual(spec.offers?.prompts?["daily_review"], ["reminders_today_numbered"])
     }
+
+    // MARK: - Early reminders
+
+    func testParseEarlyAcceptsAmountsWithUnits() {
+        let valid: [(String, RemindersRecord.EarlySpec)] = [
+            ("15m", .set(unitCode: 0, count: -15)),
+            ("3 mins", .set(unitCode: 0, count: -3)),
+            ("30 minutes", .set(unitCode: 0, count: -30)),
+            ("1 minute", .set(unitCode: 0, count: -1)),
+            (" 45 MIN ", .set(unitCode: 0, count: -45)),
+            ("1h", .set(unitCode: 1, count: -1)),
+            ("1 hr", .set(unitCode: 1, count: -1)),
+            ("2 hrs before", .set(unitCode: 1, count: -2)),
+            ("1 hour", .set(unitCode: 1, count: -1)),
+            ("2 hours", .set(unitCode: 1, count: -2)),
+            ("2d", .set(unitCode: 2, count: -2)),
+            ("1 day", .set(unitCode: 2, count: -1)),
+            ("2 days", .set(unitCode: 2, count: -2)),
+            ("1w", .set(unitCode: 3, count: -1)),
+            ("1 wk", .set(unitCode: 3, count: -1)),
+            ("3 wks", .set(unitCode: 3, count: -3)),
+            ("1 week", .set(unitCode: 3, count: -1)),
+            ("2 weeks", .set(unitCode: 3, count: -2)),
+            ("1mo", .set(unitCode: 4, count: -1)),
+            ("1mo before", .set(unitCode: 4, count: -1)),
+            ("1 mon", .set(unitCode: 4, count: -1)),
+            ("1 month", .set(unitCode: 4, count: -1)),
+            ("2 months", .set(unitCode: 4, count: -2)),
+        ]
+        for (raw, expected) in valid {
+            XCTAssertEqual(RemindersRecord.parseEarly(raw), expected, raw)
+        }
+    }
+
+    func testParseEarlyClearsOnTheClearTokens() {
+        for raw in ["clear", "none", "off", "never", "0", "0m", "0min", "Clear", " 0M "] {
+            XCTAssertEqual(RemindersRecord.parseEarly(raw), .clear, raw)
+        }
+    }
+
+    func testParseEarlyRejectsAnythingElse() {
+        let invalid = [
+            "", "15", "-5m", "1.5h", "5x", "m", "h5", "5 minutes before ago", "0h", "0d",
+            "15m before before", "999999999999999999999999999999m",
+        ]
+        for raw in invalid {
+            XCTAssertNil(RemindersRecord.parseEarly(raw), raw)
+        }
+    }
+
+    func testEarlyUnitNamesAgreeInNumberWithTheCount() {
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 0, count: -1), "minute")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 0, count: -15), "minutes")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 1, count: 1), "hour")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 1, count: 2), "hours")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 2, count: -1), "day")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 2, count: -2), "days")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 3, count: 1), "week")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 3, count: 3), "weeks")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 4, count: -1), "month")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 4, count: -2), "months")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 9, count: -1), "unit")
+        XCTAssertEqual(RemindersRecord.earlyUnitName(unitCode: 9, count: -3), "units")
+    }
+
+    func testEarlyLabelsSayBeforeAfterOrAtTheDueTime() {
+        XCTAssertEqual(RemindersRecord.earlyLabel(unitCode: 0, count: -15), "15 minutes before")
+        XCTAssertEqual(RemindersRecord.earlyLabel(unitCode: 1, count: -1), "1 hour before")
+        XCTAssertEqual(RemindersRecord.earlyLabel(unitCode: 2, count: 1), "1 day after")
+        XCTAssertEqual(RemindersRecord.earlyLabel(unitCode: 2, count: 3), "3 days after")
+        XCTAssertEqual(RemindersRecord.earlyLabel(unitCode: 3, count: 0), "at the due time")
+        let early = RemindersRecord.Early(unitCode: 4, count: -2)
+        XCTAssertEqual(early.unitName, "months")
+        XCTAssertEqual(early.label, "2 months before")
+        XCTAssertEqual(early.direction, "before")
+        XCTAssertEqual(early.value, 2)
+        XCTAssertEqual(RemindersRecord.Early(unitCode: 4, count: 1).label, "1 month after")
+        XCTAssertEqual(RemindersRecord.Early(unitCode: 4, count: 1).direction, "after")
+        XCTAssertEqual(RemindersRecord.Early(unitCode: 4, count: 0).label, "at the due time")
+        XCTAssertEqual(RemindersRecord.Early(unitCode: 4, count: 0).direction, "at")
+        XCTAssertEqual(RemindersRecord.Early(unitCode: 4, count: 0).value, 0)
+    }
+
+    // MARK: - The new private fields
+
+    func testDetailsReadAssignmentEarlyMessagingAndAttachments() {
+        let row: [String: Any] = [
+            "found": true,
+            "assignment": [
+                "assignee": ["id": "P1", "name": "Alexandra", "address": "alex@example.com"],
+                "originator": ["id": "P2", "name": "Sam"],
+                "status": 1,
+            ],
+            "early": [
+                ["unitCode": 0, "count": -15],
+                ["unitCode": 1, "count": 30],
+                ["unitCode": 2],
+            ],
+            "messaging": ["phones": ["+1 555 0100"], "emails": ["sam@example.com"]],
+            "attachments": [
+                ["filename": "photo.heic", "type": "image", "width": 100, "height": 200],
+                ["filename": "notes.txt"],
+                ["type": "image", "width": 10],
+            ],
+        ]
+        let details = RemindersRecord.details(from: row)
+        XCTAssertEqual(
+            details?.assignment,
+            RemindersRecord.Assignment(
+                assignee: RemindersRecord.Person(id: "P1", name: "Alexandra", address: "alex@example.com"),
+                originator: RemindersRecord.Person(id: "P2", name: "Sam", address: nil),
+                status: 1
+            )
+        )
+        XCTAssertEqual(
+            details?.earlyReminders,
+            [
+                RemindersRecord.Early(unitCode: 0, count: -15),
+                RemindersRecord.Early(unitCode: 1, count: 30),
+            ]
+        )
+        XCTAssertEqual(
+            details?.messagingContact,
+            RemindersRecord.Messaging(phones: ["+1 555 0100"], emails: ["sam@example.com"])
+        )
+        XCTAssertEqual(
+            details?.attachments,
+            [
+                RemindersRecord.Attachment(filename: "photo.heic", type: "image", width: 100, height: 200),
+                RemindersRecord.Attachment(filename: "notes.txt", type: "file", width: nil, height: nil),
+            ]
+        )
+    }
+
+    func testDetailsLeaveTheNewFieldsOutWhenTheRowDoesNotAskForThem() {
+        let details = RemindersRecord.details(from: ["found": true])
+        XCTAssertNotNil(details)
+        XCTAssertNil(details?.assignment)
+        XCTAssertNil(details?.earlyReminders)
+        XCTAssertNil(details?.messagingContact)
+        XCTAssertNil(details?.attachments)
+        // An empty early list was still asked for, so it is present and empty.
+        let asked = RemindersRecord.details(from: ["early": [Any]()])
+        XCTAssertNotNil(asked?.earlyReminders)
+        XCTAssertEqual(asked?.earlyReminders?.count, 0)
+    }
+
+    func testDetailsDropEmptyMessagingAndAssignmentsWithoutBothPeople() {
+        let empty = RemindersRecord.details(
+            from: ["messaging": ["phones": [String](), "emails": [String]()]]
+        )
+        XCTAssertNil(empty?.messagingContact)
+        let noOriginatorName = RemindersRecord.details(from: [
+            "assignment": [
+                "assignee": ["id": "P1", "name": "Alexandra"],
+                "originator": ["id": "P2"],
+                "status": 0,
+            ]
+        ])
+        XCTAssertNil(noOriginatorName?.assignment)
+        let noAssignee = RemindersRecord.details(from: [
+            "assignment": [
+                "assignee": ["name": "Alexandra"],
+                "originator": ["id": "P2", "name": "Sam"],
+            ]
+        ])
+        XCTAssertNil(noAssignee?.assignment)
+    }
 }

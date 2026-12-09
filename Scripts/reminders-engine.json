@@ -507,6 +507,18 @@
       "by": [
         "reminders_status"
       ]
+    },
+    {
+      "tool": "reminders_export_attachment",
+      "by": [
+        "reminders_attachments"
+      ]
+    },
+    {
+      "tool": "reminders_workspace_attach_image",
+      "by": [
+        "reminders_attachment_add"
+      ]
     }
   ],
   "retired": [

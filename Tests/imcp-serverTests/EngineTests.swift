@@ -514,10 +514,10 @@ final class EngineGuardTests: XCTestCase {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.id, "reminders")
         // Stage A of the plan to replace the engine (oliverames/iMCP#18): the list tools, the four views, the
-        // address lookup, and the doctor are left out of the list. They still answer a call unless the person
-        // switches off the tool that replaces them. reminders_get_list stays uncovered until the section and
-        // sharee identifiers have been compared with ReminderKit's on a throwaway list. Only the free-form
-        // command tool is retired.
+        // two attachment tools, the address lookup, and the doctor are left out of the list. They still answer
+        // a call unless the person switches off the tool that replaces them. reminders_get_list stays uncovered
+        // until the section and sharee identifiers have been compared with ReminderKit's on a throwaway list.
+        // Only the free-form command tool is retired.
         XCTAssertEqual(
             spec.covered,
             [
@@ -545,6 +545,8 @@ final class EngineGuardTests: XCTestCase {
                 EngineCoverage(tool: "reminders_flagged_numbered", by: ["reminders_flagged"]),
                 EngineCoverage(tool: "reminders_geocode_address", by: ["reminders_resolve_location"]),
                 EngineCoverage(tool: "reminders_doctor", by: ["reminders_status"]),
+                EngineCoverage(tool: "reminders_export_attachment", by: ["reminders_attachments"]),
+                EngineCoverage(tool: "reminders_workspace_attach_image", by: ["reminders_attachment_add"]),
             ]
         )
         XCTAssertFalse(spec.covered?.contains { $0.tool == "reminders_get_list" } ?? true)
@@ -702,6 +704,7 @@ final class EngineGuardTests: XCTestCase {
                 "reminders_lists_numbered", "reminders_create_list", "reminders_update_list",
                 "reminders_today_numbered", "reminders_upcoming_numbered", "reminders_overdue_numbered",
                 "reminders_flagged_numbered", "reminders_geocode_address", "reminders_doctor",
+                "reminders_export_attachment", "reminders_workspace_attach_image",
             ]
         )
         // A covered tool is hidden, not removed: the call handler still answers it.
