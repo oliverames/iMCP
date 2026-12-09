@@ -355,6 +355,141 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(fake.calls(to: "notes_pin"), 1)
     }
 
+    func testDispatcherRefusesAChangeWhoseInnerToolThisClientIsNotOffered() async throws {
+        // notes_pin is switched off, so it is not among the tools offered to this client.
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+        let offered: Set<String> = ["notes_delete", "notes_edit", "notes_checklist"]
+        let first = try await ToolCallContext.$offeredToolNames.withValue(offered) {
+            try await dispatcher.run(
+                operationID: "operation-gate1",
+                tool: "notes_pin_by_uuid",
+                arguments: pinArguments
+            )
+        }
+        XCTAssertTrue(first.isError)
+        XCTAssertEqual(first.value.objectValue?["status"]?.stringValue, "error")
+        XCTAssertEqual(first.value.objectValue?["code"]?.stringValue, "tool_not_available")
+        XCTAssertTrue(
+            first.value.objectValue?["message"]?.stringValue?.contains("notes_pin") == true,
+            "\(first.value)"
+        )
+        XCTAssertEqual(fake.calls(to: "notes_pin"), 0)
+        // The refusal is the operation's recorded result in the journal.
+        let entries = store.entries()
+        XCTAssertEqual(entries.map(\.operationID), ["operation-gate1"])
+        XCTAssertEqual(entries.first?.result, first.value)
+        XCTAssertEqual(entries.first?.isError, true)
+        // A replay returns the recorded refusal without running the change, even when the
+        // inner tool is offered again by then.
+        let replay = try await ToolCallContext.$offeredToolNames.withValue(offered.union(["notes_pin"])) {
+            try await dispatcher.run(
+                operationID: "operation-gate1",
+                tool: "notes_pin_by_uuid",
+                arguments: pinArguments
+            )
+        }
+        XCTAssertTrue(replay.isError)
+        XCTAssertEqual(replay.value, first.value)
+        XCTAssertEqual(fake.calls(to: "notes_pin"), 0)
+    }
+
+    func testDispatcherRunsWhenTheInnerToolIsOffered() async throws {
+        let fake = FakeNativeTools()
+        let store = NotesWorkspaceJournalStore(file: journalFile())
+        let dispatcher = fake.dispatcher(store: store)
+        let result = try await ToolCallContext.$offeredToolNames.withValue(["notes_pin"]) {
+            try await dispatcher.run(
+                operationID: "operation-gate2",
+                tool: "notes_pin_by_uuid",
+                arguments: pinArguments
+            )
+        }
+        XCTAssertFalse(result.isError)
+        XCTAssertEqual(fake.calls(to: "notes_pin"), 1)
+    }
+
+    func testWorkspacePreviewClassification() {
+        for tool in [
+            "notes_preview_edit", "notesctl_preview_trash", "notes_preview_change",
+            "notes_preview_batch", "notes_preview_attach_file", "notes_preview_add_content",
+            "notes_preview_drawing", "notes_preview_delete_table_row", "notes_preview_prune_table",
+        ] {
+            XCTAssertTrue(workspaceMutateIsPreviewChange(tool, arguments: [:]), tool)
+        }
+        for tool in ["notes_apply_edit", "notes_trash", "notes_create_from_blocks", "notes_pin_by_uuid"] {
+            XCTAssertFalse(workspaceMutateIsPreviewChange(tool, arguments: [:]), tool)
+        }
+        XCTAssertTrue(
+            workspaceMutateIsPreviewChange(
+                "notes_move_reviewed",
+                arguments: ["dry_run": .bool(true)]
+            )
+        )
+        XCTAssertFalse(
+            workspaceMutateIsPreviewChange(
+                "notes_move_reviewed",
+                arguments: ["dryRun": .bool(false)]
+            )
+        )
+        XCTAssertFalse(workspaceMutateIsPreviewChange("notes_move_reviewed", arguments: [:]))
+    }
+
+    func testWorkspaceCallIsWriteReadsTheArguments() {
+        func tool(_ name: String, readOnly: Bool = false) -> Tool {
+            Tool(
+                name: name,
+                description: "fake",
+                inputSchema: .object(properties: [:], additionalProperties: true),
+                annotations: .init(title: name, readOnlyHint: readOnly, openWorldHint: false)
+            ) { _ in Value.object([:]) }
+        }
+        // A dry run of a private tool is a read, as NotesPrivate.isWrite counts it.
+        XCTAssertFalse(workspaceCallIsWrite(tool("notes_edit"), arguments: ["dryRun": .bool(true)]))
+        XCTAssertTrue(workspaceCallIsWrite(tool("notes_edit"), arguments: [:]))
+        XCTAssertTrue(workspaceCallIsWrite(tool("notes_edit"), arguments: ["dryRun": .bool(false)]))
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("notes_checklist"), arguments: ["action": .string("get")])
+        )
+        XCTAssertTrue(
+            workspaceCallIsWrite(tool("notes_checklist"), arguments: ["action": .string("set")])
+        )
+        // A preview workspace change is a read; an apply is a change.
+        let mutate = tool(NotesWorkspaceMutateTools.toolName)
+        XCTAssertFalse(
+            workspaceCallIsWrite(
+                mutate,
+                arguments: [
+                    "tool": .string("notes_preview_edit"),
+                    "arguments": .object(["note_uuid": .string("N")]),
+                ]
+            )
+        )
+        XCTAssertTrue(
+            workspaceCallIsWrite(
+                mutate,
+                arguments: [
+                    "tool": .string("notes_apply_edit"),
+                    "arguments": .object(["note_uuid": .string("N")]),
+                ]
+            )
+        )
+        XCTAssertFalse(
+            workspaceCallIsWrite(
+                mutate,
+                arguments: [
+                    "tool": .string("notes_move_reviewed"),
+                    "arguments": .object(["dryRun": .bool(true)]),
+                ]
+            )
+        )
+        // A tool that only reads stays a read whatever its arguments say.
+        XCTAssertFalse(
+            workspaceCallIsWrite(tool("notes_get", readOnly: true), arguments: ["id": .string("N")])
+        )
+    }
+
     func testDispatcherFreesTheIDWhenCancelled() async throws {
         let fake = FakeNativeTools()
         fake.error = CancellationError()

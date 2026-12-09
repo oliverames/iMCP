@@ -3219,6 +3219,52 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(recorder.statusCalls, 1)
     }
 
+    func testSyncPushTimeoutIsShortenedForAPhoneCaller() async throws {
+        let recorder = SyncFake(script: [])
+        let result = try await ToolCallContext.$siriConfirmed.withValue(true) {
+            try await NotesPrivate.run(
+                tool: "notes_sync_push",
+                arguments: ["timeout": 120],
+                defaults: syncDefaults(writes: true),
+                syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+            )
+        }
+        XCTAssertEqual(result["status"] as? String, "scheduled")
+        XCTAssertEqual(result["timeout"] as? Int, Int(NotesPrivate.phoneSyncPushTimeoutCap.components.seconds))
+        let warnings = try XCTUnwrap(result["warnings"] as? [String])
+        XCTAssertTrue(warnings.first?.contains("shortened") == true, "\(warnings)")
+        XCTAssertEqual(recorder.quitCalls, 1)
+        XCTAssertEqual(recorder.launchCalls, 1)
+    }
+
+    func testSyncPushTimeoutIsShortenedForASiriNamedCaller() async throws {
+        let recorder = SyncFake(script: [])
+        let result = try await ToolCallContext.$clientName.withValue("Siri on Oliver's iPhone") {
+            try await NotesPrivate.run(
+                tool: "notes_sync_push",
+                arguments: ["timeout": 120],
+                defaults: syncDefaults(writes: true),
+                syncPushEnvironment: syncPushEnvironment(recorder: recorder)
+            )
+        }
+        XCTAssertEqual(result["timeout"] as? Int, Int(NotesPrivate.phoneSyncPushTimeoutCap.components.seconds))
+    }
+
+    func testSyncNudgeTimeoutIsShortenedForAPhoneCaller() async throws {
+        let recorder = SyncFake(script: [[id], []])
+        let result = try await ToolCallContext.$siriConfirmed.withValue(true) {
+            try await NotesPrivate.run(
+                tool: "notes_sync_nudge",
+                arguments: ["timeout": 300, "wait": 0],
+                defaults: syncDefaults(writes: true),
+                syncNudgeEnvironment: syncNudgeEnvironment(recorder: recorder)
+            )
+        }
+        XCTAssertEqual(result["timeout"] as? Int, Int(NotesPrivate.phoneSyncNudgeTimeoutCap.components.seconds))
+        let warnings = try XCTUnwrap(result["warnings"] as? [String])
+        XCTAssertTrue(warnings.first?.contains("shortened") == true, "\(warnings)")
+    }
+
     func testSyncPushVerifyFolderRunsThroughTheGateAndReportsAdoption() async throws {
         let recorder = SyncFake(script: [])
         recorder.folderRecords = [

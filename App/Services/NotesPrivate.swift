@@ -968,6 +968,22 @@ enum NotesPrivate {
         return options
     }
 
+    /// The longest wait a phone caller may ask the sync push for, per wait (quit, relaunch, one
+    /// folder): three waits at the cap fit a phone call's budget, where the requested timeout
+    /// alone could outlast it and leave the call cancelled with Notes quit.
+    static let phoneSyncPushTimeoutCap: Duration = .seconds(15)
+    /// The longest whole wait a phone caller may ask the sync nudge for.
+    static let phoneSyncNudgeTimeoutCap: Duration = .seconds(40)
+
+    /// Whether this call came from a phone: a Siri-confirmed change, or a client named as the
+    /// paired phone or the iOS app names itself. The name is the caller's own claim, so this is
+    /// only ever used to shorten a wait, never to allow more.
+    static var isPhoneCaller: Bool {
+        ToolCallContext.siriConfirmed
+            || ToolCallContext.clientName?.hasPrefix("Siri on ") == true
+            || ToolCallContext.clientName == "iMCP iOS"
+    }
+
     /// The sync push's arguments: `timeout` bounds each wait (for Notes to quit, to relaunch, and for
     /// a verified folder to be adopted); `verifyFolder` or `verifyFolders` names the saved folders to
     /// verify after the relaunch, by identifier, exact name, or path; `account` scopes a name or path.
@@ -2290,12 +2306,18 @@ enum NotesPrivate {
         // through the bridge as a single request: the nudge loops over bridge reads and scripting touches,
         // and the push drives the app itself.
         if tool == "notes_sync_nudge" {
-            let options = try syncNudgeOptions(arguments)
+            var options = try syncNudgeOptions(arguments)
             guard NotesWriteTools.writesEnabled(in: defaults) else {
                 throw fail("writes_disabled", writesDisabledMessage)
             }
+            var timeoutWarning: String?
+            if isPhoneCaller, options.timeout > phoneSyncNudgeTimeoutCap {
+                options.timeout = phoneSyncNudgeTimeoutCap
+                timeoutWarning =
+                    "The timeout was shortened to \(Int(phoneSyncNudgeTimeoutCap.components.seconds)) seconds because this call came from an iPhone, whose call budget is shorter than the requested timeout."
+            }
             let outcome = try await NotesUploadNudge.syncNudge(options, environment: syncNudgeEnvironment)
-            return shape(
+            var nudgeResult = shape(
                 [
                     "status": outcome.status,
                     "touched": outcome.touchedIDs,
@@ -2307,11 +2329,19 @@ enum NotesPrivate {
                 ],
                 isWrite: true
             )
+            if let timeoutWarning { nudgeResult["warnings"] = [timeoutWarning] }
+            return nudgeResult
         }
         if tool == "notes_sync_push" {
-            let parsed = try syncPushArguments(arguments)
+            var parsed = try syncPushArguments(arguments)
             guard NotesWriteTools.writesEnabled(in: defaults) else {
                 throw fail("writes_disabled", writesDisabledMessage)
+            }
+            var timeoutWarning: String?
+            if isPhoneCaller, parsed.timeout > phoneSyncPushTimeoutCap {
+                parsed.timeout = phoneSyncPushTimeoutCap
+                timeoutWarning =
+                    "The timeout was shortened to \(Int(phoneSyncPushTimeoutCap.components.seconds)) seconds per wait because this call came from an iPhone, whose call budget is shorter than the requested timeout."
             }
             var result = try await NotesSyncPush.run(
                 timeout: parsed.timeout,
@@ -2320,6 +2350,11 @@ enum NotesPrivate {
                 environment: syncPushEnvironment
             )
             result["timeout"] = Int(parsed.timeout.components.seconds)
+            if let timeoutWarning {
+                var warnings = result["warnings"] as? [String] ?? []
+                warnings.append(timeoutWarning)
+                result["warnings"] = warnings
+            }
             return shape(result, isWrite: true)
         }
         var request = try request(tool: tool, arguments: arguments)

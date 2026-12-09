@@ -1323,8 +1323,9 @@ func workspaceValidatedBatchPreview(
 /// Runs one workspace change at most once per operation ID, as the plugin
 /// dispatcher does. Errors before execution (a bad ID, an unlisted tool, a
 /// refused plan) come back as engine-shaped error values and are not
-/// journaled; errors from the change itself are journaled as the recorded
-/// result, so a retry returns the same answer without running again.
+/// journaled; errors from the change itself, including a refusal because this client is not
+/// offered the change's native tool, are journaled as the recorded result, so a retry returns
+/// the same answer without running again.
 struct NotesWorkspaceMutateDispatcher {
     /// The native tools a change may dispatch to, by name.
     var toolsProvider: @Sendable () -> [Tool]
@@ -1390,6 +1391,21 @@ struct NotesWorkspaceMutateDispatcher {
             return (result, isError)
         case .started:
             break
+        }
+        // The change runs the native tool directly, so it is gated like an engine relay: the
+        // client must be offered the inner tool (see `ToolCallContext.offeredToolNames`), which
+        // also covers a tool switched off in Settings, since switched-off tools are not offered.
+        // The refusal is journaled as the change's recorded result, so a retry with this ID
+        // replays it instead of running the change.
+        if let offered = ToolCallContext.offeredToolNames, !offered.contains(plan.tool) {
+            let result = workspaceMutateErrorValue(
+                code: "tool_not_available",
+                message:
+                    "This change needs \(plan.tool), which this client can't use now. "
+                    + "Check the service, its changes switch, the tool's switch, and the access token. Nothing was changed."
+            )
+            try? journal.finish(operationID: operationID, digest: digest, result: result, isError: true)
+            return (result, true)
         }
         guard let nativeTool = toolsProvider().first(where: { $0.name == plan.tool }) else {
             let result = workspaceMutateErrorValue(
@@ -1504,6 +1520,41 @@ func workspaceMutateNativeErrorCode(_ error: Error) -> String {
     if let writeError = error as? NotesWriteError, case .invalid = writeError { return "invalid_argument" }
     if ToolErrorText.message(for: error).hasPrefix("Invalid argument:") { return "invalid_argument" }
     return "notesctl_error"
+}
+
+// MARK: - Argument-aware write classification
+
+/// Whether a workspace change only previews: every `notes_preview_*` change plans its native
+/// tool with `dryRun`, and a reviewed move previews when its own arguments carry `dryRun`.
+func workspaceMutateIsPreviewChange(_ tool: String, arguments: [String: Value]) -> Bool {
+    let canonical = workspaceMutateToolNames[tool] ?? tool
+    switch canonical {
+    case "notes_preview_add_content", "notes_preview_attach_file", "notes_preview_batch",
+        "notes_preview_change", "notes_preview_delete_table_row", "notes_preview_drawing",
+        "notes_preview_edit", "notes_preview_prune_table", "notes_preview_trash":
+        return true
+    case "notes_move_reviewed":
+        return arguments["dryRun"]?.boolValue == true || arguments["dry_run"]?.boolValue == true
+    default:
+        return false
+    }
+}
+
+/// Whether one call of `tool` changes something, by its arguments: a call a tool's own
+/// classification counts as a read (a `NotesPrivate.isWrite` dry run or read action, a preview
+/// workspace change) is a read even though the tool's annotation says it can change things.
+/// Anything else keeps the annotation's answer, so an unknown tool counts as a change.
+func workspaceCallIsWrite(_ tool: Tool, arguments: [String: Value]) -> Bool {
+    guard tool.isWrite else { return false }
+    if tool.name == NotesWorkspaceMutateTools.toolName {
+        guard let change = arguments["tool"]?.stringValue else { return true }
+        return !workspaceMutateIsPreviewChange(
+            change,
+            arguments: arguments["arguments"]?.objectValue ?? [:]
+        )
+    }
+    let plain = (try? NotesPrivateArguments.plain(arguments)) ?? [:]
+    return NotesPrivate.isWrite(tool: tool.name, arguments: plain)
 }
 
 // MARK: - The tool
