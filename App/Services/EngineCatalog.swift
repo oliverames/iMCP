@@ -183,6 +183,13 @@ final class EngineCatalog: @unchecked Sendable {
         }
     }
 
+    /// iMCP's own companion tools for an engine's service, without any engine tools.
+    /// A service appends these instead of ``tools(for:)`` once its engine is gone:
+    /// with no engine bundled they are all that chunk ever held (see `notes_attach_clipboard`).
+    func companionTools(for engine: String) -> [Tool] {
+        lock.withLock { companions[engine] ?? [] }
+    }
+
     /// The names of the engine's own tools.
     func toolNames(for engine: String) -> Set<String> {
         lock.withLock { Set((cache[engine] ?? []).map(\.name)) }

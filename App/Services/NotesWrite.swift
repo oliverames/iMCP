@@ -62,9 +62,11 @@ extension NotesService {
             else { return nil }
             return NoteCard.page(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
         }
+        // Final step (engines#10): no Notes engine tools are appended any more. The companions
+        // ride along as before — `notes_attach_clipboard` is iMCP's own tool, not the engine's.
         return own.map { NoteCard.readingBack($0, read: read) }
             + [workspaceQueryTool, mutateTool]
-            + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
+            + EngineCatalog.shared.companionTools(for: EngineCatalog.notesEngine)
     }
 
     var writesEnabledByDefault: Bool { false }

@@ -142,15 +142,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
     }
 
-    /// The engine's write tools are new, so they start off.
-    /// A build without the engine keeps `mail_compose` on, as it was.
-    var writesEnabledByDefault: Bool {
-        !EngineCatalog.shared.isBundled(EngineCatalog.mailEngine)
-    }
+    /// The native write tools are the only writes now that the engine is gone, and they
+    /// start on, as `mail_compose` did before the engine's write tools arrived.
+    var writesEnabledByDefault: Bool { true }
 
     var tools: [Tool] {
+        // Final step (engines#10): no Mail engine tools are appended any more.
         // `return` turns off the protocol's result builder.
-        return builtInTools + EngineCatalog.shared.tools(for: EngineCatalog.mailEngine)
+        return builtInTools
     }
 
     @ToolBuilder private var builtInTools: [Tool] {

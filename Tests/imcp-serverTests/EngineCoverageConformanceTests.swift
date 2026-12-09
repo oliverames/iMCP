@@ -12,6 +12,9 @@ import XCTest
 /// already honours for the same directory. Without it, a sibling `engines/dist` is
 /// looked for walking up from this file (the main checkout sits beside `../engines`);
 /// with neither, the tests skip, as the suite does for other absent local resources.
+/// A stamp-only dist (the zero-engine assembly: `build-stamp.json` alone) also skips
+/// cleanly — there are no manifests left to conform — instead of failing on the
+/// missing `engine.json` files an explicit `IMCP_ENGINES_DIR` would otherwise report.
 /// The sibling fallback is the path that runs today: a shell `IMCP_ENGINES_DIR` does
 /// not reach the test runner under `xcodebuild test` (verified by pointing it at a
 /// mutated copy, which the tests ignored), while the environment variable still
@@ -91,6 +94,20 @@ final class EngineCoverageConformanceTests: XCTestCase {
     /// The assembled engine descriptions, from `IMCP_ENGINES_DIR` or a sibling `engines/dist`.
     private func specs() throws -> [EngineSpec] {
         let (directory, explicit) = try manifestDirectory()
+        // Stamp-only dist: the assembly carries no engines, so there is nothing to conform.
+        // Only an explicit directory can be stamp-only here (the sibling search above
+        // requires a notes manifest), and it skips instead of failing on the absent files.
+        let stamp = directory.appendingPathComponent("build-stamp.json")
+        let anyManifest = ["notes", "mail"].contains {
+            FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent("\($0)/engine.json").path
+            )
+        }
+        if FileManager.default.fileExists(atPath: stamp.path), !anyManifest {
+            throw XCTSkip(
+                "stamp-only engines dist at \(directory.path): no assembled engine manifests to conform"
+            )
+        }
         return try ["notes", "mail"].map { id in
             let url = directory.appendingPathComponent("\(id)/engine.json")
             guard FileManager.default.fileExists(atPath: url.path) else {
