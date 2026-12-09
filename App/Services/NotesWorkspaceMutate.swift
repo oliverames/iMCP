@@ -339,6 +339,11 @@ struct WorkspaceMutatePlan: Equatable, Sendable {
     /// with `index`. The direct `notes_checklist` tool keeps its documented
     /// exact-text behavior for its own callers.
     var checklistMatch: String? = nil
+    /// For a check-by-index change, the item index. The dispatcher bounds-checks
+    /// it through a `notes_checklist` get before the set (for previews and
+    /// applies alike), so an out-of-range index refuses up front, as the
+    /// engine's preview refuses it, rather than at the writing call.
+    var checklistIndex: Int? = nil
     /// For a batch preview, the folder each note was supplied in. The native
     /// batch dry runs stamp the folder each note is in now; the dispatcher
     /// refuses (per item, as the engine's preview refuses per note) any item
@@ -537,8 +542,10 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
             "folderIdentifier": .string(folder),
         ]
         var match: String?
+        var indexValue: Int?
         if let index = arguments["index"]?.intValue {
             native["index"] = .int(index)
+            indexValue = index
         } else if let text = arguments["match"]?.stringValue {
             // The engine's match prefers an exact item and otherwise finds
             // the one item containing the text; the dispatcher resolves it
@@ -549,7 +556,12 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
         } else {
             throw workspaceMutateInvalid("index or match is required")
         }
-        return WorkspaceMutatePlan(tool: "notes_checklist", arguments: native, checklistMatch: match)
+        return WorkspaceMutatePlan(
+            tool: "notes_checklist",
+            arguments: native,
+            checklistMatch: match,
+            checklistIndex: indexValue
+        )
 
     case "notes_pin_by_uuid", "notes_unpin":
         let (id, folder) = try workspaceGuardedNote(arguments)
@@ -892,11 +904,12 @@ private func workspaceTableCellText(_ value: Value, kind: String) throws -> Stri
 /// the link kinds, `notes_checklist` for the checklist kinds,
 /// `notes_native_tags` for tags, and `notes_pin` for pin. Structural rules
 /// the engine's builder checks without a note (the change's keys, a link
-/// mode's exact keys, a check's exactly one of index and match) refuse
-/// here, before anything is journaled; rules that need the note (a heading
-/// that is not there, a target note that moved) are the native dry run's
-/// or the apply's to refuse, as they are not pre-checked by the native
-/// previews (see the tool description).
+/// mode's exact keys, a check's exactly one of index and match, an
+/// add_table's row shape) refuse here, before anything is journaled; rules
+/// that need the note are the native preview's to refuse before it mints a
+/// token (an after-match paragraph or heading that is not there or is
+/// ambiguous, a missing checklist item, a section link's missing target or
+/// folder mismatch), as the engine's previews refuse them up front.
 private func workspaceChangePlan(tool: String, arguments: [String: Value]) throws -> WorkspaceMutatePlan {
     let (id, folder) = try workspaceGuardedNote(arguments)
     guard let kind = workspaceArgString(arguments, ["kind"]), !kind.isEmpty else {
@@ -914,7 +927,12 @@ private func workspaceChangePlan(tool: String, arguments: [String: Value]) throw
             "revision_before is required"
         )
     }
-    func planned(_ nativeTool: String, _ args: [String: Value], checklistMatch: String? = nil)
+    func planned(
+        _ nativeTool: String,
+        _ args: [String: Value],
+        checklistMatch: String? = nil,
+        checklistIndex: Int? = nil
+    )
         -> WorkspaceMutatePlan
     {
         var native = args
@@ -925,7 +943,12 @@ private func workspaceChangePlan(tool: String, arguments: [String: Value]) throw
         } else if let revision {
             native["revisionBefore"] = .string(revision)
         }
-        return WorkspaceMutatePlan(tool: nativeTool, arguments: native, checklistMatch: checklistMatch)
+        return WorkspaceMutatePlan(
+            tool: nativeTool,
+            arguments: native,
+            checklistMatch: checklistMatch,
+            checklistIndex: checklistIndex
+        )
     }
     switch kind {
     case "edit":
@@ -986,6 +1009,19 @@ private func workspaceChangePlan(tool: String, arguments: [String: Value]) throw
                 throw workspaceMutateInvalid("change.rows must be a non-empty list of lists for an add_table change")
             }
             return .array(try cells.map { try workspaceTableCellText($0, kind: kind) }.map { Value.string($0) })
+        }
+        // The row shape is checked here, before anything is journaled, with the
+        // native table builder's own rules (at most 1000 rows of at most 100
+        // cells, every row the same length, one-line cells of at most 2000
+        // characters), as the engine's builder refuses a ragged or oversized
+        // table up front. The builder refuses again at the dry run.
+        let rowTexts: [[String]] = rows.map { row in
+            (row.arrayValue ?? []).compactMap { $0.stringValue }
+        }
+        do {
+            _ = try NotesPrivate.tableRows(["rows": rowTexts.map { $0 as [Any] } as [Any]])
+        } catch let error as NotesPrivate.Failure {
+            throw workspaceMutateInvalid(error.message)
         }
         return planned("notes_table", ["action": .string("create"), "rows": .array(rows)])
     case "link":
@@ -1140,7 +1176,7 @@ private func workspaceChangePlan(tool: String, arguments: [String: Value]) throw
                 throw workspaceMutateInvalid("change.index must be a non-negative integer")
             }
             args["index"] = .int(index)
-            return planned("notes_checklist", args)
+            return planned("notes_checklist", args, checklistIndex: index)
         }
         let match = try workspaceChangeRequiredText(change, "match", kind: kind)
         args["text"] = .string(match)
@@ -1402,6 +1438,37 @@ struct NotesWorkspaceMutateDispatcher {
                     return (result, true)
                 }
             }
+            if let index = plan.checklistIndex {
+                // Bounds-check a check by index through the same checklist
+                // read, inside the journaled execution, for previews and
+                // applies alike: an out-of-range index refuses here with the
+                // engine's shape instead of reaching the writing call.
+                guard let idValue = plannedArguments["id"] else {
+                    throw WorkspaceMutateError(
+                        code: "bridge_failed",
+                        message: "The checklist change lost the note's id."
+                    )
+                }
+                let listing = try await nativeTool.callAsFunction([
+                    "action": .string("get"), "id": idValue,
+                ])
+                guard let items = listing.objectValue?["items"]?.arrayValue else {
+                    let result = workspaceMutateErrorValue(
+                        code: "bridge_failed",
+                        message: "The checklist could not be read, so the change was not made."
+                    )
+                    try? journal.finish(operationID: operationID, digest: digest, result: result, isError: true)
+                    return (result, true)
+                }
+                guard index < items.count else {
+                    let result = workspaceMutateErrorValue(
+                        code: "invalid_index",
+                        message: "The note has \(items.count) checklist items; index is zero based."
+                    )
+                    try? journal.finish(operationID: operationID, digest: digest, result: result, isError: true)
+                    return (result, true)
+                }
+            }
             let rawValue = try await nativeTool.callAsFunction(plannedArguments)
             // A batch preview validates the supplied folders against the
             // folders the dry run stamped, per item, before the result is
@@ -1454,7 +1521,7 @@ enum NotesWorkspaceMutateTools {
         return Tool(
             name: toolName,
             description:
-                "Make one note change at most once. operationId is a new identifier of 12 to 128 letters, digits, - or _ for each change. Repeating a call with the same identifier and the same change returns the first result instead of changing anything again; the same identifier with a different change is refused, and a change that started without a recorded result is reported as in progress. tool names the change \(workspaceMutateCanonicalTools.joined(separator: ", ")), in the engine's notes_* names or its notesctl_* spellings; arguments are that change's arguments in the engine's shapes (note_uuid, folder_identifier, revision_before, data_base64 with filename; mac_path is refused, because the workspace attaches uploaded bytes only). Preview changes plan without writing; apply changes need the preview's revisionBefore, and are refused when the note changed since. The drawing pair runs through notes_edit's insert_drawing edit and the prune pair through its prune_table edit, so their tokens bind the drawing and both tables as the engine's do. A reviewed change (notes_preview_change / notes_apply_change) supports every kind: edit and highlight through notes_edit (highlight needs match), add_table through notes_table (rows required), link, link_card and section_link through notes_link, checklist_add, check and uncheck through notes_checklist (a check match prefers an exact item, else the one item containing it), add_tags and remove_tags through notes_native_tags, and pin and unpin through notes_pin. A batch preview validates each supplied folderIdentifier against the folder its dry run stamps, per item, so a note that is provably elsewhere comes back as that item's error instead of a reviewed item. Preview depth differs from the engine's in two named places: the native previews behind the link and section_link kinds do not check that a target note, heading, or after-match paragraph still resolves (the apply refuses if it does not), and a native revisionBefore binds the note, its folder, and its text rather than the change's own arguments, except that a drawing token binds the drawing, a prune token both tables, and a table-row token the table. Each change needs the same permissions as the native tool that makes it (notes_create_markdown, notes_edit, notes_append_rich, notes_add_attachment, notes_move, notes_delete, notes_batch_move, notes_batch_delete, notes_native_tags, notes_checklist, notes_pin, notes_table, notes_link, notes_create_folder). This is iMCP+'s own answer to the Notes engine's notes_workspace_mutate tool, which it replaces.",
+                "Make one note change at most once. operationId is a new identifier of 12 to 128 letters, digits, - or _ for each change. Repeating a call with the same identifier and the same change returns the first result instead of changing anything again; the same identifier with a different change is refused, and a change that started without a recorded result is reported as in progress. tool names the change \(workspaceMutateCanonicalTools.joined(separator: ", ")), in the engine's notes_* names or its notesctl_* spellings; arguments are that change's arguments in the engine's shapes (note_uuid, folder_identifier, revision_before, data_base64 with filename; mac_path is refused, because the workspace attaches uploaded bytes only). Preview changes plan without writing; apply changes need the preview's revisionBefore, and are refused when the note changed since. The drawing pair runs through notes_edit's insert_drawing edit and the prune pair through its prune_table edit, so their tokens bind the drawing and both tables as the engine's do. A reviewed change (notes_preview_change / notes_apply_change) supports every kind: edit and highlight through notes_edit (highlight needs match), add_table through notes_table (rows required), link, link_card and section_link through notes_link, checklist_add, check and uncheck through notes_checklist (a check match prefers an exact item, else the one item containing it), add_tags and remove_tags through notes_native_tags, and pin and unpin through notes_pin. A batch preview validates each supplied folderIdentifier against the folder its dry run stamps, per item, so a note that is provably elsewhere comes back as that item's error instead of a reviewed item. Previews refuse note-dependent targets up front, as the engine's do: a missing or ambiguous after-match paragraph, heading, or checklist item (by match or by an out-of-range index), a missing section-link target note, paragraph, or target folder, and a ragged or oversized add_table. A native revisionBefore binds the note, its folder, its text, and a digest of the change's own arguments for the tags, checklist, link, and table-create kinds, so an apply under different arguments is refused as stale (pin binds the pinned state instead, and a drawing token binds the drawing, a prune token both tables, and a table-row token the table, as the engine's do); a cross-note section-link token also binds the target note's folder and text. Each change needs the same permissions as the native tool that makes it (notes_create_markdown, notes_edit, notes_append_rich, notes_add_attachment, notes_move, notes_delete, notes_batch_move, notes_batch_delete, notes_native_tags, notes_checklist, notes_pin, notes_table, notes_link, notes_create_folder). This is iMCP+'s own answer to the Notes engine's notes_workspace_mutate tool, which it replaces.",
             inputSchema: .object(
                 properties: [
                     "operationId": .string(

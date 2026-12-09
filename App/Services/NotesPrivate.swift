@@ -595,6 +595,41 @@ enum NotesPrivate {
         return data.base64EncodedString()
     }
 
+    /// The change-arguments digest a dry-run token bound, when it minted one. The token is a
+    /// move revision with this one extra field (`args`), as a pin token's pinned state rides
+    /// along; `decodeMoveRevision` ignores it, so old tokens read as unbound here.
+    private static func tokenArgsDigest(_ token: String) -> String? {
+        guard let data = Data(base64Encoded: token),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let digest = object["args"] as? String, !digest.isEmpty
+        else { return nil }
+        return digest
+    }
+
+    /// A digest of a builder's normalized change arguments (its canonical bridge args), for
+    /// binding those arguments into a dry run's token: the apply then refuses a token whose
+    /// arguments differ from the preview's, as the engine's review token refuses a changed
+    /// change. `dryRun` is the preview switch itself and `expectedRevisions` is added only
+    /// when the write is held, so neither binds. Nil when the arguments cannot be serialized
+    /// (the builders only put JSON values there, so this does not happen).
+    static func changeArgsDigest(_ args: [String: Any]) -> String? {
+        var normalized = args
+        normalized.removeValue(forKey: "dryRun")
+        normalized.removeValue(forKey: "expectedRevisions")
+        guard let data = try? JSONSerialization.data(withJSONObject: normalized, options: [.sortedKeys])
+        else { return nil }
+        return sha256Hex(data)
+    }
+
+    /// A paragraph's text as the bridge's after-match and heading searches read it
+    /// (`normalizedParagraphTextForMatch` in NotesSharedBridge.m): attachment glyphs gone,
+    /// ends trimmed of whitespace and newlines. Mirrored here so a preview's resolution
+    /// agrees with the writing call's.
+    static func normalizedParagraphTextForMatch(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The text-only incoming blocks an attachment-preserving append takes, as the engine's compose
     /// validates them: no divider, table, attachment, rich link card, or note-link run, because any
     /// of those would add an attachment the preservation could not account for.
@@ -1751,7 +1786,15 @@ enum NotesPrivate {
     /// and returns the revisionBefore token for the real change, binding the note, the folder it
     /// is in, and a hash of its text, as the rich append's preview does. A pin token also binds
     /// the pinned state the bridge reads, so the real pin derives its expectedPinned from it.
-    /// `extra` echoes what the change will do, for the person approving it.
+    /// The other tokens also bind a digest of the builder's normalized change arguments, so an
+    /// apply under changed arguments is refused as stale (a token minted before that binding
+    /// existed carries no digest and still applies). A cross-note section-link token binds the
+    /// target note's id, folder, and text hash too.
+    /// Note-dependent targets are resolved before anything is minted, as the engine's previews
+    /// refuse them up front: an after-match paragraph, a section heading or paragraph, a
+    /// section link's target note and its folder, and a checklist set's item (see the
+    /// `preview…` helpers below). `extra` echoes what the change will do, for the person
+    /// approving it.
     private static func changePreview(
         _ request: Request,
         bridge: Bridge,
@@ -1783,26 +1826,286 @@ enum NotesPrivate {
                 )
             }
         }
+        // Resolve the note-dependent targets before minting anything, so a preview refuses
+        // here what the writing call would refuse, without writing.
+        var targetBinding: (note: String, folder: String, hash: String)?
+        switch request.action {
+        case "link.insert":
+            try await previewLinkTarget(request, bridge: bridge, sourceScriptID: scriptID)
+            try await previewAfterMatch(request, bridge: bridge)
+        case "link.url":
+            try await previewAfterMatch(request, bridge: bridge)
+        case "link.section":
+            targetBinding = try await previewSectionTarget(
+                request,
+                bridge: bridge,
+                runner: runner,
+                sourceScriptID: scriptID
+            )
+        case "checklist.set":
+            try await previewChecklistSet(request, bridge: bridge)
+        default:
+            break
+        }
         let pinnedNow: Bool? = {
             if let flag = read["pinned"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() {
                 return flag.boolValue
             }
             return read["pinned"] as? Bool
         }()
-        let revision = MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+        var revision = MoveRevision(note: scriptID, folder: current.folderID, hash: current.contentHash)
+        if let targetBinding {
+            revision.targetNote = targetBinding.note
+            revision.targetFolder = targetBinding.folder
+            revision.targetHash = targetBinding.hash
+        }
+        // A pin token binds the pinned state instead of the arguments: its builder derives
+        // `expectedPinned` from the token at apply time, so the canonical arguments differ
+        // between the preview and the apply by construction.
+        let token =
+            embedPinned
+            ? encodePinRevision(revision, pinned: pinnedNow)
+            : encodeMoveRevision(
+                revision,
+                extras: changeArgsDigest(request.args).map { ["args": $0] } ?? [:]
+            )
         var result: [String: Any] = [
             "id": scriptID,
             "name": current.title,
             "title": current.title,
             "dryRun": true,
-            "revisionBefore": embedPinned
-                ? encodePinRevision(revision, pinned: pinnedNow) : encodeMoveRevision(revision),
+            "revisionBefore": token,
             "folderIdentifier": (read["folderIdentifier"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? current.folderID,
         ]
         if embedPinned, let pinnedNow { result["currentlyPinned"] = pinnedNow }
         for (key, value) in extra { result[key] = value }
         return shape(result, isWrite: false)
+    }
+
+    /// A link insert's target note, resolved for the preview: it must exist (the bridge
+    /// revision read refuses a missing or locked note) and must not be this note, as the
+    /// writing call refuses both.
+    private static func previewLinkTarget(
+        _ request: Request,
+        bridge: Bridge,
+        sourceScriptID: String
+    ) async throws {
+        guard let target = request.args["target"] as? String else {
+            throw fail("bridge_failed", "The link preview lost the target note's id.")
+        }
+        let read = try await bridge(Request(action: "revision", args: ["id": target]))
+        guard let targetScriptID = read["id"] as? String else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the target note.")
+        }
+        guard targetScriptID != sourceScriptID else {
+            throw fail("invalid_target", "A note cannot link to itself.")
+        }
+    }
+
+    /// The paragraph `afterMatch` names, resolved for the preview against the note's blocks,
+    /// as `insertAfterMatchingParagraph` resolves it when the writing call runs: normalized
+    /// (attachment glyphs gone, ends trimmed) whole-paragraph equality, refused when none or
+    /// several match. A paragraph holding an inline attachment can also match by the text it
+    /// displays (a chip's stored text or its target's title), which a block read does not
+    /// carry, so when any block holds an object the bridge's own dry run arbitrates instead:
+    /// it resolves through the same code the writing call uses and writes nothing.
+    private static func previewAfterMatch(_ request: Request, bridge: Bridge) async throws {
+        guard let match = request.args["afterMatch"] as? String else { return }
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The link preview lost the note's id.")
+        }
+        let structure = try await bridge(
+            Request(action: "structure", args: ["id": id, "blocks": true, "paragraphs": false])
+        )
+        let blocks = structure["blocks"] as? [[String: Any]] ?? []
+        let hasObjects = blocks.contains { block in
+            guard let objects = block["objects"] as? [Any] else { return false }
+            return !objects.isEmpty
+        }
+        if hasObjects {
+            _ = try await bridge(Request(action: request.action, args: request.args))
+            return
+        }
+        let wanted = normalizedParagraphTextForMatch(match)
+        let matches = blocks.filter {
+            normalizedParagraphTextForMatch($0["text"] as? String ?? "") == wanted
+        }
+        if matches.isEmpty {
+            throw fail("paragraph_not_found", "No visible paragraph exactly matches afterMatch")
+        }
+        if matches.count > 1 {
+            throw fail(
+                "ambiguous_paragraph",
+                "More than one visible paragraph exactly matches afterMatch"
+            )
+        }
+    }
+
+    /// A section link's target, resolved for the preview: the target note must exist, its
+    /// folder guard must still hold (a target in another note, which needs one, or this note,
+    /// which must not carry one), and the heading or paragraph it names must be there and
+    /// unambiguous, as `actionLinkSection` checks before it writes. Returns the target's
+    /// binding (scripting id, folder, text hash) for the token when the target is another
+    /// note; nil for this note.
+    private static func previewSectionTarget(
+        _ request: Request,
+        bridge: Bridge,
+        runner: any NotesScriptRunning,
+        sourceScriptID: String
+    ) async throws -> (note: String, folder: String, hash: String)? {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The section-link preview lost the note's id.")
+        }
+        let targetIdent = (request.args["target"] as? String) ?? id
+        let read = try await bridge(Request(action: "revision", args: ["id": targetIdent]))
+        guard let targetScriptID = read["id"] as? String else {
+            throw fail("bridge_failed", "The NotesShared bridge gave no revision of the target note.")
+        }
+        let targetFolder = request.args["targetFolderIdentifier"] as? String
+        let sameNote = targetScriptID == sourceScriptID
+        if sameNote {
+            if targetFolder != nil {
+                throw fail(
+                    "invalid_target",
+                    "targetFolderIdentifier goes with a target in another note."
+                )
+            }
+        } else {
+            guard let targetFolder else {
+                throw fail(
+                    "invalid_target_folder",
+                    "A section link into another note needs targetFolderIdentifier."
+                )
+            }
+            let known = [read["folderIdentifier"] as? String, read["folderId"] as? String]
+                .compactMap { $0 }
+            guard known.contains(where: { $0.caseInsensitiveCompare(targetFolder) == .orderedSame })
+            else {
+                throw fail(
+                    "folder_changed",
+                    "The note is not in folder \(targetFolder). Nothing was written."
+                )
+            }
+        }
+        try await previewSectionParagraph(request, targetIdent: targetIdent, bridge: bridge)
+        guard !sameNote else { return nil }
+        let current = try await NotesOrganizeTools.fetchNote(targetScriptID, runner: runner)
+        if current.isPasswordProtected {
+            throw fail(
+                "note_locked",
+                "That note is password protected, so its contents cannot be read."
+            )
+        }
+        return (targetScriptID, current.folderID, current.contentHash)
+    }
+
+    /// The paragraph a section link names, resolved for the preview against the target's
+    /// blocks or paragraph list, mirroring `findSectionParagraph`: a paragraph ID names any
+    /// paragraph carrying it; a heading names the one heading or subheading equal to it
+    /// (ignoring case), else the one containing it, and several candidates refuse; with
+    /// neither, the first heading or subheading.
+    private static func previewSectionParagraph(
+        _ request: Request,
+        targetIdent: String,
+        bridge: Bridge
+    ) async throws {
+        if let paragraphID = request.args["paragraphId"] as? String {
+            let listing = try await bridge(
+                Request(action: "paragraph.list", args: ["id": targetIdent])
+            )
+            let paragraphs = listing["paragraphs"] as? [[String: Any]] ?? []
+            let found = paragraphs.contains { paragraph in
+                if let ident = paragraph["identifier"] as? String,
+                    ident.caseInsensitiveCompare(paragraphID) == .orderedSame
+                {
+                    return true
+                }
+                let identifiers = (paragraph["identifiers"] as? [Any] ?? [])
+                    .compactMap { $0 as? String }
+                return identifiers.contains {
+                    $0.caseInsensitiveCompare(paragraphID) == .orderedSame
+                }
+            }
+            guard found else {
+                throw fail(
+                    "invalid_request",
+                    "no paragraph with id \(paragraphID) in target note"
+                )
+            }
+            return
+        }
+        let structure = try await bridge(
+            Request(action: "structure", args: ["id": targetIdent, "blocks": true, "paragraphs": false])
+        )
+        let blocks = structure["blocks"] as? [[String: Any]] ?? []
+        guard blocks.contains(where: { !normalizedParagraphTextForMatch($0["text"] as? String ?? "").isEmpty }) else {
+            throw fail("invalid_request", "target note has no text to link to")
+        }
+        let headings = blocks.filter { block in
+            let styleType = (block["styleType"] as? NSNumber)?.intValue
+            let style = block["style"] as? String
+            let isHeading = styleType == 1 || styleType == 2 || style == "heading" || style == "subheading"
+            return isHeading && !normalizedParagraphTextForMatch(block["text"] as? String ?? "").isEmpty
+        }
+        if let heading = request.args["heading"] as? String {
+            let wanted = heading.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let texts = headings.map {
+                normalizedParagraphTextForMatch($0["text"] as? String ?? "").lowercased()
+            }
+            let exact = texts.filter { $0 == wanted }
+            let containing = texts.filter { $0 != wanted && $0.range(of: wanted) != nil }
+            let matches = exact.isEmpty ? containing : exact
+            if matches.count > 1 {
+                throw fail(
+                    "ambiguous_paragraph",
+                    "heading '\(heading)' matches \(matches.count) headings; "
+                        + "use the exact heading text or a paragraph ID"
+                )
+            }
+            guard !matches.isEmpty else {
+                throw fail("invalid_request", "heading '\(heading)' not found in target note")
+            }
+            return
+        }
+        guard !headings.isEmpty else {
+            throw fail("invalid_request", "no heading found in target note")
+        }
+    }
+
+    /// The checklist item a set names, resolved for the preview against the note's checklist
+    /// as `actionChecklistSet` resolves it when the writing call runs: an index within the
+    /// item count, or the one item whose text equals the given text ignoring case. Refused
+    /// up front when the item is missing or the text is ambiguous.
+    private static func previewChecklistSet(_ request: Request, bridge: Bridge) async throws {
+        guard let id = request.args["id"] as? String else {
+            throw fail("bridge_failed", "The checklist preview lost the note's id.")
+        }
+        let listing = try await bridge(Request(action: "checklist.get", args: ["id": id]))
+        let items = listing["items"] as? [[String: Any]] ?? []
+        if let index = request.args["index"] as? Int {
+            guard index < items.count else {
+                throw fail(
+                    "invalid_index",
+                    "The note has \(items.count) checklist items; index is zero based."
+                )
+            }
+            return
+        }
+        if let text = request.args["text"] as? String {
+            let hits = items.filter {
+                (($0["text"] as? String) ?? "").lowercased() == text.lowercased()
+            }
+            if hits.isEmpty {
+                throw fail("item_not_found", "No checklist item has that text.")
+            }
+            if hits.count > 1 {
+                throw fail(
+                    "item_ambiguous",
+                    "More than one checklist item has that text. Use index."
+                )
+            }
+        }
     }
 
     /// What a dry run echoes of the change it previews, by bridge action.
@@ -1837,7 +2140,12 @@ enum NotesPrivate {
             }
             return extra
         case "link.url":
-            return ["url": args["url"] ?? "", "card": args["card"] ?? true, "placement": "end"]
+            var extra: [String: Any] = ["url": args["url"] ?? "", "card": args["card"] ?? true, "placement": "end"]
+            if let afterMatch = args["afterMatch"] as? String {
+                extra["placement"] = "afterMatch"
+                extra["afterMatch"] = afterMatch
+            }
+            return extra
         case "link.section":
             var extra: [String: Any] = [
                 "target": args["target"] ?? args["id"] ?? "",
@@ -1857,6 +2165,11 @@ enum NotesPrivate {
     /// Refuses a change whose revisionBefore was issued for another note, or for this note in
     /// another folder. The hash half of the token is checked by `holdingRevisions`, which holds
     /// the write to the bridge revision taken after that check, as it holds an expectedContentHash.
+    /// A token that bound the change's arguments (every guarded kind but pin, whose binding is
+    /// its pinned state) also refuses a change whose normalized arguments differ from the
+    /// preview's, and a cross-note section-link token refuses a target note that is no longer
+    /// the preview's target, in its folder, or with its text. Tokens minted before those
+    /// bindings existed carry neither and are held only to the note, folder, and hash.
     private static func verifyChangeRevision(
         _ request: Request,
         token: String,
@@ -1886,6 +2199,43 @@ enum NotesPrivate {
                 "folder_changed",
                 "the note is no longer in the folder it was in for the dry run; run the \(what) with dryRun again"
             )
+        }
+        if let bound = tokenArgsDigest(token), bound != changeArgsDigest(request.args) {
+            throw fail(
+                "stale",
+                "The change arguments differ from the dry run that issued revisionBefore. "
+                    + "Nothing was changed. Run the \(what) with dryRun again."
+            )
+        }
+        if let targetNote = revision.targetNote {
+            let targetIdent = (request.args["target"] as? String) ?? id
+            let targetRead = try await bridge(Request(action: "revision", args: ["id": targetIdent]))
+            guard let targetScriptID = targetRead["id"] as? String else {
+                throw fail(
+                    "bridge_failed",
+                    "The NotesShared bridge gave no revision of the target note."
+                )
+            }
+            guard targetScriptID == targetNote else {
+                throw fail(
+                    "stale",
+                    "The target note is not the one the dry run named. Nothing was changed. Run the \(what) with dryRun again."
+                )
+            }
+            let targetCurrent = try await NotesOrganizeTools.fetchNote(targetScriptID, runner: runner)
+            if let targetFolder = revision.targetFolder, targetCurrent.folderID != targetFolder {
+                throw fail(
+                    "folder_changed",
+                    "the target note is no longer in the folder it was in for the dry run; run the \(what) with dryRun again"
+                )
+            }
+            if let targetHash = revision.targetHash, targetCurrent.contentHash != targetHash {
+                throw fail(
+                    "stale",
+                    "The target note changed since the dry run that issued revisionBefore. "
+                        + "Nothing was changed. Run the \(what) with dryRun again."
+                )
+            }
         }
     }
 

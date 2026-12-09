@@ -2591,10 +2591,17 @@ enum NotesDrawingSVG {
 
 /// What a dry-run move remembers: the note (by scripting id), the folder it was in,
 /// and a hash of its text, so the real move can refuse a note that moved or changed since.
+/// The target fields bind a second note a change names (a cross-note section
+/// link's target): its scripting id, its folder, and a hash of its text, so the
+/// apply can refuse a target that moved or changed since the preview. Tokens
+/// minted before they existed decode with them nil.
 struct MoveRevision: Equatable, Sendable {
     var note: String
     var folder: String
     var hash: String
+    var targetNote: String? = nil
+    var targetFolder: String? = nil
+    var targetHash: String? = nil
 }
 
 /// A move revision token that is not one a dry-run move issued.
@@ -2604,13 +2611,19 @@ struct MoveRevisionError: LocalizedError {
 }
 
 /// Encodes a move revision as an opaque token a client passes back unchanged.
-func encodeMoveRevision(_ revision: MoveRevision) -> String {
-    let object: [String: String] = [
+/// `extras` ride along as extra string fields the decoder here ignores (a
+/// change-arguments digest, as a pin token's pinned state rides along).
+func encodeMoveRevision(_ revision: MoveRevision, extras: [String: String] = [:]) -> String {
+    var object: [String: String] = [
         "v": "1",
         "note": revision.note,
         "folder": revision.folder,
         "hash": revision.hash,
     ]
+    if let targetNote = revision.targetNote { object["targetNote"] = targetNote }
+    if let targetFolder = revision.targetFolder { object["targetFolder"] = targetFolder }
+    if let targetHash = revision.targetHash { object["targetHash"] = targetHash }
+    for (key, value) in extras { object[key] = value }
     let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
     return data.base64EncodedString()
 }
@@ -2628,5 +2641,18 @@ func decodeMoveRevision(_ token: String, what: String = "move") throws -> MoveRe
         let folder = object["folder"] as? String, !folder.isEmpty,
         let hash = object["hash"] as? String, !hash.isEmpty
     else { throw refusal }
-    return MoveRevision(note: note, folder: folder, hash: hash)
+    // Target fields are optional: a token minted before they existed, or for a
+    // change with no second note, decodes with them nil.
+    func targetField(_ key: String) -> String? {
+        guard let value = object[key] as? String, !value.isEmpty else { return nil }
+        return value
+    }
+    return MoveRevision(
+        note: note,
+        folder: folder,
+        hash: hash,
+        targetNote: targetField("targetNote"),
+        targetFolder: targetField("targetFolder"),
+        targetHash: targetField("targetHash")
+    )
 }
