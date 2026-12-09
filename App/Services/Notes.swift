@@ -33,6 +33,18 @@ struct UncheckedServiceBox: @unchecked Sendable {
 final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     static let shared = NotesService()
 
+    /// The Notes folder to read when one is given, instead of the bookmarked or default folder.
+    ///
+    /// Only tests pass one, pointing the service at a synthetic store, as
+    /// `MailService(mailDirectoryURL:)` does for Mail. The live service passes
+    /// nothing and keeps the bookmark-then-default resolution below.
+    private let notesDirectoryOverride: URL?
+
+    init(notesDirectoryOverride: URL? = nil) {
+        self.notesDirectoryOverride = notesDirectoryOverride
+        super.init()
+    }
+
     func activate() async throws {
         log.debug("Starting notes service activation")
         try await requestDatabaseAccess()
@@ -1435,6 +1447,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// and concurrent calls must not stack them.
     /// The error tells the client how to grant access from the iMCP menu instead.
     func checkDatabaseAccess() throws {
+        if notesDirectoryOverride != nil {
+            guard canAccessDatabaseAtDefaultPath else {
+                throw DatabaseAccessError.accessNotGranted
+            }
+            return
+        }
         if canAccessDatabaseAtDefaultPath {
             return
         }
@@ -2609,6 +2627,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     private var canAccessDatabaseAtDefaultPath: Bool {
+        if let notesDirectoryOverride {
+            return FileManager.default.isReadableFile(
+                atPath: notesDirectoryOverride.appendingPathComponent(notesDatabaseName).path
+            )
+        }
         return FileManager.default.isReadableFile(atPath: notesDatabasePath)
     }
 
@@ -2687,6 +2710,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// Runs an operation on the Notes folder inside the grant for it, described at `withStore`.
     func withNotesFolder<T>(_ operation: (URL) async throws -> T) async throws -> T {
+        if let notesDirectoryOverride {
+            return try await operation(notesDirectoryOverride)
+        }
         guard UserDefaults.standard.data(forKey: notesContainerBookmarkKey) != nil else {
             return try await operation(notesContainerURL)
         }
