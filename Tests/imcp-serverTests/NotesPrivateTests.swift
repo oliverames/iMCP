@@ -3105,7 +3105,7 @@ final class NotesParagraphLinkTests: XCTestCase {
         defaults.set(false, forKey: NotesPrivate.settingKey)
         let editor = FakeParagraphEditor(lines)
         let tools = NotesParagraphLinkTools.all(defaults: defaults, service: service(editor))
-        XCTAssertEqual(tools.map { $0.annotations.readOnlyHint }, [true, false])
+        XCTAssertEqual(tools.map { $0.annotations.readOnlyHint }, [true, false, true])
         func code(_ tool: Tool, _ arguments: [String: Value]) async -> String {
             do {
                 _ = try await tool(arguments)
@@ -3132,6 +3132,52 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(result, "ran")
         result = await code(tools[0], [:])
         XCTAssertEqual(result, "ran")
+    }
+
+    func testTheParagraphLinkStatusAnswersWhilePrivateFeaturesAreOff() async throws {
+        // The url-handler diagnostic: it reports why links would not work (private
+        // features off, no handler, unreadable records) instead of refusing to run.
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "NotesParagraphLinkTests.\(UUID().uuidString)"))
+        defaults.set(false, forKey: NotesPrivate.settingKey)
+        let service = service(FakeParagraphEditor(lines))
+        let tools = NotesParagraphLinkTools.all(defaults: defaults, service: service) { "com.example.imcp" }
+        let status = tools[2]
+        XCTAssertEqual(status.name, "notes_paragraph_link_status")
+        let off = try await status([:])
+        guard case .object(let fields) = off else { return XCTFail("status is not an object") }
+        XCTAssertEqual(fields["status"]?.stringValue, "error")
+        XCTAssertEqual(fields["available"]?.boolValue, false)
+        XCTAssertEqual(fields["scheme"]?.stringValue, "imcp-notes")
+        XCTAssertEqual(fields["handlerBundleIdentifier"]?.stringValue, "com.example.imcp")
+        XCTAssertEqual(fields["registered"]?.boolValue, true)
+        XCTAssertEqual(fields["privateFeaturesEnabled"]?.boolValue, false)
+        XCTAssertEqual(fields["records"]?.objectValue?["readable"]?.boolValue, true)
+        XCTAssertEqual(fields["records"]?.objectValue?["count"]?.intValue, 0)
+        XCTAssertNotNil(fields["clickRefusal"]?.stringValue)
+
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        defaults.set(true, forKey: "notesEnabled")
+        defaults.set(true, forKey: "isEnabled")
+        let on = try await status([:])
+        guard case .object(let onFields) = on else { return XCTFail("status is not an object") }
+        XCTAssertEqual(onFields["status"]?.stringValue, "ok")
+        XCTAssertEqual(onFields["available"]?.boolValue, true)
+        XCTAssertTrue(onFields["clickRefusal"]?.isNull == true)
+
+        // The pure shape: no handler or unreadable records is an error, never a crash.
+        let broken = NotesParagraphLinkTools.statusValue(
+            handler: nil,
+            privateEnabled: true,
+            recordsCount: nil,
+            recordsError: "corrupt",
+            clickRefusal: nil
+        )
+        guard case .object(let brokenFields) = broken else { return XCTFail("status is not an object") }
+        XCTAssertEqual(brokenFields["status"]?.stringValue, "error")
+        XCTAssertEqual(brokenFields["registered"]?.boolValue, false)
+        XCTAssertTrue(brokenFields["handlerBundleIdentifier"]?.isNull == true)
+        XCTAssertEqual(brokenFields["records"]?.objectValue?["readable"]?.boolValue, false)
+        XCTAssertEqual(brokenFields["records"]?.objectValue?["error"]?.stringValue, "corrupt")
     }
 
     func testStatusReportShapesTheDoctorAndCapabilitiesViews() {

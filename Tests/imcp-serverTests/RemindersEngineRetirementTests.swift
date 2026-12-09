@@ -189,7 +189,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
 
     func testTheNotesMapNamesAReplacementForEveryCoveredToolItLists() {
         let map = EngineCatalog.retiredNotesTools
-        XCTAssertEqual(map.count, 53)
+        XCTAssertEqual(map.count, 55)
         XCTAssertEqual(map["notes_doctor"], ["notes_status"])
         XCTAssertEqual(map["notes_folder_identifiers"], ["notes_folders", "notes_smart_folders"])
         XCTAssertEqual(
@@ -197,11 +197,19 @@ final class RemindersEngineRetirementTests: XCTestCase {
             ["notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin"]
         )
         XCTAssertEqual(map["notes_workspace_mutate"], ["notes_mutate_workspace"])
-        // Every listed tool names at least one replacement; the still-uncovered escape hatches
-        // are absent until sync-push --verify-folder and templated-export fidelity land or drop.
+        // The escape hatches retired last, naming the native tools their commands map to
+        // (sync-push --verify-folder, templated export, sync-status, tombstoned trash
+        // rows, and the paragraph-link health check included).
+        XCTAssertEqual(map["notes_read_command"]?.first, "notes_accounts")
+        XCTAssertEqual(map["notes_read_command"]?.last, "notes_export_to_downloads")
+        XCTAssertEqual(map["notes_run"]?.first, "notes_accounts")
+        XCTAssertEqual(map["notes_run"]?.last, "notes_batch_move")
+        XCTAssertTrue(map["notes_run"]?.contains("notes_sync_push") == true)
+        XCTAssertTrue(map["notes_run"]?.contains("notes_paragraph_link_status") == true)
+        XCTAssertTrue(map["notes_read_command"]?.contains("notes_stats") == true)
+        XCTAssertTrue(map["notes_read_command"]?.contains("notes_fetch") == true)
+        // Every listed tool names at least one replacement.
         XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
-        XCTAssertNil(map["notes_run"])
-        XCTAssertNil(map["notes_read_command"])
         XCTAssertNil(map["notes_show"])
     }
 
@@ -240,9 +248,23 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertNil(catalog.retirementRefusal(for: "mail_doctor"))
         XCTAssertNil(catalog.retirementRefusal(for: "mail_rule_set_enabled"))
         XCTAssertNil(catalog.retirementRefusal(for: "mail_run"))
-        // The Notes escape hatches are still uncovered and answer while the engine is bundled.
-        XCTAssertNil(catalog.retirementRefusal(for: "notes_run"))
-        XCTAssertNil(catalog.retirementRefusal(for: "notes_read_command"))
+        // The Notes escape hatches retired with the rest of the engine: each refuses with
+        // the by-list the engines manifest declares for it.
+        for tool in ["notes_read_command", "notes_run"] {
+            let refusal = try XCTUnwrap(catalog.retirementRefusal(for: tool))
+            XCTAssertTrue(refusal.contains(tool), refusal)
+            XCTAssertTrue(refusal.contains("notes_accounts"), refusal)
+            XCTAssertTrue(refusal.contains("was retired"), refusal)
+        }
+        XCTAssertTrue(
+            (catalog.retirementRefusal(for: "notes_run") ?? "").contains("notes_sync_push")
+        )
+        XCTAssertTrue(
+            (catalog.retirementRefusal(for: "notes_run") ?? "").contains("notes_paragraph_link_status")
+        )
+        XCTAssertTrue(
+            (catalog.retirementRefusal(for: "notes_read_command") ?? "").contains("notes_export_to_downloads")
+        )
     }
 
     func testACatalogWithNoBundledEnginesOffersNothingFromAnyEngine() throws {
