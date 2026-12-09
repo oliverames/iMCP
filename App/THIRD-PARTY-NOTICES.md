@@ -47,6 +47,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## NotesCTL
+
+iMCP+'s native drawing and hidden-table tools follow the behavior of NotesCTL and carry portions of its code:
+the drawing normalization and SVG analysis, the shape-to-stroke conversion, and the Paper attachment and
+orphan-table prune selector sequences. Files with ported material say so in a header.
+
+- Author: Federico Viticci
+- License: MIT (the copyright notice and license above, under RemCTL, are the same author's; NotesCTL is
+  distributed under the MIT license with Copyright (c) 2026 Federico Viticci).
+
 ## Swift packages
 
 iMCP+ is built with these packages. Each license follows in full.

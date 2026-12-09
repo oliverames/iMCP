@@ -1361,10 +1361,13 @@ enum NotesPrivate {
                 "smartFolders": feature(true),
                 "paragraphLinks": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "sectionLinkChips": feature(privateEnabled && ready, privateReason ?? bridgeReason),
-                "paperAuthoring": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                // insert_drawing writes with PencilKit and Notes' Paper/classic drawing
+                // attachments, and its SVG analysis is the analyzer in NotesEditPlan;
+                // reading drawings back (raster or vector) is not a native tool yet.
+                "paperAuthoring": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "paperRasterRead": feature(false, "Drawings are not in iMCP+'s native tools yet."),
                 "paperVectorDecode": feature(false, "Drawings are not in iMCP+'s native tools yet."),
-                "paperSVGAnalysis": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                "paperSVGAnalysis": feature(privateEnabled && ready, privateReason ?? bridgeReason),
             ],
             "os": bridge["os"] ?? "",
             "notes": bridge["notes"] ?? 0,
