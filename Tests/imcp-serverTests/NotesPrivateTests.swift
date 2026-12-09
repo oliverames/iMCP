@@ -272,6 +272,14 @@ final class NotesPrivateTests: XCTestCase {
             ("notes_append_rich", ["id": note, "content": "a", "expectedContentHash": "0"]),
             ("notes_create_markdown", ["markdown": "a"]),
             ("notes_recover", ["id": note]),
+            ("notes_create_smart_folder", ["title": "Coding", "queryJSON": .string(smartQueryText)]),
+            (
+                "notes_delete_smart_folder",
+                [
+                    "identifier": "FOLDER-UUID", "ifTitle": "Old", "ifCurrentQueryJSON": .string(smartQueryText),
+                    "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true, "ifRevision": "sha256:abc",
+                ]
+            ),
             (
                 "notes_edit",
                 [
@@ -321,7 +329,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 12)
+        XCTAssertEqual(listed.count, 14)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -1675,6 +1683,265 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNotNil(partial.attribute(.link, at: 20, effectiveRange: nil))
     }
 
+    // MARK: Smart folders
+
+    private var smartQuery: [String: Any] {
+        ["entity": "note", "type": ["and": [["tag": "Coding"]]]]
+    }
+
+    private var smartQueryText: String {
+        "{\"entity\":\"note\",\"type\":{\"and\":[{\"tag\":\"Coding\"}]}}"
+    }
+
+    func testCreateSmartFolderBuilder() throws {
+        let fromText = try request(
+            "notes_create_smart_folder",
+            ["title": "Coding", "queryJSON": smartQueryText, "account": "iCloud"]
+        )
+        XCTAssertEqual(fromText.action, "smartfolder.create")
+        XCTAssertEqual(fromText.args["title"] as? String, "Coding")
+        XCTAssertEqual(fromText.args["account"] as? String, "iCloud")
+        XCTAssertNil(fromText.args["repairExisting"])
+        XCTAssertNil(fromText.args["ifCurrentQueryJSON"])
+
+        // The object form and the name spelling land on the same bridge request.
+        let fromObject = try request(
+            "notes_create_smart_folder",
+            ["name": "Coding", "queryJSON": smartQuery]
+        )
+        XCTAssertEqual(fromObject.args["title"] as? String, "Coding")
+        XCTAssertEqual(fromObject.args["queryJSON"] as? String, fromText.args["queryJSON"] as? String)
+        XCTAssertNil(fromObject.args["account"])
+        let stored = try XCTUnwrap(fromObject.args["queryJSON"] as? String)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["entity"] as? String, "note")
+
+        // The snake spelling carries the same query.
+        let fromSnake = try request(
+            "notes_create_smart_folder",
+            ["title": "Coding", "query_json": smartQueryText, "parent": "Work"]
+        )
+        XCTAssertEqual(fromSnake.args["parent"] as? String, "Work")
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "queryJSON": smartQueryText, "query_json": "{\"entity\":\"note\"}"]
+            )?.code,
+            "invalid_arguments"
+        )
+
+        // Repair takes both halves together, and only together.
+        let repair = try request(
+            "notes_create_smart_folder",
+            [
+                "title": "Coding", "queryJSON": ["entity": "note", "type": ["pinned": true]],
+                "repairExisting": true, "ifCurrentQueryJSON": smartQueryText,
+            ]
+        )
+        XCTAssertEqual(repair.args["repairExisting"] as? Bool, true)
+        XCTAssertEqual(repair.args["ifCurrentQueryJSON"] as? String, fromText.args["queryJSON"] as? String)
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "queryJSON": smartQueryText, "repairExisting": true]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "queryJSON": smartQueryText, "ifCurrentQueryJSON": smartQueryText]
+            )?.code,
+            "invalid_arguments"
+        )
+
+        XCTAssertEqual(
+            failure("notes_create_smart_folder", ["queryJSON": smartQueryText])?.code,
+            "missing_title"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "One\nTwo", "queryJSON": smartQueryText]
+            )?.code,
+            "invalid_title"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "name": "Other", "queryJSON": smartQueryText]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "queryJSON": smartQueryText, "account": "iCloud", "parent": "Work"]
+            )?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure("notes_create_smart_folder", ["title": "Coding"])?.code,
+            "missing_queryJSON"
+        )
+        XCTAssertEqual(
+            failure("notes_create_smart_folder", ["title": "Coding", "queryJSON": "[1,2]"])?.code,
+            "invalid_queryJSON"
+        )
+        XCTAssertEqual(
+            failure("notes_create_smart_folder", ["title": "Coding", "queryJSON": 3])?.code,
+            "invalid_queryJSON"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_smart_folder",
+                ["title": "Coding", "queryJSON": smartQueryText, "folder": "Work"]
+            )?.code,
+            "unknown_property"
+        )
+        XCTAssertTrue(
+            NotesPrivate.isWrite(
+                tool: "notes_create_smart_folder",
+                arguments: ["title": "Coding", "queryJSON": smartQueryText]
+            )
+        )
+    }
+
+    func testDeleteSmartFolderBuilder() throws {
+        let dry = try request(
+            "notes_delete_smart_folder",
+            [
+                "identifier": "FOLDER-UUID", "ifTitle": "Old", "ifCurrentQueryJSON": smartQuery,
+                "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true, "dryRun": true,
+            ]
+        )
+        XCTAssertEqual(dry.action, "smartfolder.delete")
+        XCTAssertEqual(dry.args["identifier"] as? String, "FOLDER-UUID")
+        XCTAssertEqual(dry.args["dryRun"] as? Bool, true)
+        XCTAssertTrue(dry.args["ifParentIdentifier"] is NSNull)
+        XCTAssertNil(dry.args["ifRevision"])
+        let stored = try XCTUnwrap(dry.args["ifCurrentQueryJSON"] as? String)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any])
+        XCTAssertEqual(parsed["entity"] as? String, "note")
+
+        // The apply carries the parent guard and the dry run's revision.
+        let apply = try request(
+            "notes_delete_smart_folder",
+            [
+                "id": "x-coredata://STORE/ICFolder/p7", "if_title": "Old",
+                "if_current_query_json": smartQueryText, "ifAccountIdentifier": "ACCOUNT-UUID",
+                "ifParentIdentifier": "PARENT-UUID", "ifRevision": "sha256:abc",
+            ]
+        )
+        XCTAssertEqual(apply.args["identifier"] as? String, "x-coredata://STORE/ICFolder/p7")
+        XCTAssertEqual(apply.args["ifTitle"] as? String, "Old")
+        XCTAssertEqual(apply.args["ifParentIdentifier"] as? String, "PARENT-UUID")
+        XCTAssertEqual(apply.args["ifRevision"] as? String, "sha256:abc")
+        XCTAssertEqual(apply.args["dryRun"] as? Bool, false)
+
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_delete_smart_folder", arguments: ["dryRun": true]))
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_delete_smart_folder", arguments: ["dry_run": true]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_delete_smart_folder", arguments: ["dryRun": false]))
+        XCTAssertTrue(NotesPrivate.isWrite(tool: "notes_delete_smart_folder", arguments: [:]))
+
+        func refusal(_ args: [String: Any]) -> String? { failure("notes_delete_smart_folder", args)?.code }
+        let base: [String: Any] = [
+            "identifier": "FOLDER-UUID", "ifTitle": "Old", "ifCurrentQueryJSON": smartQueryText,
+            "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true,
+        ]
+        XCTAssertEqual(
+            refusal(base.merging(["dryRun": true, "ifRevision": "sha256:abc"]) { _, new in new }),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(refusal(base), "missing_ifRevision")
+        XCTAssertEqual(
+            refusal(base.merging(["ifParentIdentifier": "PARENT-UUID", "dryRun": true]) { _, new in new }),
+            "invalid_arguments"
+        )
+        var noParent = base
+        noParent.removeValue(forKey: "ifRoot")
+        XCTAssertEqual(refusal(noParent.merging(["dryRun": true]) { _, new in new }), "missing_ifParentIdentifier")
+        var noID = base
+        noID.removeValue(forKey: "identifier")
+        XCTAssertEqual(refusal(noID.merging(["dryRun": true]) { _, new in new }), "missing_identifier")
+        var noTitle = base
+        noTitle.removeValue(forKey: "ifTitle")
+        XCTAssertEqual(refusal(noTitle.merging(["dryRun": true]) { _, new in new }), "missing_ifTitle")
+        var noAccount = base
+        noAccount.removeValue(forKey: "ifAccountIdentifier")
+        XCTAssertEqual(refusal(noAccount.merging(["dryRun": true]) { _, new in new }), "missing_ifAccountIdentifier")
+        var noQuery = base
+        noQuery.removeValue(forKey: "ifCurrentQueryJSON")
+        XCTAssertEqual(refusal(noQuery.merging(["dryRun": true]) { _, new in new }), "missing_ifCurrentQueryJSON")
+        XCTAssertEqual(
+            refusal(base.merging(["id": "OTHER-UUID", "dryRun": true]) { _, new in new }),
+            "invalid_arguments"
+        )
+    }
+
+    func testSmartFolderWritesFollowTheChangeSettingAndDryRunsDoNot() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        var seen: [NotesPrivate.Request] = []
+        let bridge: NotesPrivate.Bridge = { request in
+            seen.append(request)
+            if request.args["dryRun"] as? Bool == true {
+                return ["status": "planned", "dryRun": true, "revisionBefore": "sha256:plan"]
+            }
+            return ["identifier": "FOLDER-UUID", "verified": false]
+        }
+        do {
+            _ = try await NotesPrivate.run(
+                tool: "notes_create_smart_folder",
+                arguments: ["title": "Coding", "queryJSON": smartQueryText],
+                defaults: defaults,
+                bridge: bridge
+            )
+            XCTFail("expected a refusal")
+        } catch let error as NotesPrivate.Failure {
+            XCTAssertEqual(error.code, "writes_disabled")
+        }
+        XCTAssertTrue(seen.isEmpty, "a refused create must not reach the bridge")
+
+        let planned = try await NotesPrivate.run(
+            tool: "notes_delete_smart_folder",
+            arguments: [
+                "identifier": "FOLDER-UUID", "ifTitle": "Old", "ifCurrentQueryJSON": smartQueryText,
+                "ifAccountIdentifier": "ACCOUNT-UUID", "ifRoot": true, "dryRun": true,
+            ],
+            defaults: defaults,
+            bridge: bridge
+        )
+        XCTAssertEqual(seen.first?.action, "smartfolder.delete")
+        XCTAssertEqual(planned["revisionBefore"] as? String, "sha256:plan")
+        XCTAssertNil(planned["verified"], "a dry run is a read, so nothing is shaped as a write")
+
+        NotesWriteTools.setWritesEnabled(true, in: defaults)
+        let created = try await NotesPrivate.run(
+            tool: "notes_create_smart_folder",
+            arguments: ["title": "Coding", "queryJSON": smartQueryText],
+            defaults: defaults,
+            bridge: bridge
+        )
+        XCTAssertEqual(seen.last?.action, "smartfolder.create")
+        XCTAssertEqual(created["verified"] as? Bool, false)
+        XCTAssertNotNil(created["warning"] as? String, "an unverified write read back warns")
+    }
+
+    func testSmartFolderToolsAreOfferedAsWrites() throws {
+        let tools = NotesPrivateTools.all(defaults: suite())
+        for name in ["notes_create_smart_folder", "notes_delete_smart_folder"] {
+            let tool = try XCTUnwrap(tools.first { $0.name == name }, name)
+            XCTAssertEqual(tool.annotations.readOnlyHint, false, name)
+            let data = try JSONEncoder().encode(tool.inputSchema)
+            let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], name)
+            XCTAssertEqual(schema["type"] as? String, "object", name)
+        }
+        let delete = try XCTUnwrap(tools.first { $0.name == "notes_delete_smart_folder" })
+        XCTAssertEqual(delete.annotations.destructiveHint, true)
+        let create = try XCTUnwrap(tools.first { $0.name == "notes_create_smart_folder" })
+        XCTAssertEqual(create.annotations.destructiveHint, false)
+    }
 }
 
 /// A note held in memory, which records every change that iMCP asks Notes for.
@@ -1960,4 +2227,5 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(offFeatures?["smartFolders"]?["available"] as? Bool, true)
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_status", arguments: [:]))
     }
+
 }

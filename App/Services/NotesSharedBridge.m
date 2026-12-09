@@ -1510,6 +1510,1328 @@ static id findFolderByID(NSManagedObjectContext *moc, NSString *ident) {
     return found;
 }
 
+#pragma mark - Smart folders
+
+// Create, repair, and delete of native smart folders, ported from the Notes
+// engine helper's smart-folder core (notesctl-private.m: the create handler,
+// the delete plan/apply pair, and the query validation behind them). The
+// engine runs in its own process over its own Core Data stack; this bridge
+// drives the same ICFolder factories and the same ICQueryObjC validation on
+// Notes' shared context, the context every other write here uses, and
+// verifies through freshContext() the way readFresh verifies notes.
+//
+// Validation ported: canonical JSON, the {entity,type} document shape, the
+// outer deleted-wrapper stripping, the filter allowlist with its per-filter
+// shape checks, tag resolution by standardized name and folder resolution by
+// identifier against the destination account, and NotesShared's own
+// validation on a throwaway folder (can-be-edited, a predicate, filter and
+// tag selection resolution, and regeneration to the native canonical form
+// the folder is stored and verified in).
+//
+// Intentionally not ported: the engine's generic scopeGuard snapshot (the
+// destination account or parent and the title/query guards are checked in
+// this call instead), its optimistic-locking save policy (the shared
+// context saves as it does for every other write here), its cloud-push
+// accounting fields, and its test-failure injection switches.
+
+typedef void (*VShort)(id, SEL, short);
+typedef struct {
+    NSUInteger nodes;
+    NSUInteger filters;
+} SmartQueryState;
+
+static const NSUInteger kSmartQueryMaxDepth = 64;
+static const NSUInteger kSmartQueryMaxNodes = 512;
+static const NSUInteger kSmartQueryMaxFilters = 256;
+
+static BOOL smartIsJSONBool(id value) {
+    return [value isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID();
+}
+
+static BOOL smartBool0(id obj, SEL sel) { return obj && [obj respondsToSelector:sel] ? sendB0(obj, sel) : NO; }
+static NSUInteger smartUInteger0(id obj, SEL sel) { return obj && [obj respondsToSelector:sel] ? ((UL0)objc_msgSend)(obj, sel) : 0; }
+static id smartObj0(id obj, SEL sel) { return obj && [obj respondsToSelector:sel] ? send0(obj, sel) : nil; }
+
+static NSArray *smartFetchAll(NSManagedObjectContext *moc, NSString *entity) {
+    NSFetchRequest *request = [NSFetchRequest fetchRequestWithEntityName:entity];
+    return [moc executeFetchRequest:request error:nil] ?: @[];
+}
+
+static NSString *smartObjectIdentifier(id obj) {
+    if (!obj) return @"";
+    NSString *ident = strVal(obj, @"identifier");
+    if (ident.length) return ident;
+    id uuid = smartObj0(obj, SEL_(uuid));
+    if ([uuid isKindOfClass:[NSUUID class]] && [(NSUUID *)uuid UUIDString].length) return [(NSUUID *)uuid UUIDString];
+    NSString *contentIdentifier = strVal(obj, @"contentIdentifier");
+    return contentIdentifier.length ? contentIdentifier : @"";
+}
+
+static BOOL smartSameRecord(id left, id right) {
+    if (!left || !right) return NO;
+    if (left == right || [left isEqual:right]) return YES;
+    if ([left isKindOfClass:[NSManagedObject class]] && [right isKindOfClass:[NSManagedObject class]]) {
+        NSManagedObjectID *leftID = [(NSManagedObject *)left objectID];
+        NSManagedObjectID *rightID = [(NSManagedObject *)right objectID];
+        if (leftID && rightID && [leftID isEqual:rightID]) return YES;
+    }
+    NSString *leftIdentifier = smartObjectIdentifier(left);
+    NSString *rightIdentifier = smartObjectIdentifier(right);
+    return leftIdentifier.length && rightIdentifier.length && [leftIdentifier isEqualToString:rightIdentifier];
+}
+
+static BOOL smartIsMarkedForDeletion(id obj) { return boolVal(obj, @"markedForDeletion"); }
+
+static id smartFolderAccount(id folder) { return folder ? safeValue(folder, @"account") : nil; }
+
+static id smartFolderParent(id folder) {
+    if ([folder isKindOfClass:[NSManagedObject class]]) {
+        NSDictionary *relationships = [(NSManagedObject *)folder entity].relationshipsByName;
+        for (NSString *key in @[ @"parent", @"parentFolder" ]) {
+            if (!relationships[key]) continue;
+            id parent = safeValue(folder, key);
+            return parent && parent != [NSNull null] ? parent : nil;
+        }
+    }
+    for (NSString *name in @[ @"parentFolder", @"parent" ]) {
+        SEL sel = NSSelectorFromString(name);
+        if ([folder respondsToSelector:sel]) {
+            id parent = send0(folder, sel);
+            return parent && parent != [NSNull null] ? parent : nil;
+        }
+    }
+    fail(@"notes_private_changed", @"ICFolder parent relationship is unavailable. Apple probably changed it in this macOS update.");
+    return nil;
+}
+
+static NSInteger smartFolderTypeOf(id folder) {
+    if (!folder) return NSIntegerMin;
+    id value = safeValue(folder, @"folderType");
+    return [value respondsToSelector:@selector(integerValue)] ? [value integerValue] : NSIntegerMin;
+}
+
+static NSDate *smartFolderDateOf(id folder, NSString *key) {
+    if (!folder || !key.length) return nil;
+    id value = safeValue(folder, key);
+    return [value isKindOfClass:[NSDate class]] ? value : nil;
+}
+
+static NSString *smartFolderQueryJSONOf(id folder) {
+    if (!folder) return nil;
+    @try {
+        id value = [folder respondsToSelector:SEL_(smartFolderQueryJSON)] ? send0(folder, SEL_(smartFolderQueryJSON)) : safeValue(folder, @"smartFolderQueryJSON");
+        return [value isKindOfClass:[NSString class]] ? value : nil;
+    } @catch (NSException *ex) {
+        return nil;
+    }
+}
+
+/// Asks Notes to upload a changed folder, as the factories leave its change count at zero.
+static void smartBumpChangeCount(id obj, NSString *reason) {
+    if (!obj) return;
+    @try {
+        if ([obj respondsToSelector:SEL_(updateChangeCountWithReason:)]) {
+            sendV1(obj, SEL_(updateChangeCountWithReason:), reason ?: @"imcp smart folder");
+        } else if ([obj respondsToSelector:SEL_(updateModificationDateAndChangeCount)]) {
+            sendV0(obj, SEL_(updateModificationDateAndChangeCount));
+        }
+    } @catch (NSException *ex) {}
+}
+
+/// Stamps the last-writer-wins timestamp -setTitle: never sets, without which a sync echo can drop the title.
+static BOOL smartStampTitleModification(id folder) {
+    if (![folder respondsToSelector:SEL_(setDateForLastTitleModification:)]) return NO;
+    @try {
+        sendV1(folder, SEL_(setDateForLastTitleModification:), [NSDate date]);
+    } @catch (NSException *ex) {
+        return NO;
+    }
+    return YES;
+}
+
+/// Stamps the parent pointer's timestamp the factory leaves nil, without which the first server echo drops the parent.
+static BOOL smartStampParentReference(id folder) {
+    if (![folder respondsToSelector:SEL_(setParentModificationDate:)]) return NO;
+    @try {
+        sendV1(folder, SEL_(setParentModificationDate:), [NSDate date]);
+    } @catch (NSException *ex) {
+        return NO;
+    }
+    return YES;
+}
+
+/// Why this macOS cannot drive smart folders here, or nil when it can. Creation needs the
+/// factories and the ICQueryObjC validation the query check runs on; deletion needs only the
+/// mutation and relationship surface its tombstone and read-back use.
+static NSString *smartFolderCapabilityReason(NSManagedObjectContext *moc, BOOL creation) {
+    if (!moc) return @"Notes context is unavailable";
+    Class folderClass = NSClassFromString(@"ICFolder");
+    NSEntityDescription *folderEntity = [NSEntityDescription entityForName:@"ICFolder" inManagedObjectContext:moc];
+    if (!folderClass || !folderEntity) return @"ICFolder entity is unavailable";
+    if (creation && (![folderClass respondsToSelector:SEL_(newFolderInAccount:)] || ![folderClass respondsToSelector:SEL_(newFolderInParentFolder:)])) {
+        return @"ICFolder smart-folder factories are unavailable";
+    }
+    if (![folderClass instancesRespondToSelector:SEL_(setTitle:)] ||
+        ![folderClass instancesRespondToSelector:SEL_(setFolderType:)] ||
+        ![folderClass instancesRespondToSelector:SEL_(markForDeletion)]) {
+        return @"ICFolder smart-folder mutation APIs are unavailable";
+    }
+    if (creation && (![folderClass instancesRespondToSelector:SEL_(setSmartFolderQueryJSON:)] ||
+                     ![folderClass instancesRespondToSelector:SEL_(setSmartFolderQueryObjC:)] ||
+                     ![folderClass instancesRespondToSelector:SEL_(smartFolderQueryObjC)])) {
+        return @"ICFolder smart-folder mutation APIs are unavailable";
+    }
+    if (creation) {
+        Class queryClass = NSClassFromString(@"ICQueryObjC");
+        if (!queryClass ||
+            ![queryClass respondsToSelector:SEL_(objc_queryForNotesMatchingFilterSelection:)] ||
+            ![queryClass instancesRespondToSelector:SEL_(canBeEdited)] ||
+            ![queryClass instancesRespondToSelector:SEL_(entityName)] ||
+            ![queryClass instancesRespondToSelector:SEL_(predicate)] ||
+            ![queryClass instancesRespondToSelector:SEL_(filterSelectionWithManagedObjectContext:account:)] ||
+            ![queryClass instancesRespondToSelector:SEL_(tagSelectionWithManagedObjectContext:)]) {
+            return @"ICQuery smart-folder validation APIs are unavailable";
+        }
+        Class hashtagClass = NSClassFromString(@"ICHashtag");
+        if (!hashtagClass || ![hashtagClass respondsToSelector:SEL_(standardizedHashtagRepresentationForDisplayText:)]) {
+            return @"ICHashtag smart-folder resolution APIs are unavailable";
+        }
+    }
+    NSDictionary *attributes = folderEntity.attributesByName;
+    for (NSString *key in @[ @"identifier", @"title", @"smartFolderQueryJSON", @"folderType", @"markedForDeletion" ]) {
+        if (!attributes[key]) return @"ICFolder smart-folder durability fields are unavailable";
+    }
+    if (creation) {
+        for (NSString *key in @[ @"dateForLastTitleModification", @"parentModificationDate" ]) {
+            if (!attributes[key]) return @"ICFolder smart-folder durability fields are unavailable";
+        }
+    }
+    NSDictionary *relationships = folderEntity.relationshipsByName;
+    if (!relationships[@"account"] || (!relationships[@"parent"] && !relationships[@"parentFolder"])) {
+        return @"ICFolder smart-folder destination relationships are unavailable";
+    }
+    if (creation) {
+        Class noteClass = NSClassFromString(@"ICNote");
+        NSEntityDescription *noteEntity = [NSEntityDescription entityForName:@"ICNote" inManagedObjectContext:moc];
+        if (!noteClass || !noteEntity || !noteEntity.relationshipsByName[@"folder"]) {
+            return @"ICNote smart-folder emptiness relationships are unavailable";
+        }
+    }
+    return nil;
+}
+
+static BOOL smartAccountMatches(id account, NSString *accountRef) {
+    if (!account || !accountRef.length) return NO;
+    NSString *identifier = smartObjectIdentifier(account);
+    if (identifier.length && [identifier caseInsensitiveCompare:accountRef] == NSOrderedSame) return YES;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSString *name = strVal(account, @"name");
+    if (name.length) [names addObject:name];
+    for (NSString *selName in @[ @"localizedName", @"accountName" ]) {
+        id value = smartObj0(account, NSSelectorFromString(selName));
+        if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) [names addObject:value];
+    }
+    for (NSString *candidate in names) if ([accountRef isEqualToString:candidate]) return YES;
+    return NO;
+}
+
+/// The account a smart folder goes in: the one a reference names, or the account Notes itself
+/// treats as default, as the engine resolves it.
+static id smartResolveAccount(NSManagedObjectContext *moc, NSString *accountRef) {
+    NSArray *accounts = smartFetchAll(moc, @"ICAccount");
+    if (![accountRef isKindOfClass:[NSString class]] || accountRef.length == 0) {
+        Class accountClass = NSClassFromString(@"ICAccount");
+        id preferred = nil;
+        @try {
+            if (accountClass && [accountClass respondsToSelector:SEL_(defaultAccountInContext:)]) {
+                preferred = send1(accountClass, SEL_(defaultAccountInContext:), moc);
+            }
+        } @catch (NSException *ex) {
+            preferred = nil;
+        }
+        if (preferred && !smartIsMarkedForDeletion(preferred)) return preferred;
+        for (id account in accounts) if (!smartIsMarkedForDeletion(account)) return account;
+        return accounts.firstObject;
+    }
+    for (id candidate in accounts) {
+        if (!smartIsMarkedForDeletion(candidate) && smartAccountMatches(candidate, accountRef)) return candidate;
+    }
+    return nil;
+}
+
+static NSString *smartCanonicalQueryJSON(id queryJSON, NSString **errorOut) {
+    if (![queryJSON isKindOfClass:[NSString class]] || [(NSString *)queryJSON length] == 0) {
+        if (errorOut) *errorOut = @"queryJSON is required";
+        return nil;
+    }
+    NSData *input = [(NSString *)queryJSON dataUsingEncoding:NSUTF8StringEncoding];
+    NSError *parseError = nil;
+    id object = input ? [NSJSONSerialization JSONObjectWithData:input options:0 error:&parseError] : nil;
+    if (![object isKindOfClass:[NSDictionary class]]) {
+        if (errorOut) *errorOut = parseError.localizedDescription ?: @"queryJSON must encode a JSON object";
+        return nil;
+    }
+    NSError *writeError = nil;
+    NSData *canonical = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:&writeError];
+    if (!canonical || writeError) {
+        if (errorOut) *errorOut = writeError.localizedDescription ?: @"queryJSON could not be canonicalized";
+        return nil;
+    }
+    return [[NSString alloc] initWithData:canonical encoding:NSUTF8StringEncoding];
+}
+
+static BOOL smartExactlyKeys(NSDictionary *dictionary, NSArray<NSString *> *keys) {
+    return [dictionary isKindOfClass:[NSDictionary class]] && dictionary.count == keys.count &&
+        [[NSSet setWithArray:dictionary.allKeys] isEqualToSet:[NSSet setWithArray:keys]];
+}
+
+static BOOL smartJSONInteger(id value, NSInteger minimum, NSInteger maximum) {
+    if (![value isKindOfClass:[NSNumber class]] || smartIsJSONBool(value)) return NO;
+    double number = [value doubleValue];
+    return isfinite(number) && floor(number) == number && number >= minimum && number <= maximum;
+}
+
+static BOOL smartJSONFiniteNumber(id value) {
+    return [value isKindOfClass:[NSNumber class]] && !smartIsJSONBool(value) && isfinite([value doubleValue]);
+}
+
+static NSString *smartStandardizedTag(NSString *requested) {
+    Class hashtagClass = NSClassFromString(@"ICHashtag");
+    if (!hashtagClass || ![hashtagClass respondsToSelector:SEL_(standardizedHashtagRepresentationForDisplayText:)]) {
+        fail(@"notes_private_changed", @"ICHashtag standardizedHashtagRepresentationForDisplayText: is unavailable. Apple probably changed it in this macOS update.");
+    }
+    id value = send1(hashtagClass, SEL_(standardizedHashtagRepresentationForDisplayText:), requested);
+    return [value isKindOfClass:[NSString class]] && [(NSString *)value length] ? value : nil;
+}
+
+static NSArray *smartTagsMatching(NSString *standardized, id account, NSManagedObjectContext *moc, BOOL inDestinationAccount, NSString **errorOut) {
+    NSFetchRequest *request = [NSFetchRequest fetchRequestWithEntityName:@"ICHashtag"];
+    NSError *fetchError = nil;
+    NSArray *tags = [moc executeFetchRequest:request error:&fetchError];
+    if (!tags) {
+        if (errorOut) *errorOut = fetchError.localizedDescription ?: @"Could not query native hashtags";
+        return nil;
+    }
+    NSMutableArray *matches = [NSMutableArray array];
+    for (id tag in tags) {
+        if (smartIsMarkedForDeletion(tag) || ![standardized isEqualToString:strVal(tag, @"standardizedContent")]) continue;
+        BOOL sameAccount = smartSameRecord(safeValue(tag, @"account"), account);
+        if (sameAccount == inDestinationAccount) [matches addObject:tag];
+    }
+    return matches;
+}
+
+static NSString *smartResolveTag(NSString *requested, id account, NSManagedObjectContext *moc, NSMutableArray<NSDictionary *> *resolvedTags, NSMutableSet<NSString *> *reportedTags) {
+    if (![requested isKindOfClass:[NSString class]] || !requested.length || requested.length > 1024 ||
+        ![requested isEqualToString:[requested stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]] ||
+        [requested rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+        fail(@"invalid_request", @"Smart-folder tag filters require a non-empty tag name");
+    }
+    NSString *standardized = smartStandardizedTag(requested);
+    if (!standardized.length) {
+        fail(@"invalid_request", [NSString stringWithFormat:@"Smart-folder tag '%@' could not be standardized", requested]);
+    }
+    NSString *lookupError = nil;
+    NSArray *matches = smartTagsMatching(standardized, account, moc, YES, &lookupError);
+    if (!matches) fail(@"verification_failed", lookupError ?: @"Could not query native hashtags");
+    if (matches.count > 1) {
+        fail(@"conflict", [NSString stringWithFormat:@"Tag #%@ is ambiguous in the destination account", [requested hasPrefix:@"#"] ? [requested substringFromIndex:1] : requested]);
+    }
+    if (matches.count == 0) {
+        NSArray *crossAccount = smartTagsMatching(standardized, account, moc, NO, &lookupError);
+        if (!crossAccount) fail(@"verification_failed", lookupError ?: @"Could not query native hashtags");
+        fail(@"invalid_request", crossAccount.count
+            ? [NSString stringWithFormat:@"Tag #%@ exists only in another account", [requested hasPrefix:@"#"] ? [requested substringFromIndex:1] : requested]
+            : [NSString stringWithFormat:@"Tag #%@ does not exist in the destination account", [requested hasPrefix:@"#"] ? [requested substringFromIndex:1] : requested]);
+    }
+    id tag = matches.firstObject;
+    if (![reportedTags containsObject:standardized]) {
+        NSString *identifier = smartObjectIdentifier(tag);
+        NSString *displayText = strVal(tag, @"displayText");
+        if (!identifier.length || !displayText.length) {
+            fail(@"internal_error", @"Resolved smart-folder tag has incomplete native metadata");
+        }
+        [reportedTags addObject:standardized];
+        [resolvedTags addObject:@{ @"requested" : requested, @"standardizedContent" : standardized, @"displayText" : displayText, @"identifier" : identifier }];
+    }
+    return standardized;
+}
+
+static NSString *smartResolveFolderIdentifier(NSString *requested, id account, NSManagedObjectContext *moc) {
+    if (![requested isKindOfClass:[NSString class]] || !requested.length || requested.length > 1024 ||
+        ![requested isEqualToString:[requested stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]] ||
+        [requested rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+        fail(@"invalid_request", @"Smart-folder folder filters require an exact stable identifier");
+    }
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:requested];
+    NSString *identifier = uuid ? uuid.UUIDString.uppercaseString : requested;
+    NSMutableArray *destinationMatches = [NSMutableArray array];
+    NSMutableArray *otherAccountMatches = [NSMutableArray array];
+    for (id folder in smartFetchAll(moc, @"ICFolder")) {
+        if (smartIsMarkedForDeletion(folder) || ![identifier isEqualToString:smartObjectIdentifier(folder)]) continue;
+        if (!account || smartSameRecord(smartFolderAccount(folder), account)) {
+            [destinationMatches addObject:folder];
+        } else {
+            [otherAccountMatches addObject:folder];
+        }
+    }
+    if (destinationMatches.count > 1) fail(@"conflict", @"Folder filter identifier is ambiguous in the destination account");
+    if (destinationMatches.count == 0) {
+        fail(@"invalid_request", otherAccountMatches.count ? @"Folder filter belongs to another account" : @"Folder filter identifier was not found in the destination account");
+    }
+    id folder = destinationMatches.firstObject;
+    if (smartFolderTypeOf(folder) != 0) fail(@"invalid_request", @"Folder filters may target only active ordinary folders");
+    return smartObjectIdentifier(folder);
+}
+
+static id smartNormalizeFilterNode(id node, id account, NSManagedObjectContext *moc, NSUInteger depth, SmartQueryState *state, NSMutableArray<NSDictionary *> *resolvedTags, NSMutableSet<NSString *> *reportedTags) {
+    if (depth > kSmartQueryMaxDepth || ++state->nodes > kSmartQueryMaxNodes) {
+        fail(@"invalid_request", @"Smart-folder query exceeds the supported complexity limit");
+    }
+    if (![node isKindOfClass:[NSDictionary class]] || [(NSDictionary *)node count] != 1) {
+        fail(@"invalid_request", @"Every smart-folder query clause must be a one-key object");
+    }
+    NSDictionary *clause = (NSDictionary *)node;
+    NSString *key = clause.allKeys.firstObject;
+    id value = clause[key];
+    if ([key isEqualToString:@"and"] || [key isEqualToString:@"or"]) {
+        if (![value isKindOfClass:[NSArray class]] || [(NSArray *)value count] == 0) {
+            fail(@"invalid_request", @"Smart-folder and/or operators require a non-empty clause array");
+        }
+        NSMutableArray *children = [NSMutableArray array];
+        for (id child in (NSArray *)value) {
+            [children addObject:smartNormalizeFilterNode(child, account, moc, depth + 1, state, resolvedTags, reportedTags)];
+        }
+        return @{ key : children };
+    }
+    if ([key isEqualToString:@"not"]) {
+        return @{ key : smartNormalizeFilterNode(value, account, moc, depth + 1, state, resolvedTags, reportedTags) };
+    }
+    if (++state->filters > kSmartQueryMaxFilters) {
+        fail(@"invalid_request", @"Smart-folder query has too many filters");
+    }
+    NSSet *booleanFilters = [NSSet setWithArray:@[
+        @"checklist", @"checklistInProgress", @"checklistCompleted", @"attachment", @"pinned",
+        @"systemPaper", @"passwordProtected", @"shared", @"mention", @"tagged", @"deleted",
+    ]];
+    if ([booleanFilters containsObject:key]) {
+        if (!smartIsJSONBool(value)) {
+            fail(@"invalid_request", [NSString stringWithFormat:@"Smart-folder %@ filter must be true or false", key]);
+        }
+        return clause;
+    }
+    if ([key isEqualToString:@"attachmentSection"]) {
+        if (!smartJSONInteger(value, 1, 7)) {
+            fail(@"invalid_request", @"Smart-folder attachmentSection must be an integer from 1 to 7");
+        }
+        return clause;
+    }
+    if ([key isEqualToString:@"tag"]) {
+        return @{ key : smartResolveTag(value, account, moc, resolvedTags, reportedTags) };
+    }
+    if ([key isEqualToString:@"folder"]) {
+        return @{ key : smartResolveFolderIdentifier(value, account, moc) };
+    }
+    if ([key isEqualToString:@"creationDateRelativeRange"] || [key isEqualToString:@"modificationDateRelativeRange"]) {
+        BOOL builtIn = [value isKindOfClass:[NSDictionary class]] && smartExactlyKeys(value, @[ @"type" ]) && smartJSONInteger(value[@"type"], 0, 5);
+        BOOL custom = [value isKindOfClass:[NSDictionary class]] && smartExactlyKeys(value, @[ @"type", @"customAmount", @"customUnit" ]) &&
+            smartJSONInteger(value[@"type"], 6, 6) && smartJSONInteger(value[@"customAmount"], 1, NSIntegerMax) && smartJSONInteger(value[@"customUnit"], 0, 4);
+        if (!builtIn && !custom) {
+            fail(@"invalid_request", [NSString stringWithFormat:@"Smart-folder %@ requires type 0...5, or type 6 with a positive customAmount and customUnit 0...4", key]);
+        }
+        return clause;
+    }
+    if ([key isEqualToString:@"creationDateRange"] || [key isEqualToString:@"modificationDateRange"]) {
+        if (![value isKindOfClass:[NSDictionary class]] || !smartExactlyKeys(value, @[ @"fromDate", @"toDate" ]) ||
+            !smartJSONFiniteNumber(value[@"fromDate"]) || !smartJSONFiniteNumber(value[@"toDate"]) ||
+            [value[@"fromDate"] doubleValue] > [value[@"toDate"] doubleValue]) {
+            fail(@"invalid_request", [NSString stringWithFormat:@"Smart-folder %@ requires finite ordered fromDate/toDate values", key]);
+        }
+        return clause;
+    }
+    if ([key isEqualToString:@"sharedParticipant"] || [key isEqualToString:@"mentionParticipant"]) {
+        if (![value isKindOfClass:[NSString class]] || ![(NSString *)value length] || [(NSString *)value length] > 1024 ||
+            [(NSString *)value rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+            fail(@"invalid_request", [NSString stringWithFormat:@"Smart-folder %@ requires a participant identifier", key]);
+        }
+        return clause;
+    }
+    fail(@"invalid_request", [NSString stringWithFormat:@"Unsupported smart-folder query filter: %@", key ?: @"(null)"]);
+    return nil;
+}
+
+static NSSet<NSString *> *smartStringValues(NSString *queryJSON, NSString *key) {
+    NSData *data = [queryJSON dataUsingEncoding:NSUTF8StringEncoding];
+    id object = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (!object) return nil;
+    NSMutableSet<NSString *> *values = [NSMutableSet set];
+    NSMutableArray *pending = [NSMutableArray arrayWithObject:object];
+    NSUInteger visited = 0;
+    while (pending.count) {
+        id node = pending.lastObject;
+        [pending removeLastObject];
+        if (++visited > kSmartQueryMaxNodes) return nil;
+        if ([node isKindOfClass:[NSArray class]]) {
+            [pending addObjectsFromArray:node];
+            continue;
+        }
+        if (![node isKindOfClass:[NSDictionary class]]) continue;
+        for (id candidate in (NSDictionary *)node) {
+            id value = ((NSDictionary *)node)[candidate];
+            if ([candidate isEqual:key] && [value isKindOfClass:[NSString class]]) {
+                [values addObject:value];
+            } else if ([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) {
+                [pending addObject:value];
+            }
+        }
+    }
+    return values;
+}
+
+/// The one-wrapper document NotesShared itself regenerates, or nil with *errorOut set.
+static NSString *smartSingleWrapperQueryJSON(NSString *queryJSON, NSString **errorOut) {
+    NSString *canonical = smartCanonicalQueryJSON(queryJSON, errorOut);
+    NSData *data = [canonical dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *document = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (!smartExactlyKeys(document, @[ @"entity", @"type" ]) || ![document[@"entity"] isEqualToString:@"note"] || ![document[@"type"] isKindOfClass:[NSDictionary class]]) {
+        if (errorOut && !*errorOut) *errorOut = @"NotesShared generated an invalid smart-folder document";
+        return nil;
+    }
+    id body = document[@"type"];
+    BOOL hasDeletedWrapper = NO;
+    BOOL includeRecentlyDeleted = NO;
+    NSUInteger depth = 0;
+    for (; depth < kSmartQueryMaxDepth; depth++) {
+        if (![body isKindOfClass:[NSDictionary class]] || [(NSDictionary *)body count] != 1 || ![body[@"and"] isKindOfClass:[NSArray class]]) break;
+        NSArray *outer = body[@"and"];
+        if (outer.count == 1 && [outer[0] isKindOfClass:[NSDictionary class]]) {
+            body = outer[0];
+            continue;
+        }
+        if (outer.count != 2 || ![outer[0] isKindOfClass:[NSDictionary class]] || !smartExactlyKeys(outer[0], @[ @"deleted" ]) || !smartIsJSONBool(outer[0][@"deleted"])) break;
+        BOOL candidate = [outer[0][@"deleted"] boolValue];
+        if (hasDeletedWrapper && candidate != includeRecentlyDeleted) {
+            if (errorOut) *errorOut = @"NotesShared regeneration changed the deleted filter";
+            return nil;
+        }
+        hasDeletedWrapper = YES;
+        includeRecentlyDeleted = candidate;
+        body = outer[1];
+    }
+    if (depth == kSmartQueryMaxDepth || !hasDeletedWrapper || ![body isKindOfClass:[NSDictionary class]] || [(NSDictionary *)body count] != 1) {
+        if (errorOut && !*errorOut) *errorOut = @"NotesShared generated an invalid smart-folder wrapper";
+        return nil;
+    }
+    id operator = body;
+    if (!body[@"and"] && !body[@"or"]) operator = @{ @"and" : @[ body ] };
+    NSDictionary *singleWrapper = @{ @"entity" : @"note", @"type" : @{ @"and" : @[ @{ @"deleted" : @(includeRecentlyDeleted) }, operator ] } };
+    NSData *result = [NSJSONSerialization dataWithJSONObject:singleWrapper options:NSJSONWritingSortedKeys error:nil];
+    return result ? [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding] : nil;
+}
+
+/// NotesShared's own verdict on a query, proven on a throwaway folder in the destination
+/// account: the query object must be editable with a predicate for notes, its filter and tag
+/// selections must resolve exactly the filters the query names, and regenerating the query
+/// from its selection must give back the same filters in NotesShared's canonical wrapper.
+/// Everything the throwaway inserted is deleted again, unsaved.
+static NSDictionary *smartValidateNativeQuery(NSString *queryJSON, id account, NSManagedObjectContext *moc) {
+    Class folderClass = NSClassFromString(@"ICFolder");
+    Class queryClass = NSClassFromString(@"ICQueryObjC");
+    NSSet<NSString *> *expectedTags = smartStringValues(queryJSON, @"tag");
+    NSSet<NSString *> *expectedFolders = smartStringValues(queryJSON, @"folder");
+    NSSet<NSString *> *expectedSharedParticipants = smartStringValues(queryJSON, @"sharedParticipant");
+    NSSet<NSString *> *expectedMentionParticipants = smartStringValues(queryJSON, @"mentionParticipant");
+    if (!expectedTags || !expectedFolders || !expectedSharedParticipants || !expectedMentionParticipants) {
+        return @{ @"error" : @"Smart-folder query exceeds the supported complexity limit" };
+    }
+    id destinationAccountObjectID = [account isKindOfClass:[NSManagedObject class]] ? [(NSManagedObject *)account objectID] : nil;
+    if (!destinationAccountObjectID) return @{ @"error" : @"Smart-folder account has no object ID" };
+    if (!folderClass || !queryClass) return @{ @"error" : @"NotesShared smart-folder validation classes are unavailable" };
+    id temporaryFolder = nil;
+    NSSet *insertedBeforeValidation = [moc.insertedObjects copy] ?: [NSSet set];
+    @try {
+        temporaryFolder = send1(folderClass, SEL_(newFolderInAccount:), account);
+        if (!temporaryFolder) return @{ @"error" : @"Could not create a native query validator" };
+        sendV1(temporaryFolder, SEL_(setSmartFolderQueryJSON:), queryJSON);
+        need(temporaryFolder, SEL_(setFolderType:));
+        ((VShort)objc_msgSend)(temporaryFolder, SEL_(setFolderType:), (short)2);
+        id query = smartObj0(temporaryFolder, SEL_(smartFolderQueryObjC));
+        if (!query || !smartBool0(query, SEL_(canBeEdited)) || !smartObj0(query, SEL_(predicate))) {
+            return @{ @"error" : @"NotesShared rejected the smart-folder query" };
+        }
+        NSString *entityName = smartObj0(query, SEL_(entityName));
+        if (![entityName isKindOfClass:[NSString class]] || ![entityName isEqualToString:@"ICNote"]) {
+            return @{ @"error" : @"NotesShared resolved the wrong query entity" };
+        }
+        need(query, SEL_(filterSelectionWithManagedObjectContext:account:));
+        id filterSelection = ((F2)objc_msgSend)(query, SEL_(filterSelectionWithManagedObjectContext:account:), moc, destinationAccountObjectID);
+        if (!filterSelection || !smartBool0(filterSelection, SEL_(isValid)) || smartBool0(filterSelection, SEL_(isEmpty)) || smartBool0(filterSelection, SEL_(hasEmptySelection))) {
+            return @{ @"error" : @"NotesShared could not resolve every smart-folder filter" };
+        }
+        for (NSString *selectorName in @[ @"emptyFilterTypeSelections", @"invalidFilterTypeSelectionCombinations", @"incompatibleLockedNotesFilterTypeSelections" ]) {
+            id values = smartObj0(filterSelection, NSSelectorFromString(selectorName));
+            if ([values respondsToSelector:@selector(count)] && [values count]) {
+                return @{ @"error" : @"NotesShared reports incompatible smart-folder filters" };
+            }
+        }
+        NSArray *filterTypes = smartObj0(filterSelection, SEL_(filterTypeSelections));
+        if (![filterTypes isKindOfClass:[NSArray class]] || !filterTypes.count) {
+            return @{ @"error" : @"NotesShared produced no smart-folder filter types" };
+        }
+        NSMutableSet<NSString *> *nativeFolderIdentifiers = [NSMutableSet set];
+        NSMutableSet<NSString *> *nativeSharedParticipants = [NSMutableSet set];
+        NSMutableSet<NSString *> *nativeMentionParticipants = [NSMutableSet set];
+        for (id filter in filterTypes ?: @[]) {
+            if (smartBool0(filter, SEL_(isEmpty))) {
+                return @{ @"error" : @"NotesShared left a smart-folder filter unresolved" };
+            }
+            id unresolved = smartObj0(filter, SEL_(unresolvedParticipants));
+            if ([unresolved respondsToSelector:@selector(count)] && [unresolved count]) {
+                return @{ @"error" : @"Smart-folder participant filter is unresolved" };
+            }
+            NSUInteger filterType = smartUInteger0(filter, SEL_(filterType));
+            if (filterType == 7) {
+                id identifiers = smartObj0(filter, SEL_(folderIdentifiers));
+                if ([identifiers respondsToSelector:@selector(allObjects)]) {
+                    [nativeFolderIdentifiers addObjectsFromArray:[identifiers allObjects]];
+                } else if ([identifiers isKindOfClass:[NSArray class]]) {
+                    [nativeFolderIdentifiers addObjectsFromArray:identifiers];
+                }
+            }
+            if (filterType == 3 || filterType == 4) {
+                id filterAccountObjectID = smartObj0(filter, SEL_(accountObjectID));
+                if (!filterAccountObjectID || ![filterAccountObjectID isEqual:destinationAccountObjectID]) {
+                    return @{ @"error" : @"Smart-folder participant filter resolved in another account" };
+                }
+                id participantUserIDs = smartObj0(filter, SEL_(participantUserIDs));
+                NSMutableSet *destination = filterType == 3 ? nativeSharedParticipants : nativeMentionParticipants;
+                if ([participantUserIDs respondsToSelector:@selector(allObjects)]) {
+                    [destination addObjectsFromArray:[participantUserIDs allObjects]];
+                }
+            }
+        }
+        if (![nativeFolderIdentifiers isEqualToSet:expectedFolders]) {
+            return @{ @"error" : @"NotesShared resolved different smart-folder folders" };
+        }
+        if (![nativeSharedParticipants isEqualToSet:expectedSharedParticipants] || ![nativeMentionParticipants isEqualToSet:expectedMentionParticipants]) {
+            return @{ @"error" : @"NotesShared resolved different smart-folder participants" };
+        }
+        need(query, SEL_(tagSelectionWithManagedObjectContext:));
+        id tagSelection = send1(query, SEL_(tagSelectionWithManagedObjectContext:), moc);
+        NSMutableSet<NSString *> *nativeTags = [NSMutableSet set];
+        for (NSString *selectorName in @[ @"unresolvedTagIdentifiers", @"unresolvedIncludedTagIdentifiers", @"unresolvedExcludedTagIdentifiers" ]) {
+            id unresolved = smartObj0(tagSelection, NSSelectorFromString(selectorName));
+            if ([unresolved respondsToSelector:@selector(count)] && [unresolved count]) {
+                return @{ @"error" : @"Smart-folder tag filter is unresolved" };
+            }
+        }
+        for (NSString *selectorName in @[ @"includedTagIdentifiers", @"excludedTagIdentifiers" ]) {
+            id identifiers = smartObj0(tagSelection, NSSelectorFromString(selectorName));
+            if ([identifiers respondsToSelector:@selector(allObjects)]) {
+                [nativeTags addObjectsFromArray:[identifiers allObjects]];
+            } else if ([identifiers isKindOfClass:[NSArray class]]) {
+                [nativeTags addObjectsFromArray:identifiers];
+            }
+        }
+        if (![nativeTags isEqualToSet:expectedTags]) {
+            return @{ @"error" : @"NotesShared resolved different smart-folder tags" };
+        }
+        for (NSString *standardized in expectedTags) {
+            NSString *lookupError = nil;
+            NSArray *matches = smartTagsMatching(standardized, account, moc, YES, &lookupError);
+            if (!matches) return @{ @"error" : lookupError ?: @"Could not query native hashtags" };
+            if (matches.count != 1) return @{ @"error" : @"Smart-folder tag is not unique in the destination account" };
+        }
+        need(queryClass, SEL_(objc_queryForNotesMatchingFilterSelection:));
+        id regeneratedQuery = send1(queryClass, SEL_(objc_queryForNotesMatchingFilterSelection:), filterSelection);
+        if (!regeneratedQuery || !smartBool0(regeneratedQuery, SEL_(canBeEdited)) || !smartObj0(regeneratedQuery, SEL_(predicate))) {
+            return @{ @"error" : @"NotesShared could not regenerate the smart-folder query" };
+        }
+        sendV1(temporaryFolder, SEL_(setSmartFolderQueryObjC:), regeneratedQuery);
+        NSString *regeneratedJSON = smartFolderQueryJSONOf(temporaryFolder);
+        NSString *canonicalError = nil;
+        NSString *nativeCanonicalJSON = smartSingleWrapperQueryJSON(regeneratedJSON, &canonicalError);
+        if (!nativeCanonicalJSON.length) {
+            return @{ @"error" : canonicalError ?: @"NotesShared generated invalid smart-folder JSON" };
+        }
+        for (NSString *key in @[ @"tag", @"folder", @"sharedParticipant", @"mentionParticipant" ]) {
+            if (![smartStringValues(queryJSON, key) isEqualToSet:smartStringValues(nativeCanonicalJSON, key)]) {
+                return @{ @"error" : @"NotesShared regeneration changed smart-folder semantics" };
+            }
+        }
+        sendV1(temporaryFolder, SEL_(setSmartFolderQueryJSON:), nativeCanonicalJSON);
+        id nativeQuery = smartObj0(temporaryFolder, SEL_(smartFolderQueryObjC));
+        need(nativeQuery, SEL_(filterSelectionWithManagedObjectContext:account:));
+        id nativeSelection = ((F2)objc_msgSend)(nativeQuery, SEL_(filterSelectionWithManagedObjectContext:account:), moc, destinationAccountObjectID);
+        NSArray *nativeFilterTypes = smartObj0(nativeSelection, SEL_(filterTypeSelections));
+        if (!nativeQuery || !nativeSelection || !smartBool0(nativeSelection, SEL_(isValid)) || ![nativeFilterTypes isKindOfClass:[NSArray class]] || nativeFilterTypes.count != filterTypes.count) {
+            return @{ @"error" : @"NotesShared regeneration changed smart-folder filter types" };
+        }
+        return @{
+            @"nativeQueryValidated" : @YES,
+            @"nativeMinimumSupportedVersion" : @(smartUInteger0(nativeQuery, SEL_(minimumSupportedVersion))),
+            @"nativeFilterTypeCount" : @(nativeFilterTypes.count),
+            @"nativeCanonicalQueryJSON" : nativeCanonicalJSON,
+        };
+    } @catch (NSException *ex) {
+        return @{ @"error" : [NSString stringWithFormat:@"NotesShared rejected the smart-folder query: %@", ex.reason ?: ex.name] };
+    } @finally {
+        // +newFolderInAccount: also inserts the folder's ICCloudState, and deleting the
+        // unsaved folder would leave that row to be saved with no owner. Remove it all.
+        for (NSManagedObject *object in moc.insertedObjects.allObjects) {
+            if (![insertedBeforeValidation containsObject:object]) [moc deleteObject:object];
+        }
+        [moc processPendingChanges];
+    }
+}
+
+/// The requested query canonicalized, normalized, resolved against the destination account,
+/// and validated by NotesShared: the form to store, with the receipt fields the caller reports.
+static NSDictionary *smartRequireResolvedQuery(id queryJSONValue, id account, NSManagedObjectContext *moc) {
+    NSString *error = nil;
+    NSString *requestedCanonical = smartCanonicalQueryJSON(queryJSONValue, &error);
+    if (!requestedCanonical.length) fail(@"invalid_request", error ?: @"queryJSON is invalid");
+    NSData *data = [requestedCanonical dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *document = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (!smartExactlyKeys(document, @[ @"entity", @"type" ]) || ![document[@"entity"] isKindOfClass:[NSString class]] || ![document[@"entity"] isEqualToString:@"note"] || ![document[@"type"] isKindOfClass:[NSDictionary class]]) {
+        fail(@"invalid_request", @"Smart-folder query must contain only entity=note and a type object");
+    }
+    id body = document[@"type"];
+    BOOL includeRecentlyDeleted = NO;
+    BOOL hasOuterDeletedWrapper = NO;
+    NSUInteger strippedDepth = 0;
+    for (; strippedDepth < kSmartQueryMaxDepth; strippedDepth++) {
+        if (![body isKindOfClass:[NSDictionary class]] || [(NSDictionary *)body count] != 1 || ![body[@"and"] isKindOfClass:[NSArray class]]) break;
+        NSArray *outer = body[@"and"];
+        if (outer.count == 1 && [outer[0] isKindOfClass:[NSDictionary class]]) {
+            body = outer[0];
+            continue;
+        }
+        if (outer.count != 2 || ![outer[0] isKindOfClass:[NSDictionary class]] || !smartExactlyKeys(outer[0], @[ @"deleted" ])) break;
+        if (!smartIsJSONBool(outer[0][@"deleted"])) {
+            fail(@"invalid_request", @"Smart-folder deleted wrapper must be true or false");
+        }
+        BOOL candidate = [outer[0][@"deleted"] boolValue];
+        if (hasOuterDeletedWrapper && candidate != includeRecentlyDeleted) {
+            fail(@"invalid_request", @"Smart-folder query has conflicting deleted wrappers");
+        }
+        hasOuterDeletedWrapper = YES;
+        includeRecentlyDeleted = candidate;
+        body = outer[1];
+    }
+    SmartQueryState state = {0, 0};
+    NSMutableArray<NSDictionary *> *resolvedTags = [NSMutableArray array];
+    NSMutableSet<NSString *> *reportedTags = [NSMutableSet set];
+    id normalizedBody = smartNormalizeFilterNode(body, account, moc, strippedDepth, &state, resolvedTags, reportedTags);
+    if (state.filters == 0) fail(@"invalid_request", @"Smart-folder query must contain at least one filter");
+    id normalizedOperator = normalizedBody;
+    if (![normalizedBody isKindOfClass:[NSDictionary class]] || [(NSDictionary *)normalizedBody count] != 1 || (!normalizedBody[@"and"] && !normalizedBody[@"or"])) {
+        normalizedOperator = @{ @"and" : @[ normalizedBody ] };
+    }
+    NSDictionary *normalizedDocument = @{ @"entity" : @"note", @"type" : @{ @"and" : @[ @{ @"deleted" : @(includeRecentlyDeleted) }, normalizedOperator ] } };
+    NSData *normalizedData = [NSJSONSerialization dataWithJSONObject:normalizedDocument options:NSJSONWritingSortedKeys error:nil];
+    NSString *normalizedJSON = [[NSString alloc] initWithData:normalizedData encoding:NSUTF8StringEncoding];
+    NSDictionary *nativeValidation = smartValidateNativeQuery(normalizedJSON, account, moc);
+    NSString *nativeError = [nativeValidation[@"error"] isKindOfClass:[NSString class]] ? nativeValidation[@"error"] : nil;
+    if (nativeError.length) fail(@"invalid_request", nativeError);
+    NSString *nativeCanonicalJSON = [nativeValidation[@"nativeCanonicalQueryJSON"] isKindOfClass:[NSString class]] ? nativeValidation[@"nativeCanonicalQueryJSON"] : nil;
+    if (!nativeCanonicalJSON.length) fail(@"invalid_request", @"NotesShared did not return canonical smart-folder JSON");
+    return @{
+        @"requestedQueryJSON" : requestedCanonical,
+        @"queryJSON" : nativeCanonicalJSON,
+        @"queryNormalized" : @(![requestedCanonical isEqualToString:nativeCanonicalJSON]),
+        @"outerDeletedWrapperAdded" : @(!hasOuterDeletedWrapper),
+        @"resolvedTags" : resolvedTags,
+        @"filterCount" : nativeValidation[@"nativeFilterTypeCount"] ?: @0,
+        @"nativeQueryValidated" : @YES,
+        @"nativeMinimumSupportedVersion" : nativeValidation[@"nativeMinimumSupportedVersion"] ?: @0,
+    };
+}
+
+static NSArray *smartActiveFoldersWithExactTitle(NSString *title, id account, NSString *parentIdentifier, NSManagedObjectContext *moc) {
+    NSMutableArray *matches = [NSMutableArray array];
+    for (id folder in smartFetchAll(moc, @"ICFolder")) {
+        NSString *actualParentIdentifier = smartObjectIdentifier(smartFolderParent(folder));
+        BOOL parentMatches = parentIdentifier.length ? [actualParentIdentifier isEqualToString:parentIdentifier] : !actualParentIdentifier.length;
+        if (smartIsMarkedForDeletion(folder) || (account && !smartSameRecord(smartFolderAccount(folder), account)) || !parentMatches || ![title isEqualToString:strVal(folder, @"title")]) {
+            continue;
+        }
+        [matches addObject:folder];
+    }
+    return matches;
+}
+
+static id smartFolderFetchByIdentifier(NSManagedObjectContext *moc, NSString *identifier) {
+    if (!identifier.length) return nil;
+    NSFetchRequest *request = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
+    request.predicate = [NSPredicate predicateWithFormat:@"identifier ==[c] %@", identifier];
+    request.fetchLimit = 1;
+    NSArray *results = [moc executeFetchRequest:request error:nil];
+    id folder = results.firstObject;
+    return folder && [entityName(folder) isEqualToString:@"ICFolder"] ? folder : nil;
+}
+
+/// Reads a saved smart folder back through a fresh context: the same folder, title, account,
+/// parent, type 2, a native-canonical query, an unambiguous title, and (when required) the
+/// durability stamps. Returns the receipt fields, or @{error} naming the mismatch.
+static NSDictionary *smartVerifyPersisted(NSString *identifier, NSString *title, NSString *canonicalQueryJSON, NSString *accountIdentifier, NSString *expectedParentIdentifier, BOOL requireDurability) {
+    NSManagedObjectContext *verifyContext = freshContext();
+    @try {
+        return onContext(verifyContext, ^id {
+            verifyContext.stalenessInterval = 0;
+            id folder = smartFolderFetchByIdentifier(verifyContext, identifier);
+            if (!folder || smartIsMarkedForDeletion(folder)) return @{ @"error" : @"Smart folder disappeared after save" };
+            id account = smartFolderAccount(folder);
+            NSString *actualAccountIdentifier = smartObjectIdentifier(account);
+            if (!actualAccountIdentifier.length || ![actualAccountIdentifier isEqualToString:accountIdentifier]) {
+                return @{ @"error" : @"Smart folder account changed after save" };
+            }
+            if (![title isEqualToString:strVal(folder, @"title")]) return @{ @"error" : @"Smart folder title changed after save" };
+            NSString *parentIdentifier = smartObjectIdentifier(smartFolderParent(folder));
+            BOOL parentMatches = expectedParentIdentifier.length ? [parentIdentifier isEqualToString:expectedParentIdentifier] : !parentIdentifier.length;
+            if (!parentMatches) return @{ @"error" : @"Smart folder destination changed after save" };
+            if (smartFolderTypeOf(folder) != 2) return @{ @"error" : @"Saved folder is not a native smart folder" };
+            NSString *queryError = nil;
+            NSString *actualQueryJSON = smartCanonicalQueryJSON(smartFolderQueryJSONOf(folder), &queryError);
+            if (!actualQueryJSON.length || ![actualQueryJSON isEqualToString:canonicalQueryJSON]) {
+                return @{ @"error" : queryError ?: @"Smart folder query changed after save" };
+            }
+            NSDictionary *nativeValidation = smartValidateNativeQuery(actualQueryJSON, account, verifyContext);
+            NSString *nativeError = [nativeValidation[@"error"] isKindOfClass:[NSString class]] ? nativeValidation[@"error"] : nil;
+            if (nativeError.length) return @{ @"error" : nativeError };
+            NSString *nativeCanonicalJSON = [nativeValidation[@"nativeCanonicalQueryJSON"] isKindOfClass:[NSString class]] ? nativeValidation[@"nativeCanonicalQueryJSON"] : nil;
+            if (!nativeCanonicalJSON.length || ![nativeCanonicalJSON isEqualToString:actualQueryJSON]) {
+                return @{ @"error" : @"Smart folder query is not in NotesShared canonical form" };
+            }
+            NSArray *titleMatches = smartActiveFoldersWithExactTitle(title, account, expectedParentIdentifier, verifyContext);
+            if (titleMatches.count != 1 || ![smartObjectIdentifier(titleMatches.firstObject) isEqualToString:identifier]) {
+                return @{ @"error" : @"Smart folder title is ambiguous after save" };
+            }
+            NSDate *titleDate = smartFolderDateOf(folder, @"dateForLastTitleModification");
+            NSDate *parentDate = parentIdentifier.length ? smartFolderDateOf(folder, @"parentModificationDate") : nil;
+            BOOL durabilityVerified = titleDate != nil && (!parentIdentifier.length || parentDate != nil);
+            if (requireDurability && !durabilityVerified) return @{ @"error" : @"Smart folder durability stamps did not persist" };
+            return @{
+                @"identifier" : identifier,
+                @"title" : title,
+                @"queryJSON" : actualQueryJSON,
+                @"accountIdentifier" : actualAccountIdentifier,
+                @"folderType" : @2,
+                @"persisted" : @YES,
+                @"titleDurability" : titleDate ? @"stamped" : @"unverified",
+                @"parentIdentifier" : parentIdentifier.length ? parentIdentifier : (id)[NSNull null],
+                @"parentDurability" : parentIdentifier.length ? (parentDate ? @"stamped" : @"unverified") : (id)[NSNull null],
+                @"durabilityVerified" : @(durabilityVerified),
+                @"nativeQueryValidated" : @YES,
+                @"nativeMinimumSupportedVersion" : nativeValidation[@"nativeMinimumSupportedVersion"] ?: @0,
+            };
+        });
+    } @catch (NSException *ex) {
+        if ([ex.name isEqualToString:kFail]) @throw ex;
+        return @{ @"error" : [NSString stringWithFormat:@"Smart-folder verification threw: %@", ex.reason ?: ex.name] };
+    }
+}
+
+static void smartAddQueryReceipt(NSMutableDictionary *response, NSDictionary *resolution) {
+    for (NSString *key in @[ @"requestedQueryJSON", @"queryNormalized", @"outerDeletedWrapperAdded", @"resolvedTags", @"filterCount", @"nativeQueryValidated", @"nativeMinimumSupportedVersion" ]) {
+        if (resolution[key] != nil) response[key] = resolution[key];
+    }
+}
+
+static NSString *smartDigestOfObject(id object) {
+    if (!object || ![NSJSONSerialization isValidJSONObject:object]) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+    if (!data) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger index = 0; index < CC_SHA256_DIGEST_LENGTH; index++) [hex appendFormat:@"%02x", digest[index]];
+    return [@"sha256:" stringByAppendingString:hex];
+}
+
+/// A folder identifier as the store writes it: trimmed, sane length, UUIDs uppercased.
+static NSString *smartNormalizeIdentifier(id value, NSString *field) {
+    if (![value isKindOfClass:[NSString class]] || ![(NSString *)value length]) {
+        fail(@"invalid_request", [NSString stringWithFormat:@"%@ must be a non-empty folder identifier", field]);
+    }
+    NSString *identifier = (NSString *)value;
+    if (identifier.length > 1024 ||
+        ![identifier isEqualToString:[identifier stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]] ||
+        [identifier rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) {
+        fail(@"invalid_request", [NSString stringWithFormat:@"%@ is not a stable folder identifier", field]);
+    }
+    NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:identifier];
+    return uuid ? uuid.UUIDString.uppercaseString : identifier;
+}
+
+static NSString *smartRequiredGuard(NSDictionary *args, NSString *key) {
+    NSString *value = args[key];
+    if (![value isKindOfClass:[NSString class]] || !value.length) {
+        fail(@"invalid_request", [key stringByAppendingString:@" is required"]);
+    }
+    return value;
+}
+
+/// The parent guard: the key must be present, a stable identifier or null for the account root.
+static NSString *smartParentGuard(NSDictionary *args) {
+    if (![args.allKeys containsObject:@"ifParentIdentifier"]) {
+        fail(@"invalid_request", @"ifParentIdentifier is required and must be null for an account-root smart folder");
+    }
+    id value = args[@"ifParentIdentifier"];
+    if (value == [NSNull null]) return nil;
+    if (![value isKindOfClass:[NSString class]] || ![(NSString *)value length]) {
+        fail(@"invalid_request", @"ifParentIdentifier must be a stable identifier or null");
+    }
+    return smartNormalizeIdentifier(value, @"ifParentIdentifier");
+}
+
+static BOOL smartParentMatches(id folder, NSString *expectedParentIdentifier) {
+    NSString *parentIdentifier = smartObjectIdentifier(smartFolderParent(folder));
+    return expectedParentIdentifier.length ? [parentIdentifier isEqualToString:expectedParentIdentifier] : !parentIdentifier.length;
+}
+
+/// Drops what the shared context holds of the folder and reads it again, so a change Notes
+/// made since it was fetched is what the guards see. Nothing here has unsaved edits to lose.
+static void smartRefreshFolder(id folder) {
+    if (![folder isKindOfClass:[NSManagedObject class]]) {
+        fail(@"revision_conflict", @"Smart-folder delete target is unavailable in Core Data");
+    }
+    NSManagedObject *managed = (NSManagedObject *)folder;
+    NSManagedObjectContext *moc = managed.managedObjectContext;
+    if (!moc || managed.objectID.isTemporaryID || managed.isDeleted) {
+        fail(@"revision_conflict", @"Smart-folder delete target left the native context");
+    }
+    NSTimeInterval staleness = moc.stalenessInterval;
+    moc.stalenessInterval = 0;
+    @try {
+        [moc refreshObject:managed mergeChanges:NO];
+    } @catch (NSException *ex) {
+        fail(@"revision_conflict", [NSString stringWithFormat:@"Could not refresh Smart-folder delete target: %@", ex.reason ?: ex.name]);
+    } @finally {
+        moc.stalenessInterval = staleness;
+    }
+}
+
+/// Sorted identifiers of the folders directly inside `folder`. A smart folder holds nothing,
+/// so tombstoned children still count. Nil with *errorOut instead of failing.
+static NSArray<NSString *> *smartFolderChildIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+    for (id candidate in smartFetchAll(moc, @"ICFolder")) {
+        if (smartSameRecord(candidate, folder)) continue;
+        if (!smartSameRecord(smartFolderParent(candidate), folder)) continue;
+        NSString *identifier = smartObjectIdentifier(candidate);
+        if (!identifier.length) {
+            if (errorOut) *errorOut = @"A direct child folder has no stable identifier";
+            return nil;
+        }
+        [identifiers addObject:identifier];
+    }
+    [identifiers sortUsingSelector:@selector(compare:)];
+    return identifiers;
+}
+
+/// Sorted identifiers of the notes whose folder is `folder`, tombstoned or not.
+static NSArray<NSString *> *smartFolderNoteIdentifiers(id folder, NSManagedObjectContext *moc, NSString **errorOut) {
+    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+    for (id note in smartFetchAll(moc, @"ICNote")) {
+        id noteFolder = nil;
+        @try {
+            if (![note respondsToSelector:SEL_(folder)]) {
+                if (errorOut) *errorOut = @"ICNote folder relationships are unavailable";
+                return nil;
+            }
+            noteFolder = send0(note, SEL_(folder));
+        } @catch (NSException *ex) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"Could not inspect a physical note relationship: %@", ex.reason ?: ex.name];
+            return nil;
+        }
+        if (!smartSameRecord(noteFolder, folder)) continue;
+        NSString *identifier = smartObjectIdentifier(note);
+        if (!identifier.length) {
+            if (errorOut) *errorOut = @"A physically related note has no stable identifier";
+            return nil;
+        }
+        [identifiers addObject:identifier];
+    }
+    [identifiers sortUsingSelector:@selector(compare:)];
+    return identifiers;
+}
+
+/// The dry-run plan for an empty smart folder that passed its checks, plus the revision an
+/// apply must send back. The revision also covers what the plan does not print: the row, its
+/// emptiness, and the two dates a rename or a move restamps.
+static NSDictionary *smartFolderDeletePlan(id folder, NSString *title, NSString *queryJSON, NSString *accountIdentifier, NSArray<NSString *> *children, NSArray<NSString *> *notes) {
+    NSString *parentIdentifier = smartObjectIdentifier(smartFolderParent(folder));
+    NSMutableDictionary *plan = [@{
+        @"identifier" : smartObjectIdentifier(folder),
+        @"title" : title,
+        @"accountIdentifier" : accountIdentifier,
+        @"parentIdentifier" : parentIdentifier.length ? parentIdentifier : (id)[NSNull null],
+        @"folderType" : @2,
+        @"queryJSON" : queryJSON,
+    } mutableCopy];
+    NSMutableDictionary *revisionState = [plan mutableCopy];
+    revisionState[@"markedForDeletion"] = @NO;
+    revisionState[@"childFolderIdentifiers"] = children;
+    revisionState[@"physicalNoteIdentifiers"] = notes;
+    if ([folder isKindOfClass:[NSManagedObject class]]) {
+        NSURL *uri = [[(NSManagedObject *)folder objectID] URIRepresentation];
+        if (uri.absoluteString.length) revisionState[@"objectURI"] = uri.absoluteString;
+    }
+    for (NSString *key in @[ @"dateForLastTitleModification", @"parentModificationDate" ]) {
+        NSDate *date = smartFolderDateOf(folder, key);
+        revisionState[key] = date ? @([date timeIntervalSinceReferenceDate]) : (id)[NSNull null];
+    }
+    NSString *revision = smartDigestOfObject(revisionState);
+    if (!revision.length) return nil;
+    plan[@"childFolderCount"] = @0;
+    plan[@"physicalNoteCount"] = @0;
+    plan[@"revisionBefore"] = revision;
+    return plan;
+}
+
+/// Checks every exact guard against the live smart folder and returns its dry-run plan. A
+/// folder that is not a smart folder is unsupported_folder, a drifted guard is
+/// revision_conflict, and any child or note is unsafe_folder.
+static NSDictionary *smartFolderDeleteState(id folder, NSString *expectedTitle, NSString *expectedQueryJSON, NSString *expectedAccountIdentifier, NSString *expectedParentIdentifier, NSManagedObjectContext *moc) {
+    smartRefreshFolder(folder);
+    if (!folder || smartIsMarkedForDeletion(folder) || smartFolderTypeOf(folder) == 1) {
+        fail(@"revision_conflict", @"Smart-folder delete target is missing, deleted, or Recently Deleted");
+    }
+    if (!smartObjectIdentifier(folder).length) {
+        fail(@"unsupported_folder", @"Smart-folder delete target has no stable identifier");
+    }
+    if (smartFolderTypeOf(folder) != 2) {
+        fail(@"unsupported_folder", @"Refusing to delete a folder that is not a native smart folder");
+    }
+    NSString *title = strVal(folder, @"title");
+    if (![title isEqualToString:expectedTitle]) {
+        fail(@"revision_conflict", @"Smart-folder title changed after the exact guard was captured");
+    }
+    NSString *queryError = nil;
+    NSString *queryJSON = smartCanonicalQueryJSON(smartFolderQueryJSONOf(folder), &queryError);
+    if (!queryJSON.length) fail(@"unsupported_folder", queryError ?: @"Smart-folder query is unreadable");
+    if (![queryJSON isEqualToString:expectedQueryJSON]) {
+        fail(@"revision_conflict", @"Smart-folder query changed after the exact guard was captured");
+    }
+    NSString *accountIdentifier = smartObjectIdentifier(smartFolderAccount(folder));
+    if (!accountIdentifier.length || ![accountIdentifier isEqualToString:expectedAccountIdentifier]) {
+        fail(@"revision_conflict", @"Smart-folder account changed after the exact guard was captured");
+    }
+    if (!smartParentMatches(folder, expectedParentIdentifier)) {
+        fail(@"revision_conflict", @"Smart-folder parent changed after the exact guard was captured");
+    }
+    NSString *relationshipError = nil;
+    NSArray<NSString *> *children = smartFolderChildIdentifiers(folder, moc, &relationshipError);
+    if (!children) fail(@"unsupported_folder", relationshipError ?: @"Could not inspect direct child folders");
+    if (children.count) fail(@"unsafe_folder", @"Refusing to delete a smart folder that has direct child folders");
+    NSArray<NSString *> *notes = smartFolderNoteIdentifiers(folder, moc, &relationshipError);
+    if (!notes) fail(@"unsupported_folder", relationshipError ?: @"Could not inspect physical note relationships");
+    if (notes.count) fail(@"unsafe_folder", @"Refusing to delete a smart folder with physical note relationships");
+    if (![folder respondsToSelector:SEL_(markForDeletion)]) {
+        fail(@"not_implemented", @"ICFolder smart-folder tombstone APIs are unavailable");
+    }
+    NSDictionary *plan = smartFolderDeletePlan(folder, title, queryJSON, accountIdentifier, children, notes);
+    if (!plan) fail(@"internal_error", @"Could not compute the native smart-folder delete revision");
+    return plan;
+}
+
+/// Tombstones the folder and saves. A rejected save (the folder changed since the plan)
+/// fails as save_failed; the tombstone itself is verified afterwards either way.
+static void smartTombstoneAndSave(id folder, NSManagedObjectContext *moc) {
+    @try {
+        sendV0(folder, SEL_(markForDeletion));
+        if (!smartIsMarkedForDeletion(folder)) {
+            [moc rollback];
+            fail(@"delete_failed", @"ICFolder did not enter the tombstoned state");
+        }
+        smartBumpChangeCount(folder, @"imcp delete_smart_folder");
+        saveContext(moc);
+    } @catch (NSException *ex) {
+        if ([ex.name isEqualToString:kFail]) @throw ex;
+        fail(@"delete_failed", [NSString stringWithFormat:@"Could not delete smart folder: %@", ex.reason ?: ex.name]);
+    }
+}
+
+/// Fresh-context proof that the tombstone reached the store with its identity intact.
+static NSDictionary *smartVerifyDeleted(NSString *identifier, NSString *expectedTitle, NSString *expectedQueryJSON, NSString *expectedAccountIdentifier, NSString *expectedParentIdentifier) {
+    NSManagedObjectContext *verifyContext = freshContext();
+    @try {
+        return onContext(verifyContext, ^id {
+            verifyContext.stalenessInterval = 0;
+            id folder = smartFolderFetchByIdentifier(verifyContext, identifier);
+            if (!folder || !smartIsMarkedForDeletion(folder)) return @{ @"error" : @"Smart-folder tombstone did not persist" };
+            if (smartFolderTypeOf(folder) != 2 || ![strVal(folder, @"title") isEqualToString:expectedTitle]) {
+                return @{ @"error" : @"Tombstoned smart-folder identity changed" };
+            }
+            NSString *queryJSON = smartCanonicalQueryJSON(smartFolderQueryJSONOf(folder), nil);
+            if (![queryJSON isEqualToString:expectedQueryJSON]) return @{ @"error" : @"Tombstoned smart-folder query changed" };
+            if (![smartObjectIdentifier(smartFolderAccount(folder)) isEqualToString:expectedAccountIdentifier] || !smartParentMatches(folder, expectedParentIdentifier)) {
+                return @{ @"error" : @"Tombstoned smart-folder destination changed" };
+            }
+            NSString *relationshipError = nil;
+            NSArray<NSString *> *children = smartFolderChildIdentifiers(folder, verifyContext, &relationshipError);
+            if (!children) return @{ @"error" : relationshipError ?: @"Could not inspect direct child folders after save" };
+            NSArray<NSString *> *notes = smartFolderNoteIdentifiers(folder, verifyContext, &relationshipError);
+            if (!notes) return @{ @"error" : relationshipError ?: @"Could not inspect physical note relationships after save" };
+            if (children.count || notes.count) return @{ @"error" : @"Tombstoned smart folder gained a physical relationship" };
+            return @{
+                @"identifier" : identifier,
+                @"title" : expectedTitle,
+                @"accountIdentifier" : expectedAccountIdentifier,
+                @"parentIdentifier" : expectedParentIdentifier.length ? expectedParentIdentifier : (id)[NSNull null],
+                @"folderType" : @2,
+                @"persisted" : @YES,
+                @"tombstoneVerified" : @YES,
+                @"queryJSON" : expectedQueryJSON,
+            };
+        });
+    } @catch (NSException *ex) {
+        if ([ex.name isEqualToString:kFail]) @throw ex;
+        return @{ @"error" : [NSString stringWithFormat:@"Smart-folder post-save verification threw: %@", ex.reason ?: ex.name] };
+    }
+}
+
+/// Creates a smart folder, returns the existing one unchanged when title, destination, and
+/// query already match, or replaces its query under repairExisting guarded by
+/// ifCurrentQueryJSON. The new folder is saved, stamped, bumped, and read back fresh.
+static NSDictionary *actionSmartFolderCreate(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        NSString *title = args[@"title"];
+        if (![title isKindOfClass:[NSString class]] || !title.length) fail(@"invalid_request", @"title is required");
+        if (args[@"parent"] != nil && ![args[@"parent"] isKindOfClass:[NSString class]]) fail(@"invalid_request", @"parent must be a string");
+        if (args[@"account"] != nil && ![args[@"account"] isKindOfClass:[NSString class]]) fail(@"invalid_request", @"account must be a string");
+        NSString *parentRef = [args[@"parent"] isKindOfClass:[NSString class]] ? args[@"parent"] : nil;
+        NSString *accountRef = [args[@"account"] isKindOfClass:[NSString class]] ? args[@"account"] : nil;
+        if (parentRef.length && accountRef.length) fail(@"invalid_request", @"Specify either account or parent, not both");
+        id repairValue = args[@"repairExisting"];
+        if (repairValue != nil && !smartIsJSONBool(repairValue)) fail(@"invalid_request", @"repairExisting must be true or false");
+        BOOL repairExisting = [repairValue boolValue];
+        NSString *expectedQueryJSON = nil;
+        if (args[@"ifCurrentQueryJSON"] != nil) {
+            NSString *expectedError = nil;
+            expectedQueryJSON = smartCanonicalQueryJSON(args[@"ifCurrentQueryJSON"], &expectedError);
+            if (!expectedQueryJSON.length) fail(@"invalid_request", expectedError ?: @"ifCurrentQueryJSON is invalid");
+        }
+        if (repairExisting != (expectedQueryJSON.length > 0)) {
+            fail(@"invalid_request", @"repairExisting and ifCurrentQueryJSON must be provided together");
+        }
+        NSString *capabilityReason = smartFolderCapabilityReason(m, YES);
+        if (capabilityReason.length) fail(@"notes_private_changed", capabilityReason);
+
+        Class folderClass = cls(@"ICFolder");
+        id parent = nil;
+        id account = nil;
+        if (parentRef.length) {
+            parent = findFolder(m, parentRef, nil);
+            if (smartFolderTypeOf(parent) == 2) fail(@"unsupported_folder", @"Smart folders cannot be physical destinations for a smart folder");
+            if (smartIsMarkedForDeletion(parent)) fail(@"unsupported_folder", @"Deleted folders cannot be destinations");
+            if ([parent respondsToSelector:SEL_(isTrashFolder)] && sendB0(parent, SEL_(isTrashFolder))) fail(@"unsupported_folder", @"Recently Deleted cannot be a destination");
+            account = smartFolderAccount(parent);
+        } else {
+            account = smartResolveAccount(m, accountRef);
+        }
+        if (!account) fail(@"invalid_request", @"Account not found");
+        NSString *accountIdentifier = smartObjectIdentifier(account);
+        if (!accountIdentifier.length) fail(@"internal_error", @"Destination account has no stable identifier");
+        NSDictionary *queryResolution = smartRequireResolvedQuery(args[@"queryJSON"], account, m);
+        NSString *queryJSON = queryResolution[@"queryJSON"];
+        NSString *expectedParentIdentifier = smartObjectIdentifier(parent);
+
+        NSArray *matches = smartActiveFoldersWithExactTitle(title, account, expectedParentIdentifier, m);
+        if (matches.count > 1) fail(@"conflict", @"Multiple active folders have this exact title in the destination account");
+        if (matches.count == 1) {
+            id existing = matches.firstObject;
+            NSString *existingQuery = smartCanonicalQueryJSON(smartFolderQueryJSONOf(existing), nil);
+            if (smartFolderTypeOf(existing) != 2 || !existingQuery.length) {
+                fail(@"conflict", @"An active folder with this title is not a valid smart folder");
+            }
+            if (repairExisting && ![existingQuery isEqualToString:expectedQueryJSON]) {
+                fail(@"revision_conflict", @"Smart-folder query changed before guarded repair");
+            }
+            if (![existingQuery isEqualToString:queryJSON]) {
+                if (!repairExisting) {
+                    fail(@"conflict", @"An active smart folder with this title has a different query; use guarded repair");
+                }
+                BOOL parentStamped = expectedParentIdentifier.length ? smartFolderDateOf(existing, @"parentModificationDate") != nil : YES;
+                BOOL titleStamped = smartFolderDateOf(existing, @"dateForLastTitleModification") != nil;
+                @try {
+                    sendV1(existing, SEL_(setSmartFolderQueryJSON:), queryJSON);
+                    if (!titleStamped) titleStamped = smartStampTitleModification(existing);
+                    if (expectedParentIdentifier.length && !parentStamped) parentStamped = smartStampParentReference(existing);
+                    if (!titleStamped || !parentStamped) {
+                        [m rollback];
+                        fail(@"not_implemented", @"ICFolder smart-folder durability fields are unavailable");
+                    }
+                    smartBumpChangeCount(existing, @"imcp repair_smart_folder");
+                    saveContext(m);
+                } @catch (NSException *ex) {
+                    if ([ex.name isEqualToString:kFail]) @throw ex;
+                    fail(@"internal_error", [NSString stringWithFormat:@"Could not repair smart folder: %@", ex.reason ?: ex.name]);
+                }
+                NSString *existingIdentifier = smartObjectIdentifier(existing);
+                NSDictionary *verified = smartVerifyPersisted(existingIdentifier, title, queryJSON, accountIdentifier, expectedParentIdentifier, YES);
+                NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
+                NSMutableDictionary *response = verificationError.length
+                    ? [@{ @"identifier" : existingIdentifier, @"title" : title, @"committed" : @YES } mutableCopy]
+                    : [verified mutableCopy];
+                if (!expectedParentIdentifier.length) {
+                    [response removeObjectForKey:@"parentIdentifier"];
+                    [response removeObjectForKey:@"parentDurability"];
+                }
+                response[@"status"] = @"updated";
+                response[@"changed"] = @YES;
+                response[@"existing"] = @YES;
+                response[@"repaired"] = @YES;
+                response[@"previousQueryJSON"] = existingQuery;
+                smartAddQueryReceipt(response, queryResolution);
+                return writeResult(response, !verificationError.length, verificationError ?: @"The repaired smart folder did not read back as written.");
+            }
+            NSString *existingIdentifier = smartObjectIdentifier(existing);
+            NSDictionary *verified = smartVerifyPersisted(existingIdentifier, title, queryJSON, accountIdentifier, expectedParentIdentifier, NO);
+            NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
+            if (verificationError.length) fail(@"verification_failed", verificationError);
+            NSMutableDictionary *response = [verified mutableCopy];
+            id verifiedParent = verified[@"parentIdentifier"];
+            if (![verifiedParent isKindOfClass:[NSString class]] || ![(NSString *)verifiedParent length]) {
+                [response removeObjectForKey:@"parentIdentifier"];
+                [response removeObjectForKey:@"parentDurability"];
+            }
+            response[@"status"] = @"ok";
+            response[@"changed"] = @NO;
+            response[@"existing"] = @YES;
+            response[@"repaired"] = @NO;
+            smartAddQueryReceipt(response, queryResolution);
+            return writeResult(response, YES, nil);
+        }
+        if (repairExisting) fail(@"revision_conflict", @"Smart-folder target no longer exists for guarded repair");
+
+        id folder = nil;
+        @try {
+            folder = parent ? send1(folderClass, SEL_(newFolderInParentFolder:), parent) : send1(folderClass, SEL_(newFolderInAccount:), account);
+            if (!folder) fail(@"internal_error", @"ICFolder factory returned nil");
+            if ([folder respondsToSelector:SEL_(setTitle:)]) sendV1(folder, SEL_(setTitle:), title);
+            if (![folder respondsToSelector:SEL_(setSmartFolderQueryJSON:)]) {
+                fail(@"internal_error", @"ICFolder does not support setSmartFolderQueryJSON:");
+            }
+            sendV1(folder, SEL_(setSmartFolderQueryJSON:), queryJSON);
+            if ([folder respondsToSelector:SEL_(setFolderType:)]) ((VShort)objc_msgSend)(folder, SEL_(setFolderType:), (short)2);
+            BOOL parentStamped = parent ? smartStampParentReference(folder) : NO;
+            BOOL titleStamped = smartStampTitleModification(folder);
+            if (!titleStamped || (parent && !parentStamped)) {
+                [m rollback];
+                fail(@"not_implemented", @"ICFolder smart-folder durability fields are unavailable");
+            }
+            smartBumpChangeCount(folder, @"imcp create_smart_folder");
+            saveContext(m);
+        } @catch (NSException *ex) {
+            if ([ex.name isEqualToString:kFail]) @throw ex;
+            fail(@"internal_error", [NSString stringWithFormat:@"Could not create smart folder: %@", ex.reason ?: ex.name]);
+        }
+        NSString *folderIdentifier = smartObjectIdentifier(folder);
+        NSDictionary *verified = smartVerifyPersisted(folderIdentifier, title, queryJSON, accountIdentifier, expectedParentIdentifier, YES);
+        NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
+        NSMutableDictionary *response = verificationError.length
+            ? [@{ @"identifier" : folderIdentifier, @"title" : title, @"committed" : @YES } mutableCopy]
+            : [verified mutableCopy];
+        if (!verificationError.length) {
+            if (parent) {
+                response[@"parentIdentifier"] = expectedParentIdentifier;
+                response[@"parentDurability"] = @"stamped";
+            } else {
+                [response removeObjectForKey:@"parentIdentifier"];
+                [response removeObjectForKey:@"parentDurability"];
+            }
+        }
+        response[@"status"] = @"created";
+        response[@"changed"] = @YES;
+        response[@"existing"] = @NO;
+        response[@"repaired"] = @NO;
+        smartAddQueryReceipt(response, queryResolution);
+        return writeResult(response, !verificationError.length, verificationError ?: @"The new smart folder did not read back as written.");
+    });
+}
+
+/// Guarded plan/apply deletion of one empty smart folder: exact title, query, account, and
+/// parent guards, a dry-run revision, then the tombstone read back fresh.
+static NSDictionary *actionSmartFolderDelete(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        if (![args[@"identifier"] isKindOfClass:[NSString class]] || ![(NSString *)args[@"identifier"] length]) {
+            fail(@"invalid_request", @"identifier must be a non-empty folder identifier");
+        }
+        NSString *expectedTitle = smartRequiredGuard(args, @"ifTitle");
+        NSString *queryError = nil;
+        NSString *expectedQueryJSON = smartCanonicalQueryJSON(args[@"ifCurrentQueryJSON"], &queryError);
+        if (!expectedQueryJSON.length) {
+            fail(@"invalid_request", args[@"ifCurrentQueryJSON"] ? (queryError ?: @"ifCurrentQueryJSON is invalid") : @"ifCurrentQueryJSON is required");
+        }
+        NSString *expectedAccountIdentifier = smartRequiredGuard(args, @"ifAccountIdentifier");
+        NSString *expectedParentIdentifier = smartParentGuard(args);
+        id dryRunValue = args[@"dryRun"];
+        if (!smartIsJSONBool(dryRunValue)) fail(@"invalid_request", @"delete_smart_folder requires explicit dryRun true or false");
+        BOOL dryRun = [dryRunValue boolValue];
+        id revisionValue = args[@"ifRevision"];
+        NSString *ifRevision = [revisionValue isKindOfClass:[NSString class]] ? revisionValue : nil;
+        if (dryRun && revisionValue != nil) fail(@"invalid_request", @"ifRevision is apply-only; remove it from the dry-run");
+        if (!dryRun && !ifRevision.length) fail(@"invalid_request", @"delete_smart_folder apply requires ifRevision from a matching dry-run");
+
+        NSString *capabilityReason = smartFolderCapabilityReason(m, NO);
+        if (capabilityReason.length) fail(@"notes_private_changed", capabilityReason);
+
+        NSString *rawIdentifier = args[@"identifier"];
+        NSString *identifier = nil;
+        id folder = nil;
+        if ([rawIdentifier hasPrefix:@"x-coredata://"]) {
+            folder = findFolderByID(m, rawIdentifier);
+            identifier = smartObjectIdentifier(folder);
+            if (!identifier.length) fail(@"unsupported_folder", @"Smart-folder delete target has no stable identifier");
+        } else {
+            identifier = smartNormalizeIdentifier(rawIdentifier, @"identifier");
+            folder = smartFolderFetchByIdentifier(m, identifier);
+            if (folder) identifier = smartObjectIdentifier(folder);
+        }
+        if (!folder) {
+            fail(dryRun ? @"invalid_request" : @"revision_conflict", @"Smart-folder delete target no longer exists");
+        }
+        NSDictionary *state = smartFolderDeleteState(folder, expectedTitle, expectedQueryJSON, expectedAccountIdentifier, expectedParentIdentifier, m);
+        if (dryRun) {
+            NSMutableDictionary *response = [state mutableCopy];
+            response[@"status"] = @"planned";
+            response[@"dryRun"] = @YES;
+            response[@"committed"] = @NO;
+            response[@"wouldDelete"] = @YES;
+            return response;
+        }
+        if (![ifRevision isEqualToString:state[@"revisionBefore"]]) {
+            fail(@"revision_conflict", @"Smart-folder revision changed after the dry-run");
+        }
+        smartTombstoneAndSave(folder, m);
+        NSDictionary *verified = smartVerifyDeleted(identifier, expectedTitle, expectedQueryJSON, expectedAccountIdentifier, expectedParentIdentifier);
+        NSString *verificationError = [verified[@"error"] isKindOfClass:[NSString class]] ? verified[@"error"] : nil;
+        NSMutableDictionary *response = verificationError.length
+            ? [@{
+                  @"identifier" : identifier,
+                  @"title" : expectedTitle,
+                  @"accountIdentifier" : expectedAccountIdentifier,
+                  @"parentIdentifier" : expectedParentIdentifier.length ? expectedParentIdentifier : (id)[NSNull null],
+                  @"folderType" : @2,
+                  @"queryJSON" : expectedQueryJSON,
+                  @"committed" : @YES,
+              } mutableCopy]
+            : [verified mutableCopy];
+        response[@"status"] = @"deleted";
+        response[@"changed"] = @YES;
+        response[@"dryRun"] = @NO;
+        response[@"committed"] = @YES;
+        response[@"revisionBefore"] = ifRevision;
+        response[@"childFolderCount"] = @0;
+        response[@"physicalNoteCount"] = @0;
+        return writeResult(response, !verificationError.length, verificationError ?: @"The smart-folder deletion did not read back as tombstoned.");
+    });
+}
+
 /// Every attachment row of a note, marked for deletion or not, inline ones included.
 static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m) {
     // ICBaseAttachment is a class, not an entity in the store's model; ICAttachment is the entity.
@@ -3517,6 +4839,8 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"edit_object"]) return actionEditObject(args);
     if ([action isEqualToString:@"append"]) return actionAppend(args);
     if ([action isEqualToString:@"create_markdown"]) return actionCreateMarkdown(args);
+    if ([action isEqualToString:@"smartfolder.create"]) return actionSmartFolderCreate(args);
+    if ([action isEqualToString:@"smartfolder.delete"]) return actionSmartFolderDelete(args);
 #if DEBUG
     if ([action hasPrefix:@"debug."]) return actionDebug(action, args);
 #endif
