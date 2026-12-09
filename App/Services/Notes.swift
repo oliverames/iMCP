@@ -939,6 +939,65 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// Finds the note one attachment identifier belongs to, by scanning the database's notes
+    /// for an attachment with that id, as the Notes engine's attachment lookup does by SQL.
+    ///
+    /// The identifier is an attachment's UUID (`@id`), or its scripting id, which is turned
+    /// into the UUID first. Locked notes are left out, as the engine leaves them out, and the
+    /// scan stops after `metadataScanLimit` notes, so an attachment on a later note reports
+    /// not found rather than holding the store open. Returns the scripting ids a save needs,
+    /// with the attachment's file name.
+    func locateAttachment(identifier: String) async throws -> NotesLocatedAttachment? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let wanted =
+            UUID(uuidString: trimmed) != nil
+            ? trimmed.uppercased()
+            : try await idMapper.uuids(forScriptIDs: [trimmed])[trimmed]
+        guard let wanted else { return nil }
+        try checkDatabaseAccess()
+        let found = try await withStore { store in
+            try await store.withSnapshot { snapshot -> (noteUUID: String, attachmentUUID: String, fileName: String)? in
+                var request = TopoText.Note.FetchRequest(
+                    limit: TopoText.Note.FetchRequest.maximumLimit,
+                    scanLimit: TopoText.Note.FetchRequest.maximumScanLimit
+                )
+                var scanned = 0
+                scan: for _ in 0 ..< NoteStatistics.pageLimit {
+                    let result = try snapshot.search(request)
+                    for note in result.notes {
+                        scanned += 1
+                        if scanned > Self.metadataScanLimit { break scan }
+                        guard !note.isLocked, let content = try? snapshot.content(for: note.id) else { continue }
+                        for paragraph in content.paragraphs {
+                            for attachment in paragraph.runs.compactMap(\.attachment) where !attachment.kind.isInline {
+                                if attachment.id.description.caseInsensitiveCompare(wanted) == .orderedSame {
+                                    let name = attachment.fileName ?? attachment.title ?? ""
+                                    return (note.id.description, attachment.id.description, name)
+                                }
+                            }
+                        }
+                    }
+                    guard let next = result.nextCursor else { break }
+                    request.cursor = next
+                }
+                return nil
+            }
+        }
+        guard let found else { return nil }
+        let noteScripts = try await idMapper.scriptIDs(forUUIDs: [found.noteUUID], kind: .note)
+        let attachmentScripts = try await idMapper.scriptIDs(forUUIDs: [found.attachmentUUID], kind: .attachment)
+        guard let noteScriptID = noteScripts[found.noteUUID.uppercased()] ?? noteScripts.values.first,
+            let attachmentScriptID = attachmentScripts[found.attachmentUUID.uppercased()]
+                ?? attachmentScripts.values.first
+        else { return nil }
+        return NotesLocatedAttachment(
+            noteScriptID: noteScriptID,
+            attachmentScriptID: attachmentScriptID,
+            fileName: found.fileName
+        )
+    }
+
     /// The shared notes, read from the database's own rows, because TopoText doesn't read sharing.
     private func sharedNoteUUIDs() async throws -> Set<String> {
         try await withNotesFolder { folder in
@@ -1228,11 +1287,13 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             throw ArgumentError.invalid("page must be between 1 and 1000")
         }
         let id = try await self.noteID(from: arguments)
-        var wanted = attachmentText
-        if let parsed = NotesScriptID(wanted), parsed.kind == .attachment,
-            let uuid = try await idMapper.uuids(forScriptIDs: [wanted])[wanted]
+        let wanted: String
+        if let parsed = NotesScriptID(attachmentText), parsed.kind == .attachment,
+            let uuid = try await idMapper.uuids(forScriptIDs: [attachmentText])[attachmentText]
         {
             wanted = uuid
+        } else {
+            wanted = attachmentText
         }
         try self.checkDatabaseAccess()
         let (isScan, data, attachmentID) = try await self.withStore { store in

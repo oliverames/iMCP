@@ -319,6 +319,7 @@ struct NotesExportItem: Equatable, Sendable {
     let plainText: String
     let bodyHTML: String
     let isPasswordProtected: Bool
+    let attachmentCount: Int
 
     init(_ note: NotesScriptNote, uuid: String? = nil) {
         id = note.id
@@ -331,6 +332,7 @@ struct NotesExportItem: Equatable, Sendable {
         plainText = note.plainText
         bodyHTML = note.bodyHTML
         isPasswordProtected = note.isPasswordProtected
+        attachmentCount = note.attachmentCount
     }
 }
 
@@ -401,8 +403,8 @@ enum NotesExporter {
         }.joined(separator: "\n")
     }
 
-    /// One page with a section for each note.
-    static func html(_ items: [NotesExportItem]) -> String {
+    /// One page with a section for each note, titled for the export it is written for.
+    static func html(_ items: [NotesExportItem], title: String = "Notes") -> String {
         let sections = items.map { item -> String in
             let meta = [item.account, item.folder, NotesDates.iso(item.modified)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
@@ -417,12 +419,119 @@ enum NotesExporter {
         return """
             <!DOCTYPE html>
             <html>
-            <head><meta charset="utf-8"><title>Notes</title></head>
+            <head><meta charset="utf-8"><title>\(escape(title))</title></head>
             <body>
             \(sections.joined(separator: "\n<hr>\n"))
             </body>
             </html>
             """
+    }
+
+    // MARK: - Downloads exports, in the Notes engine's shapes
+
+    /// An export written to the Downloads folder, in the shape the Notes engine's
+    /// `notes_export_notes` wrote there: Markdown with an id/folder/modified header per note,
+    /// a JSON envelope of format, count, and notes, and an HTML page titled for the export.
+    ///
+    /// The engine's HTML also embeds each note's attachment files as data; the scripting HTML
+    /// these items carry names no readable files, so this page keeps the body's own media
+    /// references instead of embedding assets it cannot read.
+    static func downloadsExport(_ items: [NotesExportItem], as format: NotesExportFormat, title: String) throws
+        -> String
+    {
+        switch format {
+        case .json: return try downloadsJSON(items)
+        case .markdown: return downloadsMarkdown(items)
+        case .html: return html(items, title: title)
+        }
+    }
+
+    /// The engine's `render_markdown_export` (MIT, Federico Viticci;
+    /// see App/THIRD-PARTY-NOTICES.md), over notes read through scripting.
+    static func downloadsMarkdown(_ items: [NotesExportItem]) -> String {
+        let chunks = items.map { item in
+            var lines = [
+                "# \(item.title)",
+                "",
+                "- ID: \(item.uuid ?? item.id)",
+                "- Folder: \(item.folder)",
+                "- Modified: \(NotesDates.iso(item.modified) ?? "")",
+            ]
+            if item.attachmentCount > 0 {
+                lines.append("- Attachments: \(item.attachmentCount)")
+            }
+            lines.append(contentsOf: ["", bodyWithoutTitleLine(markdown(item), title: item.title)])
+            return lines.joined(separator: "\n")
+        }
+        return chunks.isEmpty ? "" : chunks.joined(separator: "\n\n---\n\n") + "\n"
+    }
+
+    /// Drops the body's first line when it repeats the export heading, as the engine does:
+    /// Notes takes a note's title from its first line, so the body starts with the title again.
+    static func bodyWithoutTitleLine(_ body: String, title: String) -> String {
+        guard !title.isEmpty else { return body }
+        let firstLine: String
+        let rest: Substring
+        if let newline = body.firstIndex(of: "\n") {
+            firstLine = String(body[..<newline])
+            rest = body[body.index(after: newline)...]
+        } else {
+            firstLine = body
+            rest = ""
+        }
+        guard firstLine == "# \(title)" || firstLine == title else { return body }
+        return rest.hasPrefix("\n") ? String(rest.dropFirst()) : String(rest)
+    }
+
+    /// The engine's JSON envelope: format, count, and the notes with what scripting reads of them.
+    static func downloadsJSON(_ items: [NotesExportItem]) throws -> String {
+        struct Entry: Encodable {
+            let id: String
+            let identifier: String?
+            let scriptIdentifier: String
+            let title: String
+            let folder: String
+            let account: String
+            let created: String?
+            let modified: String?
+            let markdown: String
+            let plainText: String
+            let html: String
+            let locked: Bool
+            let attachmentCount: Int
+        }
+        struct Envelope: Encodable {
+            let format: String
+            let count: Int
+            let notes: [Entry]
+        }
+        let entries = items.map {
+            Entry(
+                id: $0.uuid ?? $0.id,
+                identifier: $0.uuid,
+                scriptIdentifier: $0.id,
+                title: $0.title,
+                folder: $0.folder,
+                account: $0.account,
+                created: NotesDates.iso($0.created),
+                modified: NotesDates.iso($0.modified),
+                markdown: markdown($0),
+                plainText: $0.plainText,
+                html: $0.bodyHTML,
+                locked: $0.isPasswordProtected,
+                attachmentCount: $0.attachmentCount
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return String(
+            decoding: try encoder.encode(Envelope(format: "json", count: entries.count, notes: entries)),
+            as: UTF8.self
+        ) + "\n"
+    }
+
+    private static func escape(_ text: String) -> String {
+        NotesHTML.escape(text)
     }
 
     private static func attribute(_ text: String) -> String {
@@ -501,12 +610,16 @@ enum NotesExportFilename {
 struct NotesDownloadsWriter: Sendable {
     let directory: URL
 
-    /// The Downloads folder FileManager offers this process. In the sandboxed app that is the
-    /// app container's Downloads folder, not the person's own: writing there needs a
-    /// user-selected security-scoped bookmark this tool does not take.
-    static var defaultDirectory: URL {
-        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+    /// The URL the next write of `filename` in the directory would take: the name itself, or
+    /// the next numbered name that is free, as `write` counts.
+    func availableURL(named filename: String) -> URL {
+        let (stem, suffix) = NotesExportFilename.split(filename)
+        for index in 1 ..< 1000 {
+            let name = index == 1 ? filename : "\(stem) \(index)\(suffix)"
+            let url = directory.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return directory.appendingPathComponent(filename)
     }
 
     /// Writes `data` as a new file named `filename` in the directory, or the next free
@@ -553,5 +666,135 @@ struct NotesDownloadsWriter: Sendable {
 
     private static func failure(_ message: String) -> NSError {
         NSError(domain: "NotesDownloadsWriter", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+}
+
+/// The person's grant of their real Downloads folder, kept as a read-write security-scoped
+/// bookmark, as the Notes and Mail folder grants are kept.
+///
+/// The sandboxed app's own Downloads folder is inside its container, so FileManager's
+/// downloads directory is not the folder a person looks in. A bookmark the person grants in
+/// Settings is the route to the real one: it is resolved for each write, its scope is open
+/// only while the write runs, a stale bookmark is made again from the folder it resolves to,
+/// and a bookmark that resolves anywhere but the real Downloads folder grants nothing.
+/// Without a grant a write is refused; it never falls back to the container folder.
+///
+/// `expectedFolder` is the deliverable the tools name in their descriptions and the only
+/// folder a stored bookmark may resolve to. Production leaves it nil for the account's real
+/// Downloads folder; tests inject a temporary one with its own defaults.
+final class NotesDownloadsGrant: @unchecked Sendable {
+    static let defaultsKey = "me.mattt.iMCP.notesDownloadsBookmark"
+
+    /// The account's real Downloads folder. The sandbox gives this process a container home,
+    /// so the folder is found through the account record, as `FilesRootStore.risk` finds home.
+    static var realDownloadsURL: URL {
+        let home = getpwuid(getuid()).flatMap { String(cString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home, isDirectory: true)
+            .appendingPathComponent("Downloads", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    /// Why a Downloads write did not run, worded for the client and for Settings.
+    enum Failure: LocalizedError, CustomStringConvertible, Equatable {
+        var description: String { errorDescription ?? "Downloads access was refused" }
+        case notGranted
+        case unusable
+        case wrongFolder
+
+        var errorDescription: String? {
+            switch self {
+            case .notGranted:
+                return
+                    "iMCP+ has no access to your real Downloads folder yet, so nothing was written there. Open iMCP+ Settings, choose Notes, and use \"Grant Downloads Access\" to grant your Downloads folder, then try again."
+            case .unusable:
+                return
+                    "The saved access to your Downloads folder no longer works, so nothing was written there. Open iMCP+ Settings, choose Notes, and grant the Downloads folder again."
+            case .wrongFolder:
+                return "Choose your Downloads folder (~/Downloads)."
+            }
+        }
+    }
+
+    let expectedFolder: URL
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard, expectedFolder: URL? = nil) {
+        self.defaults = defaults
+        self.expectedFolder = (expectedFolder ?? Self.realDownloadsURL).standardizedFileURL
+    }
+
+    var hasGrant: Bool {
+        defaults.data(forKey: Self.defaultsKey) != nil
+    }
+
+    /// Stores a read-write bookmark for the folder the person chose in the panel.
+    /// Throws `wrongFolder` unless it is the expected Downloads folder, links resolved.
+    func storeGrant(for url: URL) throws {
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.wrongFolder }
+        let bookmark = try url.bookmarkData(
+            options: .withSecurityScope,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        defaults.set(bookmark, forKey: Self.defaultsKey)
+    }
+
+    func removeGrant() {
+        defaults.removeObject(forKey: Self.defaultsKey)
+    }
+
+    /// Runs `operation` on the real Downloads folder inside the grant's scope, or throws
+    /// `notGranted` while there is none and `unusable` while the stored bookmark resolves
+    /// to no folder or to the wrong one.
+    func withAccess<T>(_ operation: (URL) throws -> T) throws -> T {
+        let (url, isStale) = try resolvedFolder()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try operation(url.standardizedFileURL)
+    }
+
+    /// The async form of `withAccess`, for a write whose saving step suspends.
+    func withAccess<T>(_ operation: (URL) async throws -> T) async throws -> T {
+        let (url, isStale) = try resolvedFolder()
+        guard url.startAccessingSecurityScopedResource() else { throw Failure.unusable }
+        defer { url.stopAccessingSecurityScopedResource() }
+        renewIfStale(url, isStale: isStale)
+        return try await operation(url.standardizedFileURL)
+    }
+
+    private func resolvedFolder() throws -> (url: URL, isStale: Bool) {
+        guard let bookmarkData = defaults.data(forKey: Self.defaultsKey) else { throw Failure.notGranted }
+        var isStale = false
+        let url: URL
+        do {
+            url = try URL(
+                resolvingBookmarkData: bookmarkData,
+                options: .withSecurityScope,
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+        } catch {
+            throw Failure.unusable
+        }
+        guard Self.canonical(url) == Self.canonical(expectedFolder) else { throw Failure.unusable }
+        return (url, isStale)
+    }
+
+    /// A stale bookmark still resolves. Make it again while the folder is open; if that
+    /// fails, this resolution still works, so keep the old one and try next time.
+    private func renewIfStale(_ url: URL, isStale: Bool) {
+        guard isStale,
+            let renewed = try? url.bookmarkData(
+                options: .withSecurityScope,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        else { return }
+        defaults.set(renewed, forKey: Self.defaultsKey)
+    }
+
+    private static func canonical(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 }

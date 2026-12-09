@@ -77,6 +77,8 @@ struct ServiceSettingsView: View {
             if config.service is NotesService {
                 PrivateNotesSection()
                     .disabled(!isOn)
+                NotesDownloadsSection()
+                    .disabled(!isOn)
             }
 
             if config.service is RemindersService {
@@ -362,6 +364,80 @@ private struct PrivateNotesSection: View {
                 "Lets AI apps read and change tags, checklists, tables, pins, links between notes, and Markdown notes. They use parts of Notes that Apple doesn't support, so a macOS update can stop them. Changes also need “Allow tools that make changes”."
             )
         }
+    }
+}
+
+/// The read-write grant of the real Downloads folder that the Notes export and
+/// save-to-Downloads tools write through.
+///
+/// iMCP+ runs in a sandbox, so its own Downloads folder is inside its container rather
+/// than the folder the person looks in. The grant is a security-scoped bookmark for
+/// ~/Downloads, chosen here in a panel, as the Notes and Mail folder grants are chosen,
+/// and it can be removed again. Without a grant those tools refuse and write nothing.
+private struct NotesDownloadsSection: View {
+    @State private var hasGrant = NotesDownloadsGrant().hasGrant
+    @State private var errorMessage: String?
+
+    private var grant: NotesDownloadsGrant { NotesDownloadsGrant() }
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Downloads folder")
+                Spacer()
+                Text(hasGrant ? grant.expectedFolder.path : "Not granted")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Button(hasGrant ? "Choose Downloads Folder Again…" : "Grant Downloads Access…", action: grantFolder)
+            if hasGrant {
+                Button("Remove Downloads Access", role: .destructive) {
+                    grant.removeGrant()
+                    reload()
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Downloads")
+        } footer: {
+            Text(
+                "notes_export_to_downloads and notes_save_attachment with inDownloads write new files to your Downloads folder, never replacing one. Without this grant they refuse and write nothing."
+            )
+        }
+        .task { reload() }
+    }
+
+    private func reload() {
+        hasGrant = grant.hasGrant
+    }
+
+    private func grantFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Grant Access"
+        panel.message = "Select your Downloads folder (~/Downloads) for notes exports to write into."
+        let expected = grant.expectedFolder
+        panel.directoryURL =
+            FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try grant.storeGrant(for: url)
+            errorMessage = nil
+        } catch let failure as NotesDownloadsGrant.Failure {
+            errorMessage = failure.errorDescription
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        reload()
     }
 }
 

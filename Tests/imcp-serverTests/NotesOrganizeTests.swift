@@ -560,7 +560,8 @@ final class NotesOrganizeTests: XCTestCase {
         enabled: Bool = true,
         runner: any NotesScriptRunning = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
-        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
+        attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL? = nil,
         mapper: FakeNotesIDMapper? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
@@ -574,7 +575,8 @@ final class NotesOrganizeTests: XCTestCase {
                 isEnabled: { enabled },
                 runner: runner,
                 attachmentFolder: attachmentFolder,
-                downloadsFolder: downloadsFolder,
+                downloadsGrant: downloadsGrant,
+                attachmentLocator: attachmentLocator,
                 savedSearchFile: savedSearchFile
                     ?? FileManager.default.temporaryDirectory
                     .appendingPathComponent("imcp-saved-searches-\(UUID().uuidString).json"),
@@ -587,6 +589,24 @@ final class NotesOrganizeTests: XCTestCase {
                 folderTree: folderTree
             ).map { ($0.name, $0) }
         )
+    }
+
+    /// A Downloads grant over a temporary folder, stored in a throwaway defaults suite:
+    /// the grant the Settings panel stores, with a folder a test can look inside.
+    private func downloadsGrant(at folder: URL) throws -> NotesDownloadsGrant {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let suite = "imcp-downloads-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        let grant = NotesDownloadsGrant(defaults: defaults, expectedFolder: folder)
+        try grant.storeGrant(for: folder)
+        return grant
+    }
+
+    /// A Downloads grant with nothing stored, over a temporary folder.
+    private func ungrantedDownloads(at folder: URL) throws -> NotesDownloadsGrant {
+        let suite = "imcp-downloads-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        return NotesDownloadsGrant(defaults: defaults, expectedFolder: folder)
     }
 
     func testToolSetsMatchTheirNames() {
@@ -1000,7 +1020,7 @@ final class NotesOrganizeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let downloads = root.appendingPathComponent("Downloads")
         let runner = FakeRunner()
-        let all = tools(runner: runner, downloadsFolder: downloads)
+        let all = tools(runner: runner, downloadsGrant: try downloadsGrant(at: downloads))
 
         let first = try await all["notes_export_to_downloads"]!([
             "format": "markdown", "identifiers": [.string(noteUUID)],
@@ -1010,7 +1030,14 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(first?["count"]?.intValue, 1)
         let firstPath = try XCTUnwrap(first?["path"]?.stringValue)
         XCTAssertEqual(firstPath, downloads.appendingPathComponent("Plan.md").path)
-        XCTAssertTrue(try String(contentsOfFile: firstPath, encoding: .utf8).contains("# Plan"))
+        // The engine's Markdown shape: a title heading, then id/folder/modified lines,
+        // with the body's own title line dropped rather than repeated.
+        let written = try String(contentsOfFile: firstPath, encoding: .utf8)
+        XCTAssertTrue(written.hasPrefix("# Plan\n\n- ID: "), written)
+        XCTAssertTrue(written.contains("\n- Folder: Work\n- Modified: "), written)
+        XCTAssertTrue(written.contains("- Modified: 2026-"), written)
+        XCTAssertEqual(written.components(separatedBy: "Plan").count - 1, 1, written)
+        XCTAssertFalse(written.contains("title:"), written)
 
         // A second export of the same note never replaces the first file.
         let second = try await all["notes_export_to_downloads"]!([
@@ -1022,13 +1049,28 @@ final class NotesOrganizeTests: XCTestCase {
         ]).objectValue
         XCTAssertEqual(several?["filename"]?.stringValue, "Notes Export.md")
         XCTAssertEqual(several?["count"]?.intValue, 2)
+        let severalPath = try XCTUnwrap(several?["path"]?.stringValue)
+        XCTAssertTrue(
+            try String(contentsOfFile: severalPath, encoding: .utf8).contains("\n\n---\n\n"),
+            "notes are separated"
+        )
 
-        // A folder export is named for the folder.
+        // A folder export is named for the folder, in the engine's JSON envelope.
         let folder = try await all["notes_export_to_downloads"]!([
             "format": "json", "folder": "Work",
         ]).objectValue
         XCTAssertEqual(folder?["filename"]?.stringValue, "Work.json")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folder?["path"]?.stringValue ?? ""))
+        let folderPath = try XCTUnwrap(folder?["path"]?.stringValue)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folderPath))
+        let envelope = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: Data(try String(contentsOfFile: folderPath, encoding: .utf8).utf8))
+                as? [String: Any]
+        )
+        XCTAssertEqual(envelope["format"] as? String, "json")
+        XCTAssertEqual(envelope["count"] as? Int, 1)
+        let entries = try XCTUnwrap(envelope["notes"] as? [[String: Any]])
+        XCTAssertEqual(entries.first?["title"] as? String, "Plan")
+        XCTAssertEqual(entries.first?["folder"] as? String, "Work")
 
         // ids and identifiers together, and more than 500 notes, are refused before any read.
         let reads = runner.recorded.filter { $0.name == "getNote" }.count
@@ -1056,9 +1098,8 @@ final class NotesOrganizeTests: XCTestCase {
         let (root, folder, _) = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
         let downloads = root.appendingPathComponent("Downloads")
-        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         let runner = FakeRunner()
-        let all = tools(runner: runner, attachmentFolder: folder, downloadsFolder: downloads)
+        let all = tools(runner: runner, attachmentFolder: folder, downloadsGrant: try downloadsGrant(at: downloads))
 
         _ = try await all["notes_save_attachment"]!([
             "id": .string(noteID), "attachmentId": "a",
@@ -1078,6 +1119,194 @@ final class NotesOrganizeTests: XCTestCase {
             XCTAssertNotNil(error as? NotesWriteError)
         }
         XCTAssertEqual(runner.recorded.filter { $0.name == "saveAttachment" }.count, 1)
+    }
+
+    func testDownloadsWritesRefuseWithoutAGrantAndWriteNothing() async throws {
+        let (root, folder, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let runner = FakeRunner()
+        let all = tools(
+            runner: runner,
+            attachmentFolder: folder,
+            downloadsGrant: try ungrantedDownloads(at: downloads),
+            attachmentLocator: { _ in
+                NotesLocatedAttachment(
+                    noteScriptID: "x-coredata://ABC/ICNote/p12",
+                    attachmentScriptID: "x-coredata://ABC/ICAttachment/p9",
+                    fileName: "photo.png"
+                )
+            }
+        )
+
+        // An export refuses before any note is read.
+        do {
+            _ = try await all["notes_export_to_downloads"]!(["format": "markdown", "ids": [.string(noteID)]])
+            XCTFail("an export with no grant ran")
+        } catch let error as NotesWriteError {
+            guard case .invalid(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(message.contains("Grant Downloads Access"), message)
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, 0)
+
+        // So do both Downloads saves: by explicit path, and by identifier alone.
+        for arguments: [String: Value] in [
+            [
+                "id": .string(noteID), "attachmentId": "a",
+                "path": .string(downloads.path + "/out.png"), "inDownloads": true,
+            ],
+            ["identifier": .string("photo-id"), "inDownloads": true],
+        ] {
+            do {
+                _ = try await all["notes_save_attachment"]!(arguments)
+                XCTFail("a save with no grant ran: \(arguments)")
+            } catch let error as NotesWriteError {
+                guard case .invalid(let message) = error else { return XCTFail("\(error)") }
+                XCTAssertTrue(message.contains("Grant Downloads Access"), message)
+            }
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "saveAttachment" }.count, 0)
+        let written = try FileManager.default.contentsOfDirectory(atPath: downloads.path)
+        XCTAssertTrue(written.isEmpty, "\(written)")
+    }
+
+    func testSaveAttachmentByIdentifierAloneTakesASanitizedNeverReplacedName() async throws {
+        let (root, folder, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        // The attachment's sanitized name is taken, so the save takes the next free one.
+        try Data("old".utf8).write(to: downloads.appendingPathComponent("Trip_ Day 1.png"))
+        let runner = FakeRunner()
+        let all = tools(
+            runner: runner,
+            attachmentFolder: folder,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            attachmentLocator: { identifier in
+                XCTAssertEqual(identifier, "photo-id")
+                return NotesLocatedAttachment(
+                    noteScriptID: "x-coredata://ABC/ICNote/p12",
+                    attachmentScriptID: "x-coredata://ABC/ICAttachment/p9",
+                    fileName: "Trip: Day 1.png"
+                )
+            }
+        )
+
+        let result = try await all["notes_save_attachment"]!([
+            "identifier": .string("photo-id"), "inDownloads": true,
+        ]).objectValue
+        let expected = downloads.appendingPathComponent("Trip_ Day 1 2.png")
+        XCTAssertEqual(result?["path"]?.stringValue, expected.path)
+        XCTAssertEqual(result?["filename"]?.stringValue, "Trip_ Day 1 2.png")
+        XCTAssertEqual(result?["identifier"]?.stringValue, "photo-id")
+        XCTAssertEqual(runner.recorded.last?.name, "saveAttachment")
+        XCTAssertEqual(runner.recorded.last?.parameters.first, .string("x-coredata://ABC/ICNote/p12"))
+        XCTAssertEqual(runner.recorded.last?.parameters.last, .string(expected.path))
+        // The file already there was not replaced.
+        XCTAssertEqual(
+            try String(contentsOf: downloads.appendingPathComponent("Trip_ Day 1.png"), encoding: .utf8),
+            "old"
+        )
+    }
+
+    func testSaveAttachmentByIdentifierAloneRefusesAnUnknownIdentifier() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let all = tools(
+            downloadsGrant: try downloadsGrant(at: downloads),
+            attachmentLocator: { _ in nil }
+        )
+        do {
+            _ = try await all["notes_save_attachment"]!([
+                "identifier": .string("no-such-attachment"), "inDownloads": true,
+            ])
+            XCTFail("an unknown identifier saved")
+        } catch let error as NotesWriteError {
+            guard case .invalid(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(message.contains("no attachment has the identifier no-such-attachment"), message)
+        }
+    }
+
+    func testDownloadsGrantRefusesTheWrongFolderAndRunsInsideTheGrant() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-downloads-grant-\(UUID().uuidString)")
+        let elsewhere = FileManager.default.temporaryDirectory
+            .appendingPathComponent("imcp-downloads-elsewhere-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: elsewhere)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let suite = "imcp-downloads-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        let grant = NotesDownloadsGrant(defaults: defaults, expectedFolder: directory)
+
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? NotesDownloadsGrant.Failure, .notGranted)
+        }
+        XCTAssertThrowsError(try grant.storeGrant(for: elsewhere)) {
+            XCTAssertEqual($0 as? NotesDownloadsGrant.Failure, .wrongFolder)
+        }
+        XCTAssertFalse(grant.hasGrant)
+
+        try grant.storeGrant(for: directory)
+        XCTAssertTrue(grant.hasGrant)
+        let resolved = try grant.withAccess { $0 }
+        XCTAssertEqual(
+            resolved.resolvingSymlinksInPath().path,
+            directory.resolvingSymlinksInPath().path
+        )
+
+        // A bookmark that resolves to the wrong folder grants nothing.
+        let bogus = NotesDownloadsGrant(defaults: defaults, expectedFolder: elsewhere)
+        XCTAssertThrowsError(try bogus.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? NotesDownloadsGrant.Failure, .unusable)
+        }
+
+        grant.removeGrant()
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? NotesDownloadsGrant.Failure, .notGranted)
+        }
+    }
+
+    func testDownloadsExportsTakeTheEnginesShapes() throws {
+        var fields = noteFields(plain: "One\nbody", attachments: 3)
+        fields[1] = "One"
+        fields[7] = "<div><h1>One</h1></div><div>body</div>"
+        let one = NotesExportItem(try NotesScriptNote(fields: fields), uuid: noteUUID)
+        let two = try item("Two")
+
+        let markdown = NotesExporter.downloadsMarkdown([one, two])
+        XCTAssertTrue(markdown.hasPrefix("# One\n\n- ID: \(noteUUID)\n- Folder: Work\n- Modified: "), markdown)
+        XCTAssertTrue(markdown.contains("\n- Attachments: 3\n"), markdown)
+        XCTAssertFalse(
+            (markdown.components(separatedBy: "\n\n---\n\n").last ?? "").contains("- Attachments:"),
+            markdown
+        )
+        XCTAssertTrue(markdown.contains("\n\n---\n\n# Two\n"), markdown)
+        XCTAssertTrue(markdown.hasSuffix("body\n"), markdown)
+        XCTAssertEqual(markdown.components(separatedBy: "# One").count - 1, 1, markdown)
+
+        let json = try NotesExporter.downloadsJSON([one])
+        let envelope = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        XCTAssertEqual(envelope["format"] as? String, "json")
+        XCTAssertEqual(envelope["count"] as? Int, 1)
+        let entries = try XCTUnwrap(envelope["notes"] as? [[String: Any]])
+        XCTAssertEqual(entries.first?["id"] as? String, noteUUID)
+        XCTAssertEqual(entries.first?["title"] as? String, "One")
+        XCTAssertEqual(entries.first?["folder"] as? String, "Work")
+        XCTAssertEqual(entries.first?["attachmentCount"] as? Int, 3)
+        XCTAssertEqual(entries.first?["markdown"] as? String, "# One\nbody")
+
+        let html = try NotesExporter.downloadsExport([one], as: .html, title: "One")
+        XCTAssertTrue(html.contains("<title>One</title>"), html)
+
+        XCTAssertEqual(NotesExporter.downloadsMarkdown([]), "")
     }
 
     func testSavedSearchToolsRoundTripThroughTheStore() async throws {

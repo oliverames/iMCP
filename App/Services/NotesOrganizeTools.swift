@@ -2,6 +2,18 @@ import Foundation
 import JSONSchema
 import MCP
 
+/// Where an attachment identifier lives, found by scanning the Notes database:
+/// the scripting ids of its note and of the attachment, and the attachment's file name.
+struct NotesLocatedAttachment: Sendable {
+    let noteScriptID: String
+    let attachmentScriptID: String
+    let fileName: String
+}
+
+/// Finds the note an attachment identifier belongs to, so a Downloads save can name the
+/// attachment alone, as the Notes engine's `notes_save_to_downloads` took it.
+typealias NotesAttachmentLocator = @Sendable (String) async throws -> NotesLocatedAttachment?
+
 /// The tools that find, edit, organize, export, and attach files to notes through the Notes app.
 ///
 /// A note is named by either of its two ids: the database UUID that the tools reading the database call `@id`
@@ -48,7 +60,8 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
-        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
+        attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL = NotesSavedSearchStore.defaultFile,
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
@@ -65,7 +78,8 @@ enum NotesOrganizeTools {
                 isEnabled: isEnabled,
                 runner: runner,
                 attachmentFolder: attachmentFolder,
-                downloadsFolder: downloadsFolder,
+                downloadsGrant: downloadsGrant,
+                attachmentLocator: attachmentLocator,
                 savedSearches: savedSearches,
                 mapper: mapper,
                 traitLookup: traitLookup,
@@ -569,7 +583,8 @@ enum NotesOrganizeTools {
         isEnabled: @escaping @Sendable () -> Bool,
         runner: any NotesScriptRunning,
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
-        downloadsFolder: URL = NotesDownloadsWriter.defaultDirectory,
+        downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
+        attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
@@ -1528,25 +1543,35 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_save_attachment",
                 description:
-                    "Have the Notes app save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)), or, with inDownloads, inside the Downloads folder (\(downloadsFolder.path)). Paths outside that folder, and paths of files that already exist, are refused. List the attachment ids with notes_list_attachments. \(changesNotice)",
+                    "Have the Notes app save one of a note's attachments to a new file inside the attachments folder (\(attachmentFolder.path)), or, with inDownloads, inside the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)). Downloads writes go through the folder grant in iMCP+ Settings (Notes), and are refused while there is none; they never fall back to iMCP+'s own container. With inDownloads and no path, the attachment is named by identifier alone (identifier, or attachmentId): the note it belongs to is found in the Notes database, the file takes the attachment's sanitized name, and a name that is taken gets \" 2\", \" 3\", and so on instead of replacing anything. That is the Notes engine's notes_save_to_downloads, which this replaces, so with inDownloads pass identifier and leave out id and path. Otherwise give the note's id, the attachment's id, and an absolute path inside the chosen folder; paths outside that folder, and paths of files that already exist, are refused. List the attachment ids with notes_list_attachments. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
                         "attachmentId": .string(
                             description:
-                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id"
+                                "The attachment's id: the x-coredata:// id from notes_list_attachments, or the UUID that notes_attachments reports as @id. With inDownloads and no path, this alone names the attachment to save"
+                        ),
+                        "identifier": .string(
+                            description:
+                                "The attachment's identifier alone, for an inDownloads save with no path: the spelling the Notes engine's notes_save_to_downloads took"
+                        ),
+                        "attachmentIdentifier": .string(
+                            description: "The same attachment identifier as identifier"
+                        ),
+                        "attachment_identifier": .string(
+                            description: "The same attachment identifier as identifier"
                         ),
                         "path": .string(
                             description:
-                                "The absolute path of the new file to write, inside \(attachmentFolder.path), or inside \(downloadsFolder.path) with inDownloads"
+                                "The absolute path of the new file to write, inside \(attachmentFolder.path), or inside \(downloadsGrant.expectedFolder.path) with inDownloads. Leave it out only with inDownloads, to save by identifier alone"
                         ),
                         "inDownloads": .boolean(
                             description:
-                                "Write inside the Downloads folder (\(downloadsFolder.path)) instead of the attachments folder",
+                                "Write inside the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)) instead of the attachments folder",
                             default: false
                         ),
                     ],
-                    required: ["id", "attachmentId", "path"],
+                    required: [],
                     additionalProperties: false
                 ),
                 annotations: .init(
@@ -1557,37 +1582,85 @@ enum NotesOrganizeTools {
                 )
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
-                let id = try await requiredNote(in: arguments, mapper: mapper).scriptID
-                let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
-                let folder = try bool("inDownloads", in: arguments) ?? false ? downloadsFolder : attachmentFolder
-                let path = try NotesAttachmentFolder.resolveNew(
-                    try NotesOrganizeInput.validatedPath(
-                        try requiredString("path", in: arguments),
-                        called: "path"
-                    ),
-                    in: folder
-                )
-                guard !FileManager.default.fileExists(atPath: path) else {
-                    throw NotesWriteError.invalid("a file already exists at path")
+                let inDownloads = try bool("inDownloads", in: arguments) ?? false
+                if let givenPath = try string("path", in: arguments)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !givenPath.isEmpty
+                {
+                    let id = try await requiredNote(in: arguments, mapper: mapper).scriptID
+                    let attachment = try await requiredAttachment(in: arguments, mapper: mapper)
+                    let validated = try NotesOrganizeInput.validatedPath(givenPath, called: "path")
+                    if inDownloads {
+                        return try await withDownloadsGrant(downloadsGrant) { folder in
+                            let path = try NotesAttachmentFolder.resolveNew(validated, in: folder)
+                            guard !FileManager.default.fileExists(atPath: path) else {
+                                throw NotesWriteError.invalid("a file already exists at path")
+                            }
+                            let saved = try await saveAttachmentFile(
+                                id: id,
+                                attachment: attachment,
+                                path: path,
+                                runner: runner
+                            )
+                            return ["saved": .string(saved.saved), "name": .string(saved.name)] as Value
+                        }
+                    }
+                    let path = try NotesAttachmentFolder.resolveNew(validated, in: attachmentFolder)
+                    guard !FileManager.default.fileExists(atPath: path) else {
+                        throw NotesWriteError.invalid("a file already exists at path")
+                    }
+                    let saved = try await saveAttachmentFile(id: id, attachment: attachment, path: path, runner: runner)
+                    return ["saved": .string(saved.saved), "name": .string(saved.name)] as Value
                 }
-                let fields: [String]
-                do {
-                    fields = try await runner.run(
-                        NotesOrganizeScripts.source,
-                        calling: NotesOrganizeScripts.saveAttachment(id: id, attachmentID: attachment, path: path)
-                    )
-                } catch NotesWriteError.scriptFailed(let message) where message.contains("AppleEvent handler failed") {
-                    throw NotesWriteError.scriptFailed(
-                        "\(message). Notes' scripting interface cannot save every kind of attachment (a scanned document is one). To read a scan, use notes_fetch_image: it returns a page as an image, or the PDF with original=true"
+                guard inDownloads else {
+                    throw NotesWriteError.invalid("path is required unless inDownloads saves by identifier alone")
+                }
+                guard let locator = attachmentLocator else {
+                    throw NotesWriteError.invalid(
+                        "saving an attachment by identifier alone needs the Notes database lookup, which isn't available here; give id, attachmentId, and path instead"
                     )
                 }
-                return ["saved": .string(path), "name": .string(fields.dropFirst().first ?? "")] as Value
+                let identifier =
+                    try string("identifier", in: arguments)
+                    ?? string("attachmentIdentifier", in: arguments)
+                    ?? string("attachment_identifier", in: arguments)
+                    ?? string("attachmentId", in: arguments)
+                guard let identifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines), !identifier.isEmpty
+                else {
+                    throw NotesWriteError.invalid(
+                        "identifier is required to save to Downloads without a path; give the attachment's identifier, or give id, attachmentId, and path"
+                    )
+                }
+                guard let located = try await locator(identifier) else {
+                    throw NotesWriteError.invalid(
+                        "no attachment has the identifier \(identifier); use notes_attachments to find it"
+                    )
+                }
+                let filename = NotesExportFilename.sanitize(located.fileName, fallback: "Attachment")
+                return try await withDownloadsGrant(downloadsGrant) { folder in
+                    let path = NotesDownloadsWriter(directory: folder).availableURL(named: filename).path
+                    let saved = try await saveAttachmentFile(
+                        id: located.noteScriptID,
+                        attachment: located.attachmentScriptID,
+                        path: path,
+                        runner: runner
+                    )
+                    return [
+                        "path": .string(path),
+                        "filename": .string(URL(fileURLWithPath: path).lastPathComponent),
+                        "identifier": .string(identifier),
+                        "note": .object(
+                            await identifiers(located.noteScriptID, known: nil, mapper: mapper)
+                        ),
+                        "saved": .string(saved.saved),
+                        "name": .string(saved.name.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : saved.name),
+                    ] as Value
+                }
             },
 
             Tool(
                 name: "notes_export_to_downloads",
                 description:
-                    "Export notes to a new Markdown, HTML, or JSON file in the Downloads folder (\(downloadsFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. Name the notes by id (UUID or x-coredata:// id), or give a folder to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
+                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file's contents take the Notes engine's export shapes: Markdown headed by each note's title, id, folder, and modified date, and JSON as a format/count/notes envelope. Name the notes by id (UUID or x-coredata:// id), or give a folder to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -1624,6 +1697,8 @@ enum NotesOrganizeTools {
                 )
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
+                // Refuse before reading any note: a write with no grant writes nothing anywhere.
+                try await withDownloadsGrant(downloadsGrant) { _ in () }
                 let format = try exportFormat(in: arguments)
                 let selection = try await exportItems(
                     from: arguments,
@@ -1632,13 +1707,18 @@ enum NotesOrganizeTools {
                     maximum: NotesExportLimits.maximumNotes,
                     folderLimitDefault: NotesExportLimits.maximumNotes
                 )
-                let content = try NotesExporter.export(selection.items, as: format)
+                let content = try NotesExporter.downloadsExport(
+                    selection.items,
+                    as: format,
+                    title: selection.baseTitle
+                )
                 guard content.utf8.count <= NotesExportLimits.maximumBytes else {
                     throw NotesWriteError.invalid("This export is larger than 96 MiB; export fewer notes at a time.")
                 }
                 let filename = NotesExportFilename.fileName(baseTitle: selection.baseTitle, format: format)
-                let written = try NotesDownloadsWriter(directory: downloadsFolder)
-                    .write(Data(content.utf8), named: filename)
+                let written = try await withDownloadsGrant(downloadsGrant) { folder in
+                    try NotesDownloadsWriter(directory: folder).write(Data(content.utf8), named: filename)
+                }
                 return [
                     "path": .string(written.path),
                     "filename": .string(written.lastPathComponent),
@@ -2025,6 +2105,41 @@ enum NotesOrganizeTools {
         let isNew = known.map { $0.scriptID != scriptID } ?? false
         let uuids = await mapper.uuids(forResultIDs: [scriptID], awaitingNew: isNew)
         return NotesIdentifiers.fields(scriptID, uuids: uuids)
+    }
+
+    /// Has the Notes app save one attachment to `path`, translating the scripting failure the
+    /// app gives for kinds it cannot save (a scanned document is one).
+    private static func saveAttachmentFile(
+        id: String,
+        attachment: String,
+        path: String,
+        runner: any NotesScriptRunning
+    ) async throws -> (saved: String, name: String) {
+        let fields: [String]
+        do {
+            fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.saveAttachment(id: id, attachmentID: attachment, path: path)
+            )
+        } catch NotesWriteError.scriptFailed(let message) where message.contains("AppleEvent handler failed") {
+            throw NotesWriteError.scriptFailed(
+                "\(message). Notes' scripting interface cannot save every kind of attachment (a scanned document is one). To read a scan, use notes_fetch_image: it returns a page as an image, or the PDF with original=true"
+            )
+        }
+        return (path, fields.dropFirst().first ?? "")
+    }
+
+    /// Runs a Downloads write inside the grant's scope, worded as a tool refusal while the
+    /// grant is missing or unusable, so nothing is ever written to the container folder instead.
+    private static func withDownloadsGrant<T>(
+        _ grant: NotesDownloadsGrant,
+        _ operation: (URL) async throws -> T
+    ) async throws -> T {
+        do {
+            return try await grant.withAccess(operation)
+        } catch let failure as NotesDownloadsGrant.Failure {
+            throw NotesWriteError.invalid(failure.description)
+        }
     }
 
     // MARK: - Arguments
