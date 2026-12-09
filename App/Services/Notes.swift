@@ -1176,6 +1176,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     @MainActor
     private func showDatabaseAccessAlert() async throws -> Bool {
+        guard !ToolCallContext.isClientCall else { return false }
         let alert = NSAlert()
         alert.messageText = "Notes Database Access Required"
         alert.informativeText = """
@@ -1194,6 +1195,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// Returns the selected folder, or nil when the user dismisses the panel.
     @MainActor
     private func showFolderPicker() async throws -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =

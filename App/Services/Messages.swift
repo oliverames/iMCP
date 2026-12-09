@@ -1501,6 +1501,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
 
     @MainActor
     private func showDatabaseAccessAlert(upgrading: Bool) async throws -> Bool {
+        guard !ToolCallContext.isClientCall else { return false }
         let alert = NSAlert()
         alert.messageText = "Messages Database Access Required"
         if upgrading {
@@ -1528,6 +1529,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// Returns the selected folder, or nil when the user dismisses the panel.
     @MainActor
     private func showFolderPicker() async throws -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message = "Please select your Messages folder (~/Library/Messages)"
@@ -1553,6 +1555,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// the panel. Selecting any other folder is an error, not a silent no-op.
     @MainActor
     private func showAttachmentsFolderPicker() async throws -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =

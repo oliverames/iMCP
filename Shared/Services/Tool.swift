@@ -112,6 +112,11 @@ public enum ToolCallContext {
     /// switches still apply.
     @TaskLocal public static var siriConfirmed: Bool = false
 
+    /// Whether a client's tool call is running, as opposed to iMCP acting on its own (activation, Settings).
+    /// A client call must never put up a modal prompt: nobody may be at this Mac, and a modal would block
+    /// the call — and on a headless Mac, everything behind it — until someone dismisses it.
+    @TaskLocal public static var isClientCall: Bool = false
+
     /// Whether the caller may use this tool as one that changes things.
     ///
     /// A tool offered as a reader can find, for one call, that it would act outside what reads may do,

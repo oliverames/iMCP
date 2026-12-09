@@ -813,6 +813,7 @@ final class SafariService: NSObject, Service {
 
     @MainActor
     private func showFilePicker() -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let panel = NSOpenPanel()
         panel.message =
             "iMCP+ can't read Safari's bookmarks without Full Disk Access. Choose the file that Safari wrote with File > Export > Bookmarks, or cancel and give iMCP+ Full Disk Access. The other Safari tools work either way."
@@ -826,6 +827,7 @@ final class SafariService: NSObject, Service {
 
     @MainActor
     private func showAlert(title: String, message: String) {
+        guard !ToolCallContext.isClientCall else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

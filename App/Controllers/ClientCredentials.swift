@@ -187,8 +187,10 @@ extension ToolCallContext {
         try await $connectionID.withValue(connectionID) {
             try await $clientName.withValue(client.name) {
                 try await $clientNameIsVerified.withValue(client.isVerified) {
-                    try await $siriConfirmed.withValue(siriConfirmed) {
-                        try await operation()
+                    try await $isClientCall.withValue(true) {
+                        try await $siriConfirmed.withValue(siriConfirmed) {
+                            try await operation()
+                        }
                     }
                 }
             }

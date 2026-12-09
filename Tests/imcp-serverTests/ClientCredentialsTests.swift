@@ -1081,4 +1081,15 @@ final class ClientCredentialsTests: XCTestCase {
             return XCTFail("A revoked credential must ask")
         }
     }
+
+    func testWithCallMarksClientCalls() async {
+        XCTAssertFalse(ToolCallContext.isClientCall)
+        await ToolCallContext.withCall(
+            connectionID: UUID(),
+            client: ToolCallClient(name: "Test", isVerified: false)
+        ) {
+            XCTAssertTrue(ToolCallContext.isClientCall)
+        }
+        XCTAssertFalse(ToolCallContext.isClientCall)
+    }
 }

@@ -266,7 +266,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             return [
                 "@context": "https://schema.org",
                 "@type": "CommunicateAction",
-                "description": "Opened the compose URL in the default email app. No message was saved or sent by iMCP+.",
+                "description":
+                    "Opened the compose URL in the default email app. No message was saved or sent by iMCP+.",
             ]
         }
     }
@@ -400,6 +401,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// Returns the selected Mail folder, or nil when the user dismisses the panel.
     @MainActor
     private func showFolderPicker() -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =
@@ -427,6 +429,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
 
     @MainActor
     private func showAlert(title: String, message: String) {
+        guard !ToolCallContext.isClientCall else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message

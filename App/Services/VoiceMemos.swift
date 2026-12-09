@@ -576,6 +576,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
 
     @MainActor
     private func showRecordingsAccessAlert() async throws -> Bool {
+        guard !ToolCallContext.isClientCall else { return false }
         let alert = NSAlert()
         alert.messageText = "Voice Memos Access Required"
         alert.informativeText = """
@@ -594,6 +595,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
     /// Returns the selected folder, or nil when the user dismisses the panel.
     @MainActor
     private func showFolderPicker() async throws -> URL? {
+        guard !ToolCallContext.isClientCall else { return nil }
         let openPanel = NSOpenPanel()
         openPanel.delegate = self
         openPanel.message =

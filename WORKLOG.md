@@ -1,3 +1,13 @@
+## 2026-12-08 - Tool calls never raise a modal alert anymore (#44)
+
+**What changed**: `ToolCallContext.isClientCall` is set for every client tool call, and the access alerts and folder pickers in Voicemail, Phone, Messages, Notes, VoiceMemos, Mail, and Safari return their usual declined/no-access answers immediately during one instead of running a modal panel. On a headless Mac a tool call can no longer block the main thread (and with it hub sync and the tunnel) behind an alert nobody can dismiss. Activation and Settings keep their prompts, since those are the person at the Mac asking.
+
+**Verified**: imcp-serverTests ClientCredentials (with a new withCall marks-client-calls test), Messages, Phone, Mail, and Notes classes: 147 of 147 passed; changed files format-clean. The remaining `runModal` calls in services are all behind the guard; Settings panels are unchanged.
+
+**Not verified**: no live call was made against a Mac without a grant (that needs Oliver's approval per run and belongs in #13 if wanted).
+
+---
+
 ## 2026-12-08 - Public Helper (#54): archive, export, verify, notarize
 
 **What changed**: Rebased `public-helper-54` onto M8 and landed it. Public builds now embed iMCP+ Helper signed with the Catalyst Developer ID profile and without the HomeKit entitlement (`HelperPublic.entitlements`); Home calls in such a build explain that Apple allows HomeKit only in App Store apps. `release.sh` exports with a profile per bundle identifier, and `verify-public` refuses an exported app with no Helper, any non-public engine, or dev bootstrap values. Public builds carry no engines: Reminders is native, and the Notes and Mail engines aren't public yet, so the zero-engines refusal from the branch's first form is gone. The README Helper section says the same.
