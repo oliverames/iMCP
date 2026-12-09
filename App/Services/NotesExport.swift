@@ -342,6 +342,319 @@ enum NotesExportFormat: String, CaseIterable, Sendable {
     case html
 }
 
+/// One attachment file an HTML export can embed, as the Notes database reports it through
+/// TopoText (`snapshot.fileURL(for:)`): its UUID, its file name, the file itself when it is
+/// downloaded to this Mac, and its type identifier. A nil `url` is a file Notes keeps only
+/// in iCloud; the export then keeps its reference and says so.
+struct NotesExportAsset: Equatable, Sendable {
+    let identifier: String?
+    let fileName: String
+    let url: URL?
+    let typeIdentifier: String?
+
+    /// The name the export calls the attachment by: its file name, else its identifier.
+    var displayName: String {
+        if !fileName.isEmpty { return fileName }
+        if let identifier, !identifier.isEmpty { return identifier }
+        return url?.lastPathComponent.isEmpty == false ? url!.lastPathComponent : "Attachment"
+    }
+}
+
+/// The attachment files of one note, by the note's scripting id, for an HTML export.
+/// It throws when the files can't be read; the export then keeps every reference and
+/// names the note in its result, rather than failing.
+typealias NotesExportAssetLookup = @Sendable (String) async throws -> [NotesExportAsset]
+
+/// Embeds attachment files in a note's HTML body as data URIs, as the Notes engine's HTML
+/// export does (`html_export.py`, MIT, Federico Viticci; see App/THIRD-PARTY-NOTICES.md):
+/// a media reference the body already has is rewritten in place, and an attachment the body
+/// does not name follows it — as an image, media element, file link, or unavailable figure.
+///
+/// The engine embeds a file of at most 10 MiB (`MAX_EMBED_BYTES`) and dresses a missing or
+/// oversized one as unavailable. This embedder adds a total budget across the export, so
+/// embedding alone cannot push the file past the export's own size cap: past the budget, a
+/// file keeps its reference. Every attachment that is not embedded is named in
+/// `notEmbeddedAttachments`; nothing degrades silently.
+struct NotesHTMLAssetEmbedder: Sendable {
+    /// The largest single file embedded, in bytes: the engine's `MAX_EMBED_BYTES`.
+    static let maximumAssetBytes = 10 * 1024 * 1024
+    /// The most bytes embedded across one export. Base64 grows them by a third, so this
+    /// keeps the embedded data well under the export's 96 MiB file cap.
+    static let maximumTotalBytes = 32 * 1024 * 1024
+
+    let maximumAssetBytes: Int
+    let maximumTotalBytes: Int
+
+    /// The raw bytes embedded so far, charged once per attachment.
+    private(set) var embeddedBytes = 0
+    /// The names of the attachments that kept their reference instead of embedding.
+    private(set) var notEmbeddedAttachments: [String] = []
+
+    init(
+        maximumAssetBytes: Int = NotesHTMLAssetEmbedder.maximumAssetBytes,
+        maximumTotalBytes: Int = NotesHTMLAssetEmbedder.maximumTotalBytes
+    ) {
+        self.maximumAssetBytes = maximumAssetBytes
+        self.maximumTotalBytes = maximumTotalBytes
+    }
+
+    /// The body with its media references embedded, followed by the attachments it did not name.
+    mutating func embed(bodyHTML: String, assets: [NotesExportAsset]) -> String {
+        guard !assets.isEmpty else { return bodyHTML }
+        var result = ""
+        var matched: Set<Int> = []
+        var embedded: [Int: String] = [:]
+        var failed: Set<Int> = []
+        var index = bodyHTML.startIndex
+        while index < bodyHTML.endIndex {
+            if bodyHTML[index] == "<",
+                let (sourceRange, tagEnd) = Self.mediaSource(in: bodyHTML, from: index),
+                let assetIndex = Self.assetIndex(forSource: String(bodyHTML[sourceRange]), in: assets)
+            {
+                matched.insert(assetIndex)
+                if let uri = dataURI(for: assetIndex, in: assets, embedded: &embedded, failed: &failed) {
+                    result += bodyHTML[index ..< sourceRange.lowerBound]
+                    result += uri
+                    index = sourceRange.upperBound
+                    continue
+                }
+                recordNotEmbedded(assets[assetIndex])
+                result += bodyHTML[index ... tagEnd]
+                index = bodyHTML.index(after: tagEnd)
+                continue
+            }
+            result.append(bodyHTML[index])
+            index = bodyHTML.index(after: index)
+        }
+        for (assetIndex, asset) in assets.enumerated() where !matched.contains(assetIndex) {
+            if let uri = dataURI(for: assetIndex, in: assets, embedded: &embedded, failed: &failed) {
+                result += Self.trailingHTML(for: asset, uri: uri)
+            } else {
+                recordNotEmbedded(asset)
+                result += Self.unavailableHTML(for: asset)
+            }
+        }
+        return result
+    }
+
+    /// The data URI for one attachment, or nil when its file is missing, unreadable, over
+    /// the per-file cap, or past the total budget. A file is read and charged once.
+    private mutating func dataURI(
+        for assetIndex: Int,
+        in assets: [NotesExportAsset],
+        embedded: inout [Int: String],
+        failed: inout Set<Int>
+    ) -> String? {
+        if let uri = embedded[assetIndex] { return uri }
+        guard !failed.contains(assetIndex) else { return nil }
+        let asset = assets[assetIndex]
+        let uri: String? = {
+            guard let url = asset.url,
+                let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                size <= maximumAssetBytes,
+                size <= maximumTotalBytes - embeddedBytes,
+                let data = try? Data(contentsOf: url),
+                data.count <= maximumAssetBytes,
+                data.count <= maximumTotalBytes - embeddedBytes
+            else { return nil }
+            embeddedBytes += data.count
+            return "data:\(Self.mimeType(for: asset));base64,\(data.base64EncodedString())"
+        }()
+        if let uri {
+            embedded[assetIndex] = uri
+        } else {
+            failed.insert(assetIndex)
+        }
+        return uri
+    }
+
+    private mutating func recordNotEmbedded(_ asset: NotesExportAsset) {
+        let name = asset.displayName
+        if !notEmbeddedAttachments.contains(name) { notEmbeddedAttachments.append(name) }
+    }
+
+    // MARK: - Matching a reference to an attachment
+
+    /// The media elements whose `src` an embedding may rewrite.
+    private static let mediaTags: Set<String> = ["img", "source", "video", "audio", "embed", "iframe"]
+
+    /// The first attachment a source names: by its identifier in the source, by the file's
+    /// own path, or by the source's last path component matching the attachment's file name.
+    private static func assetIndex(forSource src: String, in assets: [NotesExportAsset]) -> Int? {
+        var decoded = decodeEntities(src)
+        // Notes' scripting HTML names an attachment's media by content id ("cid:…").
+        if decoded.lowercased().hasPrefix("cid:") { decoded = String(decoded.dropFirst(4)) }
+        let name = fileNameComponent(decoded)
+        for (index, asset) in assets.enumerated() {
+            if let identifier = asset.identifier, !identifier.isEmpty,
+                decoded.range(of: identifier, options: .caseInsensitive) != nil
+            {
+                return index
+            }
+            if let url = asset.url, decoded == url.path || decoded == url.absoluteString {
+                return index
+            }
+            if !name.isEmpty, name == asset.fileName || name == asset.url?.lastPathComponent {
+                return index
+            }
+        }
+        return nil
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        text.replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    private static func fileNameComponent(_ source: String) -> String {
+        let last = source.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? source
+        let unescaped = last.split(separator: "\\", omittingEmptySubsequences: false).last.map(String.init) ?? last
+        return unescaped.removingPercentEncoding ?? unescaped
+    }
+
+    /// The `src` value range and closing bracket of the media tag starting at `start`, or nil
+    /// when the tag there is not a media element with a quoted or bare `src`.
+    private static func mediaSource(
+        in html: String,
+        from start: String.Index
+    ) -> (value: Range<String.Index>, end: String.Index)? {
+        guard let tagEnd = tagEnd(in: html, from: start) else { return nil }
+        var index = html.index(after: start)
+        if index < tagEnd, html[index] == "/" { return nil }
+        let nameStart = index
+        while index < tagEnd, html[index].isLetter || html[index].isNumber { index = html.index(after: index) }
+        guard mediaTags.contains(html[nameStart ..< index].lowercased()) else { return nil }
+        while index < tagEnd {
+            let character = html[index]
+            let ahead = String(html[index...].prefix(3)).lowercased()
+            if (character.isLetter || character.isNumber)
+                && ahead == "src"
+                && (index == nameStart || html[html.index(before: index)].isWhitespace)
+            {
+                var cursor = html.index(index, offsetBy: 3, limitedBy: tagEnd) ?? tagEnd
+                while cursor < tagEnd, html[cursor].isWhitespace { cursor = html.index(after: cursor) }
+                guard cursor < tagEnd, html[cursor] == "=" else {
+                    index = html.index(after: index)
+                    continue
+                }
+                cursor = html.index(after: cursor)
+                while cursor < tagEnd, html[cursor].isWhitespace { cursor = html.index(after: cursor) }
+                guard cursor < tagEnd else { return nil }
+                let quote = html[cursor]
+                if quote == "\"" || quote == "'" {
+                    let valueStart = html.index(after: cursor)
+                    var valueEnd = valueStart
+                    while valueEnd < tagEnd, html[valueEnd] != quote { valueEnd = html.index(after: valueEnd) }
+                    return valueEnd < tagEnd ? (valueStart ..< valueEnd, tagEnd) : nil
+                }
+                var valueEnd = cursor
+                while valueEnd < tagEnd, !html[valueEnd].isWhitespace, html[valueEnd] != "/" {
+                    valueEnd = html.index(after: valueEnd)
+                }
+                return (cursor ..< valueEnd, tagEnd)
+            }
+            index = html.index(after: index)
+        }
+        return nil
+    }
+
+    /// The index of the `>` that ends the tag that starts at `start`, skipping quoted values.
+    private static func tagEnd(in html: String, from start: String.Index) -> String.Index? {
+        var quote: Character?
+        var index = html.index(after: start)
+        while index < html.endIndex {
+            let character = html[index]
+            if let open = quote {
+                if character == open { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == ">" {
+                return index
+            }
+            index = html.index(after: index)
+        }
+        return nil
+    }
+
+    // MARK: - Rendering an embedded or unavailable attachment
+
+    private static func trailingHTML(for asset: NotesExportAsset, uri: String) -> String {
+        let name = NotesHTML.escape(asset.displayName)
+        let attributeName = NotesHTML.escapeAttribute(asset.displayName)
+        let mime = mimeType(for: asset)
+        if mime.hasPrefix("image/") {
+            return "\n<figure class=\"attachment image\"><img src=\"\(uri)\" alt=\"\(attributeName)\"></figure>"
+        }
+        if mime.hasPrefix("video/") {
+            return
+                "\n<figure class=\"attachment video\"><video controls preload=\"metadata\" src=\"\(uri)\"></video></figure>"
+        }
+        if mime.hasPrefix("audio/") {
+            return
+                "\n<figure class=\"attachment audio\"><audio controls preload=\"metadata\" src=\"\(uri)\"></audio></figure>"
+        }
+        if mime == "application/pdf" {
+            return
+                "\n<figure class=\"attachment pdf\"><iframe src=\"\(uri)\" title=\"\(attributeName)\"></iframe></figure>"
+        }
+        return "\n<figure class=\"attachment other\"><a href=\"\(uri)\" class=\"file-link\">\(name)</a></figure>"
+    }
+
+    private static func unavailableHTML(for asset: NotesExportAsset) -> String {
+        "\n<figure class=\"attachment unavailable\"><figcaption>\(NotesHTML.escape(asset.displayName)) unavailable</figcaption></figure>"
+    }
+
+    /// The media type of an attachment: its type identifier's known type (the engine's
+    /// `UTI_MIME` table), else its file name's extension, else a generic binary type.
+    static func mimeType(for asset: NotesExportAsset) -> String {
+        if let uti = asset.typeIdentifier?.lowercased(), let mime = utiMimeTypes[uti] { return mime }
+        let extensionName =
+            (asset.url?.pathExtension.isEmpty == false ? asset.url?.pathExtension : nil)
+            ?? (asset.fileName as NSString).pathExtension
+        return extensionMimeTypes[extensionName.lowercased()] ?? "application/octet-stream"
+    }
+
+    private static let utiMimeTypes: [String: String] = [
+        "public.png": "image/png",
+        "public.jpeg": "image/jpeg",
+        "public.heic": "image/heic",
+        "public.tiff": "image/tiff",
+        "public.gif": "image/gif",
+        "public.svg-image": "image/svg+xml",
+        "public.mpeg-4": "video/mp4",
+        "public.mpeg-4-audio": "audio/mp4",
+        "com.apple.m4a-audio": "audio/mp4",
+        "public.mp3": "audio/mpeg",
+        "com.adobe.pdf": "application/pdf",
+        "public.url": "text/html",
+    ]
+
+    private static let extensionMimeTypes: [String: String] = [
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "gif": "image/gif",
+        "webp": "image/webp",
+        "heic": "image/heic",
+        "heif": "image/heif",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
+        "svg": "image/svg+xml",
+        "mp4": "video/mp4",
+        "mov": "video/quicktime",
+        "m4a": "audio/mp4",
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "pdf": "application/pdf",
+        "txt": "text/plain",
+        "html": "text/html",
+        "htm": "text/html",
+    ]
+}
+
 enum NotesExporter {
     static func export(_ items: [NotesExportItem], as format: NotesExportFormat) throws -> String {
         switch format {
@@ -405,10 +718,34 @@ enum NotesExporter {
 
     /// One page with a section for each note, titled for the export it is written for.
     static func html(_ items: [NotesExportItem], title: String = "Notes") -> String {
+        html(items, title: title, assetsByNoteID: [:]).html
+    }
+
+    /// The Downloads HTML page, with each note's attachment files embedded as data where
+    /// `assetsByNoteID` provides them, and the names of the attachments that could not be
+    /// embedded (missing, too large, or past the embedding budget) kept as references.
+    static func downloadsHTML(
+        _ items: [NotesExportItem],
+        title: String,
+        assetsByNoteID: [String: [NotesExportAsset]]
+    ) -> (html: String, notEmbeddedAttachments: [String]) {
+        html(items, title: title, assetsByNoteID: assetsByNoteID)
+    }
+
+    private static func html(
+        _ items: [NotesExportItem],
+        title: String,
+        assetsByNoteID: [String: [NotesExportAsset]]
+    ) -> (html: String, notEmbeddedAttachments: [String]) {
+        var embedder = NotesHTMLAssetEmbedder()
+        var notEmbedded: [String] = []
         let sections = items.map { item -> String in
             let meta = [item.account, item.folder, NotesDates.iso(item.modified)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
-            let body = item.isPasswordProtected ? "<p>This note is locked with a password.</p>" : item.bodyHTML
+            var body = item.isPasswordProtected ? "<p>This note is locked with a password.</p>" : item.bodyHTML
+            if !item.isPasswordProtected, let assets = assetsByNoteID[item.id], !assets.isEmpty {
+                body = embedder.embed(bodyHTML: body, assets: assets)
+            }
             return """
                 <article data-note-id="\(attribute(item.uuid ?? item.id))" data-note-script-id="\(attribute(item.id))">
                 <p><small>\(NotesHTML.escape(meta))</small></p>
@@ -416,7 +753,9 @@ enum NotesExporter {
                 </article>
                 """
         }
-        return """
+        notEmbedded = embedder.notEmbeddedAttachments
+        return (
+            """
             <!DOCTYPE html>
             <html>
             <head><meta charset="utf-8"><title>\(escape(title))</title></head>
@@ -424,7 +763,9 @@ enum NotesExporter {
             \(sections.joined(separator: "\n<hr>\n"))
             </body>
             </html>
-            """
+            """,
+            notEmbedded
+        )
     }
 
     // MARK: - Downloads exports, in the Notes engine's shapes
@@ -433,16 +774,23 @@ enum NotesExporter {
     /// `notes_export_notes` wrote there: Markdown with an id/folder/modified header per note,
     /// a JSON envelope of format, count, and notes, and an HTML page titled for the export.
     ///
-    /// The engine's HTML also embeds each note's attachment files as data; the scripting HTML
-    /// these items carry names no readable files, so this page keeps the body's own media
-    /// references instead of embedding assets it cannot read.
-    static func downloadsExport(_ items: [NotesExportItem], as format: NotesExportFormat, title: String) throws
-        -> String
-    {
+    /// For HTML, `assetsByNoteID` (keyed by each item's scripting id) embeds each note's
+    /// attachment files as data, as the engine's HTML export does; an attachment whose file
+    /// is missing or too large keeps the body's own reference (or, when the body names no
+    /// media for it, an unavailable figure) and is named in the returned
+    /// `notEmbeddedAttachments`, so the degradation is never silent.
+    static func downloadsExport(
+        _ items: [NotesExportItem],
+        as format: NotesExportFormat,
+        title: String,
+        assetsByNoteID: [String: [NotesExportAsset]] = [:]
+    ) throws -> (content: String, notEmbeddedAttachments: [String]) {
         switch format {
-        case .json: return try downloadsJSON(items)
-        case .markdown: return downloadsMarkdown(items)
-        case .html: return html(items, title: title)
+        case .json: return (try downloadsJSON(items), [])
+        case .markdown: return (downloadsMarkdown(items), [])
+        case .html:
+            let page = downloadsHTML(items, title: title, assetsByNoteID: assetsByNoteID)
+            return (page.html, page.notEmbeddedAttachments)
         }
     }
 
