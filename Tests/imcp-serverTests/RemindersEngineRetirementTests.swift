@@ -215,7 +215,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
 
     func testTheMailMapNamesAReplacementForEveryCoveredToolItLists() {
         let map = EngineCatalog.retiredMailTools
-        XCTAssertEqual(map.count, 40)
+        XCTAssertEqual(map.count, 41)
         XCTAssertEqual(map["mail_doctor"], ["mail_status"])
         XCTAssertEqual(map["mail_recent"], ["mail_messages_search"])
         XCTAssertEqual(map["mail_attachment_fetch"], ["mail_attachment_fetch"])
@@ -225,9 +225,8 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertEqual(map["mail_run"]?.count, 34)
         XCTAssertEqual(map["mail_run"]?.first, "mail_accounts_list")
         XCTAssertEqual(map["mail_run"]?.last, "mail_vips_list")
+        XCTAssertEqual(map["mail_mailboxes"], ["mail_mailboxes_list"])
         XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
-        // `mail_mailboxes` stays uncovered until its parity slice lands.
-        XCTAssertNil(map["mail_mailboxes"])
     }
 
     func testTheNotesAndMailMapsRefuseWithTheirReplacements() throws {
