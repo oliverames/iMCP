@@ -1,3 +1,13 @@
+## 2026-12-08 - Public Helper (#54): archive, export, verify, notarize
+
+**What changed**: Rebased `public-helper-54` onto M8 and landed it. Public builds now embed iMCP+ Helper signed with the Catalyst Developer ID profile and without the HomeKit entitlement (`HelperPublic.entitlements`); Home calls in such a build explain that Apple allows HomeKit only in App Store apps. `release.sh` exports with a profile per bundle identifier, and `verify-public` refuses an exported app with no Helper, any non-public engine, or dev bootstrap values. Public builds carry no engines: Reminders is native, and the Notes and Mail engines aren't public yet, so the zero-engines refusal from the branch's first form is gone. The README Helper section says the same.
+
+**Verified**: `Scripts/release.sh archive` (Release, bootstrap set aside, engines empty), `export` with TEAM_ID, BUNDLE_ID, and the `iMCP Plus Developer ID` / Catalyst profiles: exported app passes `verify-public` (no bootstrap values; Helper present; 0 engines embedded). `codesign` on the embedded Helper shows the public entitlements (no HomeKit, no get-task-allow). `Scripts/release.sh notarize`: submission df2aec67-6696-45df-9a06-13e0a8cfafff Accepted.
+
+**Not verified**: nothing was published. The next beta (version bump, package, draft release, Sparkle) goes out only on Oliver's go, and drops the "Not in this beta" note from its release text. The exported app was not launched (no install), so the Helper's first run in a public build is still unchecked live.
+
+---
+
 ## 2026-12-08 - Reminders M8: native prompts and resources, engine removed
 
 **What changed**: The Reminders engine is out. iMCP+ serves its own `daily_review` and `plan_week` prompts (same texts, native tools, same per-client access gating), the Reminders skill at `skill://reminders/SKILL.md` (rewritten for the native tools), and `reminders://reminder/{id}` (+ attachment/link subpaths) and `reminders://list/{id}` resources as complete-record JSON. Every former engine tool now refuses with a built-in map naming its replacement, so an old client list gets a useful answer instead of a bare unknown-tool error. Removed: `Scripts/reminders-engine.json` (kept as a test fixture), the assembler and adapt scripts, the engine's registration on the Reminders service, its Helper permission entry, and the public-build engine selection in `release.sh` (public builds now carry no engines until the Helper ships, #54). The engines repository no longer assembles Reminders (77f3fe0), and the last assembled engine is archived in `iMCP-backups/reminders-engine-last/`. `reminders_status` no longer reports a bundled Reminders engine.

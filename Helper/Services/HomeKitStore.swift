@@ -11,6 +11,13 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
     /// Called when macOS changes the app's Home access.
     var onAccessChange: (@MainActor () -> Void)?
 
+    /// A public download is signed without the HomeKit entitlement.
+    #if NO_HOMEKIT
+        static let hasHomeKit = false
+    #else
+        static let hasHomeKit = true
+    #endif
+
     var homes: [HMHome] { manager?.homes ?? [] }
 
     /// What macOS says about Home access. Until HomeKit knows, it is still checking.
@@ -21,6 +28,11 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
     }
 
     func ensureLoaded(timeout: Duration = .seconds(10)) async throws {
+        guard Self.hasHomeKit else {
+            throw HomeError(
+                "This download of iMCP+ has no Home tools: Apple lets only App Store apps use HomeKit."
+            )
+        }
         // Creating the manager makes macOS ask for access, which only Allow in iMCP may start.
         guard HomeAccessGate.isRequested(in: .standard) else {
             throw HomeError(HomeAccessGate.notRequestedMessage)

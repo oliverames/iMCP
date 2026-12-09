@@ -8,9 +8,7 @@ set -euo pipefail
 : "${CONFIGURATION:?Missing Xcode configuration.}"
 : "${PROJECT_TEMP_DIR:?Missing Xcode intermediates directory.}"
 
-# Developer ID builds can't carry the HomeKit entitlement,
-# so release builds leave the helper out;
-# a build signed with a team that has the HomeKit capability embeds it.
+# A build that sets EMBED_HOME_HELPER=NO leaves the helper out.
 if [[ "${EMBED_HOME_HELPER:-YES}" != YES ]]; then
     echo "Skipping iMCP Helper (EMBED_HOME_HELPER=${EMBED_HOME_HELPER})."
     # Remove a helper left by an earlier build in the same directory.
@@ -38,6 +36,14 @@ fi
 # (HomeHelperIdentity finds the app from the helper's identifier), so pass the choice through.
 if [[ -n "${HELPER_BUNDLE_IDENTIFIER:-}" ]]; then
     xcodebuild_args+=(HELPER_BUNDLE_IDENTIFIER="$HELPER_BUNDLE_IDENTIFIER")
+fi
+# Developer ID profiles can't carry the HomeKit entitlement, so a public build
+# (HELPER_HOMEKIT=NO) signs the helper without it and leaves Home out of the helper's code.
+if [[ "${HELPER_HOMEKIT:-YES}" == NO ]]; then
+    xcodebuild_args+=(
+        CODE_SIGN_ENTITLEMENTS=Helper/HelperPublic.entitlements
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) NO_HOMEKIT'
+    )
 fi
 xcodebuild_args+=(
     CODE_SIGNING_ALLOWED="$helper_signing"

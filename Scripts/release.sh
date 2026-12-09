@@ -19,6 +19,8 @@ SIGNING_CERTIFICATE="${SIGNING_CERTIFICATE:-Developer ID Application}"
 BUNDLE_ID="${BUNDLE_ID:-}"
 PROVISIONING_PROFILE_NAME="${PROVISIONING_PROFILE_NAME:-}"
 PROVISIONING_PROFILE_UUID="${PROVISIONING_PROFILE_UUID:-}"
+HELPER_BUNDLE_ID="${HELPER_BUNDLE_ID:-com.amesconsulting.imcp.mac.helper}"
+HELPER_PROVISIONING_PROFILE_NAME="${HELPER_PROVISIONING_PROFILE_NAME:-iMCP Plus Helper Catalyst Developer ID}"
 NOTARY_KEY_ID="${NOTARY_KEY_ID:-}"
 NOTARY_ISSUER_ID="${NOTARY_ISSUER_ID:-}"
 NOTARY_KEY_FILE="${NOTARY_KEY_FILE:-}"
@@ -384,6 +386,7 @@ archive_app() {
   use_public_engines
   echo "Archiving app to ${ARCHIVE_PATH}"
   xcodebuild -quiet -scheme "${SCHEME}" -configuration "${CONFIGURATION}" -destination "generic/platform=macOS" archive -archivePath "${ARCHIVE_PATH}" \
+    EMBED_HOME_HELPER=YES HELPER_HOMEKIT=NO \
     ${signing_args[@]+"${signing_args[@]}"}
   restore_dev_bootstrap
 }
@@ -420,6 +423,8 @@ EOF
   <dict>
     <key>${BUNDLE_ID}</key>
     <string>${profile_value}</string>
+    <key>${HELPER_BUNDLE_ID}</key>
+    <string>${HELPER_PROVISIONING_PROFILE_NAME}</string>
   </dict>
 EOF
   fi
@@ -857,20 +862,28 @@ use_public_engines() {
     done
   fi
   export IMCP_ENGINES_DIR="${EMPTY_ENGINES_DIR}"
+  # The copy has no build stamp, which would name the other engines; the helper build checks the source instead.
+  export IMCP_ENGINES_SOURCE="${ENGINES_SOURCE}"
   echo "Building with engines: $(cd "${EMPTY_ENGINES_DIR}" && ls -d */ 2>/dev/null | tr -d / | tr '\n' ' ')"
 }
 
 require_only_public_engines() {
   require_app_bundle
-  local description engine
+  local description engine count=0
+  if [[ ! -d "${APP_BUNDLE}/Contents/Helpers/iMCP Helper.app" ]]; then
+    echo "The exported app has no iMCP+ Helper. Not releasing it." >&2
+    exit 1
+  fi
   while IFS= read -r description; do
     engine="$(basename "$(dirname "${description}")")"
     if [[ " ${PUBLIC_ENGINES} " != *" ${engine} "* ]]; then
       echo "The exported app contains the ${engine} engine, which isn't public. Not releasing it." >&2
       exit 1
     fi
+    count=$((count + 1))
   done < <(find "${APP_BUNDLE}" -name engine.json)
-  echo "Only public engines in ${APP_BUNDLE}"
+  # Zero engines is expected now: Reminders is native, and the Notes and Mail engines aren't public yet.
+  echo "Only public engines in ${APP_BUNDLE} (${count} embedded)"
 }
 
 # Notarize with the keychain profile when it answers, or else with the App Store Connect key in 1Password.

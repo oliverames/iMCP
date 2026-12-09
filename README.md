@@ -1545,8 +1545,9 @@ only to Mac Catalyst apps.
 So the Home service runs in a separate Catalyst app,
 [`iMCP Helper`](/Helper/).
 Apple doesn't allow HomeKit in Developer ID apps,
-so a build of iMCP+ carries the helper only when it is signed
-with a team that has the HomeKit capability (`EMBED_HOME_HELPER = YES`).
+so a public download carries the helper without the HomeKit entitlement:
+its Home tools explain that and change nothing.
+A build signed with a team that has the HomeKit capability carries the helper with HomeKit (`EMBED_HOME_HELPER = YES`).
 The helper lives inside iMCP+ at `Contents/Helpers/iMCP Helper.app`,
 next to a launch agent plist at `Contents/Library/LaunchAgents`.
 It is a background app (`LSUIElement`),
@@ -1564,7 +1565,7 @@ macOS is asked for Home access only when you press **Allow**,
 in iMCP+'s Home settings or in the setup window.
 Until then the helper doesn't create HomeKit's home manager,
 which is what shows the prompt,
-so the Notes, Reminders, and Mail tools can start the helper without one.
+so the Notes and Mail tools can start the helper without one.
 The helper remembers that you asked and loads HomeKit at later starts.
 The Home settings show whether access is allowed or denied.
 Turning Home on without access opens those settings.

@@ -25,8 +25,21 @@ if [[ ${#descriptions[@]} -gt 0 ]]; then
             break
         fi
     done
+    checked="$engines"
+    # A public release embeds a copy of some engines from a folder that assemble.sh made.
+    # The copy is checked by comparing it with that folder, which is checked against its pins.
+    if [[ -n "${IMCP_ENGINES_SOURCE:-}" ]]; then
+        for dir in "$engines"/*/; do
+            name="$(basename "$dir")"
+            if ! diff -rq "$dir" "$IMCP_ENGINES_SOURCE/$name" >/dev/null; then
+                echo "error: $name in $engines differs from $IMCP_ENGINES_SOURCE." >&2
+                exit 1
+            fi
+        done
+        checked="$IMCP_ENGINES_SOURCE"
+    fi
     if [[ -n "$check" ]]; then
-        IMCP_REPO="$repo" "$check" "$engines"
+        IMCP_REPO="$repo" "$check" "$checked"
     elif [[ "${CONFIGURATION:-}" == Release ]]; then
         echo "error: No engines check command (check.sh) for $engines; a Release build doesn't embed unchecked engines." >&2
         exit 1
