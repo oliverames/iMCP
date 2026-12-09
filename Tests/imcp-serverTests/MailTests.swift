@@ -253,8 +253,8 @@ final class MailIndexTests: XCTestCase {
     func testMailboxesListReadsTheIndexAndAccountMap() async throws {
         let result = try await call("mail_mailboxes_list")
         let mailboxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
-        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["@id"]?.stringValue }, ["V10:2", "V10:1"])
-        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["name"]?.stringValue }, ["Archive", "INBOX"])
+        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["@id"]?.stringValue }, ["V10:1", "V10:2"])
+        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["name"]?.stringValue }, ["INBOX", "Archive"])
         let account = try XCTUnwrap(mailboxes.first?.objectValue?["account"]?.objectValue)
         XCTAssertEqual(account["@id"], .string(MailFixture.accountID))
         XCTAssertEqual(account["email"], "alice@example.com")
@@ -515,8 +515,8 @@ final class MailIndexTests: XCTestCase {
     func testMailboxListGuessesRoles() async throws {
         let result = try await call("mail_mailboxes_list")
         let mailboxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
-        XCTAssertEqual(mailboxes[0].objectValue?["role"], .string("archive"))
-        XCTAssertEqual(mailboxes[1].objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes[0].objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes[1].objectValue?["role"], .string("archive"))
     }
 
     func testSearchViews() async throws {

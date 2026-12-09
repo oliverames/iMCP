@@ -153,12 +153,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_mailboxes_list",
             description:
-                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. When the index records per-mailbox counts (total, unread, deleted, unseen), each mailbox carries them under counts; a count the index does not record is null. account keeps only one account's mailboxes (its @id, email, or — with the Accounts grant — its name). tree nests mailboxes under their parents by path segment and adds each mailbox's Info.plist record when Mail left one. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Requires folder access.",
+                "List mailboxes in the local Mail index. Use each @id as the mailbox search filter. Account email is included when available. Each mailbox carries counts (total, unread, deleted, unseen) exactly as Mail maintains them on the index's mailboxes table — never recomputed from message rows, so deleted messages and label-only membership are already inside the stored numbers; a count the index does not record is null. account keeps only one account's mailboxes, resolved as the engine resolves it: exact or partial account UUID (@id), name, or email/address, preferring the Accounts grant's records when granted and otherwise the Envelope-derived @id and email (an ambiguous partial then refuses; an unknown account refuses). tree nests mailboxes under their parents by path segment (synthetic parents carry mailbox null), adds each mailbox's Info.plist record when Mail left one, and takes the display name from its MailboxName as the engine does. Roles are guessed from mailbox names, then corrected by the account's special-mailbox settings when the Accounts grant is on; roleSource says which (\"accounts\" or \"heuristic\"). Without the Accounts grant the account records in ~/Library/Accounts are not read and that is named under unavailable. Deltas from the engine's mail_mailboxes, honestly: ids are native (@id is store:row, and id carries the bare row the engine calls id; account is an {@id,email} object where the engine's account is the UUID string, also given as accountID); flat rows are in mailbox row order and tree nodes sort by account then path, as the engine's outputs do; the flat envelope is the native item list with a count, not the engine's mailboxes key and meta; a null stored count is null here where the engine reports 0. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "account": .string(
                         description:
-                            "Only this account: its @id or email from mail_accounts_list, or its name when the Accounts grant is on"
+                            "Only this account: its UUID (@id), name, or email/address from mail_accounts_list, whole or partial. Names and alias addresses need the Accounts grant; without it only @id and email resolve."
                     ),
                     "tree": .boolean(
                         description:
@@ -2521,31 +2521,32 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         return properties
     }
 
-    /// The mailboxes behind one account token, refusing unknown or ambiguous
-    /// tokens as `mail_messages_search` does, with the account-directory
-    /// name match (Accounts grant) as the fallback the Envelope tiers lack.
+    /// The mailboxes behind one account token, as the engine's
+    /// `mailboxes --account` resolves it (`match_account`): with the
+    /// Accounts grant, the directory's records answer first (exact UUID,
+    /// name, or address, then partial, ties toward a real mail store), so
+    /// a name or alias address the Envelope index never recorded still
+    /// resolves and an exact directory match beats an Envelope substring.
+    /// Without a directory match the Envelope-derived @id/email tiers
+    /// answer, refusing unknown or ambiguous tokens as the search does.
     private func accountScopedMailboxes(
         token: String,
         mailboxes: [Envelope.Mailbox],
         roles: [Int64: (role: MailMailboxRole?, source: String)],
         directory: MailAccountDirectory?
     ) throws -> [Envelope.Mailbox] {
-        do {
-            let resolution = try MailSearchScope.resolve(
-                account: token,
-                mailbox: nil,
-                mailboxes: searchScopeRows(mailboxes: mailboxes, roles: roles)
-            )
-            if let accountID = resolution.accountID {
-                return mailboxes.filter { $0.account?.id.lowercased() == accountID.lowercased() }
-            }
-            return mailboxes
-        } catch {
-            if let directory, let account = directory.firstMatch(token: token) {
-                return mailboxes.filter { $0.account?.id.lowercased() == account.id.lowercased() }
-            }
-            throw error
+        if let directory, let account = directory.firstMatch(token: token) {
+            return mailboxes.filter { $0.account?.id.lowercased() == account.id.lowercased() }
         }
+        let resolution = try MailSearchScope.resolve(
+            account: token,
+            mailbox: nil,
+            mailboxes: searchScopeRows(mailboxes: mailboxes, roles: roles)
+        )
+        if let accountID = resolution.accountID {
+            return mailboxes.filter { $0.account?.id.lowercased() == accountID.lowercased() }
+        }
+        return mailboxes
     }
 
     /// Scope rows for token resolution, with roles upgraded by the account
@@ -2603,24 +2604,32 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
 
     /// The mailbox roles after account correction: an account's own
     /// special-mailbox settings (Accounts grant) win over the name
-    /// heuristic, and the source says which answered.
+    /// heuristic, and the source says which answered. `displayNames`
+    /// carries the tree mode's Info.plist MailboxName overrides, which
+    /// the engine substitutes for the URL name before resolving roles.
     private func resolvedMailboxRoles(
         mailboxes: [Envelope.Mailbox],
-        directory: MailAccountDirectory?
+        directory: MailAccountDirectory?,
+        displayNames: [Int64: String] = [:]
     ) -> [Int64: (role: MailMailboxRole?, source: String)] {
         var resolved: [Int64: (role: MailMailboxRole?, source: String)] = [:]
         for mailbox in mailboxes {
             var role = mailbox.role
             var source = "heuristic"
+            let path = MailAccountsDirectory.path(ofURL: mailbox.url)
+            let displayName = displayNames[mailbox.id.rowID]
             if let directory, let accountID = mailbox.account?.id,
                 let account = directory.account(id: accountID)
             {
-                let path = MailAccountsDirectory.path(ofURL: mailbox.url)
-                let name = path.split(separator: "/").last.map(String.init) ?? mailbox.name
+                let name = displayName ?? path.split(separator: "/").last.map(String.init) ?? mailbox.name
                 if let mapped = account.role(forPath: path, name: name) {
                     role = mapped
                     source = account.roleSource
+                } else if let displayName {
+                    role = MailAccountsDirectory.heuristicRole(path: path, name: displayName)
                 }
+            } else if let displayName {
+                role = MailAccountsDirectory.heuristicRole(path: path, name: displayName)
             }
             resolved[mailbox.id.rowID] = (role, source)
         }
@@ -2678,28 +2687,76 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             )
         }
         // Per-mailbox counts Mail maintains in the index itself, and the
-        // store directory the Info.plist lookup needs. A reader failure
-        // omits counts rather than failing the listing.
+        // store directory the Info.plist lookup needs. The engine reads
+        // those stored columns verbatim (deleted and label membership
+        // included), so the counts here are the same pass-through; a
+        // reader failure answers null counts and names the gap rather
+        // than failing the listing.
         let indexInfo: (counts: [Int64: MailboxStoredCounts], versionURL: URL)? =
             try? withMailIndex { reader, _ in
                 (counts: try reader.mailboxStoredCounts(), versionURL: reader.versionURL)
             }
+        let unrecordedCounts = MailboxStoredCounts(total: nil, unread: nil, deleted: nil, unseen: nil).value
+        // Tree mode only (the engine's `include_info`): each mailbox's
+        // Info.plist record, whose MailboxName replaces the URL name for
+        // the row, the tree node, and role resolution.
+        var infoByRowID: [Int64: [String: Value]] = [:]
+        if tree, let versionURL = indexInfo?.versionURL {
+            for mailbox in scoped {
+                if let url = mailbox.url,
+                    let info = mailboxInfoValue(versionURL: versionURL, mailboxURL: url)
+                {
+                    infoByRowID[mailbox.id.rowID] = info
+                }
+            }
+        }
+        let displayNames = Dictionary(
+            infoByRowID.compactMap { rowID, info in info["MailboxName"]?.stringValue.map { (rowID, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let effectiveRoles =
+            displayNames.isEmpty
+            ? roles
+            : resolvedMailboxRoles(mailboxes: scoped, directory: directory, displayNames: displayNames)
         func mailboxObject(_ mailbox: Envelope.Mailbox) -> [String: Value] {
             var object = mailbox.value.objectValue ?? [:]
-            object["path"] = .string(MailAccountsDirectory.path(ofURL: mailbox.url))
-            if let resolved = roles[mailbox.id.rowID] {
+            // The bare row the engine calls `id`, beside the native @id,
+            // and the account UUID string beside the native account object.
+            object["id"] = .int(Int(mailbox.id.rowID))
+            if let accountID = mailbox.account?.id ?? MailAccountsDirectory.accountID(ofURL: mailbox.url) {
+                object["accountID"] = .string(accountID)
+            }
+            let path = MailAccountsDirectory.path(ofURL: mailbox.url)
+            object["path"] = .string(path)
+            if let displayName = displayNames[mailbox.id.rowID] {
+                object["name"] = .string(displayName)
+            } else if object["name"] == nil || object["name"] == .null,
+                let lastSegment = path.split(separator: "/").last
+            {
+                object["name"] = .string(String(lastSegment))
+            }
+            if let resolved = effectiveRoles[mailbox.id.rowID] {
                 object["role"] = resolved.role.map { Value.string($0.rawValue) } ?? .null
                 object["roleSource"] = .string(resolved.source)
             }
-            if let counts = indexInfo?.counts[mailbox.id.rowID] {
-                object["counts"] = counts.value
+            object["counts"] = indexInfo?.counts[mailbox.id.rowID]?.value ?? unrecordedCounts
+            if let info = infoByRowID[mailbox.id.rowID] {
+                object["info"] = .object(info)
             }
             return object
         }
         var unavailable: [String: String] = [:]
         if directory == nil, let directoryUnavailable {
             unavailable["accountsDatabase"] = directoryUnavailable
+        } else if directory?.warnings.contains("accounts_unreadable") == true {
+            unavailable["accountsDatabase"] =
+                "Accounts4.sqlite inside the granted Accounts folder could not be read, so the accounts behind these mailboxes are the stubs the discovered account identifiers name (no names, addresses, or special-mailbox settings) and every roleSource is heuristic."
         }
+        if indexInfo == nil {
+            unavailable["counts"] =
+                "The Envelope Index per-mailbox counts (total, unread, deleted, unseen) could not be read, so counts are null rather than the values Mail maintains on the mailboxes table."
+        }
+        let warnings = directory?.warnings ?? []
         if tree {
             let objectsByRowID = Dictionary(
                 scoped.map { ($0.id.rowID, mailboxObject($0)) },
@@ -2708,22 +2765,32 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             let roots = mailboxTreeRoots(
                 mailboxes: scoped,
                 objectsByRowID: objectsByRowID,
-                versionURL: indexInfo?.versionURL
+                displayNames: displayNames
             )
             var result: [String: Value] = [
                 "count": .int(scoped.count),
                 "tree": .array(roots),
             ]
+            if !warnings.isEmpty {
+                result["warnings"] = .array(warnings.map(Value.string))
+            }
             if !unavailable.isEmpty {
                 result["unavailable"] = .object(unavailable.mapValues(Value.string))
             }
             return .object(result)
         }
+        // Flat rows in mailbox row order, the order the engine's table
+        // scan returns them; Envelope's own listing order is not kept.
+        let ordered = scoped.sorted { $0.id.rowID < $1.id.rowID }
         var result: [String: Value] = [
             "@context": "https://schema.org",
             "@type": "ItemList",
-            "itemListElement": .array(scoped.map { Value.object(mailboxObject($0)) }),
+            "count": .int(ordered.count),
+            "itemListElement": .array(ordered.map { Value.object(mailboxObject($0)) }),
         ]
+        if !warnings.isEmpty {
+            result["warnings"] = .array(warnings.map(Value.string))
+        }
         if !unavailable.isEmpty {
             result["unavailable"] = .object(unavailable.mapValues(Value.string))
         }
@@ -2737,7 +2804,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     private func mailboxTreeRoots(
         mailboxes: [Envelope.Mailbox],
         objectsByRowID: [Int64: [String: Value]],
-        versionURL: URL?
+        displayNames: [Int64: String]
     ) -> [Value] {
         final class Node {
             let account: String
@@ -2768,21 +2835,19 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             }
             return node
         }
+        func accountOf(_ mailbox: Envelope.Mailbox) -> String {
+            mailbox.account?.id ?? MailAccountsDirectory.accountID(ofURL: mailbox.url) ?? ""
+        }
         let sorted = mailboxes.sorted {
-            (($0.account?.id ?? ""), MailAccountsDirectory.path(ofURL: $0.url))
-                < (($1.account?.id ?? ""), MailAccountsDirectory.path(ofURL: $1.url))
+            (accountOf($0), MailAccountsDirectory.path(ofURL: $0.url))
+                < (accountOf($1), MailAccountsDirectory.path(ofURL: $1.url))
         }
         for mailbox in sorted {
-            let account = mailbox.account?.id ?? ""
+            let account = accountOf(mailbox)
             let path = MailAccountsDirectory.path(ofURL: mailbox.url)
             let node = ensure(account, path)
-            if let name = mailbox.name { node.name = name }
-            if var object = objectsByRowID[mailbox.id.rowID] {
-                if let versionURL, let url = mailbox.url,
-                    let info = mailboxInfoValue(versionURL: versionURL, mailboxURL: url)
-                {
-                    object["info"] = .object(info)
-                }
+            if let name = displayNames[mailbox.id.rowID] ?? mailbox.name { node.name = name }
+            if let object = objectsByRowID[mailbox.id.rowID] {
                 node.mailbox = object
             }
         }
@@ -11024,8 +11089,12 @@ enum MailLocator {
         guard let components = URLComponents(string: mailboxURL) else { return versionURL }
         let account = components.host ?? components.user ?? ""
         var url = versionURL.appendingPathComponent(account)
-        for segment in components.path.split(separator: "/") {
-            url = url.appendingPathComponent("\(segment).mbox")
+        // Segments are percent-decoded, as the engine's locator unquotes
+        // them: Mail folders are named for the decoded segment
+        // ("[Gmail].mbox", "Sent Messages.mbox"), not its URL spelling.
+        for segment in components.percentEncodedPath.split(separator: "/") {
+            let decoded = String(segment).removingPercentEncoding ?? String(segment)
+            url = url.appendingPathComponent("\(decoded).mbox")
         }
         return url
     }
