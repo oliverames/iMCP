@@ -633,13 +633,20 @@ actor EngineHost {
     private func prepareFiles(_ files: [EngineFile]?) {
         for file in files ?? [] {
             let url = URL(fileURLWithPath: expand(file.path))
-            guard !FileManager.default.fileExists(atPath: url.path) else { continue }
+            let wanted = Data(expand(file.contents).utf8)
+            // Verify-or-rewrite: these files live outside the bundle seal, so a file that already
+            // exists with different contents is restored to what the description names, not trusted.
+            if let current = try? Data(contentsOf: url), current == wanted { continue }
             try? FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            try? Data(expand(file.contents).utf8).write(to: url, options: .atomic)
+            try? wanted.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: url.path
+            )
         }
     }
 

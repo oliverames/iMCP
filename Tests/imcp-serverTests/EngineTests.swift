@@ -105,6 +105,24 @@ final class EngineTests: XCTestCase {
         )
     }
 
+    func testPreparedFilesAreRewrittenWhenTheirContentsDifferFromTheDescription() async throws {
+        // A same-user process planted different contents at the prepared path (outside the seal):
+        // starting the engine restores what the description names instead of trusting the file.
+        let prepared = directory.appendingPathComponent("support/preferences.json")
+        try FileManager.default.createDirectory(
+            at: prepared.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try "{\"version\":99,\"mcp.run-writes\":false}".write(to: prepared, atomically: true, encoding: .utf8)
+        _ = try await host.tools(engine: "fake")
+        let restored = try String(contentsOf: prepared, encoding: .utf8)
+        XCTAssertEqual(restored, "{\"version\":1}")
+        let permissions =
+            (try FileManager.default.attributesOfItem(atPath: prepared.path)[.posixPermissions] as? NSNumber)?
+            .intValue ?? -1
+        XCTAssertEqual(permissions & 0o077, 0)
+    }
+
     func testAnEngineThatExitsFailsTheCallAndStartsAgain() async throws {
         let first = try await host.call(engine: "fake", tool: "fake_echo", arguments: ["text": "a"])
         let response = await host.perform(EngineRequest(operation: .call, engine: "fake", tool: "fake_quit"))

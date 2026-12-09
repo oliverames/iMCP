@@ -105,25 +105,36 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
     }
 }
 
-/// Validates iMCP Helper's own code signature once per launch, before the first engine runs.
+/// Validates iMCP Helper's own code signature before engines run, and again once a minute.
 ///
 /// The engines' manifest names the programs, arguments, environment and files that run with the helper's
 /// permissions, and it lives in the helper's bundle with the engines. The check covers the helper's sealed
 /// resources and nested code, so an engine, its runtime or the manifest changed after signing refuses to start.
 /// It pins the helper's own identifier and team, as the XPC peer requirement does.
+/// Revalidating on a TTL (engines#15) bounds how long a same-user change inside the bundle can go
+/// unnoticed to a minute, without hashing the whole bundle on every engine call.
 final class HelperBundleIntegrity: @unchecked Sendable {
     static let shared = HelperBundleIntegrity()
 
+    /// How long one validation stands before the next engine request revalidates.
+    static let maximumAge: TimeInterval = 60
+
     private let lock = NSLock()
     private var check: Task<Result<Void, EngineError>, Never>?
+    private var checkedAt: Date?
 
-    /// Throws the reason the engines are refused. The first call validates; later calls reuse its result.
+    /// Throws the reason the engines are refused. Validates on first use and again after `maximumAge`.
     func verify() async throws {
         let check = lock.withLock {
-            if let check = self.check { return check }
+            if let check = self.check, let checkedAt = self.checkedAt,
+                Date().timeIntervalSince(checkedAt) < Self.maximumAge
+            {
+                return check
+            }
             // Hashing every sealed file takes a moment, so it runs off the main thread.
             let started = Task.detached(priority: .userInitiated) { Self.validate() }
             self.check = started
+            self.checkedAt = Date()
             return started
         }
         try await check.value.get()
