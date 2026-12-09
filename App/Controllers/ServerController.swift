@@ -591,7 +591,6 @@ final class ServerController: ObservableObject {
             let engine: String
             switch config.service {
             case is NotesService: engine = EngineCatalog.notesEngine
-            case is RemindersService: engine = EngineCatalog.remindersEngine
             case is MailService: engine = EngineCatalog.mailEngine
             default: continue
             }
@@ -2360,14 +2359,29 @@ actor ServerNetworkManager {
     ) async {
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
+        // iMCP+'s own Reminders prompts follow the same rule through their native tools.
         await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return ListPrompts.Result(prompts: EngineCatalog.shared.prompts(access: access))
+            var prompts = EngineCatalog.shared.prompts(access: access)
+            for offer in RemindersOffers.prompts
+            where await self?.nativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? true {
+                prompts.append(offer.prompt)
+            }
+            return ListPrompts.Result(prompts: prompts)
         }
 
         await server.withApprovedMethodHandler(GetPrompt.self, gate: gate) { [weak self] params in
             log.notice("Prompt request from \(connectionID): \(params.name)")
+            if let needs = RemindersOffers.promptNeeds(params.name) {
+                guard await self?.nativeAllowed(needs, isToolAllowed: isToolAllowed) ?? true,
+                    let result = RemindersOffers.promptResult(
+                        name: params.name,
+                        arguments: params.arguments ?? [:]
+                    )
+                else { throw MCPError.invalidParams("Prompt not found: \(params.name)") }
+                return result
+            }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.prompt(
                 name: params.name,
@@ -2387,13 +2401,31 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResourceTemplates request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return ListResourceTemplates.Result(templates: EngineCatalog.shared.resourceTemplates(access: access))
+            var templates = EngineCatalog.shared.resourceTemplates(access: access)
+            for offer in RemindersOffers.resourceTemplates
+            where await self?.nativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? true {
+                templates.append(offer.template)
+            }
+            return ListResourceTemplates.Result(templates: templates)
         }
 
         await server.withApprovedMethodHandler(ReadResource.self, gate: gate) { [weak self] params in
             log.notice("Resource request from \(connectionID): \(params.uri, privacy: .private)")
             if let widget = AppWidget(uri: params.uri), let contents = widget.contents(for: params.uri) {
                 return contents
+            }
+            // The Reminders skill is static text with no personal data, like the widgets.
+            if params.uri == RemindersOffers.skillURI {
+                return ReadResource.Result(contents: [
+                    .text(RemindersOffers.skillText, uri: params.uri, mimeType: "text/markdown")
+                ])
+            }
+            if let kind = RemindersOffers.resourceKind(for: params.uri) {
+                return try await self?.nativeRemindersResource(
+                    kind,
+                    uri: params.uri,
+                    isToolAllowed: isToolAllowed
+                ) ?? ReadResource.Result(contents: [])
             }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
@@ -2814,6 +2846,71 @@ actor ServerNetworkManager {
 
     /// For each engine, the names of its tools that a client may call now.
     /// Retired tools, and the Reminders engine's while a list is hidden, are left out, as ListTools and CallTool do.
+    /// Whether this client may use a native Reminders offer that needs these tools:
+    /// every one of them must be allowed for the client, as engine offers require.
+    private func nativeAllowed(
+        _ needs: [String],
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async -> Bool {
+        guard let isToolAllowed else { return true }
+        let tools = RemindersService.shared.tools
+        for name in needs {
+            guard let tool = tools.first(where: { $0.name == name }), await isToolAllowed(tool) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// One native Reminders resource's contents, or the usual not-found error.
+    private func nativeRemindersResource(
+        _ kind: RemindersOffers.ResourceKind,
+        uri: String,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async throws -> ReadResource.Result {
+        func notFound() -> MCPError { MCPError.invalidParams("Resource not found: \(uri)") }
+        switch kind {
+        case .reminder(let identifier):
+            guard await nativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
+                let text = try await RemindersService.shared.reminderResource(identifier: identifier)
+            else { throw notFound() }
+            return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "application/json")])
+        case .list(let identifier):
+            guard await nativeAllowed(["reminders_fetch"], isToolAllowed: isToolAllowed),
+                let text = try await RemindersService.shared.listResource(identifier: identifier)
+            else { throw notFound() }
+            return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "application/json")])
+        case .reminderAttachment(let identifier, let index):
+            guard await nativeAllowed(["reminders_attachments"], isToolAllowed: isToolAllowed) else {
+                throw notFound()
+            }
+            let reply = try await RemindersPrivate.run(
+                tool: "reminders_attachments",
+                arguments: ["action": "get", "id": identifier, "index": index]
+            )
+            guard let base64 = reply["dataBase64"] as? String, let data = Data(base64Encoded: base64) else {
+                throw notFound()
+            }
+            return ReadResource.Result(contents: [
+                .binary(data, uri: uri, mimeType: reply["mimeType"] as? String)
+            ])
+        case .reminderLink(let identifier, let index):
+            guard await nativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
+                let text = try await RemindersService.shared.reminderResource(identifier: identifier),
+                let data = text.data(using: .utf8),
+                let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let links = record["links"] as? [String], links.indices.contains(index)
+            else { throw notFound() }
+            let linkData = try JSONSerialization.data(
+                withJSONObject: ["url": links[index]],
+                options: [.sortedKeys]
+            )
+            return ReadResource.Result(contents: [
+                .text(String(decoding: linkData, as: UTF8.self), uri: uri, mimeType: "application/json")
+            ])
+        }
+    }
+
     private func engineAccess(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> EngineCatalog.Access {
         EngineCatalog.shared.access(
             offered: await offeredTools(isToolAllowed).map { (engine: $0.engine, name: $0.tool.name) },
@@ -2837,7 +2934,6 @@ actor ServerNetworkManager {
     private static func engine(of service: any Service) -> String? {
         switch service {
         case is NotesService: return EngineCatalog.notesEngine
-        case is RemindersService: return EngineCatalog.remindersEngine
         case is MailService: return EngineCatalog.mailEngine
         default: return nil
         }

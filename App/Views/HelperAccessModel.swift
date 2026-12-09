@@ -76,16 +76,15 @@ enum PermissionState: Equatable {
 }
 
 /// The engines that iMCP Helper runs, each of which adds tools to a service.
+/// (Reminders has no engine since M8: the app does that work itself.)
 enum HelperEngine: String, CaseIterable {
     case notes
-    case reminders
     case mail
 
     /// The permissions that the engine needs, in the order Settings lists them.
     var permissions: [EnginePermission] {
         switch self {
         case .notes: [.fullDiskAccess, .automation(.notes), .speechRecognition]
-        case .reminders: [.fullDiskAccess, .reminders, .automation(.reminders)]
         case .mail: [.fullDiskAccess, .automation(.mail)]
         }
     }
@@ -94,7 +93,6 @@ enum HelperEngine: String, CaseIterable {
     var serviceName: String {
         switch self {
         case .notes: "Notes"
-        case .reminders: "Reminders"
         case .mail: "Mail"
         }
     }

@@ -341,9 +341,10 @@ final class EngineGuardTests: XCTestCase {
     }
 
     private static func reminders() throws -> EngineSpec {
+        // The retired engine's description, kept as a test fixture since M8 removed the engine.
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Scripts/reminders-engine.json")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/reminders-engine.json")
         return try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
     }
 
@@ -822,7 +823,11 @@ final class EngineGuardTests: XCTestCase {
             catalog.retirementRefusal(for: "reminders_sample_gone"),
             "reminders_sample_gone was retired and has no replacement."
         )
-        XCTAssertNil(catalog.retirementRefusal(for: "reminders_today_numbered"))
+        // Since M8 the engine is gone, so its covered tools refuse from the built-in map too.
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "reminders_today_numbered"),
+            "reminders_today_numbered was retired. Use reminders_today instead."
+        )
         XCTAssertEqual(catalog.declaredRetirements().count, 2)
     }
 
@@ -837,7 +842,9 @@ final class EngineGuardTests: XCTestCase {
         XCTAssertTrue(refusal.hasPrefix("reminders_run was retired. Use reminders_read"), refusal)
         let mutated = try XCTUnwrap(catalog.retirementRefusal(for: "reminders_workspace_mutate"))
         XCTAssertTrue(mutated.hasPrefix("reminders_workspace_mutate was retired. Use reminders_create"), mutated)
-        XCTAssertNil(catalog.retirementRefusal(for: "reminders_read"))
+        // The read-only command tool retired with the engine (M8) and refuses from the built-in map.
+        let read = try XCTUnwrap(catalog.retirementRefusal(for: "reminders_read"))
+        XCTAssertTrue(read.hasPrefix("reminders_read was retired. Use reminders_fetch"), read)
     }
 
     func testARelayedChangeToARetiredToolIsRefused() throws {

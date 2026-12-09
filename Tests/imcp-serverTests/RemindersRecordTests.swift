@@ -368,7 +368,9 @@ final class RemindersRecordTests: XCTestCase {
     private func manifest() throws -> EngineSpec {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("Scripts/reminders-engine.json"))
+        let data = try Data(
+            contentsOf: root.appendingPathComponent("Tests/imcp-serverTests/Fixtures/reminders-engine.json")
+        )
         return try JSONDecoder().decode(EngineSpec.self, from: data)
     }
 

@@ -8,7 +8,7 @@ This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/i
 | Folder (beside this checkout) | What it is | Public |
 |---|---|---|
 | `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
-| `../engines` | Assembles the Notes, Mail and Reminders engines that iMCP Helper runs; builds read `../engines/dist` | no |
+| `../engines` | Assembles the Notes and Mail engines that iMCP Helper runs; builds read `../engines/dist` | no |
 | `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
 | `../research` | Dated research notes and finished plans | no |
 | `../iMCP-worktrees`, `../engines-worktrees` | Worktrees for branches | - |
@@ -45,8 +45,9 @@ AppleScript, and the rest). When a branch has a private commit, that commit stay
 One privileged iMCP helper holds every permission iMCP needs, Home included, bundled
 inside `iMCP.app`. New protected work goes into that helper.
 
-Full Notes, Reminders, and Mail control comes from engines that the helper runs
+Full Notes and Mail control comes from engines that the helper runs
 as child processes. They are assembled outside the repository, in `../engines`.
+Reminders has no engine since M8: the app does that work itself, in the sandbox.
 
 ## Invariants
 
@@ -111,9 +112,7 @@ The fork carries work that is not going upstream:
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
-  the engine tools
-  appended to Notes, Reminders, and Mail, `Scripts/assemble-reminders-engine.sh` and
-  `Scripts/embed-engines.sh`.
+  the engine tools appended to Notes and Mail, and `Scripts/embed-engines.sh`.
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
   `TerminalSettingsView`. They run in the unsandboxed helper and use a private
   call to keep iMCP's permissions away from a program.
@@ -206,8 +205,8 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
-  bootstrap and with only the Reminders engine (public RemCTL), and refuses an app that carries the bootstrap or the
-  Notes or Mail engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
+  bootstrap and with no engines (Reminders is native since M8; the Helper joins public builds with #54), and
+  refuses an app that carries the bootstrap or any engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
   back, even after a failure. It notarizes (keychain profile, or the Ames Consulting
   App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "imcp_plus Sparkle EdDSA"
   from 1Password, and leaves a draft release on `oliverames/imcp_plus`. Publish it with `VERSION=<x.y.z>

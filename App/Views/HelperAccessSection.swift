@@ -133,7 +133,6 @@ extension HelperEngine {
     init?(service: any Service) {
         switch service {
         case is NotesService: self = .notes
-        case is RemindersService: self = .reminders
         case is MailService: self = .mail
         default: return nil
         }

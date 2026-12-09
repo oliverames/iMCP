@@ -449,7 +449,6 @@ final class RemindersService: Service {
     var tools: [Tool] {
         // `return` turns off the protocol's result builder.
         return builtInTools.map { $0.acceptingReminderLinks() }
-            + EngineCatalog.shared.tools(for: EngineCatalog.remindersEngine)
     }
 
     @ToolBuilder private var builtInTools: [Tool] {
@@ -4275,6 +4274,51 @@ final class RemindersService: Service {
         ]
         if let note { fields["privateNote"] = .string(note) }
         return Value.object(fields)
+    }
+
+    /// One reminder as JSON text for the `reminders://reminder/` resource, or nil when it is gone.
+    func reminderResource(identifier: String) async throws -> String? {
+        try await requireAccess()
+        let normalized = RemindersDeepLink.identifier(from: identifier) ?? identifier
+        guard let reminder = eventStore.calendarItem(withIdentifier: normalized) as? EKReminder else {
+            return nil
+        }
+        if let list = reminder.calendar {
+            try listSelectionStore.selection.require(list)
+        }
+        let records = try await completeRecords([reminder], withSubtasks: true)
+        guard let first = records.items.first else { return nil }
+        return String(decoding: try JSONEncoder().encode(first), as: UTF8.self)
+    }
+
+    /// A list's active reminders as JSON text for the `reminders://list/` resource (first 100).
+    func listResource(identifier: String) async throws -> String? {
+        try await requireAccess()
+        guard let list = eventStore.calendar(withIdentifier: identifier) else { return nil }
+        try listSelectionStore.selection.require(list)
+        let reminders = try await fetch(eventStore.predicateForReminders(in: [list]))
+        let calendar = Calendar.current
+        let active =
+            reminders
+            .filter { !$0.isCompleted }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.dueDateComponents, $0.calendarItemIdentifier),
+                    ($1.dueDateComponents, $1.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
+        let page = RemindersQuery.page(active, limit: 100, offset: 0)
+        let records = try await completeRecords(page.items, limit: page.items.count)
+        let value = Value.object([
+            "list": .object([
+                "id": .string(list.calendarIdentifier),
+                "title": .string(list.title),
+            ]),
+            "items": .array(records.items),
+            "total": .int(page.total),
+        ])
+        return String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
     private static func absoluteAlarms(_ reminder: EKReminder) -> [Date] {

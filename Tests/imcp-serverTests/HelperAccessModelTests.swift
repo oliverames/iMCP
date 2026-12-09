@@ -59,7 +59,6 @@ final class HelperAccessModelTests: XCTestCase {
         let fake = try Fake()
         for (engine, names) in [
             (HelperEngine.notes, ["Full Disk Access", "Notes Automation", "Speech Recognition"]),
-            (.reminders, ["Full Disk Access", "Reminders Automation", "Reminders"]),
             (.mail, ["Full Disk Access", "Mail Automation"]),
         ] {
             let model = fake.model(engine)
@@ -68,7 +67,7 @@ final class HelperAccessModelTests: XCTestCase {
         }
         XCTAssertEqual(
             HelperEngine.allCases.map(\.rawValue),
-            [EngineCatalog.notesEngine, EngineCatalog.remindersEngine, EngineCatalog.mailEngine]
+            [EngineCatalog.notesEngine, EngineCatalog.mailEngine]
         )
     }
 
@@ -79,11 +78,10 @@ final class HelperAccessModelTests: XCTestCase {
         XCTAssertEqual(
             model.rows.map(\.permission.name),
             [
-                "Full Disk Access", "Notes Automation", "Reminders Automation", "Mail Automation",
-                "Speech Recognition", "Reminders",
+                "Full Disk Access", "Notes Automation", "Mail Automation", "Speech Recognition",
             ]
         )
-        XCTAssertEqual(HelperEngine.engines(HelperEngine.allCases, needing: .fullDiskAccess), [.notes, .reminders, .mail])
+        XCTAssertEqual(HelperEngine.engines(HelperEngine.allCases, needing: .fullDiskAccess), [.notes, .mail])
         XCTAssertEqual(HelperEngine.engines(HelperEngine.allCases, needing: .speechRecognition), [.notes])
         XCTAssertEqual(HelperEngine.engines([.mail], needing: .reminders), [])
     }
@@ -92,9 +90,9 @@ final class HelperAccessModelTests: XCTestCase {
         let fake = try Fake()
         let model = fake.model(engines: HelperEngine.allCases)
         await model.refresh()
-        XCTAssertEqual(fake.requests, ["tools", "tools reminders", "tools mail"])
+        XCTAssertEqual(fake.requests, ["tools", "tools mail"])
         await model.refresh(.mail)
-        XCTAssertEqual(fake.requests, ["tools", "tools reminders", "tools mail", "tools mail"])
+        XCTAssertEqual(fake.requests, ["tools", "tools mail", "tools mail"])
     }
 
     func testAPermissionThatIsNotAllowedHasAButtonThatCanAllowIt() throws {

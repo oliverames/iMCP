@@ -231,6 +231,47 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     /// The retired engine tools, each with the tools that replace it.
+    /// The Reminders engine's tools, retired with the engine in M8. Kept so a client still
+    /// holding an old tool list is told what replaces each one instead of a bare unknown-tool error.
+    static let retiredRemindersTools: [String: [String]] = [
+        "reminders_lists_numbered": ["reminders_lists"],
+        "reminders_get_list": ["reminders_lists_get"],
+        "reminders_create_list": ["reminders_lists_create"],
+        "reminders_update_list": ["reminders_lists_update"],
+        "reminders_today_numbered": ["reminders_today"],
+        "reminders_upcoming_numbered": ["reminders_upcoming"],
+        "reminders_overdue_numbered": ["reminders_overdue"],
+        "reminders_flagged_numbered": ["reminders_flagged"],
+        "reminders_search_numbered": ["reminders_search"],
+        "reminders_show_list": ["reminders_fetch"],
+        "reminders_create_reminder": ["reminders_create"],
+        "reminders_update_reminder": ["reminders_update"],
+        "reminders_set_completion": ["reminders_complete"],
+        "reminders_set_flagged": ["reminders_flag"],
+        "reminders_delete_reminder": ["reminders_delete"],
+        "reminders_get_reminder": ["reminders_get"],
+        "reminders_recently_deleted_numbered": ["reminders_recently_deleted"],
+        "reminders_restore_reminder": ["reminders_restore"],
+        "reminders_workspace_detail": ["reminders_get"],
+        "reminders_workspace_query": ["reminders_smart_list_items"],
+        "reminders_preview_smart_filter": ["reminders_smart_filter_preview"],
+        "reminders_export_file": ["reminders_export"],
+        "reminders_export_attachment": ["reminders_attachments"],
+        "reminders_workspace_attach_image": ["reminders_attachment_add"],
+        "reminders_geocode_address": ["reminders_resolve_location"],
+        "reminders_doctor": ["reminders_status"],
+        "reminders_read": ["reminders_fetch", "reminders_lists_get"],
+        "reminders_run": [
+            "reminders_fetch", "reminders_lists_get", "reminders_groups", "reminders_sections",
+            "reminders_smart_lists", "reminders_templates",
+        ],
+        "reminders_workspace_mutate": [
+            "reminders_create", "reminders_update", "reminders_complete", "reminders_flag",
+            "reminders_delete", "reminders_restore", "reminders_lists_create", "reminders_lists_update",
+            "reminders_attachment_add", "reminders_move",
+        ],
+    ]
+
     private func retirements() -> [String: [String]] {
         lock.withLock {
             // The bundled descriptions count too, so a surface saved by an earlier build changes nothing.
@@ -272,7 +313,8 @@ final class EngineCatalog: @unchecked Sendable {
 
     /// For each engine, the names of its tools that a client may call now,
     /// from the tools the client is offered, without the withheld ones (see ``withheldTools(listsHidden:)``).
-    func access(offered: [(engine: String?, name: String)], listsHidden: Bool, switchedOff: Set<String> = []) -> Access {
+    func access(offered: [(engine: String?, name: String)], listsHidden: Bool, switchedOff: Set<String> = []) -> Access
+    {
         let withheld = withheldTools(listsHidden: listsHidden, switchedOff: switchedOff)
         var access: Access = [:]
         for (engine, name) in offered {
@@ -291,8 +333,12 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
+    /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone.
     func retirementRefusal(for tool: String) -> String? {
-        retirements()[tool].map { EngineRetirement(tool: tool, replacement: $0).refusal }
+        if let replacement = retirements()[tool] ?? Self.retiredRemindersTools[tool] {
+            return EngineRetirement(tool: tool, replacement: replacement).refusal
+        }
+        return nil
     }
 
     /// Why a client on another device can't make this call, or `nil` if it can.

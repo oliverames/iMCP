@@ -39,8 +39,8 @@ final class EngineNeedsAppTests: XCTestCase {
 
     func testTheRemindersDescriptionNamesOnlyToolsWithItsPrefix() throws {
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Scripts/reminders-engine.json")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/reminders-engine.json")
         let spec = try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
         let marks = try XCTUnwrap(spec.needsApp)
         XCTAssertFalse(marks.isEmpty)

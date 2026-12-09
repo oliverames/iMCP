@@ -57,7 +57,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Safari** | Not yet | Tabs on this Mac and in iCloud Tabs, bookmarks, History and the Reading List |
 | **Music** | Playback, the catalog and your playlists | Also create playlists and add or remove their tracks |
 | **Terminal** | No | Offer your own command-line tools to AI apps, each with typed arguments and no shell |
-| **Helper** | A Home helper | One helper outside the sandbox that keeps HomeKit working and runs the Reminders engine |
+| **Helper** | A Home helper | One helper outside the sandbox that keeps HomeKit working and runs the Notes and Mail engines |
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
 | **iPhone and iPad** | In progress | An app that shares Health and Alarms, shows every tool call, and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
@@ -535,10 +535,9 @@ The private Reminders tools follow the same choice:
 they refuse a reminder or list that you turned off, including a deleted reminder
 whose list ReminderKit can't name, a smart list whose filter names such a list,
 and a template saved from one, and they leave all of these out of their replies.
-The bundled Reminders engine can't leave a list out, so while any list is turned off
-iMCP+ holds the whole engine: its tools aren't listed and refuse calls,
-and its prompts, resources (such as `remctl://reminder/{id}`), resource templates,
-and completions aren't offered. They come back when every list is shared again.
+The native Reminders prompts and resources follow the same choice:
+they are offered only while the client may call the tools they need,
+and reading one for a hidden list refuses.
 
 ### Reminder lists, groups, pins, and icons (this fork)
 
@@ -1693,8 +1692,9 @@ xcodebuild -scheme iMCP -configuration Debug -destination "platform=macOS" \
 
 In this fork, iMCP+ Helper is the one privileged process.
 It isn't sandboxed, it keeps HomeKit,
-and it runs engines: MCP servers whose tools join the Notes, Reminders, and Mail services.
-The Reminders engine is [RemCTL](https://github.com/viticci/remctl).
+and it runs engines: MCP servers whose tools join the Notes and Mail services.
+Reminders has no engine: the app does that work itself with EventKit and ReminderKit,
+ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PARTY-NOTICES.md`).
 The Notes and Mail engines are assembled from local files that aren't part of this repository.
 
 A build reads engines from `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`):
@@ -1702,11 +1702,6 @@ a Python 3.13 runtime in `python` and one folder per engine with its `engine.jso
 [`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) copies them into the helper,
 signs them with the app's identity, and fails the build when that folder is stale.
 A build without it carries Home only.
-To assemble the Reminders engine on its own:
-
-```console
-Scripts/assemble-reminders-engine.sh <remctl checkout> ../engines/dist
-```
 
 iMCP+ passes on an engine's tools, prompts, resources, skills, and MCP Apps widgets,
 and a client gets each only while it may call the tools it needs.
@@ -1718,7 +1713,7 @@ tools that iMCP+'s own tools replace or that are retired, and names a tool had b
 Engine tools follow the same switches as every other tool:
 the service, "Allow tools that make changes", and each tool's own switch.
 `reminders_status` reports how the Reminders tools stand without reading a reminder.
-A native tool that the person switched off in Settings keeps the engine tool it replaces off too: hidden, refused, and refused through `reminders_workspace_mutate`.
+A native tool that the person switched off in Settings keeps the engine tool it replaces off too: hidden and refused.
 `reminders_show` is part of the Reminders service and is for clients on this Mac only.
 Every Reminders tool that names a reminder takes its identifier or its `deepLink`, and its records carry both.
 

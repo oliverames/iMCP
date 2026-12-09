@@ -84,7 +84,6 @@ struct HelperUse: Equatable, Identifiable {
     /// Every use, in the order the pane lists them. The engines come first, since they hold the most tools.
     static let all: [HelperUse] = [
         HelperUse(serviceID: "NotesService", purpose: "Full Notes editing", engine: .notes),
-        HelperUse(serviceID: "RemindersService", purpose: "Full Reminders editing", engine: .reminders),
         HelperUse(serviceID: "MailService", purpose: "Full Mail access", engine: .mail),
         HelperUse(serviceID: "HomeService", purpose: "Reaches HomeKit for your accessories and scenes"),
         HelperUse(serviceID: "TerminalService", purpose: "Runs your command-line tools"),

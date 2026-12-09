@@ -113,10 +113,67 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertNil(refusal("update", off: ["reminders_create"]))
     }
 
+    // MARK: - Native prompts, skill, and resources (M8)
+
+    func testTheNativePromptsReadBackWithTheirNativeTools() {
+        let daily = RemindersOffers.promptResult(name: "daily_review", arguments: [:])
+        XCTAssertEqual(daily?.description, RemindersOffers.prompts[0].prompt.description)
+        XCTAssertEqual(RemindersOffers.promptNeeds("daily_review"), ["reminders_today"])
+        XCTAssertEqual(RemindersOffers.promptNeeds("plan_week"), ["reminders_upcoming"])
+        XCTAssertNil(RemindersOffers.promptNeeds("nope"))
+        XCTAssertNil(RemindersOffers.promptResult(name: "nope", arguments: [:]))
+
+        let week = RemindersOffers.promptResult(name: "plan_week", arguments: ["days": "3"])
+        let text = week?.messages.first?.content
+        guard case .text(let body) = text else { return XCTFail("plan_week message is not text") }
+        XCTAssertTrue(body.contains("reminders_upcoming with days=3"), body)
+        // Out-of-range and unparseable days fall back to 7, as the engine coerced them.
+        for raw in ["0", "999", "abc", ""] {
+            let fallback = RemindersOffers.promptResult(name: "plan_week", arguments: ["days": raw])
+            guard case .text(let fallbackBody) = fallback?.messages.first?.content else {
+                return XCTFail("plan_week fallback is not text")
+            }
+            XCTAssertTrue(fallbackBody.contains("days=7"), "\(raw): \(fallbackBody)")
+        }
+    }
+
+    func testTheSkillSpeaksNativeToolsOnly() {
+        XCTAssertEqual(RemindersOffers.skillURI, "skill://reminders/SKILL.md")
+        XCTAssertTrue(RemindersOffers.skillText.hasPrefix("---\nname: reminders\n"))
+        XCTAssertTrue(RemindersOffers.skillText.contains("reminders_create"))
+        XCTAssertFalse(RemindersOffers.skillText.contains("create_reminder"))
+        XCTAssertFalse(RemindersOffers.skillText.contains("private: true"))
+        XCTAssertFalse(RemindersOffers.skillText.contains("`run`"))
+    }
+
+    func testNativeResourceKindsParse() {
+        let id = "9BBB98FB-F474-42DA-AAF4-B218529853CB"
+        XCTAssertEqual(
+            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)"),
+            .reminder(identifier: id)
+        )
+        XCTAssertEqual(
+            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/attachment/2"),
+            .reminderAttachment(identifier: id, index: 2)
+        )
+        XCTAssertEqual(
+            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/link/0"),
+            .reminderLink(identifier: id, index: 0)
+        )
+        XCTAssertEqual(
+            RemindersOffers.resourceKind(for: "reminders://list/\(id)"),
+            .list(identifier: id)
+        )
+        XCTAssertNil(RemindersOffers.resourceKind(for: "reminders://reminder/"))
+        XCTAssertNil(RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/other/1"))
+        XCTAssertNil(RemindersOffers.resourceKind(for: "remctl://reminder/\(id)"))
+        XCTAssertNil(RemindersOffers.resourceKind(for: "skill://reminders/SKILL.md"))
+    }
+
     func testTheManifestCoversTheAddressLookupAndTheDoctor() throws {
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Scripts/reminders-engine.json")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/reminders-engine.json")
         let spec = try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
         let covered = Dictionary(uniqueKeysWithValues: (spec.covered ?? []).map { ($0.tool, $0.by) })
         XCTAssertEqual(covered["reminders_geocode_address"], ["reminders_resolve_location"])

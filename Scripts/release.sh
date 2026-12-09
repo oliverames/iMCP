@@ -839,9 +839,9 @@ require_no_bootstrap_in_app() {
   echo "No dev bootstrap values in ${APP_BUNDLE}"
 }
 
-# The Notes and Mail engines aren't published by their author, so a public build carries only the Reminders engine,
-# which comes from the public RemCTL, and the Python runtime it runs on.
-PUBLIC_ENGINES="reminders"
+# The Notes and Mail engines aren't published by their author, and Reminders is native Swift now,
+# so a public build carries no engines. The Helper joins public builds with #54.
+PUBLIC_ENGINES=""
 ENGINES_SOURCE="${ENGINES_SOURCE:-../engines/dist}"
 
 use_public_engines() {
@@ -850,7 +850,7 @@ use_public_engines() {
   fi
   EMPTY_ENGINES_DIR="$(mktemp -d)"
   local name
-  if [[ -d "${ENGINES_SOURCE}/python" ]]; then
+  if [[ -n "${PUBLIC_ENGINES}" && -d "${ENGINES_SOURCE}/python" ]]; then
     ditto "${ENGINES_SOURCE}/python" "${EMPTY_ENGINES_DIR}/python"
     for name in ${PUBLIC_ENGINES}; do
       [[ -d "${ENGINES_SOURCE}/${name}" ]] && ditto "${ENGINES_SOURCE}/${name}" "${EMPTY_ENGINES_DIR}/${name}"
