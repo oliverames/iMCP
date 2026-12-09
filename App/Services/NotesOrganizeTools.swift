@@ -681,7 +681,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. \(changesNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -690,6 +690,30 @@ enum NotesOrganizeTools {
                                 "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
                         ),
                         "account": accountValue,
+                        "folderIdentifier": .string(
+                            description:
+                                "The folder the note must still be in, as its UUID (@id) or x-coredata:// id from notes_folders; the move is refused unless it is"
+                        ),
+                        "dryRun": .boolean(
+                            description:
+                                "Plan the move without writing; the result carries revisionBefore for the real move",
+                            default: false
+                        ),
+                        "revisionBefore": .string(
+                            description:
+                                "The revisionBefore a dryRun of this move returned; the move is refused unless the note is unchanged since"
+                        ),
+                        "revision_before": .string(
+                            description: "The same token, under the spelling the Notes engine took."
+                        ),
+                        "dry_run": .boolean(
+                            description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                            default: false
+                        ),
+                        "folder_identifier": .string(
+                            description:
+                                "The same folder as folderIdentifier, under the spelling the Notes engine took."
+                        ),
                     ],
                     required: ["id", "folder"],
                     additionalProperties: false
@@ -711,6 +735,71 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
+                let dryRunArgument = try bool("dryRun", in: arguments)
+                let dryRunEngineArgument = try bool("dry_run", in: arguments)
+                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
+                let revisionArgument = try string("revisionBefore", in: arguments)
+                let revisionEngineArgument = try string("revision_before", in: arguments)
+                let revisionText = revisionArgument ?? revisionEngineArgument
+                let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
+                let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
+                let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument
+                if dryRun || revisionText != nil || folderIdentifier != nil {
+                    let current = try await fetchNote(resolved.scriptID, runner: runner)
+                    if let folderIdentifier,
+                        !(await moveFolderMatches(
+                            folderIdentifier,
+                            currentFolderID: current.folderID,
+                            mapper: mapper
+                        ))
+                    {
+                        throw NotesWriteError.invalid(
+                            "the note is not in folder \(folderIdentifier) anymore"
+                        )
+                    }
+                    if dryRun {
+                        guard revisionText == nil else {
+                            throw NotesWriteError.invalid("dryRun takes no revisionBefore")
+                        }
+                        var object: [String: Value] = [
+                            "name": .string(current.title),
+                            "dryRun": .bool(true),
+                            "revisionBefore": .string(
+                                encodeMoveRevision(
+                                    MoveRevision(
+                                        note: resolved.scriptID,
+                                        folder: current.folderID,
+                                        hash: current.contentHash
+                                    )
+                                )
+                            ),
+                        ]
+                        object.merge(await identifiers(resolved.scriptID, known: resolved, mapper: mapper)) { $1 }
+                        return Value.object(object)
+                    }
+                    if let revisionText {
+                        let revision: MoveRevision
+                        do {
+                            revision = try decodeMoveRevision(revisionText)
+                        } catch let error as MoveRevisionError {
+                            throw NotesWriteError.invalid(error.message)
+                        }
+                        guard revision.note == resolved.scriptID else {
+                            throw NotesWriteError.invalid(
+                                "revisionBefore was issued for a different note"
+                            )
+                        }
+                        guard revision.folder == current.folderID else {
+                            throw NotesWriteError.invalid(
+                                "the note is no longer in the folder it was in for the dry run; "
+                                    + "run the move with dryRun again"
+                            )
+                        }
+                        guard revision.hash == current.contentHash else {
+                            throw NotesWriteError.stale
+                        }
+                    }
+                }
                 let (fields, snapshot) = try await guardedMove(
                     resolved,
                     destination: destination,
@@ -1233,6 +1322,27 @@ enum NotesOrganizeTools {
         ]
         object.merge(await identifiers(fields[0], known: known, mapper: mapper)) { $1 }
         return Value.object(object)
+    }
+
+    /// Whether the folder identifier the caller named is the folder the note is in now.
+    /// The identifier may be the folder's UUID or its scripting id.
+    private static func moveFolderMatches(
+        _ folderIdentifier: String,
+        currentFolderID: String,
+        mapper: any NotesIDMapping
+    ) async -> Bool {
+        let text = folderIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text == currentFolderID { return true }
+        guard let target = try? NotesOrganizeInput.moveTarget(text),
+            case .folder(let reference) = target
+        else { return false }
+        if let resolvedFolder = try? await mapper.resolve(reference, kind: .folder),
+            resolvedFolder.scriptID == currentFolderID
+        {
+            return true
+        }
+        let uuids = await mapper.uuids(forResultIDs: [currentFolderID])
+        return uuids[currentFolderID].map { $0.caseInsensitiveCompare(text) == .orderedSame } ?? false
     }
 
     /// The fields that name the note or folder `scriptID`, with its UUID when the database has one.

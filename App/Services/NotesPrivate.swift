@@ -314,8 +314,29 @@ enum NotesPrivate {
             if let linkify = try bool(args, "linkify") { out["linkify"] = linkify }
             return Request(action: "append", args: out, expectedHashes: expected)
         case "notes_create_markdown":
-            try reject(args, allowed: ["markdown", "title", "folder", "account", "linkify"])
-            var markdown = try string(args, "markdown", required: true, limit: maxContentLength, trim: false)!
+            try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
+            var markdown: String
+            if args["blocks"] != nil {
+                guard args["markdown"] == nil else {
+                    throw fail("invalid_arguments", "Pass markdown or blocks, not both.")
+                }
+                guard let blocks = args["blocks"] as? [Any] else {
+                    throw fail("invalid_blocks", "blocks must be an array of blocks.")
+                }
+                do {
+                    markdown = try markdownFromNoteBlocks(blocks)
+                } catch let error as NoteBlocksError {
+                    throw fail("invalid_blocks", error.message)
+                }
+                guard markdown.count <= maxContentLength else {
+                    throw fail(
+                        "invalid_markdown",
+                        "markdown can be at most \(maxContentLength) characters."
+                    )
+                }
+            } else {
+                markdown = try string(args, "markdown", required: true, limit: maxContentLength, trim: false)!
+            }
             if let title = try string(args, "title", limit: 250) {
                 guard !title.contains("\n") else { throw fail("invalid_title", "title must be one line.") }
                 markdown = createMarkdownBody(title: title, markdown: markdown)

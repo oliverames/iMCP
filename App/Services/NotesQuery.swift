@@ -1913,3 +1913,454 @@ func noteLinkEntries(
     }
     return entries
 }
+
+// MARK: - Compose blocks to Markdown
+
+/// Blocks the Markdown renderer refused, worded as the engine words its compose refusals.
+struct NoteBlocksError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Whether a JSON value is a boolean (not a number that bridges to one).
+private func noteBlocksBool(_ value: Any) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+}
+
+/// Renders compose blocks (the engine's `notes_create` input) as Markdown for
+/// `notes_create_markdown`, following the engine's compose block shapes and refusals
+/// (NotesCTL's compose.py, MIT licensed): text blocks by `text` or formatted `runs`,
+/// lists and checklists by `items`, link and table blocks, divider, and code fences
+/// for consecutive code blocks. A note-link run becomes a Markdown link to the note.
+/// Highlight, color, and underline have no Markdown form and are dropped;
+/// attachment blocks are refused, as the engine's MCP surface refuses them.
+func markdownFromNoteBlocks(_ blocks: [Any]) throws -> String {
+    var lines: [String] = []
+    var codeLines: [String] = []
+    func flushCode() {
+        guard !codeLines.isEmpty else { return }
+        lines.append("```")
+        lines.append(contentsOf: codeLines)
+        lines.append("```")
+        codeLines = []
+    }
+    func emit(_ line: String) {
+        flushCode()
+        lines.append(line)
+    }
+    var titleCount = 0
+    for (index, rawBlock) in blocks.enumerated() {
+        if let text = rawBlock as? String {
+            emit(text)
+            continue
+        }
+        guard let block = rawBlock as? [String: Any] else {
+            throw NoteBlocksError(message: "block \(index): must be an object or a string")
+        }
+        guard let rawType = block["type"] as? String, !rawType.isEmpty else {
+            throw NoteBlocksError(message: "block \(index): 'type' must be a non-empty string")
+        }
+        let type = ["paragraph": "body", "monospaced": "code"][rawType] ?? rawType
+        switch type {
+        case "title", "heading", "subheading", "body", "quote", "code":
+            let inline = try noteBlockTextInline(block, type: type, index: index)
+            if type == "title" {
+                titleCount += 1
+                guard titleCount == 1 else {
+                    throw NoteBlocksError(message: "blocks may contain at most one title block")
+                }
+                guard index == 0 else {
+                    throw NoteBlocksError(message: "a title block must be the first block")
+                }
+                guard !inline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw NoteBlocksError(message: "block \(index) (title): must contain non-empty text")
+                }
+                emit("# \(inline)")
+            } else if type == "heading" {
+                emit("## \(inline)")
+            } else if type == "subheading" {
+                emit("### \(inline)")
+            } else if type == "quote" {
+                emit("> \(inline)")
+            } else if type == "code" {
+                codeLines.append(inline)
+            } else {
+                emit(inline)
+            }
+        case "bulleted", "dashed", "numbered":
+            let items = try noteBlockItems(block, type: type, index: index)
+            for (offset, item) in items.enumerated() {
+                let rendered = try noteBlockItemInline(item, index: index)
+                emit(type == "numbered" ? "\(offset + 1). \(rendered)" : "- \(rendered)")
+            }
+        case "checklist":
+            let items = try noteBlockItems(block, type: type, index: index)
+            let parallel = try noteBlockParallelChecked(block, index: index)
+            if parallel != nil, items.contains(where: noteBlockItemHasChecked) {
+                throw NoteBlocksError(
+                    message: "block \(index) (checklist): use either top-level 'checked' "
+                        + "or per-item 'checked', not both"
+                )
+            }
+            for (offset, item) in items.enumerated() {
+                if let object = item as? [String: Any], let raw = object["checked"],
+                    noteBlocksBool(raw) == nil
+                {
+                    throw NoteBlocksError(
+                        message: "block \(index) (checklist): item \(offset) 'checked' must be a boolean"
+                    )
+                }
+                let rendered = try noteBlockItemInline(
+                    item,
+                    index: index,
+                    label: "block \(index) (checklist): item \(offset)"
+                )
+                guard !rendered.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\u{2028}" || $0 == "\u{2029}" })
+                else {
+                    throw NoteBlocksError(message: sharedChecklistLineBreakMessage(index: index, itemIndex: offset))
+                }
+                let isChecked = noteCheckedValue(item: item, parallel: parallel, offset: offset)
+                emit(isChecked ? "- [x] \(rendered)" : "- [ ] \(rendered)")
+            }
+        case "divider":
+            emit("---")
+        case "link":
+            emit(try noteBlockLinkLine(block, index: index))
+        case "table":
+            let rows = try noteBlockTableRows(block, index: index)
+            if !rows.isEmpty {
+                let width = rows.map(\.count).max() ?? 0
+                if width > 0 {
+                    func rowLine(_ row: [String]) -> String {
+                        "| "
+                            + (row + Array(repeating: "", count: width - row.count))
+                            .map {
+                                $0.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+                            }
+                            .joined(separator: " | ") + " |"
+                    }
+                    emit(rowLine(rows[0]))
+                    emit("| " + Array(repeating: "---", count: width).joined(separator: " | ") + " |")
+                    for row in rows.dropFirst() {
+                        emit(rowLine(row))
+                    }
+                }
+            }
+        case "attachment":
+            throw NoteBlocksError(
+                message: "block \(index) (attachment): files can't be added from blocks; "
+                    + "create the note, then attach the file to it"
+            )
+        default:
+            throw NoteBlocksError(message: "block \(index): unknown block type '\(rawType)'")
+        }
+    }
+    flushCode()
+    return lines.joined(separator: "\n")
+}
+
+/// The inline Markdown of a text block: its `text`, or its formatted `runs`.
+private func noteBlockTextInline(_ block: [String: Any], type: String, index: Int) throws -> String {
+    let hasText = block["text"] != nil
+    let hasRuns = block["runs"] != nil
+    guard hasText != hasRuns else {
+        throw NoteBlocksError(
+            message: "block \(index) (\(type)): requires exactly one of 'text' or 'runs'"
+        )
+    }
+    if let runs = block["runs"] as? [Any] {
+        return try noteBlockRunsInline(runs, index: index, plain: type == "code")
+    }
+    guard let text = block["text"] as? String else {
+        throw NoteBlocksError(message: "block \(index) (\(type)): 'text' must be a string")
+    }
+    return text
+}
+
+/// The items of a list or checklist block: its `items`, or a single `text` item.
+private func noteBlockItems(_ block: [String: Any], type: String, index: Int) throws -> [Any] {
+    if block["runs"] != nil {
+        throw NoteBlocksError(
+            message: "block \(index) (\(type)): rich list content belongs in an item 'runs' array"
+        )
+    }
+    let hasItems = block["items"] != nil
+    let hasText = block["text"] != nil
+    guard hasItems != hasText else {
+        throw NoteBlocksError(
+            message: "block \(index) (\(type)): requires exactly one of 'items' or 'text'"
+        )
+    }
+    let items: [Any]
+    if let rawItems = block["items"] as? [Any] {
+        items = rawItems
+    } else if block["items"] != nil {
+        throw NoteBlocksError(message: "block \(index) (\(type)): 'items' must be a list")
+    } else if let text = block["text"] as? String {
+        items = [text]
+    } else {
+        throw NoteBlocksError(message: "block \(index) (\(type)): 'text' must be a string")
+    }
+    guard !items.isEmpty else {
+        throw NoteBlocksError(message: "block \(index) (\(type)): 'items' must be non-empty")
+    }
+    return items
+}
+
+/// A list/checklist item's inline Markdown, from its `runs` or its `text`.
+private func noteBlockItemInline(_ item: Any, index: Int, label: String? = nil) throws -> String {
+    let label = label ?? "block \(index): list item"
+    if let text = item as? String {
+        return text
+    }
+    guard let object = item as? [String: Any] else {
+        throw NoteBlocksError(message: "\(label) must be a string or object")
+    }
+    if let runs = object["runs"] as? [Any] {
+        let rendered = try noteBlockRunsInline(runs, index: index)
+        if let text = object["text"] as? String, text != runs.joinedTextForValidation {
+            throw NoteBlocksError(message: "\(label): 'text' must equal the concatenated run text")
+        }
+        return rendered
+    }
+    guard let text = object["text"] as? String else {
+        throw NoteBlocksError(message: "\(label) 'text' must be a string")
+    }
+    return text
+}
+
+private extension Array where Element == Any {
+    /// The run texts joined, for the engine's runs-must-match-text check.
+    var joinedTextForValidation: String {
+        compactMap { ($0 as? [String: Any])?["text"] as? String ?? ($0 as? String) }.joined()
+    }
+}
+
+/// The parallel `checked` array of a checklist block, validated as booleans.
+private func noteBlockParallelChecked(_ block: [String: Any], index: Int) throws -> [Bool]? {
+    guard let raw = block["checked"] else { return nil }
+    guard let list = raw as? [Any] else {
+        throw NoteBlocksError(message: "block \(index) (checklist): 'checked' must be a list of booleans")
+    }
+    var values: [Bool] = []
+    for value in list {
+        guard let flag = noteBlocksBool(value) else {
+            throw NoteBlocksError(
+                message: "block \(index) (checklist): 'checked' must contain only booleans"
+            )
+        }
+        values.append(flag)
+    }
+    return values
+}
+
+/// Whether a checklist item in the items list itself carries `checked`.
+private func noteBlockItemHasChecked(_ item: Any) -> Bool {
+    (item as? [String: Any])?["checked"] != nil
+}
+
+/// A checklist item's checked state: its own `checked`, else the parallel array, else false.
+private func noteCheckedValue(item: Any, parallel: [Bool]?, offset: Int) -> Bool {
+    if let object = item as? [String: Any], let raw = object["checked"] {
+        return noteBlocksBool(raw) ?? false
+    }
+    if let parallel, offset < parallel.count {
+        return parallel[offset]
+    }
+    return false
+}
+
+private func sharedChecklistLineBreakMessage(index: Int, itemIndex: Int) -> String {
+    "block \(index) (checklist): item \(itemIndex) cannot contain CR, LF, "
+        + "or other line breaks; use a separate item for each row"
+}
+
+/// A link block as one Markdown line.
+private func noteBlockLinkLine(_ block: [String: Any], index: Int) throws -> String {
+    guard let url = block["url"] as? String, !url.isEmpty else {
+        throw NoteBlocksError(message: "block \(index) (link): requires a 'url'")
+    }
+    let linkMode = block["linkMode"] as? String
+    let modeAlias = block["mode"] as? String
+    if let linkMode, let modeAlias, linkMode != modeAlias {
+        throw NoteBlocksError(message: "block \(index) (link): 'linkMode' and 'mode' cannot disagree")
+    }
+    let mode = linkMode ?? modeAlias
+    if let mode, !["rich", "raw", "hyperlink"].contains(mode) {
+        throw NoteBlocksError(
+            message: "block \(index) (link): linkMode '\(mode)' must be one of rich, raw, hyperlink"
+        )
+    }
+    if mode == "hyperlink" {
+        guard let text = block["text"] as? String, !text.isEmpty else {
+            throw NoteBlocksError(message: "block \(index) (link): hyperlink mode requires non-empty 'text'")
+        }
+        return "[\(text)](\(url))"
+    }
+    return url
+}
+
+/// A table block's rows as cell strings, as the engine normalizes them.
+private func noteBlockTableRows(_ block: [String: Any], index: Int) throws -> [[String]] {
+    guard let rawRows = block["rows"] as? [Any] else {
+        throw NoteBlocksError(message: "block \(index) (table): 'rows' must be a list of lists (rows of cells)")
+    }
+    var rows: [[String]] = []
+    for rawRow in rawRows {
+        guard let row = rawRow as? [Any] else {
+            throw NoteBlocksError(message: "block \(index) (table): 'rows' must be a list of lists (rows of cells)")
+        }
+        var cells: [String] = []
+        for cell in row {
+            if cell is [Any] || cell is [String: Any] {
+                throw NoteBlocksError(message: "block \(index) (table): cells must be scalar JSON values")
+            }
+            cells.append(cell is NSNull ? "" : String(describing: cell))
+        }
+        rows.append(cells)
+    }
+    return rows
+}
+
+/// Inline Markdown for compose runs. With `plain` (code blocks), runs contribute only their text.
+private func noteBlockRunsInline(_ runs: [Any], index: Int, plain: Bool = false) throws -> String {
+    guard !runs.isEmpty else {
+        throw NoteBlocksError(message: "block \(index): 'runs' must be a non-empty list")
+    }
+    var out = ""
+    var sawContent = false
+    for rawRun in runs {
+        if let text = rawRun as? String {
+            out += text
+            if !text.isEmpty { sawContent = true }
+            continue
+        }
+        guard let run = rawRun as? [String: Any] else {
+            throw NoteBlocksError(message: "block \(index): run must be a string or object")
+        }
+        if let noteLink = run["noteLink"] as? String {
+            guard isNoteUUIDString(noteLink) else {
+                throw NoteBlocksError(message: "block \(index): run noteLink must be a note UUID")
+            }
+            let target = noteLink.uppercased()
+            if plain {
+                out += target
+            } else {
+                out += "[\(target)](applenotes://showNote?identifier=\(target))"
+            }
+            sawContent = true
+            continue
+        }
+        guard let text = run["text"] as? String else {
+            throw NoteBlocksError(message: "block \(index): run 'text' must be a string")
+        }
+        var bold = false
+        var italic = false
+        var underline = false
+        var strikethrough = false
+        for flag in ["bold", "italic", "underline", "strikethrough"] {
+            guard let raw = run[flag] else { continue }
+            guard let value = noteBlocksBool(raw) else {
+                throw NoteBlocksError(message: "block \(index): run '\(flag)' must be a boolean")
+            }
+            switch flag {
+            case "bold": bold = value
+            case "italic": italic = value
+            case "underline": underline = value
+            default: strikethrough = value
+            }
+        }
+        _ = underline
+        if let highlight = run["highlight"] as? String,
+            !["Purple", "Pink", "Orange", "Mint", "Blue"].contains(highlight)
+        {
+            throw NoteBlocksError(
+                message: "block \(index): run highlight '\(highlight)' is invalid; "
+                    + "choose from Blue, Mint, Orange, Pink, Purple"
+            )
+        }
+        if let color = run["color"] as? String {
+            guard color.count == 7, color.hasPrefix("#"),
+                color.dropFirst().allSatisfy(\.isHexDigit)
+            else {
+                throw NoteBlocksError(message: "block \(index): run color '\(color)' must match #RRGGBB")
+            }
+        }
+        if plain || text.isEmpty {
+            out += text
+        } else {
+            var rendered = text
+            if strikethrough {
+                rendered = "~~\(rendered)~~"
+            }
+            if italic {
+                rendered = "*\(rendered)*"
+            }
+            if bold {
+                rendered = "**\(rendered)**"
+            }
+            if let link = run["link"] as? String, !link.isEmpty {
+                rendered = "[\(rendered)](\(link))"
+            }
+            out += rendered
+        }
+        if !text.isEmpty { sawContent = true }
+    }
+    guard sawContent else {
+        throw NoteBlocksError(message: "block \(index): 'runs' must contain text")
+    }
+    return out
+}
+
+private func isNoteUUIDString(_ text: String) -> Bool {
+    let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+    let lengths = [8, 4, 4, 4, 12]
+    return parts.count == lengths.count
+        && zip(parts, lengths).allSatisfy { part, length in
+            part.count == length && part.allSatisfy(\.isHexDigit)
+        }
+}
+
+// MARK: - Move revision tokens
+
+/// What a dry-run move remembers: the note (by scripting id), the folder it was in,
+/// and a hash of its text, so the real move can refuse a note that moved or changed since.
+struct MoveRevision: Equatable, Sendable {
+    var note: String
+    var folder: String
+    var hash: String
+}
+
+/// A move revision token that is not one a dry-run move issued.
+struct MoveRevisionError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Encodes a move revision as an opaque token a client passes back unchanged.
+func encodeMoveRevision(_ revision: MoveRevision) -> String {
+    let object: [String: String] = [
+        "v": "1",
+        "note": revision.note,
+        "folder": revision.folder,
+        "hash": revision.hash,
+    ]
+    let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+    return data.base64EncodedString()
+}
+
+/// Reads a move revision token, or throws the refusal.
+func decodeMoveRevision(_ token: String) throws -> MoveRevision {
+    let refusal = MoveRevisionError(
+        message: "revisionBefore is not a token from a dry-run move; run the move with dryRun first"
+    )
+    guard let data = Data(base64Encoded: token),
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+        object["v"] as? String == "1",
+        let note = object["note"] as? String, !note.isEmpty,
+        let folder = object["folder"] as? String, !folder.isEmpty,
+        let hash = object["hash"] as? String, !hash.isEmpty
+    else { throw refusal }
+    return MoveRevision(note: note, folder: folder, hash: hash)
+}

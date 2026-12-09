@@ -554,6 +554,38 @@ final class NotesPrivateTests: XCTestCase {
         )
     }
 
+    func testCreateMarkdownFromBlocksRendersAndRefusesConflicts() throws {
+        let blocks: [Any] = [
+            ["type": "title", "text": "Trip"],
+            ["type": "body", "text": "Book"],
+        ]
+        let r = try request("notes_create_markdown", ["blocks": blocks])
+        XCTAssertEqual(r.action, "create_markdown")
+        XCTAssertEqual(r.args["markdown"] as? String, "# Trip\nBook")
+        XCTAssertEqual(
+            try request(
+                "notes_create_markdown",
+                [
+                    "blocks": [["type": "body", "text": "Book"]] as [Any],
+                    "title": "Trip",
+                ]
+            ).args["markdown"] as? String,
+            "# Trip\n\nBook"
+        )
+        XCTAssertEqual(
+            failure("notes_create_markdown", ["blocks": blocks, "markdown": "Book"])?.code,
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            failure(
+                "notes_create_markdown",
+                ["blocks": [["type": "attachment", "file": "/tmp/x.png"]] as [Any]]
+            )?.code,
+            "invalid_blocks"
+        )
+        XCTAssertEqual(failure("notes_create_markdown", [:])?.code, "missing_markdown")
+    }
+
     func testReplacingTagsOnSeveralNotesNeedsAHashForEachOrNone() throws {
         let replace: [String: Any] = ["action": "replace", "ids": [id, other], "old": "a", "new": "b"]
         func with(_ key: String, _ value: Any) -> [String: Any] {

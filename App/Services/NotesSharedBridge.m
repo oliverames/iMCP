@@ -321,6 +321,28 @@ static NSString *looseFolderName(NSString *name) {
 /// order as NotesFolderResolver in the Swift tools: a plain name of a top-level folder, the exact name or path, the
 /// loose name or path, then the end of a path. Several matches are refused with their paths.
 static id findFolder(NSManagedObjectContext *moc, NSString *path, NSString *accountNameFilter) {
+    // A folder identifier (its UUID, or its x-coredata:// id) names the folder directly,
+    // as the engine's folder arguments take it.
+    if (looksLikeUUID(path) || [path hasPrefix:@"x-coredata://"]) {
+        id found = nil;
+        if ([path hasPrefix:@"x-coredata://"]) {
+            NSURL *u = [NSURL URLWithString:path];
+            NSManagedObjectID *oid = u ? [moc.persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+            if (oid) {
+                @try { found = [moc existingObjectWithID:oid error:nil]; } @catch (NSException *ex) { found = nil; }
+            }
+        } else {
+            NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
+            r.predicate = [NSPredicate predicateWithFormat:@"identifier ==[c] %@ AND markedForDeletion == NO", path];
+            r.fetchLimit = 1;
+            found = [[moc executeFetchRequest:r error:nil] firstObject];
+        }
+        if (found && [entityName(found) isEqualToString:@"ICFolder"]
+            && (!accountNameFilter.length || [[accountName(found) lowercaseString] isEqualToString:[accountNameFilter lowercaseString]])) {
+            return found;
+        }
+        fail(@"folder_not_found", [NSString stringWithFormat:@"No folder named %@%@.", path, accountNameFilter.length ? [@" in account " stringByAppendingString:accountNameFilter] : @""]);
+    }
     NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICFolder"];
     r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
     NSMutableArray<NSDictionary *> *all = [NSMutableArray array];

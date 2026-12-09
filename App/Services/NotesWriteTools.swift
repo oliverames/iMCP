@@ -174,7 +174,7 @@ enum NotesWriteTools {
                         ),
                         "parent": .string(
                             description:
-                                "The folder that holds the new one, written as Parent/Child for a folder inside another. It must exist. Leave it out for the top level of the account"
+                                "The folder that holds the new one, written as Parent/Child for a folder inside another, or as its @id or x-coredata:// id from notes_folders. It must exist. Leave it out for the top level of the account"
                         ),
                         "account": .string(
                             description:
@@ -191,10 +191,36 @@ enum NotesWriteTools {
                     openWorldHint: false
                 )
             ) { arguments in
+                let parentText = try string("parent", in: arguments)
+                let accountText = try string("account", in: arguments)
+                var parentValue = parentText
+                // A parent named by its identifier (as the Notes engine's notes_mkfolder takes it)
+                // is turned into its real path through the account's folder tree, which the
+                // create-folder script walks.
+                if let parentText,
+                    let target = try? NotesOrganizeInput.moveTarget(parentText),
+                    case .folder(let reference) = target
+                {
+                    let resolvedFolder = try await mapper.resolve(reference, kind: .folder)
+                    let fields = try await runner.run(
+                        NotesOrganizeScripts.source,
+                        calling: NotesOrganizeScripts.listFolders(account: accountText)
+                    )
+                    let entries = try NotesScriptFolder.list(from: fields).map {
+                        NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID)
+                    }
+                    guard let entry = entries.first(where: { $0.id == resolvedFolder.scriptID }) else {
+                        throw NotesWriteError.invalid(
+                            "no folder has the id \(parentText); use notes_folders to find its path"
+                        )
+                    }
+                    parentValue = NotesFolderResolver.components(of: entry, in: entries)
+                        .joined(separator: "/")
+                }
                 let request = try NotesFolderRequest(
                     name: try requiredString("name", in: arguments),
-                    parent: try string("parent", in: arguments),
-                    account: try string("account", in: arguments)
+                    parent: parentValue,
+                    account: accountText
                 )
                 let resolved = try await request.resolvingParent(runner: runner)
                 let result = try await runner.run(NotesScripts.source, calling: NotesScripts.createFolder(resolved))

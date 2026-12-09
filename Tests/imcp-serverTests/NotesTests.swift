@@ -976,4 +976,124 @@ final class NotesTests: XCTestCase {
         XCTAssertNil(web.target)
         XCTAssertNil(web.paragraphID)
     }
+
+    // MARK: - Tier 3 public writes
+
+    func testMarkdownFromNoteBlocksRendersComposeBlocks() throws {
+        let blocks: [Any] = [
+            ["type": "title", "text": "Trip"],
+            [
+                "type": "body",
+                "runs": [
+                    ["text": "Book "],
+                    ["text": "flights", "bold": true],
+                    ["text": " to ", "italic": true],
+                    ["text": "Paris", "link": "https://example.com/paris"],
+                ] as [Any],
+            ],
+            [
+                "type": "bulleted",
+                "items": ["One", ["text": "Two", "runs": [["text": "Two", "bold": true]]]] as [Any],
+            ],
+            ["type": "checklist", "items": [["text": "Passport", "checked": true], "Visa"] as [Any]],
+            ["type": "checklist", "items": ["A", "B"], "checked": [true, false]],
+            ["type": "numbered", "items": ["First", "Second"]],
+            ["type": "quote", "text": "Quoted"],
+            ["type": "code", "text": "let x = 1"],
+            ["type": "code", "runs": [["text": "let y = 2"]]],
+            ["type": "divider"],
+            ["type": "link", "url": "https://example.org", "mode": "hyperlink", "text": "Example"],
+            ["type": "link", "url": "https://example.net"],
+            ["type": "table", "rows": [["A", "B"], ["1", "2"]]],
+            "bare string",
+        ]
+        XCTAssertEqual(
+            try markdownFromNoteBlocks(blocks),
+            [
+                "# Trip",
+                "Book **flights*** to *[Paris](https://example.com/paris)",
+                "- One",
+                "- **Two**",
+                "- [x] Passport",
+                "- [ ] Visa",
+                "- [x] A",
+                "- [ ] B",
+                "1. First",
+                "2. Second",
+                "> Quoted",
+                "```",
+                "let x = 1",
+                "let y = 2",
+                "```",
+                "---",
+                "[Example](https://example.org)",
+                "https://example.net",
+                "| A | B |",
+                "| --- | --- |",
+                "| 1 | 2 |",
+                "bare string",
+            ].joined(separator: "\n")
+        )
+        XCTAssertEqual(
+            try markdownFromNoteBlocks([
+                [
+                    "type": "body",
+                    "runs": [["noteLink": "abc12345-1234-1234-1234-1234567890ab"]] as [Any],
+                ] as Any
+            ]),
+            "[ABC12345-1234-1234-1234-1234567890AB](applenotes://showNote?identifier=ABC12345-1234-1234-1234-1234567890AB)"
+        )
+    }
+
+    func testMarkdownFromNoteBlocksRefusesBadBlocks() {
+        let cases: [([Any], String)] = [
+            ([["type": "attachment", "file": "/tmp/x.png"]], "(attachment): files can't be added from blocks"),
+            ([["type": "bogus"]], "unknown block type 'bogus'"),
+            ([["type": "body"]], "requires exactly one of 'text' or 'runs'"),
+            (
+                [["type": "body", "text": "x", "runs": [["text": "x"]]]],
+                "requires exactly one of 'text' or 'runs'"
+            ),
+            (
+                [["type": "checklist", "items": [["text": "a", "checked": true]], "checked": [true]]],
+                "use either top-level 'checked' or per-item 'checked', not both"
+            ),
+            (
+                [["type": "body", "runs": [["text": "x", "bold": "yes"]]]],
+                "run 'bold' must be a boolean"
+            ),
+            (
+                [["type": "title", "text": "A"], ["type": "title", "text": "B"]],
+                "blocks may contain at most one title block"
+            ),
+            (
+                [["type": "checklist", "items": [["text": "a\nb"]]]],
+                "cannot contain CR, LF"
+            ),
+        ]
+        for (blocks, message) in cases {
+            XCTAssertThrowsError(try markdownFromNoteBlocks(blocks)) { error in
+                XCTAssertTrue(
+                    (error as? NoteBlocksError)?.message.contains(message) ?? false,
+                    "\(message) in \(String(describing: error))"
+                )
+            }
+        }
+    }
+
+    func testMoveRevisionTokenRoundTripsAndRefusesForeignTokens() throws {
+        let revision = MoveRevision(
+            note: "x-coredata://X/ICNote/p1",
+            folder: "x-coredata://X/ICFolder/p2",
+            hash: "abc123"
+        )
+        XCTAssertEqual(try decodeMoveRevision(encodeMoveRevision(revision)), revision)
+        for token in ["not-a-token", "", Data("{}".utf8).base64EncodedString()] {
+            XCTAssertThrowsError(try decodeMoveRevision(token)) { error in
+                XCTAssertTrue(
+                    (error as? MoveRevisionError)?.message.contains("not a token from a dry-run move") ?? false
+                )
+            }
+        }
+    }
 }

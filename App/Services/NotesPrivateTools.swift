@@ -572,13 +572,21 @@ enum NotesPrivateTools {
             name: "notes_create_markdown",
             title: "Create Note From Markdown",
             description:
-                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title adds a first heading when the Markdown has none. The note goes in the given folder (Parent/Child) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
+                "Create a note from Markdown with Notes' own native importer: # becomes the note's title and headings, - [ ] becomes a real checklist, bold and italic are kept. Web and mail addresses in the text become tappable links unless linkify is false. title adds a first heading when the Markdown has none. Pass blocks instead of markdown to create from ordered blocks (title, body, headings, lists, checklist, quote, code, divider, link, table), rendered to Markdown first; attachment blocks are refused. The note goes in the given folder (Parent/Child, its @id, or its x-coredata:// id) or the account's default folder. Verified by reading the new note back. Needs Allow tools that make changes.",
             properties: [
                 "markdown": .string(description: "The note's Markdown"),
+                "blocks": .array(
+                    description:
+                        "Ordered compose blocks instead of markdown: objects with a type (title, body, heading, subheading, quote, code, bulleted, dashed, numbered, checklist, divider, link, table) and text or runs, items, or rows as that type takes. Pass markdown or blocks, not both",
+                    items: .object(properties: [:], additionalProperties: true)
+                ),
                 "title": .string(
                     description: "Title, used as a first heading when the Markdown does not start with one"
                 ),
-                "folder": .string(description: "Folder, written as Parent/Child. Leave out for the default folder"),
+                "folder": .string(
+                    description:
+                        "Folder, written as Parent/Child, its @id, or its x-coredata:// id. Leave out for the default folder"
+                ),
                 "account": .string(
                     description:
                         "Account name, to choose among folders with the same name or the account for the default folder"
@@ -589,7 +597,7 @@ enum NotesPrivateTools {
                     default: true
                 ),
             ],
-            required: ["markdown"],
+            required: [],
             defaults: defaults
         )
     }
