@@ -97,7 +97,18 @@ for candidate in /opt/homebrew/bin/cloudflared /usr/local/bin/cloudflared /opt/l
     fi
 done
 cloudflared_dst="$TARGET_BUILD_DIR/$WRAPPER_NAME/Contents/Helpers/cloudflared"
+# The bundled cloudflared is pinned by version and SHA-256 (engines#14): a Homebrew update must not
+# silently change what ships. Bump both values together when updating cloudflared.
+CLOUDFLARED_VERSION="2026.12.0"
+CLOUDFLARED_SHA256="2a2a24098e316b181272f3e4fa818671afb798c3861da3d27c01381934cdae5a"
 if [[ -n "$cloudflared_src" ]]; then
+    actual_version="$("$cloudflared_src" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -n 1)"
+    actual_sha256="$(shasum -a 256 "$cloudflared_src" | awk '{print $1}')"
+    if [[ "$actual_version" != "$CLOUDFLARED_VERSION" || "$actual_sha256" != "$CLOUDFLARED_SHA256" ]]; then
+        echo "error: $cloudflared_src is cloudflared $actual_version (sha256 $actual_sha256), not the pinned $CLOUDFLARED_VERSION ($CLOUDFLARED_SHA256)." >&2
+        echo "Update CLOUDFLARED_VERSION and CLOUDFLARED_SHA256 in Scripts/build-helper.sh together, or install the pinned version." >&2
+        exit 1
+    fi
     cp -fL "$cloudflared_src" "$cloudflared_dst"
     chmod 755 "$cloudflared_dst"
     if [[ "${CODE_SIGNING_ALLOWED:-NO}" == YES ]] && [[ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
