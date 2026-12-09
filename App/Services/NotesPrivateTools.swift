@@ -22,6 +22,16 @@ enum NotesPrivateTools {
     private static let folderGuardHelp =
         "Refuse the change unless the note is still in this folder, by its @id or x-coredata:// id from notes_folders (the Notes engine's folder_identifier guard)"
 
+    private static let smartFolderQuerySchema: JSONSchema =
+        .anyOf([
+            .object(
+                description: "The Notes smart-folder query, as an object",
+                properties: [:],
+                additionalProperties: true
+            ),
+            .string(description: "The query as JSON text"),
+        ])
+
     /// `UserDefaults` is thread safe, so a tool's closure may keep the one it was made with.
     private struct Settings: @unchecked Sendable {
         let defaults: UserDefaults
@@ -125,6 +135,7 @@ enum NotesPrivateTools {
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor, attachmentGuard: attachmentGuard),
             recover(defaults: defaults, attachmentGuard: attachmentGuard),
+            createSmartFolder(defaults: defaults), deleteSmartFolder(defaults: defaults),
         ]
     }
 
@@ -825,6 +836,96 @@ enum NotesPrivateTools {
                 ),
             ],
             required: [],
+            defaults: defaults
+        )
+    }
+
+    static func createSmartFolder(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_create_smart_folder",
+            title: "Create Smart Folder",
+            description:
+                "Create a native smart folder in Notes: a folder that collects notes by a query and holds none of its own. queryJSON is the Notes smart-folder query, as an object or its JSON text, for example {\"entity\": \"note\", \"type\": {\"and\": [{\"tag\": \"Coding\"}]}}; a tag filter must name a tag that exists in the destination account, and a folder filter an ordinary folder there. The folder goes at the account root (account: its name or @id, or the default account when left out) or under parent (an ordinary folder, by name, Parent/Child path, or @id), never both. Repeating the same title, destination, and query returns the existing folder unchanged; a same-title folder with a different query is refused before anything changes. To change an existing smart folder's query, pass repairExisting with its current stored query (the query field from notes_smart_folders) as ifCurrentQueryJSON; it is refused if the query changed since. The result is verified by reading the folder back in a fresh context. Needs Private Notes features and Allow tools that make changes. This is iMCP+'s own answer to the Notes engine's notes_cli smart-folder create, which it replaces.",
+            properties: [
+                "title": .string(description: "The smart folder's title. Required (name also works)"),
+                "name": .string(description: "The same title as title, under the other spelling"),
+                "queryJSON": smartFolderQuerySchema,
+                "query_json": .string(
+                    description:
+                        "The same query as queryJSON, as JSON text, under the spelling the Notes engine took"
+                ),
+                "account": .string(
+                    description:
+                        "Account name or @id for a folder at its root. Leave out with parent for the default account"
+                ),
+                "parent": .string(
+                    description:
+                        "Parent ordinary folder, by name, Parent/Child path, or @id. Not with account"
+                ),
+                "repairExisting": .boolean(
+                    description:
+                        "Replace an existing smart folder's query. Requires ifCurrentQueryJSON",
+                    default: false
+                ),
+                "repair_existing": .boolean(
+                    description:
+                        "The same switch as repairExisting, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "ifCurrentQueryJSON": smartFolderQuerySchema,
+                "if_current_query_json": .string(
+                    description:
+                        "The same current query as ifCurrentQueryJSON, as JSON text, under the spelling the Notes engine took"
+                ),
+            ],
+            required: [],
+            defaults: defaults
+        )
+    }
+
+    static func deleteSmartFolder(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_delete_smart_folder",
+            title: "Delete Smart Folder",
+            description:
+                "Delete one empty native smart folder, in the guarded two steps the Notes engine's notes_cli smart-folder delete takes. Copy the guards from a fresh notes_smart_folders row: identifier is its @id, ifTitle its name, ifCurrentQueryJSON its query field, ifAccountIdentifier the @id from notes_accounts for the account that row names, and ifParentIdentifier its parentFolder @id, or ifRoot when it has no parentFolder. With dryRun nothing is deleted and the result carries revisionBefore; apply with the same guards plus ifRevision, and it is refused if anything changed since the dry run. Ordinary folders, and smart folders holding child folders or notes, are refused. The result is verified by reading the tombstoned folder back in a fresh context. Needs Private Notes features; a dry run writes nothing and works while changes are off, the delete needs Allow tools that make changes. This replaces the engine's notes_cli smart-folder delete.",
+            properties: [
+                "identifier": .string(
+                    description:
+                        "The smart folder's @id from notes_smart_folders (its identifier, or x-coredata:// id). Required (id also works)"
+                ),
+                "id": .string(description: "The same folder as identifier, under the other spelling"),
+                "ifTitle": .string(
+                    description: "Exact current title, as notes_smart_folders shows it. Required"
+                ),
+                "ifCurrentQueryJSON": smartFolderQuerySchema,
+                "ifAccountIdentifier": .string(
+                    description:
+                        "Exact current account identifier: the @id from notes_accounts for the account notes_smart_folders names. Required"
+                ),
+                "ifParentIdentifier": .string(
+                    description:
+                        "Exact current parent folder identifier (parentFolder @id from notes_smart_folders). Required unless ifRoot"
+                ),
+                "ifRoot": .boolean(
+                    description:
+                        "Require the smart folder to be at the account root. Not with ifParentIdentifier",
+                    default: false
+                ),
+                "dryRun": .boolean(
+                    description: "Plan only: delete nothing and return revisionBefore for the real delete",
+                    default: false
+                ),
+                "dry_run": .boolean(
+                    description: "The same switch as dryRun, under the spelling the Notes engine took.",
+                    default: false
+                ),
+                "ifRevision": .string(
+                    description: "The revisionBefore a matching dryRun returned. Required to apply"
+                ),
+            ],
+            required: [],
+            destructive: true,
             defaults: defaults
         )
     }

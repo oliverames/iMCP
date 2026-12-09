@@ -318,6 +318,8 @@ enum NotesPrivate {
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
         case "notes_stored_transcript": return try storedTranscript(args)
+        case "notes_create_smart_folder": return try createSmartFolder(args)
+        case "notes_delete_smart_folder": return try deleteSmartFolder(args)
         case "notes_append_rich": return try appendRich(args)
         case "notes_create_markdown":
             try reject(args, allowed: ["markdown", "blocks", "title", "folder", "account", "linkify"])
@@ -836,6 +838,188 @@ enum NotesPrivate {
         return Request(action: "transcript.get", args: out)
     }
 
+    // MARK: - Smart folders
+
+    static let maxSmartFolderQueryLength = 100_000
+
+    /// A smart-folder query as JSON text, given as the object itself or as its text, under
+    /// either spelling. Both forms are stored as the same sorted-keys text; anything that is
+    /// not a JSON object is refused here, and the bridge checks the query's shape and lets
+    /// NotesShared itself judge the rest.
+    private static func smartFolderQueryText(_ args: [String: Any], camel: String, snake: String, required: Bool) throws
+        -> String?
+    {
+        var texts: [String] = []
+        for key in [camel, snake] {
+            guard let raw = args[key], !(raw is NSNull) else { continue }
+            let object: [String: Any]
+            if let text = raw as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { throw fail("invalid_\(camel)", "\(camel) must not be empty.") }
+                guard trimmed.count <= maxSmartFolderQueryLength else {
+                    throw fail("invalid_\(camel)", "\(camel) can be at most \(maxSmartFolderQueryLength) characters.")
+                }
+                guard let data = trimmed.data(using: .utf8),
+                    let parsed = try? JSONSerialization.jsonObject(with: data),
+                    let dictionary = parsed as? [String: Any]
+                else { throw fail("invalid_\(camel)", "\(camel) must be a JSON object.") }
+                object = dictionary
+            } else if let dictionary = raw as? [String: Any] {
+                object = dictionary
+            } else {
+                throw fail("invalid_\(camel)", "\(camel) must be a JSON object or its JSON text.")
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+                throw fail("invalid_\(camel)", "\(camel) must be a JSON object.")
+            }
+            texts.append(String(decoding: data, as: UTF8.self))
+        }
+        if let first = texts.first {
+            guard texts.allSatisfy({ $0 == first }) else {
+                throw fail("invalid_arguments", "Pass \(camel) or \(snake), not both.")
+            }
+            return first
+        }
+        if required { throw fail("missing_\(camel)", "\(camel) is required.") }
+        return nil
+    }
+
+    /// One string under two spellings, both given and disagreeing refuses.
+    private static func aliasedSmartString(_ args: [String: Any], _ keys: [String], limit: Int = 500) throws -> String?
+    {
+        var values: [String] = []
+        for key in keys {
+            if let value = try string(args, key, limit: limit) { values.append(value) }
+        }
+        guard let first = values.first else { return nil }
+        guard values.allSatisfy({ $0 == first }) else {
+            throw fail("invalid_arguments", "Pass \(keys.joined(separator: " or ")), not conflicting values.")
+        }
+        return first
+    }
+
+    /// Creates a smart folder, or repairs one by title under repairExisting guarded by the
+    /// query it must still have, as the engine's smart-folder create takes them. There is no
+    /// folder guard: the account or parent given here is where the bridge looks, in the same call.
+    private static func createSmartFolder(_ args: [String: Any]) throws -> Request {
+        try reject(
+            args,
+            allowed: [
+                "title", "name", "queryJSON", "query_json", "account", "parent",
+                "repairExisting", "repair_existing", "ifCurrentQueryJSON", "if_current_query_json",
+            ]
+        )
+        guard let title = try aliasedSmartString(args, ["title", "name"]) else {
+            throw fail("missing_title", "title is required.")
+        }
+        guard !title.contains("\n"), !title.contains("\r") else {
+            throw fail("invalid_title", "title must be one line.")
+        }
+        let account = try string(args, "account", limit: 500)
+        let parent = try string(args, "parent", limit: 2000)
+        if account != nil, parent != nil {
+            throw fail("invalid_arguments", "Pass account or parent, not both.")
+        }
+        let queryJSON = try smartFolderQueryText(args, camel: "queryJSON", snake: "query_json", required: true)!
+        let repairExisting = try appendFlag(args, "repairExisting", "repair_existing")
+        let ifCurrent = try smartFolderQueryText(
+            args,
+            camel: "ifCurrentQueryJSON",
+            snake: "if_current_query_json",
+            required: false
+        )
+        if repairExisting != (ifCurrent != nil) {
+            throw fail(
+                "invalid_arguments",
+                "repairExisting and ifCurrentQueryJSON must be provided together."
+            )
+        }
+        var out: [String: Any] = ["title": title, "queryJSON": queryJSON]
+        if let account { out["account"] = account }
+        if let parent { out["parent"] = parent }
+        if repairExisting, let ifCurrent {
+            out["repairExisting"] = true
+            out["ifCurrentQueryJSON"] = ifCurrent
+        }
+        return Request(action: "smartfolder.create", args: out)
+    }
+
+    /// The guarded two-step smart-folder delete: dryRun plans and returns revisionBefore,
+    /// and the apply must send it back with the same title, query, account, and parent guards.
+    private static func deleteSmartFolder(_ args: [String: Any]) throws -> Request {
+        try reject(
+            args,
+            allowed: [
+                "identifier", "id", "ifTitle", "if_title", "ifCurrentQueryJSON", "if_current_query_json",
+                "ifAccountIdentifier", "if_account_identifier", "ifParentIdentifier", "if_parent_identifier",
+                "ifRoot", "if_root", "dryRun", "dry_run", "ifRevision", "if_revision",
+            ]
+        )
+        guard let identifier = try aliasedSmartString(args, ["identifier", "id"], limit: 1000) else {
+            throw fail(
+                "missing_identifier",
+                "identifier is required: the smart folder's @id from notes_smart_folders."
+            )
+        }
+        guard let ifTitle = try aliasedSmartString(args, ["ifTitle", "if_title"]) else {
+            throw fail(
+                "missing_ifTitle",
+                "ifTitle is required: the folder's current title, as notes_smart_folders shows it."
+            )
+        }
+        guard
+            let ifCurrent = try smartFolderQueryText(
+                args,
+                camel: "ifCurrentQueryJSON",
+                snake: "if_current_query_json",
+                required: true
+            )
+        else {
+            throw fail("missing_ifCurrentQueryJSON", "ifCurrentQueryJSON is required.")
+        }
+        guard
+            let ifAccount = try aliasedSmartString(args, ["ifAccountIdentifier", "if_account_identifier"], limit: 1000)
+        else {
+            throw fail(
+                "missing_ifAccountIdentifier",
+                "ifAccountIdentifier is required: the account identifier (@id from notes_accounts) for the account notes_smart_folders names."
+            )
+        }
+        let ifParent = try aliasedSmartString(args, ["ifParentIdentifier", "if_parent_identifier"], limit: 1000)
+        let ifRoot = try appendFlag(args, "ifRoot", "if_root")
+        if ifRoot, ifParent != nil {
+            throw fail("invalid_arguments", "Pass ifRoot or ifParentIdentifier, not both.")
+        }
+        guard ifRoot || ifParent != nil else {
+            throw fail(
+                "missing_ifParentIdentifier",
+                "Pass ifParentIdentifier, or ifRoot when the smart folder is at the account root."
+            )
+        }
+        let dryRun = try appendFlag(args, "dryRun", "dry_run")
+        let ifRevision = try aliasedSmartString(args, ["ifRevision", "if_revision"], limit: 1024)
+        if dryRun, ifRevision != nil {
+            throw fail("invalid_arguments", "ifRevision is apply-only; remove it from the dry-run.")
+        }
+        guard dryRun || ifRevision != nil else {
+            throw fail(
+                "missing_ifRevision",
+                "Applying a delete requires ifRevision from a matching dry-run. Run with dryRun first."
+            )
+        }
+        let parentGuard: Any = ifRoot ? NSNull() : ifParent!
+        var out: [String: Any] = [
+            "identifier": identifier,
+            "ifTitle": ifTitle,
+            "ifCurrentQueryJSON": ifCurrent,
+            "ifAccountIdentifier": ifAccount,
+            "ifParentIdentifier": parentGuard,
+            "dryRun": dryRun,
+        ]
+        if let ifRevision { out["ifRevision"] = ifRevision }
+        return Request(action: "smartfolder.delete", args: out)
+    }
+
     private static func table(_ args: [String: Any]) throws -> Request {
         if let edit = try tableEdit(args) {
             // Checked here as notes_edit checks it; run() hands it to notes_edit.
@@ -1214,6 +1398,17 @@ enum NotesPrivate {
             let raw = args["dryRun"] ?? args["dry_run"]
             guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
             return !flag.boolValue
+        }
+        // A dry run of the smart-folder delete plans and writes nothing.
+        if tool == "notes_delete_smart_folder" {
+            for key in ["dryRun", "dry_run"] {
+                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                    flag.boolValue
+                {
+                    return false
+                }
+            }
+            return true
         }
         // A dry run of the rich append previews the add and writes nothing.
         if tool == "notes_append_rich" {
