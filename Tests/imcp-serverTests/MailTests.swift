@@ -2456,11 +2456,14 @@ final class MailTierDTests: XCTestCase {
             "mail_messages_archive", "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read",
             "mail_mailboxes_create", "mail_draft_create", "mail_reply_draft", "mail_forward_draft",
             "mail_rule_set_enabled", "mail_template_save", "mail_templates_list",
+            "mail_template_delete", "mail_messages_open",
         ] {
             XCTAssertTrue(names.contains(expected), "missing \(expected)")
         }
         let writeNames = service.writeToolNames
         XCTAssertTrue(writeNames.contains("mail_messages_flag"))
+        XCTAssertTrue(writeNames.contains("mail_template_delete"))
+        XCTAssertTrue(writeNames.contains("mail_messages_open"))
         XCTAssertFalse(writeNames.contains("mail_templates_list"))
         XCTAssertFalse(writeNames.contains("mail_messages_search"))
 
@@ -2486,6 +2489,96 @@ final class MailTierDTests: XCTestCase {
             XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
         }
         XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    // MARK: template delete and message open (Tier E)
+
+    func testTemplateStoreDelete() throws {
+        let store = MailTemplateStore(directory: tempDirectory().appendingPathComponent("templates"))
+        _ = try store.save(name: "To Go", fields: MailTemplateFields(subject: "Hi"), replace: false)
+        XCTAssertEqual(store.list().count, 1)
+
+        try store.delete("To Go")
+        XCTAssertEqual(store.list().count, 0)
+        XCTAssertThrowsError(try store.load("To Go")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("template_not_found"))
+        }
+        XCTAssertThrowsError(try store.delete("To Go")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("template_not_found"))
+        }
+        XCTAssertThrowsError(try store.delete("has/slash")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("not a template name"))
+        }
+    }
+
+    private func openPayload(runner: FakeMailRunner) async throws -> Value {
+        try await MailMessageWrites.open(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows(), versionURL: nil)
+        )
+    }
+
+    private func openRunner(openFields: [String]) -> FakeMailRunner {
+        let runner = FakeMailRunner()
+        runner.responses = [
+            "listAccounts": [accountsFields()],
+            "messageRows": [candidateFields()],
+            "messageSource": [["Message-ID: <abc123@example.com>\r\n\r\nbody"]],
+            "openMessage": [openFields],
+        ]
+        return runner
+    }
+
+    func testOpenResolvesVerifiesAndOpens() async throws {
+        let runner = openRunner(openFields: ["ok", "Hello", "sender@example.com"])
+        let payload = try await openPayload(runner: runner)
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(payload.objectValue?["opened"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["id"], .string("V10:12:101"))
+        XCTAssertEqual(payload.objectValue?["rowID"], .int(101))
+        XCTAssertEqual(payload.objectValue?["deepLink"], .string("message://abc123@example.com"))
+        XCTAssertEqual(payload.objectValue?["account"], .string("iCloud"))
+        XCTAssertEqual(payload.objectValue?["mailbox"], .string("INBOX"))
+        // Resolve in Mail first, then the opening script re-verifies inside Mail.
+        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageSource", "openMessage"])
+        let openCall = runner.calls.last
+        XCTAssertEqual(openCall?.parameters.count, 12)
+        XCTAssertTrue(openCall?.parameters.contains(.string("iCloud")) ?? false)
+        XCTAssertTrue(openCall?.parameters.contains(.string("INBOX")) ?? false)
+        XCTAssertTrue(openCall?.parameters.contains(.string("101")) ?? false)
+    }
+
+    func testOpenRefusesMismatchAndMissing() async throws {
+        let mismatch = openRunner(openFields: ["mismatch", "Other subject", "other@example.com"])
+        do {
+            _ = try await openPayload(runner: mismatch)
+            XCTFail("expected expectation failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("no longer matches"))
+            XCTAssertTrue(error.localizedDescription.contains("nothing was opened"))
+        }
+        XCTAssertEqual(mismatch.handlers.last, "openMessage")
+
+        let missing = openRunner(openFields: ["notfound", "", ""])
+        do {
+            _ = try await openPayload(runner: missing)
+            XCTFail("expected not found")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("nothing was opened"))
+        }
+
+        do {
+            _ = try await MailMessageWrites.open(
+                runner: openRunner(openFields: ["ok", "", ""]),
+                writesEnabled: false,
+                context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows(), versionURL: nil)
+            )
+            XCTFail("expected writes disabled")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
+        }
     }
 }
 /// Pure Tier B decoding, query-building, and shaping tests.
@@ -3479,5 +3572,244 @@ private final class MailTierBFixture {
         guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
             throw Failure(message: String(cString: sqlite3_errmsg(writer)))
         }
+    }
+}
+
+// MARK: - Tier E: folder grant, rule writes, status permissions (engines#10)
+
+/// The read-write Mail folder grant and what it unlocks, over temporary
+/// folders and throwaway defaults suites only — no real Mail data is touched.
+/// The seam mirrors the Notes Downloads grant tests: a grant injected with
+/// its own defaults and expected folder.
+final class MailTierEGrantTests: XCTestCase {
+    private func tempFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailTierEGrant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func grant(at folder: URL) throws -> MailDirectoryGrant {
+        let suite = "imcp-mail-grant-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        return MailDirectoryGrant(defaults: defaults, expectedFolder: folder)
+    }
+
+    private func canonicalPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    func testGrantLevelsResolutionAndRegrant() throws {
+        let folder = try tempFolder()
+        let grant = try self.grant(at: folder)
+
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertNil(grant.accessLevel)
+        XCTAssertThrowsError(try grant.resolvedURL()) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .notGranted)
+        }
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .notGranted)
+        }
+
+        // A fresh grant is read-write; it resolves and opens its scope.
+        try grant.storeGrant(for: folder, accessLevel: .readWrite)
+        XCTAssertTrue(grant.hasGrant)
+        XCTAssertEqual(grant.accessLevel, .readWrite)
+        XCTAssertTrue(grant.ruleWritesAllowed)
+        let (resolved, _) = try grant.resolvedURL()
+        XCTAssertEqual(canonicalPath(resolved), canonicalPath(folder))
+        XCTAssertEqual(canonicalPath(try grant.withAccess { $0 }), canonicalPath(folder))
+
+        // Re-granting read-only records the lower level and blocks rule writes.
+        try grant.storeGrant(for: folder, accessLevel: .readOnly)
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertFalse(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+
+        grant.removeGrant()
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertNil(grant.accessLevel)
+    }
+
+    func testLegacyReadOnlyBookmarkWithoutCompanionKey() throws {
+        let folder = try tempFolder()
+        let suite = "imcp-mail-grant-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        // The pre-read-write grant: read-only bookmark data, no companion key.
+        let data = try folder.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        defaults.set(data, forKey: MailDirectoryGrant.defaultsKey)
+        let grant = MailDirectoryGrant(defaults: defaults, expectedFolder: folder)
+
+        // Reads keep working; only rule writes see the read-only level.
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertFalse(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+
+        // Renewal preserves the legacy level instead of upgrading silently.
+        let (url, _) = try grant.resolvedURL()
+        grant.renewIfStale(url, isStale: true)
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+    }
+
+    func testGrantRefusesWrongFolderAndRenewalPreservesReadWrite() throws {
+        let folder = try tempFolder()
+        let elsewhere = try tempFolder()
+        let grant = try self.grant(at: folder)
+
+        XCTAssertThrowsError(try grant.storeGrant(for: elsewhere, accessLevel: .readWrite)) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .wrongFolder)
+        }
+        XCTAssertFalse(grant.hasGrant)
+
+        try grant.storeGrant(for: folder, accessLevel: .readWrite)
+        let (url, _) = try grant.resolvedURL()
+        grant.renewIfStale(url, isStale: true)
+        XCTAssertEqual(grant.accessLevel, .readWrite)
+        XCTAssertTrue(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+    }
+
+    // MARK: rule writes through the grant seam
+
+    /// A synthetic Mail folder: `<root>/V10/MailData` with rules and an
+    /// active-state plist holding rule r1 off, with a sibling key to preserve.
+    private func ruleFolder(rules: [[String: Any]]) throws -> URL {
+        let root = try tempFolder()
+        let mailData = root.appendingPathComponent("V10/MailData")
+        try FileManager.default.createDirectory(at: mailData, withIntermediateDirectories: true)
+        func write(_ name: String, _ object: Any) throws {
+            try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
+                .write(to: mailData.appendingPathComponent(name))
+        }
+        try write(MailPlists.syncedRulesName, rules)
+        try write(MailPlists.unsyncedRulesName, [] as [Any])
+        try write(MailPlists.rulesActiveStateName, ["data": ["r1": ["value": false, "other": 7] as [String: Any]]])
+        return root
+    }
+
+    private func activeValue(in root: URL) throws -> NSNumber? {
+        let url = root.appendingPathComponent("V10/MailData").appendingPathComponent(MailPlists.rulesActiveStateName)
+        let data = try Data(contentsOf: url)
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        let entry = (plist?["data"] as? [String: Any])?["r1"] as? [String: Any]
+        return entry?["value"] as? NSNumber
+    }
+
+    func testRuleWriteRefusesReadOnlyGrantAndWritesWithReadWriteGrant() throws {
+        let root = try ruleFolder(rules: [
+            ["RuleName": "Receipts", "RuleId": "r1", "Enabled": false] as [String: Any]
+        ])
+        let grant = try self.grant(at: root)
+        try grant.storeGrant(for: root, accessLevel: .readOnly)
+        let service = MailService(mailDirectoryURL: root, directoryGrant: grant)
+
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Receipts", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_not_writable"))
+            XCTAssertTrue(error.localizedDescription.contains("read-only"))
+            XCTAssertTrue(error.localizedDescription.contains("Settings"))
+            XCTAssertTrue(error.localizedDescription.contains("read-write"))
+        }
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, false)
+
+        // The same service, re-granted read-write in Settings, writes and verifies.
+        try grant.storeGrant(for: root, accessLevel: .readWrite)
+        let result = try service.setRuleEnabled(name: "Receipts", enabled: true)
+        XCTAssertEqual(result.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(result.objectValue?["enabled"], .bool(true))
+        XCTAssertEqual(result.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, true)
+        // The entry's sibling key survived the atomic replace.
+        let activeURL = root.appendingPathComponent("V10/MailData")
+            .appendingPathComponent(MailPlists.rulesActiveStateName)
+        let plist =
+            try PropertyListSerialization.propertyList(from: Data(contentsOf: activeURL), options: [], format: nil)
+            as? [String: Any]
+        let entry = (plist?["data"] as? [String: Any])?["r1"] as? [String: Any]
+        XCTAssertEqual((entry?["other"] as? NSNumber)?.intValue, 7)
+    }
+
+    func testRuleWriteRefusesMissingAndDuplicateNames() throws {
+        let root = try ruleFolder(rules: [
+            ["RuleName": "Receipts", "RuleId": "r1", "Enabled": false] as [String: Any],
+            ["RuleName": "Receipts", "RuleId": "r2", "Enabled": false] as [String: Any],
+        ])
+        let grant = try self.grant(at: root)
+        try grant.storeGrant(for: root, accessLevel: .readWrite)
+        let service = MailService(mailDirectoryURL: root, directoryGrant: grant)
+
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Receipts", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_ambiguous"))
+        }
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Missing", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_not_found"))
+        }
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, false)
+    }
+
+    func testRuleToggleDefaultRefusalNamesRegrant() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailTierEGrant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("RulesActiveState.plist")
+        let stored: [String: Any] = ["data": ["rule-1": ["value": true] as [String: Any]]]
+        try PropertyListSerialization.data(fromPropertyList: stored, format: .xml, options: 0).write(to: url)
+
+        XCTAssertThrowsError(
+            try MailRuleToggle.apply(
+                activePlist: stored,
+                activeURL: url,
+                ruleID: "rule-1",
+                enabled: false,
+                isWritable: false
+            )
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("read-only"))
+            XCTAssertTrue(error.localizedDescription.contains("Settings"))
+            XCTAssertTrue(error.localizedDescription.contains("read-write"))
+        }
+    }
+
+    // MARK: status shaping
+
+    func testMailStatusPermissionsAccessLevelAndIndexVerdict() {
+        let report = MailStatus.report(
+            readable: true,
+            indexPresent: true,
+            storeName: "V10",
+            mailboxCount: 3,
+            permissions: MailPermissions(fullDiskAccess: "authorized", automation: "denied"),
+            accessLevel: "read-write"
+        )
+        XCTAssertEqual(report.objectValue?["accessLevel"], .string("read-write"))
+        let permissions = report.objectValue?["permissions"]?.objectValue
+        XCTAssertEqual(permissions?["fullDiskAccess"], .string("authorized"))
+        XCTAssertEqual(permissions?["automation"], .string("denied"))
+        let features = report.objectValue?["features"]?.objectValue
+        XCTAssertEqual(features?["ruleToggle"]?.objectValue?["available"], .bool(true))
+        let bodyIndexReason = features?["bodyIndex"]?.objectValue?["reason"]?.stringValue ?? ""
+        XCTAssertTrue(bodyIndexReason.contains("on demand"))
+        XCTAssertTrue(bodyIndexReason.contains("index build/update/drop"))
+        let checks = report.objectValue?["checks"]?.arrayValue ?? []
+        let automation = checks.first { $0.objectValue?["name"] == .string("Automation (Mail)") }
+        XCTAssertEqual(automation?.objectValue?["status"], .string("failed"))
+        XCTAssertTrue(automation?.objectValue?["fix"]?.stringValue?.contains("Automation") ?? false)
+
+        // Defaults: nothing checked, grant read-only — rule writes say why not.
+        let bare = MailStatus.report(readable: true, indexPresent: true, storeName: "V10", mailboxCount: 3)
+        XCTAssertEqual(bare.objectValue?["accessLevel"], .string("read"))
+        XCTAssertEqual(bare.objectValue?["permissions"]?.objectValue?["automation"], .string("unknown"))
+        let bareFeatures = bare.objectValue?["features"]?.objectValue
+        XCTAssertEqual(bareFeatures?["ruleToggle"]?.objectValue?["available"], .bool(false))
+        XCTAssertTrue(
+            bareFeatures?["ruleToggle"]?.objectValue?["reason"]?.stringValue?.contains("read-write") ?? false
+        )
     }
 }
