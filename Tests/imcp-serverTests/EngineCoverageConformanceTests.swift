@@ -24,33 +24,14 @@ final class EngineCoverageConformanceTests: XCTestCase {
     /// covers or retires it, and a new uncovered tool fails the classification test
     /// until it is pinned here with its blocker.
     private let remainingBlockersByEngine: [String: [String: String]] = [
-        "notes": [
-            // The read-only variant of `notes_run`. Since the escape-hatch audit
-            // (engines#10, wave 2): drawing/paper `--svg` decode (`notes_list_drawings`),
-            // `sync-nudge`/`sync-push` base forms, the export template renderer, live
-            // transcription (`notes_transcribe_audio`, `--locale` underscores normalized),
-            // `--unguarded` acceptance (`notes_append_rich`, `notes_move`, `notes_append`),
-            // and folderless locked drafts (`notes_fetch` locked listing) all landed. Two
-            // read commands still block: `export --template` fidelity (templated exports
-            // are built from scripting records, so block/run/tag detail and decoded
-            // tables/drawings the engine renders from database records are lost) and,
-            // through `notes_run`, `sync-push --verify-folder` (no readout that the running
-            // Notes app adopted a folder). The read variant reaches the first only.
-            "notes_read_command":
-                "escape hatch; export --template fidelity remains (scripting records, no decoded tables/drawings); sync-push --verify-folder blocks notes_run",
-            // The general escape hatch. Dropped last, when every read/run command has a
-            // native tool or a recorded decision (engines#10).
-            "notes_run":
-                "escape hatch, dropped last; sync-push --verify-folder and export --template fidelity have no native equivalent",
-        ],
+        // Notes is fully covered: the escape hatches landed last, after sync-push
+        // --verify-folder, the TopoText-record template path, url-handler status,
+        // sync-status alignment, and tombstoned-row reads closed the audit residuals.
+        "notes": [:],
         "mail": [
             // What no other Mail tool does: build/drop the body index, show a message
             // in Mail, permissions, template delete. Tier E drops it last.
             "mail_cli": "command-line escape hatch (index/open/permissions/template delete), dropped last",
-            // A native mailbox list exists (`mail_mailboxes_list`); the engine rows
-            // (roles and counts) are not claimed under the coverage bar.
-            "mail_mailboxes":
-                "native mail_mailboxes_list exists but carries no covered entry; engine mailbox parity unverified",
             // The escape hatch, dropped last after `mail_cli` (Tier E).
             "mail_run": "escape hatch, dropped last",
         ],
