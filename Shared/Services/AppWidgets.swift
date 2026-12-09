@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import MCP
+import os
 
 /// Views that iMCP's own tools show their results in, for clients that support MCP Apps.
 ///
@@ -16,14 +17,43 @@ enum AppWidget: String, CaseIterable, Sendable {
     static let viewKey = "imcp/view"
     private static let scheme = "ui://imcp/"
 
+    /// The widgets' loaded files and addresses, kept for the process: a bundle
+    /// resource cannot change while the app runs, and listing tools asks for the
+    /// address of every tool, so reading and hashing the file each time would
+    /// re-read the whole widget per tool per list.
+    private struct LoadedWidgets {
+        var html: [String: String] = [:]
+        var uri: [String: String] = [:]
+    }
+
+    private static let loaded = OSAllocatedUnfairLock<LoadedWidgets>(initialState: LoadedWidgets())
+
     var html: String? {
-        guard let url = Bundle.main.url(forResource: rawValue, withExtension: "html") else { return nil }
-        return try? String(contentsOf: url, encoding: .utf8)
+        Self.loaded.withLock { Self.html(named: rawValue, state: &$0) }
     }
 
     var uri: String {
-        let digest = html.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() } ?? ""
-        return Self.scheme + rawValue + "-" + digest.prefix(12) + ".html"
+        Self.loaded.withLock { state in
+            if let uri = state.uri[rawValue] { return uri }
+            let digest =
+                Self.html(named: rawValue, state: &state).map {
+                    SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+                } ?? ""
+            let uri = Self.scheme + rawValue + "-" + digest.prefix(12) + ".html"
+            state.uri[rawValue] = uri
+            return uri
+        }
+    }
+
+    /// The named widget's file, loading and keeping it in `state` on first use.
+    /// Call with the lock held, through ``loaded``.
+    private static func html(named name: String, state: inout LoadedWidgets) -> String? {
+        if let html = state.html[name] { return html }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "html"),
+            let html = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        state.html[name] = html
+        return html
     }
 
     /// The widget at `uri`, at this address or an earlier one.
