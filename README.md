@@ -178,7 +178,9 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
     <td>View, create, edit, and delete reminders with customizable due dates, recurrence, priorities, and alerts across different reminder lists, and manage the lists themselves.</td>
   </tr>
   <tr>
-    <th width="48"></th>
+    <th width="48">
+      <img src="Assets/safari.png" width="48" height="48" alt="" role="presentation"/>
+    </th>
     <td><strong>Safari</strong></td>
     <td>List the tabs open in Safari on this Mac, and the tabs on your other devices from iCloud Tabs. Search Safari's bookmarks, Reading List, and History. Bookmarks, the Reading List, History, and iCloud Tabs are read from Safari's own files, which needs Full Disk Access for iMCP+; without it, the bookmark tools read a file that you export with File &gt; Export &gt; Bookmarks. Bookmarks can't be changed or removed. With "Allow tools that make changes" on, open pages, close a tab, open another device's tabs on this Mac, and add pages to the Reading List. Tabs and the Reading List need Automation permission for Safari.</td>
   </tr>
@@ -190,7 +192,9 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
     <td>List, run, and view shortcuts on your Mac, and start creating one that you confirm in Shortcuts.</td>
   </tr>
   <tr>
-    <th width="48"></th>
+    <th width="48">
+      <img src="Assets/terminal.png" width="48" height="48" alt="" role="presentation"/>
+    </th>
     <td><strong>Terminal</strong></td>
     <td>This fork only. Offer <a href="#terminal-tools-this-fork">your own command-line tools</a> to AI apps, each with typed arguments, without a shell.</td>
   </tr>
