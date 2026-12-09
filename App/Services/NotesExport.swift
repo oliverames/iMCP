@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // Turning the HTML that the Notes app reports for a note into Markdown, JSON, and a standalone HTML page.
@@ -892,6 +893,1910 @@ enum NotesExporter {
             return "\"\""
         }
         return string.replacingOccurrences(of: "\\/", with: "/")
+    }
+}
+
+// MARK: - Template rendering
+
+/// One note the template exporter could not render in full, in the shape the
+/// Notes engine's `notesctl export --template` warnings take: a code, a
+/// message, the note it concerns, and the attachment when there is one. The
+/// export continues past a warning; it does not abort.
+/// Ported from the Notes engine's `template_render.py` (MIT, Federico Viticci;
+/// see App/THIRD-PARTY-NOTICES.md).
+struct NotesTemplateWarning: Equatable, Sendable {
+    let code: String
+    let message: String
+    let noteId: String?
+    let attachmentIdentifier: String?
+
+    init(code: String, message: String, noteId: String? = nil, attachmentIdentifier: String? = nil) {
+        self.code = code
+        self.message = message
+        self.noteId = noteId
+        self.attachmentIdentifier = attachmentIdentifier
+    }
+}
+
+/// What a templated export produced: the Markdown, the asset files it wrote or
+/// referenced (absolute paths, in the order they were first used), its
+/// warnings, how many notes it rendered, and the template's name.
+struct NotesTemplateRenderResult: Equatable, Sendable {
+    let markdown: String
+    let assets: [String]
+    let warnings: [NotesTemplateWarning]
+    let count: Int
+    let templateName: String
+}
+
+/// Renders notes with a validated export template: the rule modes, block and
+/// inline formatting, attachment placement, and asset handling of the Notes
+/// engine's template renderer, over note records shaped like the engine's
+/// note dictionaries (`id`, `identifier`, `title`, `tags`, `blocks` with
+/// `runs`, `attachments`, `tokenRuns`).
+///
+/// Ported from the engine's `template_render.py` (MIT, Federico Viticci; see
+/// App/THIRD-PARTY-NOTICES.md), which itself reads the template grammar
+/// `NotesTemplates` validates. Two engine inputs the native substrate does
+/// not have are refused with a structured warning instead of a fabricated
+/// rendering: a table attachment with no decoded rows in its record warns
+/// `table_decode_failed`, and a drawing with no SVG in its record warns
+/// `drawing_decode_failed` (the engine decodes both from the Notes database
+/// blobs; a record may carry `rows`/`content` for a table or `svg` for a
+/// drawing when a caller has decoded them). Hosted capability outputs are
+/// not modelled: asset files are written directly, with the engine's direct
+/// mode protections (no writing through a symlinked assets root or onto a
+/// symlinked destination, and a template assets directory that escapes the
+/// output folder refuses the export).
+enum NotesTemplateExporter {
+    /// Renders `records` with `template` (validated and normalized first, so
+    /// an invalid template throws `NotesWriteError.invalid` with the paths
+    /// that failed, before anything is rendered or written).
+    ///
+    /// `outputParent` is the folder the Markdown file will be written to, when
+    /// one is known: a template's assets directory is resolved inside it, and
+    /// relative asset paths are written against it. `explicitAssetsDirectory`
+    /// is an assets folder chosen by the caller, which a template directory
+    /// does not override. With neither, asset files have no home: `copy` falls
+    /// back to referencing the source file, as the engine does for standard
+    /// output, and a generated drawing warns `assets_dir_required`.
+    static func render(
+        template rawTemplate: [String: Any],
+        records: [[String: Any]],
+        exportStem: String = "notesctl-export",
+        outputParent: URL? = nil,
+        explicitAssetsDirectory: URL? = nil,
+        sampleMode: Bool = false
+    ) throws -> NotesTemplateRenderResult {
+        try Renderer(
+            template: NotesTemplates.validated(rawTemplate),
+            exportStem: exportStem,
+            outputParent: outputParent,
+            explicitAssetsDirectory: explicitAssetsDirectory,
+            sampleMode: sampleMode
+        ).run(records: records)
+    }
+
+    /// Renders scripting export items through the record form above. Scripting
+    /// reports no blocks, runs, or tags, so each record falls back to the
+    /// engine's body fallback (the note's Markdown with its title line
+    /// dropped, which the title fallback then restores as a heading); the
+    /// template's header, footer, separator, and body rules still apply.
+    /// Attachments come from `assetsByNoteID` when a caller fetched their
+    /// files, and trail the body as unplaced attachments, as the engine
+    /// renders attachments no marker placed.
+    static func render(
+        template rawTemplate: [String: Any],
+        items: [NotesExportItem],
+        assetsByNoteID: [String: [NotesExportAsset]] = [:],
+        exportStem: String = "notesctl-export",
+        outputParent: URL? = nil,
+        explicitAssetsDirectory: URL? = nil
+    ) throws -> NotesTemplateRenderResult {
+        try render(
+            template: rawTemplate,
+            records: records(from: items, assetsByNoteID: assetsByNoteID),
+            exportStem: exportStem,
+            outputParent: outputParent,
+            explicitAssetsDirectory: explicitAssetsDirectory
+        )
+    }
+
+    /// The engine-shaped records for scripting export items, as `render`
+    /// above consumes them.
+    static func records(
+        from items: [NotesExportItem],
+        assetsByNoteID: [String: [NotesExportAsset]] = [:]
+    ) -> [[String: Any]] {
+        items.map { item in
+            var record: [String: Any] = [
+                "title": item.title,
+                "folder": item.folder,
+                "account": item.account,
+                "tags": [String](),
+                "blocks": [[String: Any]](),
+                "attachments": (assetsByNoteID[item.id] ?? []).map(attachmentRecord),
+                "tokenRuns": [[String: Any]](),
+                "body": NotesExporter.bodyWithoutTitleLine(
+                    NotesExporter.markdown(item),
+                    title: item.title
+                ),
+            ]
+            if let uuid = item.uuid {
+                record["id"] = uuid
+                record["identifier"] = uuid
+            } else {
+                record["id"] = item.id
+            }
+            if let created = NotesDates.iso(item.created) { record["created"] = created }
+            if let modified = NotesDates.iso(item.modified) { record["modified"] = modified }
+            return record
+        }
+    }
+
+    private static func attachmentRecord(_ asset: NotesExportAsset) -> [String: Any] {
+        var record: [String: Any] = [
+            "kind": attachmentKind(for: asset),
+            "filename": asset.fileName,
+            "uti": asset.typeIdentifier ?? "",
+        ]
+        if let identifier = asset.identifier, !identifier.isEmpty {
+            record["identifier"] = identifier
+        }
+        if let url = asset.url {
+            record["paths"] = [url.path]
+        }
+        return record
+    }
+
+    private static func attachmentKind(for asset: NotesExportAsset) -> String {
+        let uti = (asset.typeIdentifier ?? "").lowercased()
+        let mime = NotesHTMLAssetEmbedder.mimeType(for: asset)
+        if uti.contains("table") { return "table" }
+        if uti == "com.apple.paper" || uti.contains("drawing") || uti.contains("pencilkit") {
+            return "drawing"
+        }
+        if mime.hasPrefix("image/") { return "image" }
+        if mime.hasPrefix("audio/") { return "audio" }
+        if mime.hasPrefix("video/") { return "video" }
+        if mime == "application/pdf" { return "pdf" }
+        if uti == "public.url" { return "url" }
+        return "other"
+    }
+
+    /// Renders the comprehensive in-memory preview note the engine's
+    /// `render_sample_template` renders, with no file writes: the same sample
+    /// record, in sample mode, for every construct the template rules cover.
+    static func sample(template rawTemplate: [String: Any]) throws -> NotesTemplateRenderResult {
+        let normalized = try NotesTemplates.validated(rawTemplate)
+        let rendered = try Renderer(
+            template: normalized,
+            exportStem: "notesctl-export",
+            outputParent: nil,
+            explicitAssetsDirectory: nil,
+            sampleMode: true
+        ).run(records: [sampleRecord()])
+        // The engine's sample result reports no assets or warnings.
+        return NotesTemplateRenderResult(
+            markdown: rendered.markdown,
+            assets: [],
+            warnings: [],
+            count: 1,
+            templateName: rendered.templateName
+        )
+    }
+
+    /// The sample note the preview renders, as the engine builds it.
+    static func sampleRecord() -> [String: Any] {
+        func run(_ text: String) -> [String: Any] { ["text": text] }
+        return [
+            "id": 42,
+            "identifier": "SAMPLE-NOTE-UUID",
+            "title": "Template Preview",
+            "folder": "Samples",
+            "account": "iCloud",
+            "created": "2026-07-10T10:00:00+02:00",
+            "modified": "2026-07-10T10:05:00+02:00",
+            "tags": ["preview", "notesctl"],
+            "blocks": [
+                ["style": "title", "text": "Template Preview", "runs": [run("Template Preview")]] as [String: Any],
+                ["style": "heading", "text": "Blocks", "runs": [run("Blocks")]] as [String: Any],
+                [
+                    "style": "body",
+                    "text": "Bold, italic, underline, strike, color, link, and blue highlight.",
+                    "runs": [
+                        ["text": "Bold", "bold": true] as [String: Any],
+                        run(", "),
+                        ["text": "italic", "italic": true] as [String: Any],
+                        run(", "),
+                        ["text": "underline", "underlined": true] as [String: Any],
+                        run(", "),
+                        ["text": "strike", "strikethrough": true] as [String: Any],
+                        run(", "),
+                        ["text": "color", "color": "#3366FF"] as [String: Any],
+                        run(", "),
+                        ["text": "link", "link": "https://example.com"] as [String: Any],
+                        run(", and "),
+                        ["text": "blue highlight", "highlight": "Blue", "bold": true] as [String: Any],
+                        run("."),
+                    ],
+                ] as [String: Any],
+                [
+                    "style": "body", "text": "A quoted paragraph",
+                    "runs": [run("A quoted paragraph")], "blockQuote": true,
+                ] as [String: Any],
+                ["style": "bulleted", "text": "Bulleted item", "runs": [run("Bulleted item")]] as [String: Any],
+                ["style": "dashed", "text": "Dashed item", "runs": [run("Dashed item")]] as [String: Any],
+                ["style": "numbered", "text": "Numbered item", "runs": [run("Numbered item")]] as [String: Any],
+                [
+                    "style": "checklist", "text": "Completed", "checked": true,
+                    "runs": [run("Completed")],
+                ] as [String: Any],
+                [
+                    "style": "checklist", "text": "Open", "checked": false,
+                    "runs": [run("Open")],
+                ] as [String: Any],
+                [
+                    "style": "monospaced", "text": "let preview = true",
+                    "runs": [run("let preview = true")],
+                ] as [String: Any],
+                [
+                    "style": "body",
+                    "text": "x2 and H2O",
+                    "runs": [
+                        run("x"),
+                        ["text": "2", "superscript": 1] as [String: Any],
+                        run(" and H"),
+                        ["text": "2", "superscript": -1] as [String: Any],
+                        run("O"),
+                    ],
+                ] as [String: Any],
+                [
+                    "style": "body",
+                    "text": "\u{FFFC}",
+                    "lineBreaksBefore": 1,
+                    "alignment": "left",
+                    "indent": 0,
+                    "blockQuote": false,
+                    "runs": [
+                        [
+                            "text": "[attachment]",
+                            "attachmentMarker": true,
+                            "attachmentIdentifier": "SAMPLE-RICH-LINK-IMAGE",
+                            "attachmentUti": "public.url",
+                        ] as [String: Any]
+                    ],
+                ] as [String: Any],
+                [
+                    "style": "body",
+                    "text": "A rich-link image caption",
+                    "lineBreaksBefore": 1,
+                    "alignment": "left",
+                    "indent": 0,
+                    "blockQuote": false,
+                    "runs": [
+                        ["text": "A rich-link ", "italic": true] as [String: Any],
+                        ["text": "image caption", "italic": true] as [String: Any],
+                    ],
+                ] as [String: Any],
+            ],
+            "attachments": [
+                [
+                    "identifier": "SAMPLE-RICH-LINK-IMAGE",
+                    "kind": "url",
+                    "uti": "public.url",
+                    "title": "Rich-link preview image",
+                    "url": "https://example.com/template-preview.png?size=large#preview",
+                ] as [String: Any],
+                [
+                    "identifier": "SAMPLE-IMAGE",
+                    "kind": "image",
+                    "uti": "public.png",
+                    "filename": "sample image.png",
+                    "__samplePath": "sample-assets/sample image.png",
+                ] as [String: Any],
+                [
+                    "identifier": "SAMPLE-TABLE",
+                    "kind": "table",
+                    "uti": "com.apple.notes.table",
+                    "__sampleContent": "| Feature | Status |\n| --- | --- |\n| Templates | Ready |",
+                ] as [String: Any],
+                [
+                    "identifier": "SAMPLE-DRAWING",
+                    "kind": "drawing",
+                    "uti": "com.apple.paper",
+                    "filename": "sample drawing.svg",
+                    "__samplePath": "sample-assets/sample drawing.svg",
+                ] as [String: Any],
+                [
+                    "identifier": "SAMPLE-FILE",
+                    "kind": "pdf",
+                    "uti": "com.adobe.pdf",
+                    "filename": "sample.pdf",
+                    "__samplePath": "sample-assets/sample.pdf",
+                ] as [String: Any],
+            ],
+        ]
+    }
+
+    // MARK: - Renderer
+
+    private final class Renderer {
+        private let template: [String: Any]
+        private let rules: [String: [String: Any]]
+        private let exportStem: String
+        private let outputParent: URL?
+        private let explicitAssetsDirectory: URL?
+        private let sampleMode: Bool
+
+        private(set) var assets: [String] = []
+        private(set) var warnings: [NotesTemplateWarning] = []
+        private var assetSet: Set<String> = []
+        private var reservedDestinations: Set<String> = []
+        private var roots: [AttachmentBox] = []
+        private var attachmentByIdentifier: [String: AttachmentBox] = [:]
+        private var tokenByIdentifier: [String: [String: Any]] = [:]
+        private var richLinkImageCaptions: [String: String] = [:]
+        private var placed: Set<String> = []
+        private var note: [String: Any] = [:]
+        private var objectCounter = 0
+
+        init(
+            template: [String: Any],
+            exportStem: String,
+            outputParent: URL?,
+            explicitAssetsDirectory: URL?,
+            sampleMode: Bool
+        ) {
+            self.template = template
+            self.rules = (template["rules"] as? [String: Any] ?? [:]).mapValues {
+                $0 as? [String: Any] ?? [:]
+            }
+            self.exportStem = exportStem
+            self.outputParent = outputParent
+            self.explicitAssetsDirectory = explicitAssetsDirectory
+            self.sampleMode = sampleMode
+        }
+
+        func run(records: [[String: Any]]) throws -> NotesTemplateRenderResult {
+            var parts: [String] = []
+            for (index, record) in records.enumerated() {
+                if index > 0 {
+                    // A separator introduces the following note, so its
+                    // placeholders resolve against that note.
+                    note = record
+                    parts.append(try applyRule("document.separator", "", context(record)))
+                }
+                parts.append(try renderNote(record))
+            }
+            var markdown = parts.joined()
+            if !markdown.isEmpty, !markdown.hasSuffix("\n") { markdown += "\n" }
+            let name = configString(template["name"])
+            return NotesTemplateRenderResult(
+                markdown: markdown,
+                assets: assets,
+                warnings: warnings,
+                count: records.count,
+                templateName: name.isEmpty ? "standard-markdown" : name
+            )
+        }
+
+        private func renderNote(_ record: [String: Any]) throws -> String {
+            note = record
+            roots = creationOrder(dictList(record["attachments"])).map(attachmentBox)
+            let flattened = roots.flatMap(flatten)
+            var byIdentifier: [String: AttachmentBox] = [:]
+            for box in flattened {
+                if truthy(box.value["identifier"]) {
+                    byIdentifier[configString(box.value["identifier"]).lowercased()] = box
+                }
+            }
+            attachmentByIdentifier = byIdentifier
+            var tokens: [String: [String: Any]] = [:]
+            for token in dictList(record["tokenRuns"]) where truthy(token["identifier"]) {
+                tokens[configString(token["identifier"]).lowercased()] = token
+            }
+            tokenByIdentifier = tokens
+            placed = []
+
+            var blocks = dictList(record["blocks"])
+            if blocks.isEmpty {
+                var body = pyStr(firstTruthy(record["body"], record["markdown"]))
+                let title = pyStr(record["title"])
+                if !title.isEmpty, body.hasPrefix(title + "\n") {
+                    body = String(body.dropFirst(title.count + 1))
+                }
+                if !body.isEmpty {
+                    blocks.append(["style": "body", "text": body])
+                }
+            }
+            if truthyOption("titleFallback", default: true) {
+                let hasTitle = blocks.contains { blockKind($0) == "title" }
+                let title = pyStr(record["title"])
+                let firstContent = blocks.first {
+                    !blockPlainText($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                let titleIsFirst = firstContent.map { blockMatchesTitle($0, title: title) } ?? false
+                if !title.isEmpty, !hasTitle, !titleIsFirst {
+                    blocks.insert(
+                        ["style": "title", "text": title, "runs": [["text": title] as [String: Any]]],
+                        at: 0
+                    )
+                }
+            }
+
+            var body = try renderBlocks(blocks)
+            var trailing: [String] = []
+            for box in roots {
+                if placed.contains(box.key) || isTokenAttachment(box.value) { continue }
+                placed.insert(box.key)
+                let rendered = try renderAttachment(box)
+                if !rendered.isEmpty { trailing.append(rendered) }
+            }
+            if !trailing.isEmpty {
+                body = Self.joinSections([body] + trailing, separator: "\n\n")
+            }
+            let header = try applyRule("document.header", "", context(record))
+            let footer = try applyRule("document.footer", "", context(record))
+            return header + body + footer
+        }
+
+        private func renderBlocks(_ input: [Any]) throws -> String {
+            let blocks = mergeCodeBlocks(input.map { $0 as? [String: Any] ?? [:] })
+            let pairing = richLinkImageCaptionPairing(blocks)
+            richLinkImageCaptions = pairing.captions
+            let consumed = pairing.consumed
+
+            var rendered: [(output: String, join: String, group: String)] = []
+            var numbers: [Int] = []
+            var widths: [Int] = []
+            for (blockIndex, block) in blocks.enumerated() where !consumed.contains(blockIndex) {
+                let position = blockIndex + 1
+                let kind = blockKind(block)
+                if isDividerBlock(block) {
+                    numbers.removeAll()
+                    widths.removeAll()
+                    rendered.append(("---", "paragraph", "divider"))
+                    continue
+                }
+                let indent = boundedIndent(block["indent"])
+                if listKinds.contains(kind) {
+                    if numbers.count > indent + 1 {
+                        numbers.removeSubrange((indent + 1) ..< numbers.count)
+                        widths.removeSubrange((indent + 1) ..< widths.count)
+                    }
+                    while numbers.count <= indent {
+                        numbers.append(0)
+                        widths.append(2)
+                    }
+                    numbers[indent] = kind == "numbered" ? numbers[indent] + 1 : 0
+                } else {
+                    numbers.removeAll()
+                    widths.removeAll()
+                }
+                let index = kind == "numbered" ? numbers[indent] : position
+
+                let ruleID = blockRuleID(kind: kind, block: block)
+                let inline: String
+                if kind == "code" {
+                    inline = codeText(block)
+                } else {
+                    inline = try renderBlockContent(block)
+                }
+                var output = try applyRule(
+                    ruleID,
+                    inline,
+                    context(block, content: inline, index: index, checked: truthy(block["checked"]))
+                )
+                var join = configString(rule(ruleID)["join"])
+                if join.isEmpty { join = "paragraph" }
+                var group = listKinds.contains(kind) ? kind : ruleID
+                if listKinds.contains(kind) {
+                    widths[indent] = listMarkerWidth(of: output) ?? 2
+                }
+
+                if truthy(block["blockQuote"]) || kind == "quote" {
+                    output = try applyRule("paragraph.quote", output, context(block, content: output, index: index))
+                    let quoteJoin = configString(rule("paragraph.quote")["join"])
+                    join = quoteJoin.isEmpty ? "paragraph" : quoteJoin
+                    group = "quote"
+                }
+
+                if !output.isEmpty, indent > 0 {
+                    let prefix =
+                        listKinds.contains(kind)
+                        ? String(repeating: " ", count: widths.prefix(indent).reduce(0, +))
+                        : "  "
+                    output =
+                        output
+                        .components(separatedBy: "\n")
+                        .map { $0.isEmpty ? $0 : prefix + $0 }
+                        .joined(separator: "\n")
+                }
+                if !output.isEmpty {
+                    rendered.append((output, join, group))
+                }
+            }
+
+            guard let first = rendered.first else { return "" }
+            var out = first.output
+            for (previous, current) in zip(rendered, rendered.dropFirst()) {
+                let sameLine = previous.join == "line" && current.join == "line" && previous.group == current.group
+                out += (sameLine ? "\n" : "\n\n") + current.output
+            }
+            return out
+        }
+
+        // MARK: Rich-link image captions
+
+        private func richLinkImageCaptionPairing(
+            _ blocks: [[String: Any]]
+        ) -> (captions: [String: String], consumed: Set<Int>) {
+            guard truthyOption("richLinkImages", default: false),
+                configString(optionValue("richLinkImageCaption")) == "followingItalicParagraph",
+                configString(rule("attachment.url.image")["mode"]) != "omit",
+                blocks.count > 1
+            else { return ([:], []) }
+            var captions: [String: String] = [:]
+            var consumed: Set<Int> = []
+            for index in 0 ..< (blocks.count - 1) {
+                guard let box = standaloneAttachment(for: blocks[index]),
+                    isRichLinkImageAttachment(box.value),
+                    let caption = italicCaptionText(blocks[index + 1]),
+                    captions[box.key] == nil
+                else { continue }
+                captions[box.key] = caption
+                consumed.insert(index + 1)
+            }
+            return (captions, consumed)
+        }
+
+        private func standaloneAttachment(for block: [String: Any]) -> AttachmentBox? {
+            guard isOrdinaryBodyBlock(block), let runs = block["runs"] as? [Any], !runs.isEmpty else {
+                return nil
+            }
+            var markerIdentifier: String?
+            var markerCount = 0
+            for raw in runs {
+                guard let run = raw as? [String: Any] else { return nil }
+                let text = pyStr(run["text"])
+                let identifier = pyStr(run["attachmentIdentifier"])
+                let isMarker = truthy(run["attachmentMarker"]) && (text == "[attachment]" || text == "\u{FFFC}")
+                if isMarker {
+                    if identifier.isEmpty { return nil }
+                    markerCount += 1
+                    markerIdentifier = identifier
+                    continue
+                }
+                if truthy(run["attachmentIdentifier"]) || truthy(run["attachmentUti"])
+                    || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                    return nil
+                }
+            }
+            // The engine removes the first raw glyph, then the first bracketed
+            // marker, in that order.
+            var withoutMarker = removingFirst(blockPlainText(block), needle: "\u{FFFC}")
+            withoutMarker = removingFirst(withoutMarker, needle: "[attachment]")
+            guard markerCount == 1,
+                withoutMarker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                let identifier = markerIdentifier
+            else { return nil }
+            return attachmentByIdentifier[identifier.lowercased()]
+        }
+
+        private func italicCaptionText(_ block: [String: Any]) -> String? {
+            guard isOrdinaryBodyBlock(block) else { return nil }
+            let breaks = block["lineBreaksBefore"]
+            if NotesTemplates.isBoolean(breaks ?? false) { return nil }
+            guard numericEquals(breaks, 1) else { return nil }
+            guard let runs = block["runs"] as? [Any], !runs.isEmpty else { return nil }
+
+            var parts: [String] = []
+            var hasNonWhitespace = false
+            for raw in runs {
+                guard let run = raw as? [String: Any] else { return nil }
+                let text = pyStr(run["text"])
+                if truthy(run["attachmentMarker"]) || truthy(run["attachmentIdentifier"])
+                    || truthy(run["attachmentUti"]) || text.contains("\u{FFFC}")
+                {
+                    return nil
+                }
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    hasNonWhitespace = true
+                    if !truthy(run["italic"]) { return nil }
+                }
+                parts.append(text)
+            }
+            guard hasNonWhitespace else { return nil }
+            return parts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        private func isOrdinaryBodyBlock(_ block: [String: Any]) -> Bool {
+            guard blockKind(block) == "body", !truthy(block["blockQuote"]) else { return false }
+            let indent = block["indent"]
+            if indent == nil || indent is NSNull { return true }
+            if NotesTemplates.isBoolean(indent ?? false) { return false }
+            return numericEquals(indent, 0)
+        }
+
+        // MARK: Block helpers
+
+        private let listKinds: Set<String> = ["bulleted", "dashed", "numbered", "checklist"]
+
+        private func blockKind(_ block: [String: Any]) -> String {
+            var kind = pyStr(firstTruthy(block["type"], block["style"]))
+            if kind.isEmpty { kind = "body" }
+            if kind == "monospaced" { return "code" }
+            if kind == "paragraph" { return "body" }
+            return kind
+        }
+
+        private func blockRuleID(kind: String, block: [String: Any]) -> String {
+            if kind == "quote" { return "block.body" }
+            if kind == "checklist" {
+                return "block.checklist.\(truthy(block["checked"]) ? "checked" : "unchecked")"
+            }
+            if ["title", "heading", "subheading", "body", "bulleted", "dashed", "numbered", "code"].contains(kind) {
+                return "block.\(kind)"
+            }
+            return "block.body"
+        }
+
+        private func blockPlainText(_ block: [String: Any]) -> String {
+            if let text = block["text"], !(text is NSNull) {
+                return pyStr(text)
+            }
+            if let runs = block["runs"] as? [Any] {
+                return runs.compactMap { $0 as? [String: Any] }.map { pyStr($0["text"]) }.joined()
+            }
+            return ""
+        }
+
+        private func blockMatchesTitle(_ block: [String: Any], title: String) -> Bool {
+            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else { return false }
+            let plain = blockPlainText(block).trimmingCharacters(in: .whitespacesAndNewlines)
+            let blockText =
+                plain.components(separatedBy: "\n").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if blockText == trimmedTitle { return true }
+            if trimmedTitle.count == 160, blockText.hasPrefix(trimmedTitle) { return true }
+            let ellipsisPrefix = trimmedTitle.hasSuffix("\u{2026}") ? String(trimmedTitle.dropLast()) : ""
+            return ellipsisPrefix.count == 67 && blockText.count > ellipsisPrefix.count
+                && blockText.hasPrefix(ellipsisPrefix)
+        }
+
+        private func isDividerBlock(_ block: [String: Any]) -> Bool {
+            let runs = block["runs"] as? [Any] ?? []
+            let remainder = pyStr(block["text"])
+                .replacingOccurrences(of: "\u{FFFC}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard runs.count == 1, remainder.isEmpty,
+                let run = runs.first as? [String: Any]
+            else { return false }
+            return pyStr(run["attachmentUti"]) == "com.apple.notes.inlinetextattachment.dividerline"
+        }
+
+        private func isCodeBlock(_ block: [String: Any]) -> Bool {
+            let kind = pyStr(firstTruthy(block["type"], block["style"]))
+            return kind == "monospaced" || kind == "code"
+        }
+
+        private func codeBlockRuns(_ block: [String: Any]) -> [[String: Any]] {
+            if let runs = block["runs"] as? [Any], !runs.isEmpty {
+                return runs.compactMap { $0 as? [String: Any] }
+            }
+            let text = block["text"]
+            return truthy(text) ? [["text": pyStr(text)]] : []
+        }
+
+        private func mergeCodeBlocks(_ blocks: [[String: Any]]) -> [[String: Any]] {
+            var merged: [[String: Any]] = []
+            var previous: [String: Any]?
+            for block in blocks {
+                guard isCodeBlock(block) else {
+                    merged.append(block)
+                    previous = nil
+                    continue
+                }
+                let breaks = block["lineBreaksBefore"]
+                let continues =
+                    previous != nil
+                    && boundedIndent(previous?["indent"]) == boundedIndent(block["indent"])
+                    && truthy(previous?["blockQuote"]) == truthy(block["blockQuote"])
+                    && (intStrict(breaks) == nil || (intStrict(breaks) ?? 0) <= 1
+                        || !truthy(previous?["text"]) || !truthy(block["text"]))
+                if continues {
+                    var head = merged[merged.count - 1]
+                    if truthy(head["runs"]) || truthy(block["runs"]) {
+                        head["runs"] = codeBlockRuns(head) + [["text": "\n"]] + codeBlockRuns(block)
+                    }
+                    head["text"] = pyStr(head["text"]) + "\n" + pyStr(block["text"])
+                    merged[merged.count - 1] = head
+                } else {
+                    merged.append(block)
+                }
+                previous = block
+            }
+            return merged
+        }
+
+        private func codeText(_ block: [String: Any]) -> String {
+            guard let rawRuns = block["runs"] as? [Any], !rawRuns.isEmpty else {
+                return pyStr(block["text"]).replacingOccurrences(of: "\u{FFFC}", with: "")
+            }
+            var parts: [String] = []
+            for raw in rawRuns {
+                guard let run = raw as? [String: Any] else { continue }
+                let text = pyStr(run["text"])
+                if truthy(run["attachmentMarker"]), text == "[attachment]" || text == "\u{FFFC}" {
+                    continue
+                }
+                parts.append(text.replacingOccurrences(of: "\u{FFFC}", with: ""))
+            }
+            return parts.joined()
+        }
+
+        private func renderBlockContent(_ block: [String: Any]) throws -> String {
+            if let runs = block["runs"] as? [Any], !runs.isEmpty {
+                return try renderRuns(runs)
+            }
+            return try replaceAttachmentMarkers(pyStr(block["text"]))
+        }
+
+        // MARK: Runs
+
+        private func renderRuns(_ runs: [Any]) throws -> String {
+            var parts: [String] = []
+            var linked: [(run: [String: Any], text: String)] = []
+            func flushLinked() throws {
+                if !linked.isEmpty {
+                    parts.append(try renderTextRuns(linked))
+                    linked = []
+                }
+            }
+            for run in coalesceRuns(runs) {
+                let attachmentID = run["attachmentIdentifier"]
+                let attachmentUti = pyStr(run["attachmentUti"])
+                if truthy(attachmentID) || attachmentUti.hasPrefix(Self.inlineTokenPrefix) {
+                    try flushLinked()
+                    if attachmentUti.hasPrefix(Self.inlineTokenPrefix) {
+                        let rendered = try renderInlineToken(run)
+                        if !rendered.isEmpty { parts.append(rendered) }
+                        continue
+                    }
+                    guard let box = attachmentByIdentifier[pyStr(attachmentID).lowercased()] else {
+                        warn(
+                            "attachment_not_found",
+                            "Inline attachment \(pyStr(attachmentID)) was not present in note metadata",
+                            attachmentIdentifier: pyStr(attachmentID)
+                        )
+                        continue
+                    }
+                    if placed.contains(box.key) { continue }
+                    placed.insert(box.key)
+                    let rendered = try renderAttachment(box)
+                    if !rendered.isEmpty { parts.append(rendered) }
+                    continue
+                }
+
+                let text = try replaceAttachmentMarkers(
+                    pyStr(run["text"]),
+                    decodedMarker: truthy(run["attachmentMarker"])
+                )
+                if text.isEmpty { continue }
+                if let last = linked.last, linkGroupKey(last.run) != linkGroupKey(run) {
+                    try flushLinked()
+                }
+                linked.append((run, text))
+            }
+            try flushLinked()
+            return parts.joined()
+        }
+
+        private func coalesceRuns(_ runs: [Any]) -> [[String: Any]] {
+            var out: [[String: Any]] = []
+            var signatures: [String] = []
+            for raw in runs {
+                guard var run = raw as? [String: Any] else { continue }
+                let text = pyStr(run["text"])
+                run["text"] = text
+                let signature = signature(of: run)
+                if !out.isEmpty, signatures.last == signature, !truthy(run["attachmentIdentifier"]) {
+                    out[out.count - 1]["text"] = pyStr(out[out.count - 1]["text"]) + text
+                    continue
+                }
+                out.append(run)
+                signatures.append(signature)
+            }
+            return out
+        }
+
+        private func signature(of run: [String: Any]) -> String {
+            let rest = run.filter { $0.key != "text" }
+            if let data = try? JSONSerialization.data(withJSONObject: rest, options: [.sortedKeys]),
+                let text = String(data: data, encoding: .utf8)
+            {
+                return text
+            }
+            return rest.keys.sorted().map { "\($0)=\(pyStr(rest[$0]))" }.joined(separator: "|")
+        }
+
+        private func linkGroupKey(_ run: [String: Any]) -> String? {
+            let order = inlineOrder
+            guard truthy(run["link"]), let linkIndex = order.firstIndex(of: "link") else { return nil }
+            let outer = order[linkIndex...]
+            let ruleIDs = outer.compactMap { inlineRuleID($0, run: run) }
+            let colorPart = outer.contains("color") ? contextColor(run["color"]) : ""
+            return [pyStr(run["link"]), ruleIDs.joined(separator: ","), colorPart]
+                .joined(separator: "\u{1F}")
+        }
+
+        private func renderTextRuns(_ runs: [(run: [String: Any], text: String)]) throws -> String {
+            let order = inlineOrder
+            guard runs.count >= 2, linkGroupKey(runs[0].run) != nil,
+                let split = order.firstIndex(of: "link")
+            else {
+                return try runs.map { try formatInline($0.run, text: $0.text, formatters: order) }.joined()
+            }
+            let inner = try runs.map { try formatInline($0.run, text: $0.text, formatters: Array(order[..<split])) }
+                .joined()
+            return try formatInline(runs[0].run, text: inner, formatters: Array(order[split...]))
+        }
+
+        private func formatInline(
+            _ run: [String: Any],
+            text: String,
+            formatters: [String]
+        ) throws -> String {
+            let ruleIDs = formatters.compactMap { inlineRuleID($0, run: run) }
+            if ruleIDs.contains(where: { configString(rule($0)["mode"]) == "omit" }) {
+                return ""
+            }
+            let (lead, core, trail) = splitEdgeWhitespace(text)
+            if core.isEmpty { return text }
+            var context = context(run, content: core)
+            var result = core
+            for ruleID in ruleIDs {
+                context["content"] = result
+                result = try applyRule(ruleID, result, context)
+            }
+            return lead + result + trail
+        }
+
+        private func inlineRuleID(_ formatter: String, run: [String: Any]) -> String? {
+            switch formatter {
+            case "superscript":
+                return numericEquals(run["superscript"], 1) ? "inline.superscript" : nil
+            case "subscript":
+                return numericEquals(run["superscript"], -1) ? "inline.subscript" : nil
+            case "highlight":
+                let highlight = pyStr(run["highlight"]).lowercased()
+                return ["purple", "pink", "orange", "mint", "blue"].contains(highlight)
+                    ? "inline.highlight.\(highlight)" : nil
+            case "strikethrough":
+                return truthy(run["strikethrough"]) || truthy(run["strike"]) ? "inline.strikethrough" : nil
+            case "underline":
+                return truthy(run["underlined"]) || truthy(run["underline"]) ? "inline.underline" : nil
+            case "italic", "bold":
+                return truthy(run[formatter]) ? "inline.\(formatter)" : nil
+            case "color":
+                return truthy(run["color"]) ? "inline.color" : nil
+            case "link":
+                return truthy(run["link"]) ? "inline.link" : nil
+            default:
+                return nil
+            }
+        }
+
+        private func renderInlineToken(_ run: [String: Any]) throws -> String {
+            let identifier = pyStr(run["attachmentIdentifier"])
+            let metadata = tokenByIdentifier[identifier.lowercased()] ?? [:]
+            let uti = pyStr(firstTruthy(metadata["uti"], run["attachmentUti"]))
+            var altText = firstTruthy(metadata["displayText"], metadata["altText"])
+            let tokenContent = pyStr(metadata["tokenContentIdentifier"])
+            if altText == nil, !truthy(run["attachmentMarker"]) {
+                let rawText = pyStr(run["text"])
+                if rawText != "[attachment]", rawText != "\u{FFFC}" {
+                    altText = rawText
+                }
+            }
+            var display = pyStr(altText)
+            if uti.hasSuffix(".hashtag"), display.isEmpty, !tokenContent.isEmpty {
+                display = "#" + String(tokenContent.drop(while: { $0 == "#" }))
+            } else if display.isEmpty, !tokenContent.isEmpty, !uti.hasSuffix(".link") {
+                display = tokenContent
+            }
+            if uti.hasSuffix(".link") {
+                if tokenContent.isEmpty {
+                    warn(
+                        "inline_token_metadata_missing",
+                        "Notes link token has no target URL",
+                        attachmentIdentifier: identifier
+                    )
+                    return display
+                }
+                let content = display.isEmpty ? tokenContent : display
+                return try applyRule(
+                    "inline.link",
+                    content,
+                    context(metadata, content: content, extra: ["url": Self.markdownURL(tokenContent)])
+                )
+            }
+            if !display.isEmpty { return display }
+            warn(
+                "inline_token_metadata_missing",
+                "Inline Notes token has no display text",
+                attachmentIdentifier: identifier
+            )
+            return ""
+        }
+
+        private func replaceAttachmentMarkers(_ text: String, decodedMarker: Bool = false) throws -> String {
+            func replacement() throws -> String {
+                for box in roots where !placed.contains(box.key) && !isTokenAttachment(box.value) {
+                    placed.insert(box.key)
+                    return try renderAttachment(box)
+                }
+                return ""
+            }
+            let decoded = decodedMarker && (text == "[attachment]" || text == "\u{FFFC}")
+            var result = ""
+            var index = text.startIndex
+            while index < text.endIndex {
+                if decoded, text[index...].hasPrefix("[attachment]") {
+                    result += try replacement()
+                    index = text.index(index, offsetBy: "[attachment]".count)
+                    continue
+                }
+                if text[index] == "\u{FFFC}" {
+                    result += try replacement()
+                } else {
+                    result.append(text[index])
+                }
+                index = text.index(after: index)
+            }
+            return result
+        }
+
+        // MARK: Attachments
+
+        private static let inlineTokenPrefix = "com.apple.notes.inlinetextattachment."
+        private static let galleryUTI = "com.apple.notes.gallery"
+
+        private final class AttachmentBox {
+            let value: [String: Any]
+            let key: String
+
+            init(value: [String: Any], key: String) {
+                self.value = value
+                self.key = key
+            }
+        }
+
+        private func attachmentBox(_ value: [String: Any]) -> AttachmentBox {
+            if truthy(value["identifier"]) {
+                return AttachmentBox(
+                    value: value,
+                    key: "uuid:" + pyStr(value["identifier"]).lowercased()
+                )
+            }
+            if let id = value["id"], !(id is NSNull) {
+                return AttachmentBox(value: value, key: "id:" + pyStr(id))
+            }
+            objectCounter += 1
+            return AttachmentBox(value: value, key: "object:\(objectCounter)")
+        }
+
+        private func flatten(_ box: AttachmentBox) -> [AttachmentBox] {
+            var out = [box]
+            for child in dictList(box.value["children"]) {
+                out.append(contentsOf: flatten(attachmentBox(child)))
+            }
+            return out
+        }
+
+        private func creationOrder(_ attachments: [[String: Any]]) -> [[String: Any]] {
+            attachments.enumerated().sorted { lhs, rhs in
+                let left = creationKey(lhs.offset, lhs.element)
+                let right = creationKey(rhs.offset, rhs.element)
+                return left == right ? lhs.offset < rhs.offset : left < right
+            }.map(\.element)
+        }
+
+        private func creationKey(_ index: Int, _ attachment: [String: Any]) -> (Int, Int) {
+            if let id = intStrict(attachment["id"]) { return (0, id) }
+            return (1, index)
+        }
+
+        private func isTokenAttachment(_ attachment: [String: Any]) -> Bool {
+            pyStr(firstTruthy(attachment["uti"], attachment["attachmentUti"]))
+                .hasPrefix(Self.inlineTokenPrefix)
+        }
+
+        private func isGalleryAttachment(_ attachment: [String: Any]) -> Bool {
+            pyStr(attachment["uti"]).lowercased() == Self.galleryUTI
+        }
+
+        private func renderAttachment(_ box: AttachmentBox, forcedRuleID: String? = nil) throws -> String {
+            let attachment = box.value
+            if isTokenAttachment(attachment) { return "" }
+            if forcedRuleID == nil, isGalleryAttachment(attachment) {
+                return try renderGalleryAttachment(box)
+            }
+            let ruleID = forcedRuleID ?? attachmentRuleID(attachment)
+            if configString(rule(ruleID)["mode"]) == "omit" { return "" }
+            let kind = pyStr(firstTruthy(attachment["kind"])) == "" ? "other" : pyStr(attachment["kind"])
+            var content = ""
+            var path = ""
+
+            if sampleMode {
+                content = pyStr(attachment["__sampleContent"])
+                path = Self.markdownPath(pyStr(attachment["__samplePath"]))
+            } else if ruleID == "attachment.table" {
+                if let table = tableContent(attachment) {
+                    content = table
+                } else {
+                    warn("table_decode_failed", "Could not decode table attachment", attachment: attachment)
+                    return ""
+                }
+            } else if ruleID.hasPrefix("attachment.drawing.") {
+                if configString(assetsConfig["mode"]) == "omit" { return "" }
+                let svg = pyStr(firstTruthy(attachment["svg"], attachment["svgContent"]))
+                if svg.isEmpty {
+                    warn(
+                        "drawing_decode_failed",
+                        "Could not decode drawing attachment: drawing data is not available to the native renderer",
+                        attachment: attachment
+                    )
+                    return ""
+                }
+                guard let target = try writeGeneratedAsset(box, content: svg, suffix: ".svg") else {
+                    return ""
+                }
+                path = try markdownPathForAsset(target)
+            } else if ruleID == "attachment.url" || ruleID == "attachment.url.image" || ruleID == "attachment.map" {
+                // Remote references need no asset file.
+            } else {
+                if configString(assetsConfig["mode"]) == "omit" { return "" }
+                guard let source = firstExistingPath(attachment["paths"]) else {
+                    warn("missing_asset", "Attachment has no readable asset file", attachment: attachment)
+                    return ""
+                }
+                guard let target = try materializeSourceAsset(box, source: source) else { return "" }
+                path = try markdownPathForAsset(target)
+            }
+
+            let fallbackBase = pyStr(
+                firstTruthy(
+                    attachment["filename"],
+                    attachment["title"],
+                    attachment["identifier"]
+                )
+            )
+            let fallbackAlt = Self.markdownAlt(fallbackBase.isEmpty ? Self.pythonTitle(kind) : fallbackBase)
+            let caption = Self.markdownAlt(richLinkImageCaptions[box.key] ?? "")
+            let alt = caption.isEmpty ? fallbackAlt : caption
+            return try applyRule(
+                ruleID,
+                content,
+                context(
+                    attachment,
+                    content: content,
+                    extra: [
+                        "path": path,
+                        "alt": alt,
+                        "caption": caption,
+                        "filename": pyStr(attachment["filename"]),
+                        "kind": kind,
+                        "uti": pyStr(attachment["uti"]),
+                        "url": Self.markdownURL(pyStr(attachment["url"])),
+                    ]
+                )
+            )
+        }
+
+        private func renderGalleryAttachment(_ box: AttachmentBox) throws -> String {
+            if configString(assetsConfig["mode"]) == "omit" { return "" }
+            if configString(rule("attachment.image")["mode"]) == "omit" { return "" }
+            let children = dictList(box.value["children"])
+            guard !children.isEmpty else {
+                warn(
+                    "gallery_children_missing",
+                    "Gallery attachment has no available image children",
+                    attachment: box.value
+                )
+                return ""
+            }
+            let sorted = children.sorted { lhs, rhs in
+                if let left = intStrict(lhs["id"]), let right = intStrict(rhs["id"]) {
+                    return left < right
+                }
+                if intStrict(lhs["id"]) != nil { return true }
+                if intStrict(rhs["id"]) != nil { return false }
+                return galleryTiebreak(lhs) < galleryTiebreak(rhs)
+            }
+            var rendered: [String] = []
+            for child in sorted {
+                let childBox = attachmentBox(child)
+                if placed.contains(childBox.key) { continue }
+                placed.insert(childBox.key)
+                let output = try renderAttachment(childBox, forcedRuleID: "attachment.image")
+                if !output.isEmpty { rendered.append(output) }
+            }
+            let join = configString(rule("attachment.image")["join"]) == "line" ? "\n" : "\n\n"
+            return rendered.joined(separator: join)
+        }
+
+        private func galleryTiebreak(_ child: [String: Any]) -> String {
+            if let id = intStrict(child["id"]) { return String(id) }
+            return pyStr(firstTruthy(child["identifier"], child["id"]))
+        }
+
+        private func attachmentRuleID(_ attachment: [String: Any]) -> String {
+            let uti = pyStr(attachment["uti"]).lowercased()
+            let kind = pyStr(firstTruthy(attachment["kind"], "other")).lowercased()
+            if uti == "com.apple.paper" { return "attachment.drawing.paper" }
+            if kind == "drawing" || uti.contains("drawing") || uti.contains("pencilkit") {
+                return "attachment.drawing.classic"
+            }
+            let mapping: [String: String] = [
+                "image": "attachment.image",
+                "table": "attachment.table",
+                "audio": "attachment.audio",
+                "video": "attachment.video",
+                "pdf": "attachment.pdf",
+                "scan": "attachment.scan",
+                "map": "attachment.map",
+                "url": "attachment.url",
+            ]
+            let ruleID = mapping[kind] ?? "attachment.other"
+            if ruleID == "attachment.url", isRichLinkImageAttachment(attachment) {
+                return "attachment.url.image"
+            }
+            return ruleID
+        }
+
+        private func isRichLinkImageAttachment(_ attachment: [String: Any]) -> Bool {
+            guard truthyOption("richLinkImages", default: false) else { return false }
+            guard pyStr(firstTruthy(attachment["kind"], "other")).lowercased() == "url" else { return false }
+            return Self.isRemoteImageURL(pyStr(attachment["url"]))
+        }
+
+        private static let richLinkImageSuffixes = [
+            ".apng", ".avif", ".bmp", ".gif", ".heic", ".heif", ".ico", ".jfif", ".jpeg", ".jpg",
+            ".jxl", ".png", ".svg", ".svgz", ".tif", ".tiff", ".webp",
+        ]
+
+        private static func isRemoteImageURL(_ value: String) -> Bool {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let schemeEnd = trimmed.range(of: "://") else { return false }
+            let scheme = trimmed[..<schemeEnd.lowerBound].lowercased()
+            guard scheme == "http" || scheme == "https" else { return false }
+            let rest = trimmed[schemeEnd.upperBound...]
+            let authorityEnd = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? rest.endIndex
+            var authority = String(rest[..<authorityEnd])
+            if let at = authority.lastIndex(of: "@") {
+                authority = String(authority[authority.index(after: at)...])
+            }
+            guard !authority.isEmpty else { return false }
+            let hostPort: String
+            if authority.hasPrefix("[") {
+                guard let close = authority.firstIndex(of: "]") else { return false }
+                let host = authority[authority.index(after: authority.startIndex) ..< close]
+                if host.isEmpty { return false }
+                hostPort = String(authority[authority.index(after: close)...])
+                guard hostPort.isEmpty || hostPort.hasPrefix(":") else { return false }
+            } else {
+                guard !authority.contains(":") || authority.components(separatedBy: ":").count == 2 else {
+                    return false
+                }
+                hostPort = authority
+                let host = hostPort.components(separatedBy: ":").first ?? ""
+                if host.isEmpty { return false }
+            }
+            if hostPort.hasPrefix(":") || hostPort.contains(":") {
+                let portText = String(hostPort.split(separator: ":", omittingEmptySubsequences: false).last ?? "")
+                guard !portText.isEmpty, portText.allSatisfy({ $0.isNumber }),
+                    let port = Int(portText), (0 ... 65535).contains(port)
+                else { return false }
+            }
+            let pathPart = rest[..<rest.endIndex]
+            let pathEnd = pathPart.firstIndex(of: "?") ?? pathPart.endIndex
+            let pathOnlyEnd = pathPart[..<pathEnd].firstIndex(of: "#") ?? pathEnd
+            let rawPath = String(pathPart[..<pathOnlyEnd])
+            let pathOnly: String
+            if let slash = rawPath.firstIndex(of: "/") {
+                pathOnly = String(rawPath[slash...])
+            } else {
+                pathOnly = ""
+            }
+            guard let decoded = strictPercentDecode(pathOnly) else { return false }
+            return richLinkImageSuffixes.contains { decoded.lowercased().hasSuffix($0) }
+        }
+
+        private static func strictPercentDecode(_ value: String) -> String? {
+            var bytes: [UInt8] = []
+            var index = value.startIndex
+            while index < value.endIndex {
+                if value[index] == "%" {
+                    let hexStart = value.index(after: index)
+                    guard let hexEnd = value.index(hexStart, offsetBy: 2, limitedBy: value.endIndex),
+                        let byte = UInt8(value[hexStart ..< hexEnd], radix: 16)
+                    else { return nil }
+                    bytes.append(byte)
+                    index = hexEnd
+                } else {
+                    bytes.append(contentsOf: String(value[index]).utf8)
+                    index = value.index(after: index)
+                }
+            }
+            return String(bytes: bytes, encoding: .utf8)
+        }
+
+        /// The Markdown for a table attachment whose record carries decoded
+        /// rows or pre-rendered content, or nil when it carries neither (the
+        /// engine's blob decode, which the native substrate has no blob for).
+        private func tableContent(_ attachment: [String: Any]) -> String? {
+            if let content = attachment["content"] as? String, !content.isEmpty {
+                return content
+            }
+            guard let rawRows = attachment["rows"] as? [Any] else { return nil }
+            var rows: [[String]] = []
+            for rawRow in rawRows {
+                guard let row = rawRow as? [Any] else { return nil }
+                rows.append(row.map { Self.markdownTableCell(pyStr($0)) })
+            }
+            return Self.tableMarkdown(rows)
+        }
+
+        private static func markdownTableCell(_ text: String) -> String {
+            text.replacingOccurrences(of: "|", with: "\\|")
+                .replacingOccurrences(of: "\n", with: " ")
+        }
+
+        private static func tableMarkdown(_ rows: [[String]]) -> String {
+            let columns = rows.map(\.count).max() ?? 0
+            guard columns > 0,
+                (0 < rows.count && rows.count <= 1000),
+                columns <= 1000, rows.count * columns <= 10_000
+            else { return "" }
+            func padded(_ row: [String]) -> [String] { row + Array(repeating: "", count: columns - row.count) }
+            var lines = ["| " + padded(rows[0]).joined(separator: " | ") + " |"]
+            lines.append("|" + String(repeating: " --- |", count: columns))
+            for row in rows.dropFirst() {
+                lines.append("| " + padded(row).joined(separator: " | ") + " |")
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        // MARK: Assets
+
+        private func materializeSourceAsset(_ box: AttachmentBox, source: String) throws -> String? {
+            let mode = pyStr(firstTruthy(assetsConfig["mode"], "copy"))
+            let root = try assetsRoot()
+            if mode == "reference" || (mode == "copy" && root == nil) {
+                let resolved = Self.resolvedPath(source)
+                recordAsset(resolved)
+                return resolved
+            }
+            guard let root else { return nil }
+            let target = destinationPath(for: box, root: root, rawName: Self.fileNameComponent(source))
+            do {
+                try atomicWriteAsset(target: target, source: source)
+            } catch {
+                warn(
+                    "asset_copy_failed",
+                    "Could not copy attachment asset: \(error.localizedDescription)",
+                    attachment: box.value
+                )
+                return nil
+            }
+            recordAsset(target)
+            return target
+        }
+
+        private func writeGeneratedAsset(_ box: AttachmentBox, content: String, suffix: String) throws -> String? {
+            guard let root = try assetsRoot() else {
+                warn(
+                    "assets_dir_required",
+                    "Generated drawing assets require --assets-dir or an output path",
+                    attachment: box.value
+                )
+                return nil
+            }
+            let rawName = pyStr(firstTruthy(box.value["filename"], box.value["identifier"], "drawing"))
+            let stem = NotesExportFilename.split(Self.fileNameComponent(rawName)).stem
+            let name = (stem.isEmpty ? "drawing" : stem) + suffix
+            let target = destinationPath(for: box, root: root, rawName: name)
+            do {
+                try atomicWriteAsset(target: target, content: content)
+            } catch {
+                warn(
+                    "asset_write_failed",
+                    "Could not write generated drawing: \(error.localizedDescription)",
+                    attachment: box.value
+                )
+                return nil
+            }
+            recordAsset(target)
+            return target
+        }
+
+        /// The assets root for the current note: an explicit directory, else
+        /// the template's directory (with placeholders substituted against the
+        /// current note) inside the output folder, else nil. A directory that
+        /// is absolute after substitution or escapes the output folder throws,
+        /// as the engine refuses it.
+        private func assetsRoot() throws -> String? {
+            if let explicitAssetsDirectory {
+                return explicitAssetsDirectory.path
+            }
+            guard let outputParent else { return nil }
+            let directory = pyStr(firstTruthy(assetsConfig["directory"], "{{exportStem}}.assets"))
+            let substituted = substitute(directory, in: context(note, extra: ["exportStem": exportStem]))
+            let expanded = (substituted as NSString).expandingTildeInPath
+            if expanded.hasPrefix("/") {
+                throw NotesWriteError.invalid("template assets.directory must be relative to the Markdown output")
+            }
+            let parent = outputParent.standardizedFileURL.path
+            let destination = URL(fileURLWithPath: (parent as NSString).appendingPathComponent(expanded))
+                .standardizedFileURL.path
+            let resolvedParent = Self.resolvedPath(parent)
+            let resolvedDestination = Self.resolvedPath(destination)
+            guard
+                resolvedDestination == resolvedParent
+                    || resolvedDestination.hasPrefix(resolvedParent + "/")
+            else {
+                throw NotesWriteError.invalid(
+                    "template assets.directory must stay within the Markdown output directory"
+                )
+            }
+            return destination
+        }
+
+        private func assertSafeAssetsRoot(_ root: String) throws {
+            if Self.isSymlink(root) {
+                throw assetFailure("refusing to write through symlink assets directory: \(root)")
+            }
+            var isDirectory = ObjCBool(false)
+            if FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), !isDirectory.boolValue {
+                throw assetFailure("assets path is not a directory: \(root)")
+            }
+            guard explicitAssetsDirectory == nil, let outputParent else { return }
+            let parent = Self.resolvedPath(outputParent.path)
+            let resolved = Self.resolvedPath(root)
+            guard resolved == parent || resolved.hasPrefix(parent + "/") else {
+                throw assetFailure("assets directory escaped the Markdown output directory")
+            }
+            // No symlink among the components the template named below the
+            // output folder.
+            let parentURL = URL(fileURLWithPath: outputParent.standardizedFileURL.path)
+            guard root == parentURL.path || root.hasPrefix(parentURL.path + "/") else { return }
+            let relative = String(root.dropFirst(parentURL.path.count))
+                .split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            var current = parentURL
+            for component in relative {
+                current = current.appendingPathComponent(component)
+                if Self.isSymlink(current.path) {
+                    throw assetFailure("refusing to write through symlink assets path: \(current.path)")
+                }
+                var componentIsDirectory = ObjCBool(false)
+                if FileManager.default.fileExists(atPath: current.path, isDirectory: &componentIsDirectory),
+                    !componentIsDirectory.boolValue
+                {
+                    throw assetFailure("assets path component is not a directory: \(current.path)")
+                }
+            }
+        }
+
+        private func prepareAssetsRoot(_ root: String) throws {
+            try assertSafeAssetsRoot(root)
+            try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+            try assertSafeAssetsRoot(root)
+        }
+
+        private func atomicWriteAsset(target: String, source: String? = nil, content: String? = nil) throws {
+            guard (source == nil) != (content == nil) else {
+                throw NotesWriteError.invalid("asset write requires exactly one source or content value")
+            }
+            let root = (target as NSString).deletingLastPathComponent
+            try prepareAssetsRoot(root)
+            if Self.isSymlink(target) {
+                throw assetFailure("refusing to replace symlink asset destination: \(target)")
+            }
+            if FileManager.default.fileExists(atPath: target) {
+                let type = try FileManager.default.attributesOfItem(atPath: target)[.type] as? FileAttributeType
+                guard type == .typeRegular else {
+                    throw assetFailure("asset destination is not a regular file: \(target)")
+                }
+            }
+            let data: Data
+            if let source {
+                data = try Data(contentsOf: URL(fileURLWithPath: source))
+            } else {
+                data = Data((content ?? "").utf8)
+            }
+            let temporary = (root as NSString).appendingPathComponent(".notesctl-asset-\(UUID().uuidString).tmp")
+            do {
+                guard
+                    FileManager.default.createFile(
+                        atPath: temporary,
+                        contents: data,
+                        attributes: [.posixPermissions: 0o600]
+                    )
+                else {
+                    throw assetFailure("could not create temporary asset file in \(root)")
+                }
+                guard rename(temporary, target) == 0 else {
+                    throw assetFailure("could not replace asset destination: \(target)")
+                }
+            } catch {
+                try? FileManager.default.removeItem(atPath: temporary)
+                throw error
+            }
+        }
+
+        private func assetFailure(_ message: String) -> NSError {
+            NSError(domain: "NotesTemplateExporter", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+
+        private func destinationPath(for box: AttachmentBox, root: String, rawName: String) -> String {
+            let filename = Self.safeFilename(rawName)
+            let identity = [
+                pyStr(firstTruthy(note["identifier"])),
+                pyStr(firstTruthy(box.value["identifier"])),
+                pyStr(firstTruthy(box.value["id"])),
+                rawName,
+            ].joined(separator: "|")
+            let digest = SHA256.hash(data: Data(identity.utf8))
+                .map { String(format: "%02x", $0) }.joined().prefix(8)
+            var (stem, suffix) = NotesExportFilename.split(filename)
+            if suffix.utf8.count > 32 {
+                stem = filename
+                suffix = ""
+            }
+            var candidateName = Self.fitName(stem: stem, tail: "-\(digest)\(suffix)")
+            var candidate = (root as NSString).appendingPathComponent(candidateName)
+            var counter = 2
+            while reservedDestinations.contains(candidate) {
+                candidateName = Self.fitName(stem: stem, tail: "-\(digest)-\(counter)\(suffix)")
+                candidate = (root as NSString).appendingPathComponent(candidateName)
+                counter += 1
+            }
+            reservedDestinations.insert(candidate)
+            return candidate
+        }
+
+        private static func fitName(stem: String, tail: String) -> String {
+            var stem = stem
+            let budget = 255 - tail.utf8.count
+            while !stem.isEmpty, stem.utf8.count > budget {
+                stem.removeLast()
+            }
+            return stem + tail
+        }
+
+        private static func safeFilename(_ rawName: String) -> String {
+            var name = fileNameComponent(rawName.replacingOccurrences(of: "\\", with: "/"))
+            name = name.replacingOccurrences(of: "\0", with: "")
+            name = String(
+                name.filter { scalar in
+                    scalar.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+                }
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ["", ".", ".."].contains(name) ? "attachment" : name
+        }
+
+        private static func fileNameComponent(_ path: String) -> String {
+            path.split(separator: "/", omittingEmptySubsequences: true).last.map(String.init) ?? ""
+        }
+
+        private func firstExistingPath(_ paths: Any?) -> String? {
+            guard let list = paths as? [Any] else { return nil }
+            for value in list {
+                let path = (pyStr(value) as NSString).expandingTildeInPath
+                var isDirectory = ObjCBool(false)
+                if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue {
+                    return path
+                }
+            }
+            return nil
+        }
+
+        private func markdownPathForAsset(_ path: String) throws -> String {
+            let style = pyStr(firstTruthy(assetsConfig["pathStyle"], "relative"))
+            let absolute = Self.resolvedPath(path)
+            let raw: String
+            if style == "absolute" {
+                raw = absolute
+            } else {
+                let base =
+                    outputParent.map { Self.resolvedPath($0.path) }
+                    ?? Self.resolvedPath(FileManager.default.currentDirectoryPath)
+                raw = Self.relativePath(from: base, to: absolute)
+            }
+            return Self.markdownPath(raw)
+        }
+
+        private func recordAsset(_ path: String) {
+            let value = Self.resolvedPath(path)
+            if !assetSet.contains(value) {
+                assetSet.insert(value)
+                assets.append(value)
+            }
+        }
+
+        private static func isSymlink(_ path: String) -> Bool {
+            (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil
+        }
+
+        private static func resolvedPath(_ path: String) -> String {
+            URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+
+        private static func relativePath(from base: String, to target: String) -> String {
+            let baseParts = base.split(separator: "/").map(String.init)
+            let targetParts = target.split(separator: "/").map(String.init)
+            var common = 0
+            while common < min(baseParts.count, targetParts.count), baseParts[common] == targetParts[common] {
+                common += 1
+            }
+            let ups = Array(repeating: "..", count: baseParts.count - common)
+            let downs = Array(targetParts[common...])
+            let parts = ups + downs
+            return parts.isEmpty ? "." : parts.joined(separator: "/")
+        }
+
+        // MARK: Context, rules, and substitutions
+
+        private var inlineOrder: [String] {
+            (template["inlineOrder"] as? [Any] ?? []).map { pyStr($0) }
+        }
+
+        private var assetsConfig: [String: Any] {
+            template["assets"] as? [String: Any] ?? [:]
+        }
+
+        private func rule(_ ruleID: String) -> [String: Any] {
+            rules[ruleID] ?? [:]
+        }
+
+        private func optionValue(_ key: String) -> Any? {
+            (template["options"] as? [String: Any])?[key]
+        }
+
+        private func truthyOption(_ key: String, default defaultValue: Bool) -> Bool {
+            let value = optionValue(key)
+            return value == nil || value is NSNull ? defaultValue : truthy(value)
+        }
+
+        private func context(
+            _ value: [String: Any],
+            content: String = "",
+            index: Int? = nil,
+            checked: Bool = false,
+            extra: [String: String] = [:]
+        ) -> [String: String] {
+            let note = self.note.isEmpty ? value : self.note
+            let tagsValue: String
+            if let tags = note["tags"] as? [Any] {
+                tagsValue = tags.map { pyStr($0) }.joined(separator: ", ")
+            } else {
+                tagsValue = pyStr(firstTruthy(note["tags"]))
+            }
+            var context: [String: String] = [
+                "content": content,
+                "title": pyStr(note["title"]),
+                "id": pyStr(firstTruthy(note["id"])),
+                "uuid": pyStr(firstTruthy(note["identifier"], note["uuid"])),
+                "folder": pyStr(note["folder"]),
+                "account": pyStr(firstTruthy(note["account"], note["accountName"])),
+                "created": pyStr(note["created"]),
+                "modified": pyStr(note["modified"]),
+                "tags": tagsValue,
+                "index": index.map(String.init) ?? "",
+                "checked": checked ? "true" : "false",
+                "url": Self.markdownURL(pyStr(firstTruthy(value["link"], value["url"]))),
+                "path": "",
+                "alt": "",
+                "caption": "",
+                "filename": pyStr(value["filename"]),
+                "kind": pyStr(value["kind"]),
+                "uti": pyStr(firstTruthy(value["uti"], value["attachmentUti"])),
+                "color": contextColor(value["color"]),
+                "highlight": pyStr(value["highlight"]),
+                "exportStem": exportStem,
+            ]
+            for (key, value) in extra {
+                context[key] = value
+            }
+            return context
+        }
+
+        private func contextColor(_ color: Any?) -> String {
+            if let dict = color as? [String: Any],
+                let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                let text = String(data: data, encoding: .utf8)
+            {
+                return text
+            }
+            return pyStr(firstTruthy(color))
+        }
+
+        private func applyRule(_ ruleID: String, _ content: String, _ context: [String: String]) throws -> String {
+            let rule = rule(ruleID)
+            switch configString(rule["mode"]) {
+            case "omit":
+                return ""
+            case "plain":
+                return content
+            case "wrap":
+                var wrapContext = context
+                wrapContext["content"] = content
+                var before = substitute(configString(rule["before"]), in: wrapContext)
+                var after = substitute(configString(rule["after"]), in: wrapContext)
+                if ruleID == "block.code" {
+                    (before, after) = Self.widenCodeFence(before: before, after: after, content: content)
+                }
+                return before + content + after
+            case "linePrefix":
+                var lineContext = context
+                lineContext["content"] = content
+                let prefix = substitute(configString(rule["value"]), in: lineContext)
+                return content.components(separatedBy: "\n").map { prefix + $0 }.joined(separator: "\n")
+            case "pattern":
+                var patternContext = context
+                patternContext["content"] = content
+                return substitute(configString(rule["value"]), in: patternContext)
+            default:
+                throw NotesWriteError.invalid(
+                    "Unsupported template rule mode: \(configString(rule["mode"]))"
+                )
+            }
+        }
+
+        private func substitute(_ pattern: String, in context: [String: String]) -> String {
+            let range = NSRange(pattern.startIndex ..< pattern.endIndex, in: pattern)
+            var result = ""
+            var last = pattern.startIndex
+            for match in Self.tokenRegex.matches(in: pattern, range: range) {
+                guard let whole = Range(match.range, in: pattern),
+                    let nameRange = Range(match.range(at: 1), in: pattern)
+                else { continue }
+                result += pattern[last ..< whole.lowerBound]
+                let name = String(pattern[nameRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                result += context[name] ?? ""
+                last = whole.upperBound
+            }
+            result += pattern[last ..< pattern.endIndex]
+            return result
+        }
+
+        private static let tokenRegex = try! NSRegularExpression(
+            pattern: "\\{\\{\\s*([A-Za-z][A-Za-z0-9]*)\\s*\\}\\}"
+        )
+
+        private static func widenCodeFence(before: String, after: String, content: String) -> (String, String) {
+            guard let opening = before.range(of: "^`{3,}", options: .regularExpression),
+                let closing = after.range(of: "`{3,}$", options: .regularExpression)
+            else { return (before, after) }
+            let fence = codeFence(content)
+            let openingRun = before.distance(from: opening.lowerBound, to: opening.upperBound)
+            let closingRun = after.distance(from: closing.lowerBound, to: closing.upperBound)
+            guard fence.count > min(openingRun, closingRun) else { return (before, after) }
+            return (
+                fence + before[opening.upperBound...],
+                after[..<closing.lowerBound] + fence
+            )
+        }
+
+        private static func codeFence(_ code: String) -> String {
+            var longest = 0
+            var run = 0
+            for character in code {
+                if character == "`" {
+                    run += 1
+                    longest = max(longest, run)
+                } else {
+                    run = 0
+                }
+            }
+            return String(repeating: "`", count: max(3, longest + 1))
+        }
+
+        private func splitEdgeWhitespace(_ text: String) -> (lead: String, core: String, trail: String) {
+            let core = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !core.isEmpty else { return (text, "", "") }
+            var start = text.startIndex
+            while start < text.endIndex, text[start].isWhitespace { text.formIndex(after: &start) }
+            let lead = String(text[..<start])
+            let trailStart =
+                text.index(start, offsetBy: core.count, limitedBy: text.endIndex)
+                ?? text.endIndex
+            return (lead, core, String(text[trailStart ..< text.endIndex]))
+        }
+
+        private func warn(
+            _ code: String,
+            _ message: String,
+            attachment: [String: Any]? = nil,
+            attachmentIdentifier: String? = nil
+        ) {
+            let noteIDValue = firstTruthy(note["id"], note["identifier"])
+            let identifier =
+                attachmentIdentifier
+                ?? attachment.flatMap {
+                    truthy($0["identifier"]) ? pyStr($0["identifier"]) : nil
+                }
+            warnings.append(
+                NotesTemplateWarning(
+                    code: code,
+                    message: message,
+                    noteId: noteIDValue == nil ? nil : pyStr(noteIDValue),
+                    attachmentIdentifier: identifier
+                )
+            )
+        }
+
+        private static func joinSections(_ parts: [String], separator: String) -> String {
+            parts.filter { !$0.isEmpty }.joined(separator: separator)
+        }
+
+        private func listMarkerWidth(of output: String) -> Int? {
+            guard
+                let match = Self.listMarkerRegex.firstMatch(
+                    in: output,
+                    range: NSRange(output.startIndex ..< output.endIndex, in: output)
+                ), let range = Range(match.range, in: output)
+            else { return nil }
+            return output[range].count
+        }
+
+        private static let listMarkerRegex = try! NSRegularExpression(
+            pattern: "^(?:[-+*]|\\d{1,9}[.)]) {1,4}"
+        )
+
+        // MARK: Markdown quoting
+
+        private static func percentEncode(_ value: String, safe: String) -> String {
+            let safeBytes = Set(safe.utf8)
+            let hex = Array("0123456789ABCDEF")
+            var result = ""
+            for byte in value.utf8 {
+                let unreserved =
+                    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+                    || (byte >= 48 && byte <= 57) || byte == 95 || byte == 46 || byte == 45 || byte == 126
+                if unreserved || safeBytes.contains(byte) {
+                    result.append(Character(UnicodeScalar(byte)))
+                } else {
+                    result.append("%")
+                    result.append(hex[Int(byte >> 4)])
+                    result.append(hex[Int(byte & 0xF)])
+                }
+            }
+            return result
+        }
+
+        private static func markdownPath(_ value: String) -> String {
+            percentEncode(value, safe: "/._~-:")
+        }
+
+        private static func markdownURL(_ value: String) -> String {
+            percentEncode(
+                value.trimmingCharacters(in: .whitespacesAndNewlines),
+                safe: "/:?&=#%@+;,._~!$'*-[]"
+            )
+        }
+
+        private static func markdownAlt(_ value: String) -> String {
+            value.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "[", with: "\\[")
+                .replacingOccurrences(of: "]", with: "\\]")
+                .replacingOccurrences(of: "\n", with: " ")
+        }
+
+        /// Python's `str.title()` for the attachment kinds that fall back to
+        /// a generated alt text: a letter after a non-letter uppercases, a
+        /// letter after a letter lowercases.
+        private static func pythonTitle(_ value: String) -> String {
+            var result = ""
+            var previousIsLetter = false
+            for character in value {
+                if character.isLetter {
+                    result += previousIsLetter ? character.lowercased() : character.uppercased()
+                    previousIsLetter = true
+                } else {
+                    result.append(character)
+                    previousIsLetter = false
+                }
+            }
+            return result
+        }
+
+        // MARK: Value helpers (the engine's Python truthiness and typing)
+
+        private func configString(_ value: Any?) -> String {
+            pyStr(value)
+        }
+
+        private func dictList(_ value: Any?) -> [[String: Any]] {
+            guard let list = value as? [Any] else { return [] }
+            return list.compactMap { $0 as? [String: Any] }
+        }
+
+        private func firstTruthy(_ values: Any?...) -> Any? {
+            for value in values where truthy(value) {
+                return value
+            }
+            return nil
+        }
+
+        private func truthy(_ value: Any?) -> Bool {
+            guard let value, !(value is NSNull) else { return false }
+            if let flag = boolStrict(value) { return flag }
+            if let number = value as? NSNumber { return number.doubleValue != 0 }
+            if let text = value as? String { return !text.isEmpty }
+            if let list = value as? [Any] { return !list.isEmpty }
+            if let dict = value as? [String: Any] { return !dict.isEmpty }
+            return true
+        }
+
+        private func boolStrict(_ value: Any) -> Bool? {
+            if NotesTemplates.isBoolean(value), let number = value as? NSNumber {
+                return number.boolValue
+            }
+            if let flag = value as? Bool, !(value is NSNumber) {
+                return flag
+            }
+            return nil
+        }
+
+        private func intStrict(_ value: Any?) -> Int? {
+            guard let value, !(value is NSNull), !NotesTemplates.isBoolean(value),
+                let number = value as? NSNumber
+            else { return nil }
+            let type = String(cString: number.objCType)
+            guard ["c", "i", "s", "l", "q", "C", "I", "S", "L", "Q"].contains(type) else { return nil }
+            return number.intValue
+        }
+
+        private func numericEquals(_ value: Any?, _ target: Double) -> Bool {
+            guard let value, !(value is NSNull) else { return false }
+            if let flag = boolStrict(value) { return (flag ? 1 : 0) == target }
+            if let number = value as? NSNumber { return number.doubleValue == target }
+            return false
+        }
+
+        private func boundedIndent(_ value: Any?) -> Int {
+            guard let indent = intStrict(value) else { return 0 }
+            return min(64, max(0, indent))
+        }
+
+        private func removingFirst(_ text: String, needle: String) -> String {
+            guard let range = text.range(of: needle) else { return text }
+            return text.replacingCharacters(in: range, with: "")
+        }
+
+        private func pyStr(_ value: Any?) -> String {
+            guard let value, !(value is NSNull) else { return "" }
+            if let flag = boolStrict(value) { return flag ? "True" : "False" }
+            if let text = value as? String { return text }
+            if let number = value as? NSNumber {
+                let type = String(cString: number.objCType)
+                if type == "d" || type == "f" {
+                    let double = number.doubleValue
+                    if double == double.rounded(), abs(double) < 1e16 {
+                        return String(number.intValue)
+                    }
+                    return "\(double)"
+                }
+                return "\(number.intValue)"
+            }
+            if let flag = value as? Bool { return flag ? "True" : "False" }
+            return "\(value)"
+        }
     }
 }
 

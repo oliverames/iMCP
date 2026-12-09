@@ -639,6 +639,662 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(back.objectValue?["order"]?.arrayValue?.count, 2)
     }
 
+    // MARK: - Template rendering
+
+    /// A record or template parsed from the same JSON shapes the Python
+    /// renderer consumes, so the expected Markdown below is the engine's own
+    /// output on the same input (derived by running its pure renderer).
+    private func templateJSON(_ json: String) throws -> [String: Any] {
+        try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any], json)
+    }
+
+    private func qaTemplate(_ json: String = #"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown"}"#)
+        throws -> [String: Any]
+    {
+        try templateJSON(json)
+    }
+
+    private func qaRecord(
+        blocks: String,
+        attachments: String = "[]",
+        tokenRuns: String = "[]",
+        title: String = "QA Note",
+        id: Int = 1,
+        identifier: String = "NOTE-1",
+        extra: String = ""
+    ) throws -> [String: Any] {
+        try templateJSON(
+            "{\"id\":\(id),\"identifier\":\"\(identifier)\",\"title\":\"\(title)\","
+                + "\"folder\":\"Notes\",\"account\":\"iCloud\","
+                + "\"created\":\"2026-07-10T10:00:00+02:00\",\"modified\":\"2026-07-10T10:01:00+02:00\","
+                + "\"tags\":[\"qa\",\"render\"],\"blocks\":\(blocks),\"attachments\":\(attachments),"
+                + "\"tokenRuns\":\(tokenRuns)\(extra)}"
+        )
+    }
+
+    private func renderFixture(
+        template: [String: Any],
+        records: [[String: Any]],
+        outputParent: URL? = nil,
+        explicitAssetsDirectory: URL? = nil
+    ) throws -> NotesTemplateRenderResult {
+        try NotesTemplateExporter.render(
+            template: template,
+            records: records,
+            outputParent: outputParent,
+            explicitAssetsDirectory: explicitAssetsDirectory
+        )
+    }
+
+    func testTemplateRendererMatchesEngineOnBlockFixtures() throws {
+        let allBlocks =
+            #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"heading","text":"Heading"},{"style":"subheading","text":"Subheading"},{"style":"body","text":"First body"},{"style":"body","text":"Quoted body","blockQuote":true},{"style":"bulleted","text":"Bullet one"},{"style":"bulleted","text":"Bullet two"},{"style":"dashed","text":"Dash"},{"style":"numbered","text":"First"},{"style":"numbered","text":"Second"},{"style":"checklist","text":"Done","checked":true},{"style":"checklist","text":"Open","checked":false},{"style":"monospaced","text":"let x = 1"}]"#
+        let result = try renderFixture(template: try qaTemplate(), records: [try qaRecord(blocks: allBlocks)])
+        XCTAssertEqual(
+            result.markdown,
+            "# QA Note\n\n## Heading\n\n### Subheading\n\nFirst body\n\n> Quoted body\n\n"
+                + "- Bullet one\n- Bullet two\n\n- Dash\n\n1. First\n2. Second\n\n- [x] Done\n- [ ] Open\n\n"
+                + "```\nlet x = 1\n```\n"
+        )
+        XCTAssertEqual(result.warnings, [])
+        XCTAssertEqual(result.templateName, "qa-template")
+        XCTAssertEqual(result.count, 1)
+
+        // Consecutive code lines share one fence, widened past inner backticks.
+        let code = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"monospaced","text":"echo ```","lineBreaksBefore":1},{"style":"monospaced","text":"done","lineBreaksBefore":1}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(code.markdown, "# QA Note\n\n````\necho ```\ndone\n````\n")
+
+        // Nested numbered items number per level under the parent's text column.
+        let nested = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"numbered","text":"One","indent":0},{"style":"numbered","text":"Sub","indent":1},{"style":"numbered","text":"Two","indent":0}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(nested.markdown, "# QA Note\n\n1. One\n   1. Sub\n2. Two\n")
+
+        // A divider is a thematic break; mixed list kinds break their groups.
+        let divider =
+            #"[{"style":"body","text":"\ufffc","runs":[{"text":"\ufffc","attachmentMarker":true,"attachmentIdentifier":"DIV1","attachmentUti":"com.apple.notes.inlinetextattachment.dividerline"}]},{"style":"body","text":"indented","indent":2},{"style":"bulleted","text":"outer","indent":0},{"style":"bulleted","text":"inner","indent":1}]"#
+        let divided = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks: divider,
+                    attachments:
+                        #"[{"identifier":"DIV1","kind":"other","uti":"com.apple.notes.inlinetextattachment.dividerline"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(divided.markdown, "# QA Note\n\n---\n\n  indented\n\n- outer\n  - inner\n")
+        XCTAssertEqual(divided.warnings, [])
+
+        let groups = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"bulleted","text":"b1"},{"style":"dashed","text":"d1"},{"style":"bulleted","text":"b2"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(groups.markdown, "# QA Note\n\n- b1\n\n- d1\n\n- b2\n")
+    }
+
+    func testTemplateRendererInlineFormatsMatchEngine() throws {
+        let blocks =
+            ##"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"body","text":"x","runs":[{"text":"Bold","bold":true},{"text":", ","bold":true},{"text":"link ","link":"https://example.com/a b?x=1&y=2"},{"text":"words","link":"https://example.com/a b?x=1&y=2","italic":true},{"text":".","link":"https://example.com/a b?x=1&y=2"},{"text":" sup","superscript":1},{"text":"2","superscript":-1},{"text":" strike","strikethrough":true},{"text":" under","underlined":true},{"text":" hi","highlight":"Blue"},{"text":" color","color":"#3366FF"},{"text":" plain"}]}]"##
+        let result = try renderFixture(template: try qaTemplate(), records: [try qaRecord(blocks: blocks)])
+        XCTAssertEqual(
+            result.markdown,
+            "# QA Note\n\n**Bold,** [link *words*.](https://example.com/a%20b?x=1&y=2) "
+                + "<sup>sup</sup><sub>2</sub> ~~strike~~ <u>under</u> ==hi== color plain\n"
+        )
+    }
+
+    func testTemplateRendererCustomRulesAndMultiNoteSeparatorsMatchEngine() throws {
+        let template = try qaTemplate(
+            ##"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown","options":{"titleFallback":true},"rules":{"document.header":{"mode":"pattern","value":"# {{title}}\nFolder: {{folder}} | Tags: {{tags}} | ID: {{id}} | UUID: {{uuid}}\n\n"},"document.footer":{"mode":"pattern","value":"\n-- end {{title}} ({{exportStem}}) --"},"document.separator":{"mode":"pattern","value":"\n\n=== {{title}} ===\n\n"},"block.body":{"mode":"wrap","before":"Body[","after":"]","join":"paragraph"},"block.heading":{"mode":"omit"},"paragraph.quote":{"mode":"linePrefix","value":"QUOTE> ","join":"paragraph"},"inline.bold":{"mode":"omit"}}}"##
+        )
+        let blocks =
+            #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"heading","text":"Gone"},{"style":"body","text":"keep","runs":[{"text":"keep "},{"text":"bold","bold":true}]},{"style":"body","text":"quoted","blockQuote":true}]"#
+        let first = try qaRecord(blocks: blocks)
+        var second = try qaRecord(blocks: blocks, title: "Second", id: 2, identifier: "NOTE-2")
+        second["title"] = "Second"
+        // Mirror the engine fixture: every block still says "QA Note", only
+        // the note's own metadata changes.
+        let result = try renderFixture(template: template, records: [first, second])
+        XCTAssertEqual(
+            result.markdown,
+            "# QA Note\nFolder: Notes | Tags: qa, render | ID: 1 | UUID: NOTE-1\n\n"
+                + "# QA Note\n\nBody[keep ]\n\nQUOTE> Body[quoted]\n-- end QA Note (notesctl-export) --\n"
+                + "\n=== Second ===\n\n"
+                + "# Second\nFolder: Notes | Tags: qa, render | ID: 2 | UUID: NOTE-2\n\n"
+                + "# QA Note\n\nBody[keep ]\n\nQUOTE> Body[quoted]\n-- end Second (notesctl-export) --\n"
+        )
+        XCTAssertEqual(result.count, 2)
+
+        // Checklist placeholders carry the block's checked state and position.
+        let checklistTemplate = try qaTemplate(
+            #"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown","rules":{"block.checklist.checked":{"mode":"pattern","value":"[done {{checked}} #{{index}}] {{content}} ({{title}})","join":"line"},"block.checklist.unchecked":{"mode":"pattern","value":"[open {{checked}} #{{index}}] {{content}}","join":"line"}}}"#
+        )
+        let allBlocks =
+            #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"heading","text":"Heading"},{"style":"subheading","text":"Subheading"},{"style":"body","text":"First body"},{"style":"body","text":"Quoted body","blockQuote":true},{"style":"bulleted","text":"Bullet one"},{"style":"bulleted","text":"Bullet two"},{"style":"dashed","text":"Dash"},{"style":"numbered","text":"First"},{"style":"numbered","text":"Second"},{"style":"checklist","text":"Done","checked":true},{"style":"checklist","text":"Open","checked":false},{"style":"monospaced","text":"let x = 1"}]"#
+        let checklist = try renderFixture(
+            template: checklistTemplate,
+            records: [try qaRecord(blocks: allBlocks)]
+        )
+        XCTAssertTrue(
+            checklist.markdown.contains("[done true #11] Done (QA Note)\n[open false #12] Open\n"),
+            checklist.markdown
+        )
+    }
+
+    func testTemplateRendererTitleAndBodyFallbacksMatchEngine() throws {
+        let fallback = try renderFixture(
+            template: try qaTemplate(),
+            records: [try qaRecord(blocks: #"[{"style":"body","text":"Hello"}]"#)]
+        )
+        XCTAssertEqual(fallback.markdown, "# QA Note\n\nHello\n")
+
+        let bodyOnly = try qaRecord(blocks: "[]", extra: #","body":"QA Note\nBody text here""#)
+        let fromBody = try renderFixture(template: try qaTemplate(), records: [bodyOnly])
+        XCTAssertEqual(fromBody.markdown, "# QA Note\n\nBody text here\n")
+
+        let empty = try renderFixture(template: try qaTemplate(), records: [])
+        XCTAssertEqual(empty.markdown, "")
+        XCTAssertEqual(empty.count, 0)
+
+        let emptyNote = try renderFixture(template: try qaTemplate(), records: [try qaRecord(blocks: "[]")])
+        XCTAssertEqual(emptyNote.markdown, "# QA Note\n")
+    }
+
+    func testTemplateRendererAttachmentPlacementTokensAndWarningsMatchEngine() throws {
+        // A missing file warns per attachment and leaves no dead link; a URL
+        // attachment trailing the body still renders.
+        let blocks =
+            #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"body","text":"\ufffc","runs":[{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"IMG1","attachmentUti":"public.png"}]},{"style":"body","text":"after"}]"#
+        let attachments =
+            #"[{"id":5,"identifier":"IMG1","kind":"image","uti":"public.png","filename":"pic [1].png"},{"id":6,"identifier":"LINK1","kind":"url","uti":"public.url","title":"Site","url":"https://example.com/a b"},{"id":7,"identifier":"MISS1","kind":"pdf","uti":"com.adobe.pdf","filename":"gone.pdf"}]"#
+        let missing = try renderFixture(
+            template: try qaTemplate(),
+            records: [try qaRecord(blocks: blocks, attachments: attachments)]
+        )
+        XCTAssertEqual(missing.markdown, "# QA Note\n\nafter\n\n[Site](https://example.com/a%20b)\n")
+        XCTAssertEqual(missing.warnings.map(\.code), ["missing_asset", "missing_asset"])
+        XCTAssertEqual(missing.warnings.map(\.attachmentIdentifier), ["IMG1", "MISS1"])
+        XCTAssertEqual(missing.warnings.first?.noteId, "1")
+
+        // Literal "[attachment]" text is never consumed as a marker.
+        let literal = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"[attachment] literal","runs":[{"text":"[attachment] literal"}]}]"#,
+                    attachments:
+                        #"[{"identifier":"A1","kind":"url","uti":"public.url","title":"T","url":"https://example.com/x"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(literal.markdown, "# QA Note\n\n[attachment] literal\n\n[T](https://example.com/x)\n")
+
+        // Unidentified markers take unplaced attachments in creation order.
+        let unidentified = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks: #"[{"style":"body","text":"\ufffc\ufffc","runs":[{"text":"\ufffc\ufffc"}]}]"#,
+                    attachments:
+                        #"[{"id":22,"identifier":"LATE","kind":"url","uti":"public.url","title":"Late","url":"https://example.com/late"},{"id":21,"identifier":"EARLY","kind":"url","uti":"public.url","title":"Early","url":"https://example.com/early"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(
+            unidentified.markdown,
+            "# QA Note\n\n[Early](https://example.com/early)[Late](https://example.com/late)\n"
+        )
+
+        // Inline tokens: a hashtag from its content, a link through the link rule.
+        let tokens = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"t","runs":[{"text":"go "},{"text":"\ufffc","attachmentMarker":true,"attachmentIdentifier":"TOK1","attachmentUti":"com.apple.notes.inlinetextattachment.hashtag"},{"text":" and "},{"text":"\ufffc","attachmentMarker":true,"attachmentIdentifier":"TOK2","attachmentUti":"com.apple.notes.inlinetextattachment.link"}]}]"#,
+                    tokenRuns:
+                        #"[{"identifier":"TOK1","uti":"com.apple.notes.inlinetextattachment.hashtag","tokenContentIdentifier":"swift"},{"identifier":"TOK2","uti":"com.apple.notes.inlinetextattachment.link","tokenContentIdentifier":"applenotes://showNote?identifier=ABC","altText":"Linked Note"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(
+            tokens.markdown,
+            "# QA Note\n\ngo #swift and [Linked Note](applenotes://showNote?identifier=ABC)\n"
+        )
+
+        // A rich-link image with the following-italic caption option takes
+        // the caption as its alt and consumes the caption paragraph.
+        let richTemplate = try qaTemplate(
+            #"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown","options":{"richLinkImages":true,"richLinkImageCaption":"followingItalicParagraph"}}"#
+        )
+        let rich = try renderFixture(
+            template: richTemplate,
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"body","text":"\ufffc","lineBreaksBefore":1,"indent":0,"runs":[{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"RL1","attachmentUti":"public.url"}]},{"style":"body","text":"A caption","lineBreaksBefore":1,"indent":0,"runs":[{"text":"A caption","italic":true}]}]"#,
+                    attachments:
+                        #"[{"identifier":"RL1","kind":"url","uti":"public.url","title":"Rich [preview]","url":"HTTPS://example.com/Image.PNG?size=large"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(rich.markdown, "# QA Note\n\n![A caption](HTTPS://example.com/Image.PNG?size=large)\n")
+        XCTAssertEqual(rich.warnings, [])
+    }
+
+    func testTemplateRendererTableAndDrawingRefusalsAreWarnings() throws {
+        // No decoded rows and no blob: the engine warns table_decode_failed.
+        let table = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"x","runs":[{"text":"T "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"T1","attachmentUti":"com.apple.notes.table"}]}]"#,
+                    attachments: #"[{"id":9,"identifier":"T1","kind":"table","uti":"com.apple.notes.table"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(table.markdown, "# QA Note\n\nT \n")
+        XCTAssertEqual(table.warnings.map(\.code), ["table_decode_failed"])
+        XCTAssertEqual(table.warnings.first?.attachmentIdentifier, "T1")
+
+        // A record carrying decoded rows renders the engine's table Markdown.
+        let decoded = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"x","runs":[{"text":"T "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"T1","attachmentUti":"com.apple.notes.table"}]}]"#,
+                    attachments:
+                        #"[{"id":9,"identifier":"T1","kind":"table","uti":"com.apple.notes.table","rows":[["Feature","Status"],["Templates","Ready"]]}]"#
+                )
+            ]
+        )
+        XCTAssertTrue(
+            decoded.markdown.contains("| Feature | Status |\n| --- | --- |\n| Templates | Ready |"),
+            decoded.markdown
+        )
+
+        // No drawing data: warned and omitted, never a fabricated asset.
+        let drawing = try renderFixture(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"x","runs":[{"text":"D "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"D1","attachmentUti":"com.apple.paper"}]}]"#,
+                    attachments:
+                        #"[{"id":9,"identifier":"D1","kind":"drawing","uti":"com.apple.paper","filename":"draw.svg"}]"#
+                )
+            ]
+        )
+        XCTAssertEqual(drawing.markdown, "# QA Note\n\nD \n")
+        XCTAssertEqual(drawing.warnings.map(\.code), ["drawing_decode_failed"])
+    }
+
+    func testTemplateRendererCopiesAssetsLikeTheEngine() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-tmpl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let image = source.appendingPathComponent("my pic.png")
+        let audio = source.appendingPathComponent("song.mp3")
+        try Data("PNGDATA".utf8).write(to: image)
+        try Data("MP3".utf8).write(to: audio)
+
+        let blocks =
+            #"[{"style":"title","text":"QA Note","runs":[{"text":"QA Note"}]},{"style":"body","text":"Pic:","runs":[{"text":"Pic: "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"IMG1","attachmentUti":"public.png"}]}]"#
+        let attachments =
+            "[{\"id\":5,\"identifier\":\"IMG1\",\"kind\":\"image\",\"uti\":\"public.png\","
+            + "\"filename\":\"my pic.png\",\"paths\":[\"\(image.path)\"]},"
+            + "{\"id\":6,\"identifier\":\"AUD1\",\"kind\":\"audio\",\"uti\":\"public.mp3\","
+            + "\"filename\":\"song.mp3\",\"paths\":[\"\(audio.path)\"]}]"
+        let template = try qaTemplate()
+        let copied = try NotesTemplateExporter.render(
+            template: template,
+            records: [try qaRecord(blocks: blocks, attachments: attachments)],
+            exportStem: "out",
+            outputParent: root
+        )
+        // The digest names the engine derives from note|attachment|id|name.
+        XCTAssertEqual(
+            copied.markdown,
+            "# QA Note\n\nPic: ![my pic.png](out.assets/my%20pic-a9ea0823.png)\n\n"
+                + "[song.mp3](out.assets/song-8442dd20.mp3)\n"
+        )
+        XCTAssertEqual(copied.assets.count, 2)
+        for asset in copied.assets {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: asset), asset)
+        }
+        XCTAssertEqual(
+            try String(contentsOf: URL(fileURLWithPath: copied.assets[0]), encoding: .utf8),
+            "PNGDATA"
+        )
+
+        // Reference mode links the source files themselves, absolutized.
+        let referenceTemplate = try qaTemplate(
+            #"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown","assets":{"mode":"reference","pathStyle":"absolute","directory":"{{exportStem}}.assets"}}"#
+        )
+        let referenced = try renderFixture(
+            template: referenceTemplate,
+            records: [try qaRecord(blocks: blocks, attachments: attachments)]
+        )
+        let resolvedImage = image.resolvingSymlinksInPath().path
+        XCTAssertEqual(referenced.assets.first, resolvedImage)
+        XCTAssertTrue(
+            referenced.markdown.contains("![my pic.png](\(resolvedImage.replacingOccurrences(of: " ", with: "%20")))"),
+            referenced.markdown
+        )
+
+        // Omit mode writes nothing and links nothing, without warnings.
+        let omitTemplate = try qaTemplate(
+            #"{"schemaVersion":1,"name":"qa-template","extends":"standard-markdown","assets":{"mode":"omit","pathStyle":"relative","directory":"{{exportStem}}.assets"}}"#
+        )
+        let omitted = try renderFixture(
+            template: omitTemplate,
+            records: [try qaRecord(blocks: blocks, attachments: attachments)]
+        )
+        XCTAssertEqual(omitted.markdown, "# QA Note\n\nPic: \n")
+        XCTAssertEqual(omitted.assets, [])
+        XCTAssertEqual(omitted.warnings, [])
+    }
+
+    func testTemplateRendererGalleryMatchesEngine() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-tmpl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let first = source.appendingPathComponent("first.jpg")
+        let second = source.appendingPathComponent("second.png")
+        try Data("first".utf8).write(to: first)
+        try Data("second".utf8).write(to: second)
+        let attachments =
+            "[{\"id\":10,\"identifier\":\"GAL\",\"kind\":\"other\",\"uti\":\"com.apple.notes.gallery\","
+            + "\"filename\":\"\",\"children\":["
+            + "{\"id\":12,\"identifier\":\"G2\",\"kind\":\"image\",\"uti\":\"public.png\",\"filename\":\"second.png\",\"paths\":[\"\(second.path)\"]},"
+            + "{\"id\":11,\"identifier\":\"G1\",\"kind\":\"image\",\"uti\":\"public.jpeg\",\"filename\":\"first.jpg\",\"paths\":[\"\(first.path)\"]}]}]"
+        let blocks =
+            #"[{"style":"body","text":"x","runs":[{"text":"Before "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"GAL","attachmentUti":"com.apple.notes.gallery"},{"text":" after"}]}]"#
+        let result = try NotesTemplateExporter.render(
+            template: try qaTemplate(),
+            records: [try qaRecord(blocks: blocks, attachments: attachments)],
+            exportStem: "gal",
+            outputParent: root
+        )
+        XCTAssertEqual(
+            result.markdown,
+            "# QA Note\n\nBefore ![first.jpg](gal.assets/first-fa9717a2.jpg)\n\n"
+                + "![second.png](gal.assets/second-22203fdb.png) after\n"
+        )
+        XCTAssertEqual(result.assets.count, 2)
+        XCTAssertTrue(result.assets[0].hasSuffix("gal.assets/first-fa9717a2.jpg"), "\(result.assets)")
+    }
+
+    func testTemplateRendererRefusesInvalidTemplatesAndEscapingAssetDirectories() throws {
+        // An unknown placeholder is refused by validation, before rendering.
+        XCTAssertThrowsError(
+            try renderFixture(
+                template: try qaTemplate(
+                    #"{"schemaVersion":1,"rules":{"block.body":{"mode":"pattern","value":"{{nope}}"}}}"#
+                ),
+                records: [try qaRecord(blocks: "[]")]
+            )
+        ) { error in
+            XCTAssertTrue("\(error)".contains("unknown placeholder"), "\(error)")
+            XCTAssertTrue("\(error)".contains("$.rules.block.body.value"), "\(error)")
+        }
+
+        // A substituted assets directory that escapes the output folder
+        // refuses the export.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imcp-tmpl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("pic.png")
+        try Data("PNG".utf8).write(to: source)
+        let escaping = try qaTemplate(
+            #"{"schemaVersion":1,"assets":{"mode":"copy","pathStyle":"relative","directory":"{{title}}.assets"}}"#
+        )
+        XCTAssertThrowsError(
+            try NotesTemplateExporter.render(
+                template: escaping,
+                records: [
+                    try qaRecord(
+                        blocks: #"[{"style":"body","text":"x"}]"#,
+                        attachments:
+                            "[{\"id\":5,\"identifier\":\"IMG1\",\"kind\":\"image\",\"uti\":\"public.png\",\"filename\":\"pic.png\",\"paths\":[\"\(source.path)\"]}]",
+                        title: "../evil"
+                    )
+                ],
+                exportStem: "out",
+                outputParent: root
+            )
+        ) { error in
+            XCTAssertTrue("\(error)".contains("must stay within the Markdown output directory"), "\(error)")
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: root.deletingLastPathComponent().appendingPathComponent("evil.assets").path
+            )
+        )
+
+        // A symlinked assets root is rejected per attachment, with a warning.
+        let realAssets = root.appendingPathComponent("real-assets")
+        try FileManager.default.createDirectory(at: realAssets, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("linked-assets")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: realAssets)
+        let symlinked = try NotesTemplateExporter.render(
+            template: try qaTemplate(),
+            records: [
+                try qaRecord(
+                    blocks:
+                        #"[{"style":"body","text":"x","runs":[{"text":"P "},{"text":"[attachment]","attachmentMarker":true,"attachmentIdentifier":"IMG1","attachmentUti":"public.png"}]}]"#,
+                    attachments:
+                        "[{\"id\":5,\"identifier\":\"IMG1\",\"kind\":\"image\",\"uti\":\"public.png\",\"filename\":\"pic.png\",\"paths\":[\"\(source.path)\"]}]"
+                )
+            ],
+            exportStem: "out",
+            outputParent: root,
+            explicitAssetsDirectory: link
+        )
+        XCTAssertEqual(symlinked.warnings.map(\.code), ["asset_copy_failed"])
+        XCTAssertFalse(symlinked.markdown.contains("![pic.png]"), symlinked.markdown)
+    }
+
+    func testTemplateSampleMatchesEngine() throws {
+        let sample = try NotesTemplateExporter.sample(template: NotesTemplates.standardTemplate())
+        XCTAssertEqual(sample.count, 1)
+        XCTAssertEqual(sample.assets, [])
+        XCTAssertEqual(sample.warnings, [])
+        XCTAssertEqual(
+            sample.markdown,
+            "# Template Preview\n\n## Blocks\n\n"
+                + "**Bold**, *italic*, <u>underline</u>, ~~strike~~, color, [link](https://example.com), and **==blue highlight==**.\n\n"
+                + "> A quoted paragraph\n\n"
+                + "- Bulleted item\n\n- Dashed item\n\n1. Numbered item\n\n- [x] Completed\n- [ ] Open\n\n"
+                + "```\nlet preview = true\n```\n\n"
+                + "x<sup>2</sup> and H<sub>2</sub>O\n\n"
+                + "[Rich-link preview image](https://example.com/template-preview.png?size=large#preview)\n\n"
+                + "*A rich-link image caption*\n\n"
+                + "![sample image.png](sample-assets/sample%20image.png)\n\n"
+                + "| Feature | Status |\n| --- | --- |\n| Templates | Ready |\n\n"
+                + "![sample drawing.svg](sample-assets/sample%20drawing.svg)\n\n"
+                + "[sample.pdf](sample-assets/sample.pdf)\n"
+        )
+    }
+
+    func testExportWithTemplateRendersThroughTheTools() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let templateDirectory = root.appendingPathComponent("Templates")
+        let store = NotesTemplateStore(directory: templateDirectory)
+        _ = try store.save(
+            name: "editorial",
+            template: [
+                "schemaVersion": 1,
+                "rules": [
+                    "document.header": ["mode": "pattern", "value": "# {{title}} in {{folder}}\n\n"] as [String: Any],
+                    "block.title": ["mode": "omit"] as [String: Any],
+                    "block.body": ["mode": "plain"] as [String: Any],
+                ] as [String: Any],
+            ]
+        )
+        let runner = FakeRunner(
+            plain: "Plan\nline",
+            html: "<div><h1>Plan</h1></div><div>line</div>",
+            attachmentCount: 1
+        )
+        let all = tools(
+            runner: runner,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateDirectory: templateDirectory
+        )
+
+        // notes_export with a saved template renders Markdown and names it.
+        let exported = try await all["notes_export"]!([
+            "template": "editorial", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(exported?["format"]?.stringValue, "markdown")
+        XCTAssertEqual(exported?["template"]?.stringValue, "editorial")
+        XCTAssertEqual(exported?["numberOfItems"]?.intValue, 1)
+        let text = try XCTUnwrap(exported?["text"]?.stringValue)
+        XCTAssertTrue(text.hasPrefix("# Plan in Work\n\n"), text)
+        XCTAssertTrue(text.contains("line"), text)
+        // Scripting supplied no attachment file, so the count is warned about.
+        let warnings = try XCTUnwrap(exported?["warnings"]?.arrayValue)
+        XCTAssertEqual(warnings.first?.objectValue?["code"]?.stringValue, "missing_asset")
+        XCTAssertEqual(warnings.first?.objectValue?["noteId"]?.stringValue, noteUUID)
+
+        // The built-in template renders too.
+        let standard = try await all["notes_export"]!([
+            "format": "markdown", "template": "standard-markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(standard?["text"]?.stringValue, "# Plan\n\nline\n")
+        XCTAssertEqual(standard?["template"]?.stringValue, "standard-markdown")
+
+        // A missing template, a template with JSON, and an invalid saved
+        // template are refused before any note is read.
+        try Data(#"{"schemaVersion":1,"rules":{"block.body":{"mode":"pattern","value":"{{nope}}"}}}"#.utf8)
+            .write(to: templateDirectory.appendingPathComponent("broken.json"))
+        let reads = runner.recorded.filter { $0.name == "getNote" }.count
+        for (arguments, message) in [
+            (
+                ["format": "markdown", "template": "missing-one", "ids": [.string(noteUUID)]] as [String: Value],
+                "template not found"
+            ),
+            (
+                ["format": "json", "template": "editorial", "ids": [.string(noteUUID)]] as [String: Value],
+                "only be used with Markdown"
+            ),
+            (
+                ["format": "markdown", "template": "broken", "ids": [.string(noteUUID)]] as [String: Value],
+                "unknown placeholder"
+            ),
+        ] {
+            do {
+                _ = try await all["notes_export"]!(arguments)
+                XCTFail("export ran: \(arguments)")
+            } catch {
+                XCTAssertTrue("\(error)".contains(message), "\(error)")
+            }
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
+    }
+
+    func testExportToDownloadsWithTemplateWritesRenderedFileAndAssets() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let templateDirectory = root.appendingPathComponent("Templates")
+        let photo = root.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let runner = FakeRunner(attachmentCount: 1)
+        let all = tools(
+            runner: runner,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            templateDirectory: templateDirectory,
+            exportAssetLookup: { _ in
+                [
+                    NotesExportAsset(
+                        identifier: "ATT1",
+                        fileName: "photo.png",
+                        url: photo,
+                        typeIdentifier: "public.png"
+                    )
+                ]
+            }
+        )
+
+        // HTML/JSON with a template refuse; a missing template refuses before
+        // any note is read, and writes nothing.
+        let reads = runner.recorded.filter { $0.name == "getNote" }.count
+        for (arguments, message) in [
+            (
+                ["format": "json", "template": "standard-markdown", "ids": [.string(noteUUID)]] as [String: Value],
+                "only be used with Markdown"
+            ),
+            (
+                ["format": "markdown", "template": "missing-one", "ids": [.string(noteUUID)]] as [String: Value],
+                "template not found"
+            ),
+        ] {
+            do {
+                _ = try await all["notes_export_to_downloads"]!(arguments)
+                XCTFail("export ran: \(arguments)")
+            } catch {
+                XCTAssertTrue("\(error)".contains(message), "\(error)")
+            }
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: downloads.path), [])
+
+        let exported = try await all["notes_export_to_downloads"]!([
+            "template": "standard-markdown", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(exported?["filename"]?.stringValue, "Plan.md")
+        XCTAssertEqual(exported?["format"]?.stringValue, "markdown")
+        XCTAssertEqual(exported?["template"]?.stringValue, "standard-markdown")
+        XCTAssertEqual(exported?["count"]?.intValue, 1)
+        let assets = exported?["assets"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertEqual(assets.count, 1, "\(String(describing: exported))")
+        XCTAssertTrue(assets[0].hasPrefix(downloads.appendingPathComponent("Plan.assets").path + "/photo-"), assets[0])
+        XCTAssertTrue(assets[0].hasSuffix(".png"), assets[0])
+        XCTAssertEqual(try String(contentsOfFile: assets[0], encoding: .utf8), "PNGDATA")
+        XCTAssertNil(exported?["warnings"]?.objectValue, "a fetched asset needs no warning")
+
+        let writtenPath = try XCTUnwrap(exported?["path"]?.stringValue)
+        let written = try String(contentsOfFile: writtenPath, encoding: .utf8)
+        XCTAssertTrue(written.hasPrefix("# Plan\n"), written)
+        XCTAssertTrue(written.contains("![photo.png](Plan.assets/photo-"), written)
+
+        // A second export never replaces the first file or its assets folder.
+        let second = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "template": "standard-markdown", "ids": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(second?["filename"]?.stringValue, "Plan 2.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: writtenPath))
+    }
+
     // MARK: - Tools
 
     private final class FakeRunner: NotesScriptRunning {
@@ -715,6 +1371,7 @@ final class NotesOrganizeTests: XCTestCase {
         runner: any NotesScriptRunning = FakeRunner(),
         attachmentFolder: URL = NotesAttachmentFolder.defaultURL,
         downloadsGrant: NotesDownloadsGrant = NotesDownloadsGrant(),
+        templateDirectory: URL? = nil,
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL? = nil,
         mapper: FakeNotesIDMapper? = nil,
@@ -735,6 +1392,9 @@ final class NotesOrganizeTests: XCTestCase {
                 savedSearchFile: savedSearchFile
                     ?? FileManager.default.temporaryDirectory
                     .appendingPathComponent("imcp-saved-searches-\(UUID().uuidString).json"),
+                templateDirectory: templateDirectory
+                    ?? FileManager.default.temporaryDirectory
+                    .appendingPathComponent("imcp-templates-\(UUID().uuidString)"),
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
                 exportAssetLookup: exportAssetLookup,
