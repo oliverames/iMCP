@@ -296,7 +296,9 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertEqual(
             Set(listed.map(\.name)),
             Set(NotesPrivate.readActions.keys)
-                .union(["notes_structure", "notes_edit", "notes_status", "notes_stored_transcript"])
+                .union([
+                    "notes_structure", "notes_edit", "notes_status", "notes_stored_transcript", "notes_list_drawings",
+                ])
         )
         for tool in listed {
             XCTAssertEqual(tool.annotations.readOnlyHint, true, tool.name)
@@ -329,7 +331,7 @@ final class NotesPrivateTests: XCTestCase {
     func testWritesOnOffersEveryAction() async throws {
         let service = privateNotes(writes: true)
         let listed = service.listedTools(defaults: service.defaults)
-        XCTAssertEqual(listed.count, 14)
+        XCTAssertEqual(listed.count, 15)
         let tools = Dictionary(uniqueKeysWithValues: listed.map { ($0.name, $0) })
         for (name, reads) in NotesPrivate.readActions {
             let tool = try XCTUnwrap(tools[name])
@@ -560,6 +562,79 @@ final class NotesPrivateTests: XCTestCase {
             failure("notes_stored_transcript", ["id": id, "action": "list"])?.code,
             "unknown_property"
         )
+    }
+
+    func testListDrawingsRequestsTheBridgeReadAction() throws {
+        let plain = try request("notes_list_drawings", ["id": id])
+        XCTAssertEqual(plain.action, "drawing.get")
+        XCTAssertEqual(plain.args["id"] as? String, id)
+        XCTAssertNil(plain.args["attachmentIdentifier"])
+        XCTAssertEqual(
+            try request("notes_list_drawings", ["id": id, "attachmentIdentifier": "ATT-1"])
+                .args["attachmentIdentifier"] as? String,
+            "ATT-1"
+        )
+        XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_list_drawings", arguments: ["id": id]))
+        XCTAssertEqual(
+            failure("notes_list_drawings", ["id": id, "action": "list"])?.code,
+            "unknown_property"
+        )
+    }
+
+    func testListDrawingsShapesEachDrawingAndTheJoinedSVG() async throws {
+        let defaults = suite()
+        defaults.set(true, forKey: NotesPrivate.settingKey)
+        let stroke: [String: Any] = [
+            "inkType": "com.apple.ink.pen",
+            "color": ["red": 255, "green": 0, "blue": 0, "alpha": 1] as [String: Any],
+            "width": 2,
+            "points": [
+                ["x": 0, "y": 0] as [String: Any],
+                ["x": 10, "y": 10] as [String: Any],
+            ],
+        ]
+        var seenAction: String?
+        let bridge: NotesPrivate.Bridge = { request in
+            seenAction = request.action
+            return [
+                "id": "note-1",
+                "drawings": [
+                    [
+                        "attachmentIdentifier": "D1", "uti": "com.apple.drawing.2", "kind": "drawing",
+                        "strokeCount": 1, "strokes": [stroke], "vectorDecode": "working",
+                    ] as [String: Any],
+                    [
+                        "attachmentIdentifier": "P1", "uti": "com.apple.paper", "kind": "paper",
+                        "strokeCount": 1, "strokes": [stroke], "vectorDecode": "strokes-only",
+                    ] as [String: Any],
+                    [
+                        "attachmentIdentifier": "P2", "uti": "com.apple.paper", "kind": "paper",
+                        "strokeCount": 0, "strokes": [Any](), "vectorDecode": "raster-fallback",
+                        "error":
+                            "No vector strokes could be read for this Paper drawing, and its fallback image is not returned as SVG.",
+                    ] as [String: Any],
+                ] as [Any],
+            ]
+        }
+        let result = try await NotesPrivate.run(
+            tool: "notes_list_drawings",
+            arguments: ["id": id],
+            defaults: defaults,
+            bridge: bridge
+        )
+        XCTAssertEqual(seenAction, "drawing.get")
+        XCTAssertEqual(result["drawingCount"] as? Int, 3)
+        let entries = try XCTUnwrap(result["drawings"] as? [[String: Any]])
+        XCTAssertEqual(entries.count, 3)
+        let firstSVG = try XCTUnwrap(entries[0]["svg"] as? String)
+        XCTAssertTrue(firstSVG.contains("<path d=\"M 0 0 L 10 10\""), firstSVG)
+        XCTAssertNotNil(entries[1]["svg"] as? String)
+        // The Paper attachment with no strokes contributes no SVG at all:
+        // its fallback image is never rendered as if it were vector.
+        XCTAssertNil(entries[2]["svg"] as? String)
+        let joined = try XCTUnwrap(result["svg"] as? String)
+        XCTAssertTrue(joined.contains("<g transform=\"translate(0 0)\">"), joined)
+        XCTAssertTrue(joined.contains("<g transform=\"translate(0 28)\">"), joined)
     }
 
     func testCreateMarkdownFromBlocksRendersAndRefusesConflicts() throws {
@@ -2673,7 +2748,10 @@ final class NotesParagraphLinkTests: XCTestCase {
         XCTAssertEqual(features?["paperAuthoring"]?["available"] as? Bool, true)
         XCTAssertNil(features?["paperAuthoring"]?["reason"])
         XCTAssertEqual(features?["paperSVGAnalysis"]?["available"] as? Bool, true)
-        XCTAssertEqual(features?["paperVectorDecode"]?["available"] as? Bool, false)
+        XCTAssertEqual(features?["paperVectorDecode"]?["available"] as? Bool, true)
+        XCTAssertNil(features?["paperVectorDecode"]?["reason"])
+        XCTAssertEqual(features?["paperRasterRead"]?["available"] as? Bool, false)
+        XCTAssertNotNil(features?["paperRasterRead"]?["reason"] as? String)
 
         let missing = NotesPrivate.statusReport(
             ["storeOpen": true, "missingSelectors": ["ICNote setIsPinned:"]],
@@ -2687,6 +2765,7 @@ final class NotesParagraphLinkTests: XCTestCase {
         let off = NotesPrivate.statusReport(bridge, privateEnabled: false)
         let offFeatures = off["features"] as? [String: [String: Any]]
         XCTAssertEqual(offFeatures?["nativeTags"]?["available"] as? Bool, false)
+        XCTAssertEqual(offFeatures?["paperVectorDecode"]?["available"] as? Bool, false)
         XCTAssertNotNil(offFeatures?["nativeTags"]?["reason"])
         XCTAssertEqual(offFeatures?["smartFolders"]?["available"] as? Bool, true)
         XCTAssertFalse(NotesPrivate.isWrite(tool: "notes_status", arguments: [:]))

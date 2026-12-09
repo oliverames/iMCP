@@ -318,6 +318,7 @@ enum NotesPrivate {
         case "notes_table": return try table(args)
         case "notes_link": return try link(args)
         case "notes_stored_transcript": return try storedTranscript(args)
+        case "notes_list_drawings": return try listDrawings(args)
         case "notes_create_smart_folder": return try createSmartFolder(args)
         case "notes_delete_smart_folder": return try deleteSmartFolder(args)
         case "notes_append_rich": return try appendRich(args)
@@ -836,6 +837,40 @@ enum NotesPrivate {
             out["attachmentIdentifier"] = attachment
         }
         return Request(action: "transcript.get", args: out)
+    }
+
+    private static func listDrawings(_ args: [String: Any]) throws -> Request {
+        try reject(args, allowed: ["id", "attachmentIdentifier"])
+        var out: [String: Any] = ["id": try noteID(args)]
+        if let attachment = try string(args, "attachmentIdentifier", limit: 200) {
+            out["attachmentIdentifier"] = attachment
+        }
+        return Request(action: "drawing.get", args: out)
+    }
+
+    /// The drawings read shaped as the engine's `drawing` and `paper` commands
+    /// shape theirs: each entry that carries strokes gains its SVG, and the
+    /// note gains one `svg` joining those documents in body order ("" when
+    /// none does) with `drawingCount`. An entry the bridge could not read as
+    /// vector keeps its error and contributes no SVG; a Paper fallback image
+    /// is never rendered as if it were vector. Pure.
+    static func drawingsWithSVG(_ result: [String: Any]) -> [String: Any] {
+        var out = result
+        let raw = result["drawings"] as? [[String: Any]] ?? []
+        var documents: [String] = []
+        var entries: [[String: Any]] = []
+        for var entry in raw {
+            if let strokes = entry["strokes"] as? [Any], !strokes.isEmpty {
+                let svg = NotesDrawingSVG.svg(drawing: entry)
+                entry["svg"] = svg
+                documents.append(svg)
+            }
+            entries.append(entry)
+        }
+        out["drawings"] = entries
+        out["svg"] = NotesDrawingSVG.joinedSVG(documents: documents)
+        out["drawingCount"] = entries.count
+        return out
     }
 
     // MARK: - Smart folders
@@ -1362,11 +1397,19 @@ enum NotesPrivate {
                 "paragraphLinks": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "sectionLinkChips": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 // insert_drawing writes with PencilKit and Notes' Paper/classic drawing
-                // attachments, and its SVG analysis is the analyzer in NotesEditPlan;
-                // reading drawings back (raster or vector) is not a native tool yet.
+                // attachments, and its SVG analysis is the analyzer in NotesEditPlan.
+                // Reading back is native too: notes_list_drawings decodes classic
+                // drawings from their stored PKDrawing and Paper attachments through
+                // NotesShared's drawings helper, which carries strokes but no Paper
+                // shapes (strokes-only), so vector decode is reported available and a
+                // Paper attachment with no readable strokes says raster-fallback
+                // instead of borrowing its preview image.
                 "paperAuthoring": feature(privateEnabled && ready, privateReason ?? bridgeReason),
-                "paperRasterRead": feature(false, "Drawings are not in iMCP+'s native tools yet."),
-                "paperVectorDecode": feature(false, "Drawings are not in iMCP+'s native tools yet."),
+                "paperRasterRead": feature(
+                    false,
+                    "Paper fallback images are not surfaced by notes_list_drawings; it reads vector strokes instead."
+                ),
+                "paperVectorDecode": feature(privateEnabled && ready, privateReason ?? bridgeReason),
                 "paperSVGAnalysis": feature(privateEnabled && ready, privateReason ?? bridgeReason),
             ],
             "os": bridge["os"] ?? "",
@@ -1387,7 +1430,9 @@ enum NotesPrivate {
     /// Which tool calls change something. Reads (`get`, `list`, structure) do not.
     /// Anything else does, so a missing or unknown action counts as a change.
     static func isWrite(tool: String, arguments args: [String: Any]) -> Bool {
-        if tool == "notes_structure" || tool == "notes_status" || tool == "notes_stored_transcript" {
+        if tool == "notes_structure" || tool == "notes_status" || tool == "notes_stored_transcript"
+            || tool == "notes_list_drawings"
+        {
             return false
         }
         // A dry run of notes_edit plans and previews the edit and writes nothing.
@@ -1823,6 +1868,7 @@ enum NotesPrivate {
         var result = try await bridge(try await holdingRevisions(request, bridge: bridge, runner: runner))
         if let cardNote { result["cardNote"] = cardNote }
         if tool == "notes_structure" { result["cloudSync"] = cloudSync(from: result["cloudSync"]) }
+        if tool == "notes_list_drawings" { result = drawingsWithSVG(result) }
         return shape(result, isWrite: write)
     }
 }

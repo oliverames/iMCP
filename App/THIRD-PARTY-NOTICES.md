@@ -50,7 +50,8 @@ SOFTWARE.
 ## NotesCTL
 
 iMCP+'s native drawing and hidden-table tools follow the behavior of NotesCTL and carry portions of its code:
-the drawing normalization and SVG analysis, the shape-to-stroke conversion, and the Paper attachment and
+the drawing normalization and SVG analysis, the drawing-to-SVG rendering, the shape-to-stroke conversion,
+the PencilKit stroke encoding, and the Paper attachment and
 orphan-table prune selector sequences. Files with ported material say so in a header.
 
 - Author: Federico Viticci

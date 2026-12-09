@@ -2411,6 +2411,182 @@ private func isNoteUUIDString(_ text: String) -> Bool {
         }
 }
 
+// MARK: - Drawing SVG
+
+/// Renders decoded PencilKit strokes as SVG, ported from NotesCTL's
+/// `drawing_svg.py` (`drawing_to_svg` and `join_svg_documents`):
+/// Federico Viticci, MIT licensed (Copyright (c) 2026 Federico Viticci).
+/// See THIRD-PARTY-NOTICES.md.
+///
+/// The stroke box, defaults (a missing width is 1, a missing color channel is
+/// 0, a missing alpha is 1), the strokes with fewer than two points skipped,
+/// and the 16-unit gap between drawings stacked into one document are the
+/// engine's. One formatting difference: the Python interpolates each JSON
+/// value's own repr for point coordinates, widths, and color channels, where
+/// this formats them with the 3-decimal trimming the Python uses for joined
+/// sizes. Values Notes stores survive that rounding unchanged; a hand-built
+/// coordinate with more precision (1.23456) prints as 1.235 here.
+enum NotesDrawingSVG {
+    /// Vertical space between drawings stacked into one SVG document
+    /// (the engine's `DRAWING_GAP`).
+    static let gap: Double = 16
+
+    /// The engine's `_number`: a finite number, else 0. Booleans are not
+    /// numbers here, as they are not colors or widths in a drawing object.
+    private static func number(_ value: Any?) -> Double {
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+            let double = number.doubleValue
+            return double.isFinite ? double : 0
+        }
+        if let text = value as? String, let double = Double(text) {
+            return double.isFinite ? double : 0
+        }
+        return 0
+    }
+
+    /// The engine's `_format`: an integer with no decimal part, else three
+    /// decimals with trailing zeros (and a bare dot) trimmed.
+    private static func format(_ value: Double) -> String {
+        if value == value.rounded(), abs(value) < 9_007_199_254_740_992 {
+            return String(Int64(value))
+        }
+        var text = String(format: "%.3f", value)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
+    }
+
+    private struct Point {
+        var x: Double
+        var y: Double
+    }
+
+    private struct Stroke {
+        var points: [Point]
+        var width: Double
+        var red: Double
+        var green: Double
+        var blue: Double
+        var alpha: Double
+    }
+
+    /// The strokes of one drawing object in the engine's shape, as the bridge
+    /// returns them: `strokes` of `points` with `x`/`y`, plus `width` and a
+    /// `color` of red/green/blue/alpha. A stroke keeps its points here even
+    /// when the engine would not export it (fewer than two); the box and the
+    /// paths below skip those, as the engine does.
+    private static func strokes(in drawing: [String: Any]) -> [Stroke] {
+        guard let rawStrokes = drawing["strokes"] as? [Any] else { return [] }
+        return rawStrokes.compactMap { rawStroke in
+            guard let stroke = rawStroke as? [String: Any],
+                let rawPoints = stroke["points"] as? [Any]
+            else { return nil }
+            let points = rawPoints.compactMap { rawPoint -> Point? in
+                guard let point = rawPoint as? [String: Any] else { return nil }
+                return Point(x: number(point["x"]), y: number(point["y"]))
+            }
+            let color = stroke["color"] as? [String: Any] ?? [:]
+            return Stroke(
+                points: points,
+                width: stroke["width"] == nil ? 1 : number(stroke["width"]),
+                red: number(color["red"]),
+                green: number(color["green"]),
+                blue: number(color["blue"]),
+                alpha: color["alpha"] == nil ? 1 : number(color["alpha"])
+            )
+        }
+    }
+
+    /// The integer box covering every exported path plus half its stroke
+    /// width, or nil when no path is exported (the engine's `_stroke_box`).
+    private static func strokeBox(_ strokes: [Stroke]) -> (x: Int64, y: Int64, width: Int64, height: Int64)? {
+        var left = Double.infinity
+        var top = Double.infinity
+        var right = -Double.infinity
+        var bottom = -Double.infinity
+        for stroke in strokes where stroke.points.count >= 2 {
+            let radius = abs(stroke.width) / 2
+            for point in stroke.points {
+                left = min(left, point.x - radius)
+                top = min(top, point.y - radius)
+                right = max(right, point.x + radius)
+                bottom = max(bottom, point.y + radius)
+            }
+        }
+        guard left <= right else { return nil }
+        let x = floor(left)
+        let y = floor(top)
+        return (
+            Int64(x), Int64(y),
+            max(1, Int64(ceil(right) - x)),
+            max(1, Int64(ceil(bottom) - y))
+        )
+    }
+
+    /// One drawing object as a standalone SVG document: the root carries the
+    /// stroke box's width, height, and viewBox when any path is exported, so
+    /// viewers keep the whole drawing visible instead of clipping it.
+    static func svg(drawing: [String: Any]) -> String {
+        let strokes = strokes(in: drawing)
+        var root = "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\""
+        if let box = strokeBox(strokes) {
+            root +=
+                " width=\"\(box.width)\" height=\"\(box.height)\" viewBox=\"\(box.x) \(box.y) \(box.width) \(box.height)\""
+        }
+        var parts = [root + ">"]
+        for stroke in strokes where stroke.points.count >= 2 {
+            let path = "M " + stroke.points.map { "\(format($0.x)) \(format($0.y))" }.joined(separator: " L ")
+            let color =
+                "rgba(\(format(stroke.red)),\(format(stroke.green)),\(format(stroke.blue)),\(format(stroke.alpha)))"
+            parts.append(
+                "<path d=\"\(path)\" fill=\"none\" stroke=\"\(color)\" "
+                    + "stroke-width=\"\(format(stroke.width))\" stroke-linecap=\"round\" "
+                    + "stroke-linejoin=\"round\"/>"
+            )
+        }
+        parts.append("</svg>")
+        return parts.joined(separator: "\n")
+    }
+
+    /// The root width or height of one SVG document, as the engine's regexes
+    /// read them from the first `<svg...>` tag (0 when neither is there).
+    private static func rootSize(_ document: String, attribute: String) -> Double {
+        guard let rootRegex = try? NSRegularExpression(pattern: "<svg\\b[^>]*>"),
+            let rootMatch = rootRegex.firstMatch(in: document, range: NSRange(document.startIndex..., in: document)),
+            let rootRange = Range(rootMatch.range, in: document)
+        else { return 0 }
+        let tag = String(document[rootRange])
+        guard let regex = try? NSRegularExpression(pattern: "\\s\(attribute)=\"(\\d+(?:\\.\\d+)?)\""),
+            let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)),
+            let captured = Range(match.range(at: 1), in: tag)
+        else { return 0 }
+        return number(String(tag[captured]))
+    }
+
+    /// Standalone SVG documents stacked top to bottom, `gap` apart, each kept
+    /// intact as a nested svg element with its own size and viewBox (the
+    /// engine's `join_svg_documents`). One document is returned unchanged,
+    /// and none is "".
+    static func joinedSVG(documents: [String]) -> String {
+        if documents.count < 2 { return documents.joined() }
+        var parts: [String] = []
+        var width: Double = 0
+        var height: Double = 0
+        for (index, document) in documents.enumerated() {
+            if index > 0 { height += gap }
+            parts.append("<g transform=\"translate(0 \(format(height)))\">\n\(document)\n</g>")
+            width = max(width, rootSize(document, attribute: "width"))
+            height += rootSize(document, attribute: "height")
+        }
+        let size = "width=\"\(format(width))\" height=\"\(format(height))\""
+        return
+            ([
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" \(size) "
+                    + "viewBox=\"0 0 \(format(width)) \(format(height))\">"
+            ] + parts + ["</svg>"]).joined(separator: "\n")
+    }
+}
+
 // MARK: - Move revision tokens
 
 /// What a dry-run move remembers: the note (by scripting id), the folder it was in,

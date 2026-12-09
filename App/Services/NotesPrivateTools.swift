@@ -131,7 +131,7 @@ enum NotesPrivateTools {
             statusTool(defaults: defaults),
             structure(defaults: defaults), tags(defaults: defaults), pin(defaults: defaults),
             checklist(defaults: defaults), table(defaults: defaults, attachmentGuard: attachmentGuard),
-            link(defaults: defaults), storedTranscript(defaults: defaults),
+            link(defaults: defaults), storedTranscript(defaults: defaults), drawings(defaults: defaults),
             appendRich(defaults: defaults), createMarkdown(defaults: defaults),
             edit(defaults: defaults, editor: editor, attachmentGuard: attachmentGuard),
             recover(defaults: defaults, attachmentGuard: attachmentGuard),
@@ -189,7 +189,7 @@ enum NotesPrivateTools {
             name: "notes_structure",
             title: "Read Note Structure",
             description:
-                "Read a note's native structure from Notes itself: pinned state, native tags, checklist items with their done state, tables with their cells, links to other notes, and (with blocks) every paragraph with its style (title, heading, subheading, body, monospaced, bulleted, dashed, numbered, checklist). Also returns the note's notes:// link and cloudSync, the note's upload state as Notes holds it on this Mac (read only, never forces a sync): notePending, attachmentsPending (a count, inline tags and note links included), everPushed (the note has a server record), inICloudAccount, and uploadPending (true while the note or an attachment waits to upload). After an edit, call this again until uploadPending is false and confirm the upload; any value that can't be read is \"unknown\", not a guess. Password protected notes are refused. Requires Private Notes features.",
+                "Read a note's native structure from Notes itself: pinned state, native tags, checklist items with their done state, tables with their cells, links to other notes, drawings and Paper attachments (kind drawing and paper in objects; read their strokes and SVG with notes_list_drawings), and (with blocks) every paragraph with its style (title, heading, subheading, body, monospaced, bulleted, dashed, numbered, checklist). Also returns the note's notes:// link and cloudSync, the note's upload state as Notes holds it on this Mac (read only, never forces a sync): notePending, attachmentsPending (a count, inline tags and note links included), everPushed (the note has a server record), inICloudAccount, and uploadPending (true while the note or an attachment waits to upload). After an edit, call this again until uploadPending is false and confirm the upload; any value that can't be read is \"unknown\", not a guess. Password protected notes are refused. Requires Private Notes features.",
             properties: [
                 "id": .string(description: idHelp),
                 "blocks": .boolean(description: "Also return every paragraph as a typed block", default: false),
@@ -493,6 +493,25 @@ enum NotesPrivateTools {
                 "id": .string(description: idHelp),
                 "attachmentIdentifier": .string(
                     description: "The identifier of one audio attachment, as notes_attachments lists it"
+                ),
+            ],
+            required: ["id"],
+            readOnly: true,
+            defaults: defaults
+        )
+    }
+
+    static func drawings(defaults: UserDefaults) -> Tool {
+        make(
+            name: "notes_list_drawings",
+            title: "Read Note Drawings",
+            description:
+                "Read a note's drawings as vector strokes: every classic PencilKit drawing (com.apple.drawing) and Paper drawing (com.apple.paper) in body order, one entry per attachment with its identifier, kind, strokeCount, and strokes (each stroke's inkType, color as red/green/blue from 0 to 255 and alpha from 0 to 1, width, and points with x, y, width, opacity, and force). Each entry that carries strokes also has svg, and the result's svg joins those documents in body order with drawingCount. Pass attachmentIdentifier to read one drawing only. Classic drawings decode in full. Paper drawings decode through NotesShared's drawings helper, which carries strokes but not Paper shapes, so a Paper entry with strokes is marked vectorDecode strokes-only and one with none is marked raster-fallback with an error, its fallback image never returned as SVG. This is iMCP+'s own answer to the Notes engine's drawing and paper read commands, including their --svg forms, which it replaces. Requires Private Notes features.",
+            properties: [
+                "id": .string(description: idHelp),
+                "attachmentIdentifier": .string(
+                    description:
+                        "The identifier of one drawing or Paper attachment, as notes_structure lists it in objects"
                 ),
             ],
             required: ["id"],

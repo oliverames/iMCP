@@ -1149,6 +1149,140 @@ final class NotesTests: XCTestCase {
         )
     }
 
+    // MARK: - Drawing SVG (from the engine's drawing_svg.py)
+
+    /// One drawing object in the shape the bridge returns, as the engine's
+    /// PencilKit helper writes it: a drawable stroke, a one-point stroke the
+    /// engine does not export, and a stroke with no color or width.
+    private var drawingObject: [String: Any] {
+        [
+            "strokes": [
+                [
+                    "inkType": "com.apple.ink.pen",
+                    "color": ["red": 255, "green": 0, "blue": 0, "alpha": 1] as [String: Any],
+                    "width": 2.5,
+                    "points": [
+                        ["x": 10, "y": 20] as [String: Any],
+                        ["x": 30.5, "y": 40] as [String: Any],
+                        ["x": 50, "y": 20.25] as [String: Any],
+                    ],
+                ] as [String: Any],
+                [
+                    "inkType": "com.apple.ink.marker",
+                    "color": ["red": 0, "green": 128, "blue": 255, "alpha": 0.5] as [String: Any],
+                    "width": 4,
+                    "points": [["x": 5, "y": 5] as [String: Any]],
+                ] as [String: Any],
+                [
+                    "points": [
+                        ["x": 0, "y": 0] as [String: Any],
+                        ["x": 100, "y": 100] as [String: Any],
+                    ]
+                ] as [String: Any],
+            ] as [Any]
+        ]
+    }
+
+    func testDrawingSVGMatchesTheEngineOutputForAStoredDrawing() {
+        // The exact string the engine's drawing_to_svg returns for this
+        // object: the box covers both exported paths plus half each width.
+        let expected = """
+            <svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="102" height="102" viewBox="-1 -1 102 102">
+            <path d="M 10 20 L 30.5 40 L 50 20.25" fill="none" stroke="rgba(255,0,0,1)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M 0 0 L 100 100" fill="none" stroke="rgba(0,0,0,1)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            """
+        XCTAssertEqual(NotesDrawingSVG.svg(drawing: drawingObject), expected)
+    }
+
+    func testDrawingSVGWithNothingToExportHasNoSize() {
+        let bare = "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">\n</svg>"
+        XCTAssertEqual(NotesDrawingSVG.svg(drawing: ["strokes": [Any]()]), bare)
+        XCTAssertEqual(NotesDrawingSVG.svg(drawing: [:]), bare)
+        let shortStroke: [String: Any] = [
+            "strokes": [
+                [
+                    "width": 3,
+                    "points": [["x": 1, "y": 2] as [String: Any]],
+                ] as [String: Any]
+            ] as [Any]
+        ]
+        XCTAssertEqual(NotesDrawingSVG.svg(drawing: shortStroke), bare)
+    }
+
+    func testDrawingSVGFormatsCoordinatesToThreeDecimals() {
+        // The engine interpolates each JSON value's own repr; this formats to
+        // three decimals (see NotesDrawingSVG), so 1.23456 prints as 1.235.
+        let drawing: [String: Any] = [
+            "strokes": [
+                [
+                    "width": 3,
+                    "color": ["red": 10, "green": 20, "blue": 30, "alpha": 0.25] as [String: Any],
+                    "points": [
+                        ["x": 1.23456, "y": 2.0] as [String: Any],
+                        ["x": 3, "y": 4.56789] as [String: Any],
+                    ],
+                ] as [String: Any]
+            ] as [Any]
+        ]
+        let svg = NotesDrawingSVG.svg(drawing: drawing)
+        XCTAssertTrue(svg.contains("M 1.235 2 L 3 4.568"), svg)
+        XCTAssertTrue(svg.contains("stroke=\"rgba(10,20,30,0.25)\""), svg)
+    }
+
+    func testDrawingSVGTreatsNonFiniteNumbersAsZero() {
+        let drawing: [String: Any] = [
+            "strokes": [
+                [
+                    "width": Double.nan,
+                    "points": [
+                        ["x": Double.infinity, "y": 0] as [String: Any],
+                        ["x": 10, "y": 10] as [String: Any],
+                    ],
+                ] as [String: Any]
+            ] as [Any]
+        ]
+        let svg = NotesDrawingSVG.svg(drawing: drawing)
+        XCTAssertTrue(svg.contains("M 0 0 L 10 10"), svg)
+        XCTAssertTrue(svg.contains("stroke-width=\"0\""), svg)
+    }
+
+    func testJoinedDrawingSVGStacksDocumentsWithTheEngineGap() {
+        // The exact string the engine's join_svg_documents returns for these
+        // two documents: 102 wide, 102 + 16 + 12 tall.
+        let first = NotesDrawingSVG.svg(drawing: drawingObject)
+        let secondDrawing: [String: Any] = [
+            "strokes": [
+                [
+                    "width": 2,
+                    "color": ["red": 1, "green": 2, "blue": 3, "alpha": 1] as [String: Any],
+                    "points": [
+                        ["x": 0, "y": 0] as [String: Any],
+                        ["x": 10, "y": 10] as [String: Any],
+                    ],
+                ] as [String: Any]
+            ] as [Any]
+        ]
+        let second = NotesDrawingSVG.svg(drawing: secondDrawing)
+        let expected = """
+            <svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="102" height="130" viewBox="0 0 102 130">
+            <g transform="translate(0 0)">
+            \(first)
+            </g>
+            <g transform="translate(0 118)">
+            \(second)
+            </g>
+            </svg>
+            """
+        XCTAssertEqual(NotesDrawingSVG.joinedSVG(documents: [first, second]), expected)
+    }
+
+    func testJoinedDrawingSVGPassesThroughZeroOrOneDocument() {
+        XCTAssertEqual(NotesDrawingSVG.joinedSVG(documents: []), "")
+        let one = NotesDrawingSVG.svg(drawing: drawingObject)
+        XCTAssertEqual(NotesDrawingSVG.joinedSVG(documents: [one]), one)
+    }
+
     func testMoveRevisionTokenRoundTripsAndRefusesForeignTokens() throws {
         let revision = MoveRevision(
             note: "x-coredata://X/ICNote/p1",

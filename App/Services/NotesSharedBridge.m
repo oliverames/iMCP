@@ -568,6 +568,10 @@ static NSArray *bodyObjects(id note, NSManagedObjectContext *moc, BOOL withTable
                 NSArray *rows = att ? tableRows(att) : nil;
                 if (rows) { d[@"rows"] = rows; d[@"rowCount"] = @(rows.count); d[@"columnCount"] = @(rows.count ? [rows[0] count] : 0); }
             }
+        } else if ([uti hasPrefix:@"com.apple.drawing"]) {
+            d[@"kind"] = @"drawing";
+        } else if ([uti isEqualToString:@"com.apple.paper"]) {
+            d[@"kind"] = @"paper";
         } else {
             d[@"kind"] = @"attachment";
         }
@@ -1160,6 +1164,218 @@ static NSDictionary *actionTranscriptGet(NSDictionary *args) {
             [results addObject:entry];
         }
         return @{ @"id" : nn(noteURI(note)), @"identifier" : nn(strVal(note, @"identifier")), @"title" : nn(strVal(note, @"title")), @"transcripts" : results };
+    });
+}
+
+static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m);
+
+/// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci:
+/// the PencilKit stroke encoding in notesctl-pencilkit.m and the Paper bundle
+/// decode order in notesctl-paperkit-decode.swift. See THIRD-PARTY-NOTICES.md.
+
+/// One PKDrawing as the engine's stroke JSON: ink type, sRGB color (0 to 255,
+/// alpha 0 to 1), the point path with the stroke transform applied, and the
+/// average point width. Strokes with a non-finite value are dropped, as the
+/// engine drops them. Returns nil past the engine's 4096-stroke and
+/// 250000-point safety caps; `totalPoints` carries the count across drawings.
+static NSDictionary *drawingStrokesJSON(PKDrawing *drawing, NSUInteger *totalPoints) {
+    if (!drawing || drawing.strokes.count > 4096) return nil;
+    NSMutableArray *strokesOut = [NSMutableArray array];
+    for (PKStroke *stroke in drawing.strokes) {
+        PKInk *ink = stroke.ink;
+        NSColor *c = [ink.color colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        PKStrokePath *path = stroke.path;
+        CGAffineTransform transform = stroke.transform;
+        CGFloat widthScale = sqrt(fabs(transform.a * transform.d - transform.b * transform.c));
+        BOOL finite = c && isfinite(widthScale) && isfinite(c.redComponent) &&
+            isfinite(c.greenComponent) && isfinite(c.blueComponent) && isfinite(c.alphaComponent);
+        NSMutableArray *pts = [NSMutableArray array];
+        CGFloat sumW = 0;
+        NSUInteger count = path.count;
+        if (count > 250000 - *totalPoints) return nil;
+        for (NSUInteger i = 0; finite && i < count; i++) {
+            PKStrokePoint *p = [path pointAtIndex:i];
+            CGPoint location = CGPointApplyAffineTransform(p.location, transform);
+            CGFloat pointWidth = p.size.width * widthScale;
+            sumW += pointWidth;
+            finite = isfinite(location.x) && isfinite(location.y) &&
+                isfinite(pointWidth) && isfinite(p.opacity) && isfinite(p.force) && isfinite(sumW);
+            [pts addObject:@{ @"x" : @(location.x), @"y" : @(location.y),
+                              @"width" : @(pointWidth), @"opacity" : @(p.opacity), @"force" : @(p.force) }];
+        }
+        if (!finite) continue;
+        *totalPoints += count;
+        [strokesOut addObject:@{
+            @"inkType" : ink.inkType ?: @"",
+            @"color" : @{ @"red" : @((int)round(c.redComponent * 255)),
+                          @"green" : @((int)round(c.greenComponent * 255)),
+                          @"blue" : @((int)round(c.blueComponent * 255)),
+                          @"alpha" : @(c.alphaComponent) },
+            @"width" : @(count ? sumW / count : 1.0),
+            @"pointCount" : @(count),
+            @"points" : pts,
+        }];
+    }
+    return @{ @"strokeCount" : @(drawing.strokes.count), @"strokes" : strokesOut };
+}
+
+/// The attachment's stored PKDrawing blob (`mergeableData`), decoded. Returns
+/// the stroke JSON, or nil with `errorOut` naming why not.
+static NSDictionary *drawingFromMergeableData(id att, NSString **errorOut) {
+    id data = nil;
+    if ([att respondsToSelector:SEL_(mergeableData)]) {
+        @try { data = send0(att, SEL_(mergeableData)); } @catch (__unused NSException *exception) { data = nil; }
+    }
+    if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) {
+        *errorOut = @"This drawing has no stored strokes to read.";
+        return nil;
+    }
+    if ([(NSData *)data length] > 67108864) {
+        *errorOut = @"drawing exceeds the 67108864-byte limit";
+        return nil;
+    }
+    NSError *error = nil;
+    PKDrawing *drawing = [[PKDrawing alloc] initWithData:data error:&error];
+    if (!drawing) {
+        *errorOut = [@"PencilKit could not decode this drawing: " stringByAppendingString:errText(error)];
+        return nil;
+    }
+    NSUInteger total = 0;
+    NSDictionary *json = drawingStrokesJSON(drawing, &total);
+    if (!json) *errorOut = @"This drawing exceeds the stroke or point safety limits.";
+    return json;
+}
+
+/// One drawing or Paper attachment read as strokes. Paper attachments are
+/// asked of NotesShared's drawings helper first, as the engine's macOS 27
+/// decoder asks it; its strokes carry no Paper shapes, so the entry says
+/// strokes-only. A Paper attachment the helper cannot read falls back to its
+/// stored blob. Nothing here returns a preview image as if it were vector.
+static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
+    BOOL isPaper = [uti isEqualToString:@"com.apple.paper"];
+    NSMutableDictionary *e = [@{
+        @"attachmentIdentifier" : nn(strVal(att, @"identifier")),
+        @"uti" : nn(uti),
+        @"kind" : isPaper ? @"paper" : @"drawing",
+        @"strokeCount" : @0,
+        @"strokes" : @[],
+    } mutableCopy];
+    if (!isPaper) {
+        NSString *error = nil;
+        NSDictionary *json = drawingFromMergeableData(att, &error);
+        if (json) {
+            e[@"strokes"] = json[@"strokes"];
+            e[@"strokeCount"] = json[@"strokeCount"];
+            e[@"vectorDecode"] = @"working";
+            e[@"decodePath"] = @"PKDrawing.initWithData";
+        } else {
+            e[@"error"] = nn(error);
+            e[@"vectorDecode"] = @"raster-fallback";
+        }
+        return e;
+    }
+    if ([att respondsToSelector:SEL_(paperBundleURL)]) {
+        @try {
+            id url = send0(att, SEL_(paperBundleURL));
+            if ([url isKindOfClass:[NSURL class]]) e[@"bundlePath"] = nn([(NSURL *)url path]);
+        } @catch (__unused NSException *exception) {
+        }
+    }
+    Class helper = NSClassFromString(@"ICSystemPaperDrawingsHelper");
+    BOOL asked = helper && [helper respondsToSelector:SEL_(drawingsForAttachment:)];
+    if (asked) {
+        e[@"decodePath"] = @"ICSystemPaperDrawingsHelper.drawingsForAttachment";
+        id got = nil;
+        @try { got = ((F1)objc_msgSend)(helper, SEL_(drawingsForAttachment:), att); } @catch (__unused NSException *exception) { got = nil; }
+        NSArray *drawings = [got isKindOfClass:[NSArray class]] ? got : ([got isKindOfClass:[PKDrawing class]] ? @[got] : @[]);
+        NSMutableArray *strokes = [NSMutableArray array];
+        NSUInteger total = 0, strokeCount = 0;
+        BOOL overLimit = NO;
+        for (id one in drawings) {
+            if (![one isKindOfClass:[PKDrawing class]]) continue;
+            NSDictionary *json = drawingStrokesJSON(one, &total);
+            if (!json) { overLimit = YES; break; }
+            strokeCount += [json[@"strokeCount"] unsignedIntegerValue];
+            [strokes addObjectsFromArray:json[@"strokes"]];
+        }
+        if (overLimit) {
+            e[@"error"] = @"This drawing exceeds the stroke or point safety limits.";
+            e[@"vectorDecode"] = @"strokes-only";
+            return e;
+        }
+        if (strokes.count) {
+            e[@"strokes"] = strokes;
+            e[@"strokeCount"] = @(strokeCount);
+            e[@"vectorDecode"] = @"strokes-only";
+            e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+            return e;
+        }
+    }
+    NSString *error = nil;
+    NSDictionary *json = drawingFromMergeableData(att, &error);
+    if (json && [json[@"strokes"] count]) {
+        e[@"strokes"] = json[@"strokes"];
+        e[@"strokeCount"] = json[@"strokeCount"];
+        e[@"vectorDecode"] = @"strokes-only";
+        e[@"decodePath"] = @"PKDrawing.initWithData";
+        e[@"bestEffort"] = @YES;
+        e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+        return e;
+    }
+    e[@"vectorDecode"] = @"raster-fallback";
+    e[@"error"] = @"No vector strokes could be read for this Paper drawing, and its fallback image is not returned as SVG.";
+    return e;
+}
+
+/// Every classic drawing and Paper attachment of a note, in body order, read
+/// as strokes (or one, by attachmentIdentifier). An attachment that cannot be
+/// read keeps its place with an error, as the engine's drawing command keeps
+/// one entry per attachment.
+static NSDictionary *actionDrawingGet(NSDictionary *args) {
+    NSManagedObjectContext *m = store();
+    return onContext(m, ^id {
+        id note = findNote(args[@"id"]);
+        requireReadable(note);
+        NSAttributedString *body = bodyOf(note);
+        NSMutableArray *candidates = [NSMutableArray array];
+        NSMutableSet *seen = [NSMutableSet set];
+        [body enumerateAttribute:NSAttachmentAttributeName inRange:NSMakeRange(0, body.length) options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
+            (void)range;
+            (void)stop;
+            if (!value) return;
+            NSString *uti = attachmentUTI(value) ?: @"";
+            if (![uti hasPrefix:@"com.apple.drawing"] && ![uti isEqualToString:@"com.apple.paper"]) return;
+            id model = modelAttachment(value, m);
+            NSString *ident = nil;
+            if ([value respondsToSelector:SEL_(attachmentIdentifier)]) {
+                id v = ((F0)objc_msgSend)(value, SEL_(attachmentIdentifier));
+                if ([v isKindOfClass:[NSString class]]) ident = v;
+            }
+            if (!model && ident.length) {
+                for (id a in allAttachmentsOf(note, m)) {
+                    if ([strVal(a, @"identifier") isEqualToString:ident]) { model = a; break; }
+                }
+            }
+            if (!model) return;
+            NSString *key = strVal(model, @"identifier") ?: ident;
+            if (key.length) {
+                if ([seen member:key]) return;
+                [seen addObject:key];
+            }
+            [candidates addObject:@{ @"att" : model, @"uti" : uti }];
+        }];
+        NSString *wanted = [args[@"attachmentIdentifier"] isKindOfClass:[NSString class]] ? args[@"attachmentIdentifier"] : nil;
+        NSMutableArray *entries = [NSMutableArray array];
+        BOOL matched = !wanted.length;
+        for (NSDictionary *c in candidates) {
+            id att = c[@"att"];
+            if (wanted.length && [strVal(att, @"identifier") caseInsensitiveCompare:wanted] != NSOrderedSame) continue;
+            matched = YES;
+            [entries addObject:drawingEntry(att, c[@"uti"])];
+        }
+        if (!matched) fail(@"not_found", [NSString stringWithFormat:@"No drawing or Paper attachment with id %@ in this note.", wanted]);
+        if (!entries.count) fail(@"not_found", @"No drawings found in this note.");
+        return @{ @"id" : nn(noteURI(note)), @"drawings" : entries };
     });
 }
 
@@ -6079,6 +6295,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     if ([action isEqualToString:@"checklist.set"]) return actionChecklistSet(args);
     if ([action isEqualToString:@"table.get"]) return actionTableGet(args);
     if ([action isEqualToString:@"transcript.get"]) return actionTranscriptGet(args);
+    if ([action isEqualToString:@"drawing.get"]) return actionDrawingGet(args);
     if ([action isEqualToString:@"table.create"]) return actionTableCreate(args);
     if ([action isEqualToString:@"link.get"]) return actionLinkGet(args);
     if ([action isEqualToString:@"link.list"]) return actionLinkList(args);
