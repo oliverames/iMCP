@@ -925,6 +925,46 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The attachment files an HTML export can embed for a note named by its scripting id:
+    /// each image or file attachment's file, as TopoText finds it, or no file when Notes
+    /// keeps it only in iCloud. Drawings and tables have no file to embed, and link cards
+    /// are not files, so they are left out; the export's own references cover them.
+    func exportAssets(ofScriptedNote scriptingID: String) async throws -> [NotesExportAsset] {
+        guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
+            let id = TopoText.Note.ID(uuid)
+        else { return [] }
+        try checkDatabaseAccess()
+        return try await withStore { store in
+            try await store.withSnapshot { snapshot in
+                let content = try snapshot.content(for: id)
+                var seen: Set<TopoText.Note.Attachment.ID> = []
+                var assets: [NotesExportAsset] = []
+                for paragraph in content.paragraphs {
+                    for attachment in paragraph.runs.compactMap(\.attachment)
+                    where !attachment.kind.isInline && seen.insert(attachment.id).inserted {
+                        switch attachment.kind {
+                        case .image, .scannedDocument, .pdf, .audio, .video, .file:
+                            break
+                        default:
+                            continue
+                        }
+                        // A missing file is normal: Notes keeps some attachments only in iCloud.
+                        let url = try? snapshot.fileURL(for: attachment.id)
+                        assets.append(
+                            NotesExportAsset(
+                                identifier: attachment.id.description,
+                                fileName: attachment.fileName ?? attachment.title ?? url?.lastPathComponent ?? "",
+                                url: url,
+                                typeIdentifier: attachment.typeIdentifier
+                            )
+                        )
+                    }
+                }
+                return assets
+            }
+        }
+    }
+
     func traits(ofScriptedNote scriptingID: String) async throws -> NoteTraits {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)

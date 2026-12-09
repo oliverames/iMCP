@@ -94,6 +94,10 @@ protocol NotesIDMapping: Sendable {
     /// Older notes and folders keep a lowercase UUID, and TopoText's lookups compare it exactly, so a UUID
     /// has to be put in the stored spelling before it is given to them.
     func storedUUIDs(forUUIDs uuids: [String], kind: NotesIDKind) async throws -> [String: String]
+
+    /// The identifiers of the rows with these numeric keys (`Z_PK`), keyed by key. A key that no row of
+    /// the kind has is left out. Throws when the keys can't be translated.
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved]
 }
 
 extension NotesIDMapping {
@@ -101,6 +105,12 @@ extension NotesIDMapping {
         let scripts = try await scriptIDs(forUUIDs: uuids, kind: kind)
         let stored = try await self.uuids(forScriptIDs: Array(Set(scripts.values)))
         return scripts.compactMapValues { stored[$0] }
+    }
+
+    /// Numeric keys are the database's own, so only a mapper that reads the database can translate
+    /// them. A mapper that can't says so, as `NoNotesIDMapper` does for every translation.
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
+        throw NotesIDMapperError.unavailable("numeric ids can't be translated here")
     }
 }
 
@@ -135,6 +145,31 @@ struct NotesDatabaseIDMapper: NotesIDMapping {
                 scriptIDs: parsed
             )
         }
+    }
+
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
+        let wanted = Set(keys)
+        guard !wanted.isEmpty else { return [:] }
+        // The folder access this mapper is built on carries [String: String] rows, so the
+        // numeric keys travel through it as their decimal text; the UUIDs are then read back
+        // by scripting id, as `storedUUIDs` reads them.
+        let scripts = try await access { folder in
+            try NotesIDTable.resolvedPrimaryKeys(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName),
+                primaryKeys: wanted,
+                kind: kind
+            ).mapValues(\.scriptID).reduce(into: [:]) { partial, entry in
+                partial[String(entry.key)] = entry.value
+            }
+        }
+        guard !scripts.isEmpty else { return [:] }
+        let uuids = try await uuids(forScriptIDs: Array(scripts.values))
+        var found: [Int64: NotesResolved] = [:]
+        for (text, scriptID) in scripts {
+            guard let key = Int64(text) else { continue }
+            found[key] = NotesResolved(scriptID: scriptID, uuid: uuids[scriptID])
+        }
+        return found
     }
 }
 
@@ -186,6 +221,39 @@ enum NotesIDTable {
                         guard let uuid = text(statement, 1) else { return }
                         for given in byKey[sqlite3_column_int64(statement, 0)] ?? [] { found[given] = uuid }
                     }
+                }
+            }
+            return found
+        }
+    }
+
+    /// The identifiers of the rows with these numeric keys: each key's UUID (`ZIDENTIFIER`, when the
+    /// row has one) and its scripting id, built from the store UUID and the key as `scriptIDs` builds
+    /// it (`x-coredata://<store>/ICNote/p<key>`). A key that no row of the kind has is left out.
+    ///
+    /// The Notes engine's export named notes and folders by these keys alone (a string of digits, or
+    /// an integer `folderId`), so its callers need this translation to keep working.
+    static func resolvedPrimaryKeys(
+        databaseAt url: URL,
+        primaryKeys: Set<Int64>,
+        kind: NotesIDKind
+    ) throws -> [Int64: NotesResolved] {
+        try withConnection(url) { connection in
+            guard let store = try storeUUID(connection), let entity = try entity(named: kind.entityName, connection)
+            else { return [:] }
+            var found: [Int64: NotesResolved] = [:]
+            for chunk in Array(primaryKeys).chunked(into: chunkSize) {
+                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                try run(
+                    connection,
+                    "SELECT Z_PK, ZIDENTIFIER FROM ZICCLOUDSYNCINGOBJECT WHERE Z_ENT = ? AND Z_PK IN (\(marks))",
+                    [.integer(entity)] + chunk.map { .integer($0) }
+                ) { statement in
+                    let key = sqlite3_column_int64(statement, 0)
+                    found[key] = NotesResolved(
+                        scriptID: NotesScriptID(storeUUID: store, kind: kind, primaryKey: key).description,
+                        uuid: text(statement, 1)
+                    )
                 }
             }
             return found
@@ -462,6 +530,19 @@ struct NotesBridgeIDMapper: NotesIDMapping {
         }
         return found
     }
+
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
+        guard kind == .note, isAvailable() else {
+            throw NotesIDMapperError.unavailable("the bridge can't translate numeric ids")
+        }
+        var found: [Int64: NotesResolved] = [:]
+        for key in Set(keys) {
+            if let lookedUp = try? await lookup(String(key)), let script = lookedUp.scriptID {
+                found[key] = NotesResolved(scriptID: script, uuid: lookedUp.uuid)
+            }
+        }
+        return found
+    }
 }
 
 /// Tries the database first, and the bridge only when the database can't be read.
@@ -484,6 +565,14 @@ struct FallbackNotesIDMapper: NotesIDMapping {
             do { return try await fallback.uuids(forScriptIDs: ids) } catch { throw first }
         }
     }
+
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
+        do {
+            return try await primary.resolvedPrimaryKeys(keys, kind: kind)
+        } catch let first {
+            do { return try await fallback.resolvedPrimaryKeys(keys, kind: kind) } catch { throw first }
+        }
+    }
 }
 
 /// Translates nothing, for a service that can't read the database.
@@ -492,6 +581,9 @@ struct NoNotesIDMapper: NotesIDMapping {
         throw NotesIDMapperError.unavailable("no database is available")
     }
     func uuids(forScriptIDs ids: [String]) async throws -> [String: String] {
+        throw NotesIDMapperError.unavailable("no database is available")
+    }
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
         throw NotesIDMapperError.unavailable("no database is available")
     }
 }
@@ -552,19 +644,33 @@ struct NoNotesFolderTree: NotesFolderTreeReading {
 
 // MARK: - Using the mapper in tools
 
-/// A note or folder as a caller names it: by database UUID or by scripting id.
+/// A note or folder as a caller names it: by database UUID, by scripting id, or — where a tool
+/// takes the Notes engine's identifiers — by numeric database key (`Z_PK`, a string of digits).
 enum NotesReference: Equatable, Sendable {
     case uuid(String)
     case script(String)
+    case primaryKey(Int64)
 
     /// The reference as the caller wrote it, with a UUID in capitals.
     var text: String {
         switch self {
         case .uuid(let text), .script(let text): text
+        case .primaryKey(let key): String(key)
         }
     }
 
+    /// The numeric key a string of ASCII digits names, as the Notes engine's export took its
+    /// identifiers ("12") and its folder id, or nil for any other text. Leading zeros are the
+    /// same key, as an integer has no spelling of its own.
+    static func primaryKeyID(_ text: String) -> Int64? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int64(trimmed)
+    }
+
     /// Accepts a UUID, or a scripting id in the form that Notes reports, and nothing else.
+    /// A numeric key is not accepted here: only the tools that took the engine's identifiers
+    /// accept one, through `primaryKeyID`.
     static func parse(_ text: String, label: String, kind: NotesIDKind) throws -> NotesReference {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if UUID(uuidString: text) != nil { return .uuid(text.uppercased()) }
@@ -594,10 +700,37 @@ extension NotesIDMapping {
         } else {
             do { found = .success(try await scriptIDs(forUUIDs: uuids, kind: kind)) } catch { found = .failure(error) }
         }
+        let keys = references.compactMap { reference -> Int64? in
+            if case .primaryKey(let key) = reference { key } else { nil }
+        }
+        let byKey: Result<[Int64: NotesResolved], Error>
+        if keys.isEmpty {
+            byKey = .success([:])
+        } else {
+            do { byKey = .success(try await resolvedPrimaryKeys(keys, kind: kind)) } catch { byKey = .failure(error) }
+        }
         return references.map { reference in
             switch reference {
             case .script(let id):
                 return .success(NotesResolved(scriptID: id, uuid: nil))
+            case .primaryKey(let key):
+                switch byKey {
+                case .failure(let error):
+                    return .failure(
+                        NotesWriteError.invalid(
+                            "\(error.localizedDescription) Pass a UUID or the id that starts with x-coredata:// instead."
+                        )
+                    )
+                case .success(let resolved):
+                    guard let hit = resolved[key] else {
+                        return .failure(
+                            NotesWriteError.invalid(
+                                "no \(kind.label) has the numeric id \(key); use a UUID, x-coredata:// id, or numeric id that Notes reported"
+                            )
+                        )
+                    }
+                    return .success(hit)
+                }
             case .uuid(let uuid):
                 switch found {
                 case .failure(let error):

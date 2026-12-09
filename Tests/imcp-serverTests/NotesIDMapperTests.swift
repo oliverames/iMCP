@@ -24,6 +24,18 @@ struct FakeNotesIDMapper: NotesIDMapping {
         if let failure { throw failure }
         return uuidByScriptID.filter { ids.contains($0.key) }
     }
+
+    func resolvedPrimaryKeys(_ keys: [Int64], kind: NotesIDKind) async throws -> [Int64: NotesResolved] {
+        if let failure { throw failure }
+        var found: [Int64: NotesResolved] = [:]
+        for (script, uuid) in uuidByScriptID {
+            guard let parsed = NotesScriptID(script), parsed.kind == kind, keys.contains(parsed.primaryKey) else {
+                continue
+            }
+            found[parsed.primaryKey] = NotesResolved(scriptID: script, uuid: uuid)
+        }
+        return found
+    }
 }
 
 /// Answers nothing until it has been asked `afterAsks` times, as a database that lags behind Notes does.
@@ -323,6 +335,63 @@ final class NotesIDMapperTests: XCTestCase {
         XCTAssertEqual(empty, [:])
         let notIDs = try await none.uuids(forScriptIDs: ["12"])
         XCTAssertEqual(notIDs, [:])
+    }
+
+    func testOnlyDigitStringsNameANumericKey() {
+        XCTAssertEqual(NotesReference.primaryKeyID("12"), 12)
+        XCTAssertEqual(NotesReference.primaryKeyID(" 007 "), 7)
+        for text in ["", " ", "-1", "+1", "1.0", "12x", "x12", "١٢", "99999999999999999999"] {
+            XCTAssertNil(NotesReference.primaryKeyID(text), text)
+        }
+        // The generic reference still refuses a numeric id; only the export takes one.
+        XCTAssertThrowsError(try NotesReference.parse("12", label: "id", kind: .note))
+    }
+
+    func testPrimaryKeysResolveToTheRowUUIDAndItsScriptID() throws {
+        let url = try makeDatabase(in: try makeFolder())
+        let notes = try NotesIDTable.resolvedPrimaryKeys(databaseAt: url, primaryKeys: [7, 4, 404], kind: .note)
+        XCTAssertEqual(
+            notes,
+            [7: NotesResolved(scriptID: "x-coredata://\(store)/ICNote/p7", uuid: noteUUID)]
+        )
+        let folders = try NotesIDTable.resolvedPrimaryKeys(databaseAt: url, primaryKeys: [4, 7], kind: .folder)
+        XCTAssertEqual(
+            folders,
+            [4: NotesResolved(scriptID: "x-coredata://\(store)/ICFolder/p4", uuid: folderUUID)]
+        )
+        XCTAssertEqual(try NotesIDTable.resolvedPrimaryKeys(databaseAt: url, primaryKeys: [], kind: .note), [:])
+    }
+
+    func testTheDatabaseMapperResolvesPrimaryKeysThroughTheGrantedFolder() async throws {
+        let folder = try makeFolder()
+        _ = try makeDatabase(in: folder)
+        let mapper = NotesDatabaseIDMapper { read in try read(folder) }
+        let notes = try await mapper.resolvedPrimaryKeys([7, 404], kind: .note)
+        XCTAssertEqual(notes, [7: NotesResolved(scriptID: "x-coredata://\(store)/ICNote/p7", uuid: noteUUID)])
+        let folders = try await mapper.resolvedPrimaryKeys([4], kind: .folder)
+        XCTAssertEqual(folders, [4: NotesResolved(scriptID: "x-coredata://\(store)/ICFolder/p4", uuid: folderUUID)])
+        // Nothing to translate means nothing to open.
+        let none = NotesDatabaseIDMapper { _ in
+            XCTFail("opened the database")
+            return [:]
+        }
+        let empty = try await none.resolvedPrimaryKeys([], kind: .note)
+        XCTAssertEqual(empty, [:])
+    }
+
+    func testReferencesResolvePrimaryKeysAlongsideUUIDsAndScriptIDs() async throws {
+        let script = "x-coredata://\(store)/ICNote/p7"
+        let mapper = FakeNotesIDMapper(uuidByScriptID: [script: noteUUID])
+        let results = await mapper.resolve(
+            [.primaryKey(7), .uuid(noteUUID), .script(script), .primaryKey(404)],
+            kind: .note
+        )
+        XCTAssertEqual(try results[0].get(), NotesResolved(scriptID: script, uuid: noteUUID))
+        XCTAssertEqual(try results[1].get(), NotesResolved(scriptID: script, uuid: noteUUID))
+        XCTAssertEqual(try results[2].get(), NotesResolved(scriptID: script, uuid: nil))
+        XCTAssertThrowsError(try results[3].get()) {
+            XCTAssertTrue("\($0)".contains("no note has the numeric id 404"), "\($0)")
+        }
     }
 
     func testAnOlderNoteOrFolderKeepsItsLowercaseUUIDAndEveryCaseFindsIt() async throws {

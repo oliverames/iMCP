@@ -38,6 +38,7 @@ extension NotesService {
                 mapper: idMapper,
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
+                exportAssetLookup: { try await NotesService.shared.exportAssets(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
                 rich: .live,

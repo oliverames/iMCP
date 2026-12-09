@@ -564,6 +564,7 @@ final class NotesOrganizeTests: XCTestCase {
         attachmentLocator: NotesAttachmentLocator? = nil,
         savedSearchFile: URL? = nil,
         mapper: FakeNotesIDMapper? = nil,
+        exportAssetLookup: NotesExportAssetLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
@@ -582,6 +583,7 @@ final class NotesOrganizeTests: XCTestCase {
                     .appendingPathComponent("imcp-saved-searches-\(UUID().uuidString).json"),
                 mapper: mapper ?? knownIDs,
                 traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
+                exportAssetLookup: exportAssetLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
                 rich: rich,
@@ -1094,6 +1096,206 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
     }
 
+    func testExportToDownloadsAcceptsNumericIdentifiers() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let runner = FakeRunner()
+        let all = tools(runner: runner, downloadsGrant: try downloadsGrant(at: downloads))
+
+        // The engine's identifiers were numeric database keys: "12" is the note whose
+        // scripting id ends in p12, and it mixes freely with UUIDs and scripting ids.
+        let numeric = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "identifiers": [.string("12")],
+        ]).objectValue
+        XCTAssertEqual(numeric?["filename"]?.stringValue, "Plan.md")
+        XCTAssertEqual(numeric?["count"]?.intValue, 1)
+
+        let mixed = try await all["notes_export_to_downloads"]!([
+            "format": "markdown", "ids": [.string("12"), .string(noteUUID), .string(noteID)],
+        ]).objectValue
+        XCTAssertEqual(mixed?["filename"]?.stringValue, "Notes Export.md")
+        XCTAssertEqual(mixed?["count"]?.intValue, 3)
+
+        // A known-shape numeric id with no such note is refused, and reads no note.
+        let reads = runner.recorded.filter { $0.name == "getNote" }.count
+        do {
+            _ = try await all["notes_export_to_downloads"]!([
+                "format": "markdown", "identifiers": [.string("404")],
+            ])
+            XCTFail("an unknown numeric id ran")
+        } catch {
+            XCTAssertTrue("\(error)".contains("numeric id 404"), "\(error)")
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
+    }
+
+    func testExportToDownloadsByFolderIDNamesTheFileForTheFolder() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let runner = FakeRunner()
+        let all = tools(runner: runner, downloadsGrant: try downloadsGrant(at: downloads))
+
+        // folderId 3 is the scripting folder p3, "Work": the file is named for the
+        // folder, not for the number, whichever spelling carries the id.
+        for folderID: Value in [.int(3), .string("3")] {
+            let exported = try await all["notes_export_to_downloads"]!([
+                "format": "markdown", "folderId": folderID,
+            ]).objectValue
+            XCTAssertEqual(exported?["count"]?.intValue, 1, "\(folderID)")
+            XCTAssertTrue(
+                (exported?["filename"]?.stringValue ?? "").hasPrefix("Work"),
+                "\(folderID): \(String(describing: exported))"
+            )
+        }
+
+        // folderId with identifiers, or a negative one, is refused before any read.
+        let reads = runner.recorded.filter { $0.name == "getNote" }.count
+        for arguments: [String: Value] in [
+            ["format": "markdown", "folderId": .int(3), "identifiers": [.string("12")]],
+            ["format": "markdown", "folderId": .int(-1)],
+            ["format": "markdown", "folderId": .string("Work")],
+        ] {
+            do {
+                _ = try await all["notes_export_to_downloads"]!(arguments)
+                XCTFail("folderId ran: \(arguments)")
+            } catch {
+                XCTAssertNotNil(error as? NotesWriteError, "\(error)")
+            }
+        }
+        XCTAssertEqual(runner.recorded.filter { $0.name == "getNote" }.count, reads)
+    }
+
+    func testExportToDownloadsHTMLEmbedsAttachmentsAndNamesWhatItCouldNot() async throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let downloads = root.appendingPathComponent("Downloads")
+        let photo = root.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let runner = FakeRunner(
+            html: "<div><h1>Plan</h1></div><div><img src=\"cid:photo.png\"></div>",
+            attachmentCount: 2
+        )
+        let all = tools(
+            runner: runner,
+            downloadsGrant: try downloadsGrant(at: downloads),
+            exportAssetLookup: { _ in
+                [
+                    NotesExportAsset(
+                        identifier: "E1A5F3B7-0C28-4D96-B4E2-6A9D1C7F3085",
+                        fileName: "photo.png",
+                        url: photo,
+                        typeIdentifier: "public.png"
+                    ),
+                    NotesExportAsset(
+                        identifier: nil,
+                        fileName: "missing.pdf",
+                        url: nil,
+                        typeIdentifier: "com.adobe.pdf"
+                    ),
+                ]
+            }
+        )
+
+        let exported = try await all["notes_export_to_downloads"]!([
+            "format": "html", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(exported?["filename"]?.stringValue, "Plan.html")
+        XCTAssertEqual(
+            exported?["notEmbeddedAttachments"]?.arrayValue?.compactMap(\.stringValue),
+            ["missing.pdf"]
+        )
+        let written = try String(contentsOfFile: try XCTUnwrap(exported?["path"]?.stringValue), encoding: .utf8)
+        XCTAssertTrue(written.contains("data:image/png;base64,UE5HREFUQQ=="), written)
+        XCTAssertFalse(written.contains("cid:photo.png"), written)
+        XCTAssertTrue(written.contains("missing.pdf unavailable"), written)
+
+        // A second HTML export never replaces the first file, embedded or not.
+        let second = try await all["notes_export_to_downloads"]!([
+            "format": "html", "identifiers": [.string(noteUUID)],
+        ]).objectValue
+        XCTAssertEqual(second?["filename"]?.stringValue, "Plan 2.html")
+        XCTAssertEqual(
+            try String(contentsOfFile: try XCTUnwrap(exported?["path"]?.stringValue), encoding: .utf8),
+            written
+        )
+    }
+
+    func testHTMLEmbedderRewritesReferencesAndAppendsUnmatchedFiles() throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = root.appendingPathComponent("photo.png")
+        try Data("PNGDATA".utf8).write(to: photo)
+        let notes = root.appendingPathComponent("notes.txt")
+        try Data("hello".utf8).write(to: notes)
+        let attachmentID = "E1A5F3B7-0C28-4D96-B4E2-6A9D1C7F3085"
+        var embedder = NotesHTMLAssetEmbedder()
+        let html = embedder.embed(
+            bodyHTML: "<div><img src=\"cid:\(attachmentID)\"></div>",
+            assets: [
+                NotesExportAsset(identifier: attachmentID, fileName: "photo.png", url: photo, typeIdentifier: nil),
+                NotesExportAsset(identifier: nil, fileName: "notes.txt", url: notes, typeIdentifier: nil),
+            ]
+        )
+        XCTAssertTrue(html.contains("src=\"data:image/png;base64,UE5HREFUQQ==\""), html)
+        XCTAssertTrue(html.contains("<a href=\"data:text/plain;base64,aGVsbG8=\""), html)
+        XCTAssertTrue(html.contains("notes.txt"), html)
+        XCTAssertEqual(embedder.notEmbeddedAttachments, [])
+        XCTAssertEqual(
+            NotesHTMLAssetEmbedder.mimeType(
+                for: NotesExportAsset(identifier: nil, fileName: "a.jpg", url: nil, typeIdentifier: "public.jpeg")
+            ),
+            "image/jpeg"
+        )
+        XCTAssertEqual(
+            NotesHTMLAssetEmbedder.mimeType(
+                for: NotesExportAsset(identifier: nil, fileName: "a.bin", url: nil, typeIdentifier: nil)
+            ),
+            "application/octet-stream"
+        )
+    }
+
+    func testHTMLEmbedderDegradesMissingOversizedAndPastBudgetFiles() throws {
+        let (root, _, _) = try makeFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let big = root.appendingPathComponent("big.png")
+        try Data(repeating: 0x41, count: 8).write(to: big)
+        let small = root.appendingPathComponent("small.png")
+        try Data("abc".utf8).write(to: small)
+
+        // Over the per-file cap: the body's own reference stays, and the file is named.
+        var capped = NotesHTMLAssetEmbedder(maximumAssetBytes: 4, maximumTotalBytes: 1024)
+        let kept = capped.embed(
+            bodyHTML: "<div><img src=\"cid:big.png\"></div>",
+            assets: [NotesExportAsset(identifier: nil, fileName: "big.png", url: big, typeIdentifier: nil)]
+        )
+        XCTAssertTrue(kept.contains("cid:big.png"), kept)
+        XCTAssertEqual(capped.notEmbeddedAttachments, ["big.png"])
+
+        // Missing file, unmatched: an unavailable figure, as the engine renders.
+        var missing = NotesHTMLAssetEmbedder(maximumAssetBytes: 1024, maximumTotalBytes: 1024)
+        let unavailable = missing.embed(
+            bodyHTML: "<div>text</div>",
+            assets: [NotesExportAsset(identifier: nil, fileName: "gone.pdf", url: nil, typeIdentifier: nil)]
+        )
+        XCTAssertTrue(unavailable.contains("gone.pdf unavailable"), unavailable)
+        XCTAssertEqual(missing.notEmbeddedAttachments, ["gone.pdf"])
+
+        // Past the total budget the second file keeps its reference; the first embeds.
+        var budgeted = NotesHTMLAssetEmbedder(maximumAssetBytes: 1024, maximumTotalBytes: 4)
+        let budgetedHTML = budgeted.embed(
+            bodyHTML: "<div><img src=\"cid:small.png\"><img src=\"cid:big.png\"></div>",
+            assets: [
+                NotesExportAsset(identifier: nil, fileName: "small.png", url: small, typeIdentifier: nil),
+                NotesExportAsset(identifier: nil, fileName: "big.png", url: big, typeIdentifier: nil),
+            ]
+        )
+        XCTAssertTrue(budgetedHTML.contains("data:image/png;base64,YWJj"), budgetedHTML)
+        XCTAssertTrue(budgetedHTML.contains("cid:big.png"), budgetedHTML)
+        XCTAssertEqual(budgeted.notEmbeddedAttachments, ["big.png"])
+    }
+
     func testSaveAttachmentCanWriteInsideDownloads() async throws {
         let (root, folder, _) = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1302,8 +1504,11 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(entries.first?["folder"] as? String, "Work")
         XCTAssertEqual(entries.first?["attachmentCount"] as? Int, 3)
         XCTAssertEqual(entries.first?["markdown"] as? String, "# One\nbody")
+        XCTAssertEqual(entries.first?["identifier"] as? String, noteUUID)
+        XCTAssertEqual(entries.first?["scriptIdentifier"] as? String, noteID)
+        XCTAssertEqual(entries.first?["locked"] as? Bool, false)
 
-        let html = try NotesExporter.downloadsExport([one], as: .html, title: "One")
+        let html = try NotesExporter.downloadsExport([one], as: .html, title: "One").content
         XCTAssertTrue(html.contains("<title>One</title>"), html)
 
         XCTAssertEqual(NotesExporter.downloadsMarkdown([]), "")

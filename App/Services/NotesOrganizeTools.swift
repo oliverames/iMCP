@@ -51,6 +51,12 @@ enum NotesOrganizeTools {
             description:
                 "The note's id: either its UUID (the identifier or @id that any Notes tool returns) or the Notes app's id such as x-coredata://…/ICNote/p12 (scriptIdentifier)"
         )
+    private static let folderIDValue: JSONSchema =
+        .integer(
+            description:
+                "A folder to export, by its numeric folder id (the Z_PK the Notes engine's export took as folderId), in place of ids or folder",
+            minimum: 0
+        )
     private static let changesNotice =
         "Allowed only while iMCP+'s Notes settings allow changes."
     private static let lossNotice =
@@ -66,6 +72,7 @@ enum NotesOrganizeTools {
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
         linkCardLookup: @escaping NotesLinkCardLookup = { _ in [] },
+        exportAssetLookup: NotesExportAssetLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
@@ -83,6 +90,7 @@ enum NotesOrganizeTools {
                 savedSearches: savedSearches,
                 mapper: mapper,
                 traitLookup: traitLookup,
+                exportAssetLookup: exportAssetLookup,
                 attachmentGuard: attachmentGuard,
                 recovery: recovery,
                 rich: rich,
@@ -442,7 +450,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export",
                 description:
-                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes by id (UUID or x-coredata:// id), or give a folder to export its notes, newest first. Markdown notes start with front matter; JSON keeps each note's HTML and plain text.",
+                    "Export notes as JSON, Markdown, or HTML, returned as text. Name the notes by id (UUID, x-coredata:// id, or the numeric id the Notes engine's export took), or give a folder or folderId to export its notes, newest first. Markdown notes start with front matter; JSON keeps each note's HTML and plain text.",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -451,15 +459,16 @@ enum NotesOrganizeTools {
                         ),
                         "ids": .array(
                             description:
-                                "Notes to export, by UUID or x-coredata:// id, at most \(NotesOrganizeInput.maximumBatch)",
+                                "Notes to export, by UUID, x-coredata:// id, or numeric id, at most \(NotesOrganizeInput.maximumBatch)",
                             items: .string()
                         ),
                         "identifiers": .array(
                             description:
-                                "The same notes as ids, under the spelling the Notes engine's export_notes took",
+                                "The same notes as ids, under the spelling the Notes engine's export_notes took (UUID or numeric id)",
                             items: .string()
                         ),
                         "folder": .string(description: "A folder to export, written as Parent/Child, in place of ids"),
+                        "folderId": folderIDValue,
                         "account": accountValue,
                         "limit": .integer(
                             description: "The most notes to export from a folder",
@@ -510,11 +519,37 @@ enum NotesOrganizeTools {
         return format
     }
 
+    /// The numeric folder id an export names (`folderId`, or the engine's `folder_id`):
+    /// an integer, or a string of digits. Nil when neither argument is given.
+    private static func exportFolderID(in arguments: [String: Value]) throws -> Int64? {
+        for name in ["folderId", "folder_id"] {
+            guard let value = arguments[name], !value.isNull else { continue }
+            if let number = value.intValue {
+                guard number >= 0 else { throw NotesWriteError.invalid("folderId must be a non-negative integer") }
+                return Int64(number)
+            }
+            if let text = value.stringValue, let key = NotesReference.primaryKeyID(text) {
+                return key
+            }
+            throw NotesWriteError.invalid("folderId must be a non-negative integer")
+        }
+        return nil
+    }
+
+    /// One exported note as a caller names it for an export: by UUID, by scripting id, or by
+    /// the numeric database key the Notes engine's export identifiers took ("12"). Any other
+    /// text is refused as it is for every other note reference.
+    private static func exportReference(_ text: String) throws -> NotesReference {
+        if let key = NotesReference.primaryKeyID(text) { return .primaryKey(key) }
+        return try NotesReference.parse(text, label: "id", kind: .note)
+    }
+
     /// The notes an export takes, and the title a written export file is named by: the one
     /// note's title, "Notes Export" for several notes, or the folder's name for a folder.
     ///
-    /// Notes are named by ids (or identifiers), at most `maximum`, or by a folder whose
-    /// newest `folderLimitDefault` notes the limit argument can lower.
+    /// Notes are named by ids (or identifiers), at most `maximum`, by a folder, or by a folder's
+    /// numeric id (`folderId`, the integer the Notes engine's export took), whose newest
+    /// `folderLimitDefault` notes the limit argument can lower.
     private static func exportItems(
         from arguments: [String: Value],
         runner: any NotesScriptRunning,
@@ -524,19 +559,45 @@ enum NotesOrganizeTools {
     ) async throws -> (items: [NotesExportItem], baseTitle: String) {
         let givenIDs = try strings("ids", in: arguments)
         let givenIdentifiers = try strings("identifiers", in: arguments)
+        let folderID = try exportFolderID(in: arguments)
+        let folderText = try string("folder", in: arguments)
         let ids: [String]
         let folderTitle: String?
         if givenIDs != nil, givenIdentifiers != nil {
             throw NotesWriteError.invalid("give ids or identifiers, not both")
+        } else if folderID != nil, givenIDs != nil || givenIdentifiers != nil {
+            throw NotesWriteError.invalid("export needs identifiers or folderId, not both")
+        } else if folderID != nil, folderText != nil {
+            throw NotesWriteError.invalid("give folder or folderId, not both")
         } else if let given = givenIDs ?? givenIdentifiers {
-            let references = try NotesOrganizeInput.validatedNoteReferences(given, maximum: maximum)
+            guard !given.isEmpty else { throw NotesWriteError.invalid("ids can't be empty") }
+            guard given.count <= maximum else {
+                throw NotesWriteError.invalid("ids can have at most \(maximum) notes")
+            }
+            let references = try given.map(exportReference)
             var resolved: [String] = []
             for result in await mapper.resolve(references, kind: .note) {
                 resolved.append(try result.get().scriptID)
             }
             ids = resolved
             folderTitle = nil
-        } else if let folder = try string("folder", in: arguments) {
+        } else if let folderID {
+            let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
+            let components = try await NotesFolderResolver.components(
+                forReference: .primaryKey(folderID),
+                account: account,
+                runner: runner,
+                mapper: mapper
+            )
+            let path = NotesFolderPath(components: components)
+            let limit = min(try int("limit", in: arguments) ?? folderLimitDefault, maximum)
+            let fields = try await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.listNotes(account: account, folder: path)
+            )
+            ids = NotesScriptSummary.recent(try NotesScriptSummary.list(from: fields), limit: limit).map(\.id)
+            folderTitle = components.last
+        } else if let folder = folderText {
             let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
             let path = try await NotesFolderResolver.resolvedPath(
                 try NotesOrganizeInput.requiredFolderPath(folder),
@@ -551,7 +612,7 @@ enum NotesOrganizeTools {
             ids = NotesScriptSummary.recent(try NotesScriptSummary.list(from: fields), limit: limit).map(\.id)
             folderTitle = path.components.last ?? folder
         } else {
-            throw NotesWriteError.invalid("give ids or a folder")
+            throw NotesWriteError.invalid("give ids, a folder, or folderId")
         }
         var notes: [NotesScriptNote] = []
         for id in ids { notes.append(try await fetchNote(id, runner: runner)) }
@@ -588,6 +649,7 @@ enum NotesOrganizeTools {
         savedSearches: NotesSavedSearchStore = NotesSavedSearchStore(),
         mapper: any NotesIDMapping,
         traitLookup: @escaping NotesTraitLookup,
+        exportAssetLookup: NotesExportAssetLookup? = nil,
         attachmentGuard: NotesAttachmentGuard = .unreadable,
         recovery: any NotesRecovering = NotesRecoveryUnavailable(),
         rich: NotesRichRewrite? = nil,
@@ -1660,7 +1722,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_export_to_downloads",
                 description:
-                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file's contents take the Notes engine's export shapes: Markdown headed by each note's title, id, folder, and modified date, and JSON as a format/count/notes envelope. Name the notes by id (UUID or x-coredata:// id), or give a folder to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
+                    "Export notes to a new Markdown, HTML, or JSON file in the person's real Downloads folder (\(downloadsGrant.expectedFolder.path)), up to \(NotesExportLimits.maximumNotes) notes, and never replace a file: a name that is taken gets \" 2\", \" 3\", and so on. The write goes through the Downloads folder grant in iMCP+ Settings (Notes), and is refused while there is none; it never falls back to iMCP+'s own container. The file's contents take the Notes engine's export shapes: Markdown headed by each note's title, id, folder, and modified date, JSON as a format/count/notes envelope, and HTML with each note's attachment files embedded as data (a file that is missing or too large keeps its reference and is named in notEmbeddedAttachments). Name the notes by id (UUID, x-coredata:// id, or the numeric id the engine's export took), or give a folder or folderId to export its notes, newest first. One note names the file for its title, several notes name it Notes Export, and a folder names it for the folder. This is iMCP+'s own answer to the Notes engine's notes_export_notes tool, which it replaces. \(changesNotice)",
                 inputSchema: .object(
                     properties: [
                         "format": .string(
@@ -1669,15 +1731,16 @@ enum NotesOrganizeTools {
                         ),
                         "ids": .array(
                             description:
-                                "Notes to export, by UUID or x-coredata:// id, at most \(NotesExportLimits.maximumNotes)",
+                                "Notes to export, by UUID, x-coredata:// id, or numeric id, at most \(NotesExportLimits.maximumNotes)",
                             items: .string()
                         ),
                         "identifiers": .array(
                             description:
-                                "The same notes as ids, under the spelling the Notes engine's export_notes took",
+                                "The same notes as ids, under the spelling the Notes engine's export_notes took (UUID or numeric id)",
                             items: .string()
                         ),
                         "folder": .string(description: "A folder to export, written as Parent/Child, in place of ids"),
+                        "folderId": folderIDValue,
                         "account": accountValue,
                         "limit": .integer(
                             description: "The most notes to export from a folder",
@@ -1707,11 +1770,28 @@ enum NotesOrganizeTools {
                     maximum: NotesExportLimits.maximumNotes,
                     folderLimitDefault: NotesExportLimits.maximumNotes
                 )
-                let content = try NotesExporter.downloadsExport(
+                var assetsByNoteID: [String: [NotesExportAsset]] = [:]
+                var notEmbedded: [String] = []
+                if format == .html, let exportAssetLookup {
+                    for item in selection.items where !item.isPasswordProtected && item.attachmentCount > 0 {
+                        do {
+                            assetsByNoteID[item.id] = try await exportAssetLookup(item.id)
+                        } catch {
+                            // The references stay, and the note is named in the result.
+                            if !notEmbedded.contains(item.title) { notEmbedded.append(item.title) }
+                        }
+                    }
+                }
+                let exported = try NotesExporter.downloadsExport(
                     selection.items,
                     as: format,
-                    title: selection.baseTitle
+                    title: selection.baseTitle,
+                    assetsByNoteID: assetsByNoteID
                 )
+                for name in exported.notEmbeddedAttachments where !notEmbedded.contains(name) {
+                    notEmbedded.append(name)
+                }
+                let content = exported.content
                 guard content.utf8.count <= NotesExportLimits.maximumBytes else {
                     throw NotesWriteError.invalid("This export is larger than 96 MiB; export fewer notes at a time.")
                 }
@@ -1719,12 +1799,16 @@ enum NotesOrganizeTools {
                 let written = try await withDownloadsGrant(downloadsGrant) { folder in
                     try NotesDownloadsWriter(directory: folder).write(Data(content.utf8), named: filename)
                 }
-                return [
+                var result: [String: Value] = [
                     "path": .string(written.path),
                     "filename": .string(written.lastPathComponent),
                     "format": .string(format.rawValue),
                     "count": .int(selection.items.count),
-                ] as Value
+                ]
+                if !notEmbedded.isEmpty {
+                    result["notEmbeddedAttachments"] = .array(notEmbedded.map(Value.string))
+                }
+                return Value.object(result)
             },
 
             Tool(
