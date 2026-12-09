@@ -30,7 +30,8 @@ Apple's private frameworks and private API use belong to this fork only:
 - **ReminderKit**: `reminders_tags`, `reminders_add_link`, `reminders_flag`,
   `reminders_get_private`, `reminders_sections`, `reminders_subtasks`,
   `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,
-  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_recently_deleted`.
+  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_recently_deleted`,
+  `reminders_flagged`, `reminders_urgent`.
 
 Pull requests to `mattt/iMCP` carry public frameworks (EventKit, Notes scripting,
 AppleScript, and the rest). When a branch has a private commit, that commit stays on an
@@ -67,9 +68,9 @@ The fork carries work that is not going upstream:
 - **Private APIs**: NotesShared (`NotesPrivate`, `NotesPrivateTools`,
   `NotesSharedBridge.m`, the home-relative-path read-write entitlement) and
   ReminderKit (`RemindersPrivate`, `RemindersPrivateTools`, `RemindersLists`,
-  `RemindersMigration`, `RemindersDeepLink`, `RemindersShow`, and the bridge in `ReminderKitBridge.m`,
+  `RemindersMigration`, `RemindersRecord`, `RemindersDeepLink`, `RemindersShow`, and the bridge in `ReminderKitBridge.m`,
   `ReminderKitBridgeInternal.h`, `ReminderKitCore.m`, `ReminderKitReading.m`,
-  `ReminderKitReminders.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
+  `ReminderKitReminders.m`, `ReminderKitRecords.m`, `ReminderKitSections.m`, `ReminderKitLists.m`,
   `ReminderKitGroups.m`, `ReminderKitSmartLists.m`, `ReminderKitProbe.m`, and
   `ReminderKitDebug.m`). The list options on `reminders_lists_create` and
   `reminders_lists_update` in `Reminders.swift` stay on the fork too; EventKit-only

@@ -36,7 +36,14 @@ enum RemindersMigration {
             Step(engineTool: "remctl_get_list", replacements: ["reminders_sharees"]),
             Step(engineTool: "remctl_read", replacements: ["reminders_sharees", "reminders_list_icons"]),
             Step(engineTool: "remctl_run", replacements: ["reminders_list_pin"]),
-        ]
+        ],
+        // M2: the complete record and the flagged and urgent views. Today, upcoming, and overdue already
+        // existed natively, so their switches stay as they are. Flagging was the engine's flagged tool,
+        // and the urgent view was one of the read-only command line's commands.
+        2: [
+            Step(engineTool: "remctl_flagged", replacements: ["reminders_flagged"]),
+            Step(engineTool: "remctl_read", replacements: ["reminders_urgent"]),
+        ],
     ]
 
     /// The newest step.

@@ -413,6 +413,7 @@ final class RemindersListsTests: XCTestCase {
             RemindersPrivateTools.smartListsTool(defaults: defaults),
             RemindersPrivateTools.templatesTool(defaults: defaults), RemindersPrivateTools.restore,
             RemindersPrivateTools.listSharing, RemindersPrivateTools.recentlyDeleted,
+            RemindersPrivateTools.flagged { .null }, RemindersPrivateTools.urgent { .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
         let samples = writeSamples()

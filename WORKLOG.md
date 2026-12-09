@@ -1,3 +1,13 @@
+## 2026-12-08 - Reminders M2: complete record and views
+
+**What changed**: Finished the M2 WIP on `reminders-m2-wip`, rebased onto 53fd33d: one complete record for `reminders_get`, `reminders_search`, `reminders_fetch`, and the today, upcoming, and overdue views (`RemindersRecord`, `ReminderKitRecords.m`): tags, rich links, flag, urgent, section, parent, subtask count, all recurrence rules, display date, and `deepLink`. New `reminders_flagged` and `reminders_urgent` views; `reminders_tags` with no list totals tags across the account; search matches saved links. Today, upcoming, overdue, and flagged place reminders at their display date. The engine's numbered today, upcoming, overdue, and flagged tools are covered (stage A); the flagged engine tool takes the numbered name. Switch migration step 2 starts `reminders_flagged` and `reminders_urgent` off when the tools they replace were off.
+
+**Verified**: imcp-serverTests RemindersRecord, RemindersQuery, RemindersPrivate, RemindersLists, RemindersEngineRetirement, RemindersMigration, Engine, and EngineGuard classes: 235 of 235 passed; iMCP scheme builds; `swift format lint --strict` clean on changed files. Engines reassembled for the manifest change.
+
+**Not verified**: nothing ran against Reminders (live checks deferred to #13): the section data view in the sandboxed app, flagged and urgent membership against the engine, display-date placement, link search, and account-wide tag totals all need a throwaway-list run.
+
+---
+
 ## 2026-12-08 - iMCP+ 2.0.0 Beta 2
 
 **What changed**: Merged upstream 1.9.1 (23d27c5); Messages keeps the fork's store. Reminders M0 landed (0ec8e79). About panel, copyright, LICENSE, README and THIRD-PARTY-NOTICES credit Ames Consulting as maker and Mattt's iMCP as the original, with every Swift package license (6df1a80). Released 2.0.0-beta.2 (4e622a2, build 38) on GitHub and TestFlight iOS; both Macs run a local beta 2 with the Helper and the old Python Reminders engine. imcp.dev serves the new icon.

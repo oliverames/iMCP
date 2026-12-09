@@ -234,9 +234,9 @@ final class RemindersPrivateTests: XCTestCase {
         assertFails("reminders_tags", ["action": "clear", "id": id1, "tags": ["a"]], code: "invalid_arguments")
     }
 
-    func testTagsListNeedsAListAndNotBoth() throws {
+    func testTagsListUsesTheAccountWhenNoListIsGiven() throws {
         XCTAssertEqual(try request("reminders_tags", ["action": "list", "list": "Work"]).action, "tags.list")
-        assertFails("reminders_tags", ["action": "list"], code: "missing_list")
+        XCTAssertEqual(try request("reminders_tags", ["action": "list"]).action, "tags.all")
         assertFails("reminders_tags", ["action": "list", "list": "Work", "list_id": id1], code: "conflicting_list")
         assertFails(
             "reminders_tags",
@@ -749,6 +749,8 @@ final class RemindersPrivateTests: XCTestCase {
             RemindersPrivateTools.sharees,
             RemindersPrivateTools.listSharing,
             RemindersPrivateTools.recentlyDeleted,
+            RemindersPrivateTools.flagged { .null },
+            RemindersPrivateTools.urgent { .null },
         ]
         XCTAssertEqual(Set(tools.map(\.name)), RemindersPrivate.toolNames)
     }
@@ -1166,7 +1168,9 @@ final class RemindersPrivateTests: XCTestCase {
 
     func testStatusCountsTheEnginesSwitchesToo() {
         let off: Set<String> = ["reminders_update", "reminders_today_numbered", "notes_search"]
-        let names = ["reminders_update", "reminders_create", "reminders_today_numbered", "reminders_read", "notes_search"]
+        let names = [
+            "reminders_update", "reminders_create", "reminders_today_numbered", "reminders_read", "notes_search",
+        ]
         XCTAssertEqual(
             RemindersStatus.switchedOff(among: names, isDisabled: { off.contains($0) }),
             ["reminders_update", "reminders_today_numbered"]

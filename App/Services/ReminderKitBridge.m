@@ -21,6 +21,7 @@
 //   ReminderKitCore.m            errors, framework loading, the store, lookup helpers
 //   ReminderKitReading.m         reminders, lists, groups, smart lists, templates as dictionaries
 //   ReminderKitReminders.m       tags, links, flags, subtasks, Recently Deleted, restore
+//   ReminderKitRecords.m         many reminders at once: private fields, flagged, links, account tags
 //   ReminderKitSections.m        list sections
 //   ReminderKitLists.m           list details, appearance, Groceries, pinning, sharees, sharing
 //   ReminderKitGroups.m          list groups
@@ -56,6 +57,10 @@
         for (NSString *k in [counts.allKeys sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)]) [out addObject:@{ @"tag" : k, @"reminders" : counts[k] }];
         return @{ @"list" : @{ @"id" : rkIdOf(list), @"name" : rkNameOf(list) }, @"tags" : out };
     }
+    if ([action isEqualToString:@"tags.all"]) return rkActionAllTags(args);
+    if ([action isEqualToString:@"reminders.records"]) return rkActionRecords(args);
+    if ([action isEqualToString:@"reminders.flagged"]) return rkActionFlaggedIDs(args);
+    if ([action isEqualToString:@"reminders.links"]) return rkActionLinksIndex(args);
     if ([action isEqualToString:@"link.add"]) return rkActionLinkAdd(args);
     if ([action isEqualToString:@"flags"]) return rkActionFlags(args);
     if ([action isEqualToString:@"sections"]) return rkActionSections(args);

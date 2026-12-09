@@ -420,7 +420,8 @@ final class RemindersService: Service {
 
         Tool(
             name: "reminders_fetch",
-            description: "Get reminders from the reminders app with flexible filtering options",
+            description:
+                "Get reminders from the reminders app with flexible filtering options. With Private Reminders features on, up to 200 matches also carry tags, links, flag, urgent state, section, and parent.",
             inputSchema: .object(
                 properties: [
                     "completed": .boolean(
@@ -522,7 +523,12 @@ final class RemindersService: Service {
                 }
             }
 
-            return JSONLDGraph(try filteredReminders.map { try self.payload(for: $0, isListItem: true) })
+            let records = try await self.completeRecords(
+                filteredReminders,
+                limit: Self.fetchEnrichLimit,
+                base: { try self.payload(for: $0, isListItem: true) }
+            )
+            return JSONLDGraph(records.items)
         }
 
         Tool(
@@ -787,7 +793,8 @@ final class RemindersService: Service {
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
-                        description: "Identifier of the reminder to delete, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
+                        description:
+                            "Identifier of the reminder to delete, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
                     )
                 ],
                 required: ["identifier"],
@@ -1115,7 +1122,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_today",
             description:
-                "Incomplete reminders due today, plus overdue ones unless include_overdue is false. Sorted by due date.",
+                "Incomplete reminders due today, plus overdue ones unless include_overdue is false. Placed at the display date when a reminder has one, and sorted by it. Each is the complete reminder record (tags, links, flag, urgent state, section, and subtask count with Private Reminders features on).",
             inputSchema: .object(
                 properties: [
                     "include_overdue": .boolean(
@@ -1136,7 +1143,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_upcoming",
             description:
-                "Incomplete reminders due from the start of today through the end of the day `days` days ahead (days 1 covers today and tomorrow). Sorted by due date.",
+                "Incomplete reminders due from the start of today through the end of the day `days` days ahead (days 1 covers today and tomorrow). Placed at the display date when a reminder has one, and sorted by it. Each is the complete reminder record.",
             inputSchema: .object(
                 properties: [
                     "days": .integer(
@@ -1167,7 +1174,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_overdue",
             description:
-                "Incomplete reminders that are overdue: an all-day reminder due before today, or a timed one whose time has passed. Sorted by due date.",
+                "Incomplete reminders that are overdue: an all-day reminder due before today, or a timed one whose time has passed. Placed at the display date when a reminder has one, and sorted by it. Each is the complete reminder record.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(
                 title: "Overdue Reminders",
@@ -1183,10 +1190,10 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_search",
             description:
-                "Search reminder titles, notes, and URLs. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
+                "Search reminder titles, notes, URLs, and (with Private Reminders features on) saved links. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
             inputSchema: .object(
                 properties: [
-                    "query": .string(description: "Text to find in titles, notes, or URLs"),
+                    "query": .string(description: "Text to find in titles, notes, URLs, or saved links"),
                     "include_completed": .boolean(
                         description: "Also search completed reminders (default false)",
                         default: .bool(false)
@@ -1242,6 +1249,11 @@ final class RemindersService: Service {
             let reminders = try await self.fetch(
                 self.eventStore.predicateForReminders(in: calendars)
             )
+            // A saved link is ReminderKit's, so it is searched only while the private features are on.
+            let linked = await RemindersPrivate.linkMatches(
+                query: query,
+                listIDs: calendars.map(\.calendarIdentifier)
+            )
             let matches =
                 reminders
                 .filter { includeCompleted || !$0.isCompleted }
@@ -1249,7 +1261,7 @@ final class RemindersService: Service {
                     RemindersQuery.matches(
                         query: query,
                         fields: [$0.title, $0.notes, $0.url?.absoluteString]
-                    )
+                    ) || linked.contains($0.calendarItemIdentifier.lowercased())
                 }
                 .sorted {
                     let lhs = $0.creationDate ?? .distantPast
@@ -1258,25 +1270,30 @@ final class RemindersService: Service {
                         ? $0.calendarItemIdentifier < $1.calendarItemIdentifier : lhs > rhs
                 }
             let page = RemindersQuery.page(matches, limit: paging.limit, offset: paging.offset)
-            return Value.object([
-                "items": .array(page.items.map { self.detail(for: $0) }),
-                "count": .int(page.count),
-                "total": .int(page.total),
-                "offset": .int(page.offset),
-                "limit": .int(page.limit),
-                "hasMore": .bool(page.hasMore),
-                "nextOffset": page.nextOffset.map { .int($0) } ?? .null,
-            ])
+            let records = try await self.completeRecords(page.items)
+            return Self.withNote(
+                Value.object([
+                    "items": .array(records.items),
+                    "count": .int(page.count),
+                    "total": .int(page.total),
+                    "offset": .int(page.offset),
+                    "limit": .int(page.limit),
+                    "hasMore": .bool(page.hasMore),
+                    "nextOffset": page.nextOffset.map { .int($0) } ?? .null,
+                ]),
+                records.note
+            )
         }
 
         Tool(
             name: "reminders_get",
             description:
-                "Get one reminder by identifier with every field: list, notes, dates, all-day flag, priority, URL, alarms (relative, absolute, location), recurrence, and completion.",
+                "Get one reminder by identifier with every field: list, notes, dates, display date, all-day flag, priority, URL, alarms (relative, absolute, location), every recurrence rule, and completion. With Private Reminders features on it also has tags, links, flag, urgent state, section, parent, and its subtasks with their own fields.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
-                        description: "Reminder identifier, as returned by any reminders tool, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
+                        description:
+                            "Reminder identifier, as returned by any reminders tool, or its deepLink (x-apple-reminderkit://REMCDReminder/<UUID>)"
                     )
                 ],
                 required: ["identifier"],
@@ -1298,7 +1315,8 @@ final class RemindersService: Service {
             if let list = reminder.calendar {
                 try self.listSelectionStore.selection.require(list)
             }
-            return self.detail(for: reminder)
+            let record = try await self.completeRecords([reminder], withSubtasks: true)
+            return Self.withNote(record.items.first ?? self.detail(for: reminder), record.note)
         }
 
         Tool(
@@ -1766,6 +1784,8 @@ final class RemindersService: Service {
         RemindersPrivateTools.templates
         RemindersPrivateTools.recentlyDeleted
         RemindersPrivateTools.restore
+        RemindersPrivateTools.flagged { try await self.flaggedView(urgent: false) }
+        RemindersPrivateTools.urgent { try await self.flaggedView(urgent: true) }
     }
 
     // MARK: - Shared helpers for the views, search, and batch tools
@@ -2006,38 +2026,164 @@ final class RemindersService: Service {
         guard !lists.isEmpty else {
             return Value.object(["items": .array([]), "count": .int(0)])
         }
-        // Over-fetch to the end of the window and decide each reminder's
+        // Over-fetch past the end of the window and decide each reminder's
         // view locally, so all-day and timed reminders follow the same rules.
+        // A reminder shown at an alarm later than its due time is fetched with a day to spare.
+        let fetchEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end
         let reminders = try await fetch(
             eventStore.predicateForIncompleteReminders(
                 withDueDateStarting: nil,
-                ending: end,
+                ending: fetchEnd,
                 calendars: lists
             )
         )
-        let selected = reminders.filter { reminder in
-            let due = reminder.dueDateComponents
+        let placed = reminders.map {
+            (
+                reminder: $0,
+                shown: RemindersRecord.shown(
+                    due: $0.dueDateComponents,
+                    absoluteAlarms: Self.absoluteAlarms($0),
+                    calendar: calendar
+                )
+            )
+        }
+        let selected = placed.filter { entry in
             switch kind {
             case .today(let includeOverdue):
-                return RemindersQuery.Views.isDueToday(due, now: now, calendar: calendar)
+                return RemindersQuery.Views.isDueToday(entry.shown, now: now, calendar: calendar)
                     || (includeOverdue
-                        && RemindersQuery.Views.isOverdue(due, now: now, calendar: calendar))
+                        && RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar))
             case .upcoming(let days):
-                return RemindersQuery.Views.isUpcoming(due, days: days, now: now, calendar: calendar)
+                return RemindersQuery.Views.isUpcoming(entry.shown, days: days, now: now, calendar: calendar)
             case .overdue:
-                return RemindersQuery.Views.isOverdue(due, now: now, calendar: calendar)
+                return RemindersQuery.Views.isOverdue(entry.shown, now: now, calendar: calendar)
             }
         }
         .sorted {
-            let lhs = RemindersQuery.Views.dueDate(of: $0.dueDateComponents ?? DateComponents(), calendar: calendar)
-            let rhs = RemindersQuery.Views.dueDate(of: $1.dueDateComponents ?? DateComponents(), calendar: calendar)
-            return (lhs ?? .distantFuture, $0.calendarItemIdentifier)
-                < (rhs ?? .distantFuture, $1.calendarItemIdentifier)
+            RemindersRecord.viewOrder(
+                ($0.shown, $0.reminder.calendarItemIdentifier),
+                ($1.shown, $1.reminder.calendarItemIdentifier),
+                calendar: calendar
+            )
         }
-        return Value.object([
-            "items": .array(selected.map { detail(for: $0) }),
-            "count": .int(selected.count),
-        ])
+        let records = try await completeRecords(selected.map(\.reminder))
+        return Self.withNote(
+            Value.object(["items": .array(records.items), "count": .int(selected.count)]),
+            records.note
+        )
+    }
+
+    /// The flagged or urgent reminders in the lists that clients may see, complete records, by due date.
+    /// Both need ReminderKit, so they refuse while Private Reminders features is off.
+    private func flaggedView(urgent: Bool) async throws -> Value {
+        try await requireAccess()
+        let ids = try await RemindersPrivate.flaggedIDs(urgent: urgent)
+        let shared = Set(sharedLists().map(\.calendarIdentifier))
+        var seen = Set<String>()
+        var reminders: [EKReminder] = []
+        for id in ids where seen.insert(id.lowercased()).inserted {
+            guard let reminder = eventStore.calendarItem(withIdentifier: id) as? EKReminder,
+                !reminder.isCompleted, let list = reminder.calendar, shared.contains(list.calendarIdentifier)
+            else { continue }
+            reminders.append(reminder)
+        }
+        let calendar = Calendar.current
+        reminders.sort {
+            RemindersRecord.flaggedOrder(
+                ($0.dueDateComponents, $0.calendarItemIdentifier),
+                ($1.dueDateComponents, $1.calendarItemIdentifier),
+                calendar: calendar
+            )
+        }
+        let records = try await completeRecords(reminders)
+        return Self.withNote(
+            Value.object(["items": .array(records.items), "count": .int(reminders.count)]),
+            records.note
+        )
+    }
+
+    private static func absoluteAlarms(_ reminder: EKReminder) -> [Date] {
+        (reminder.alarms ?? []).compactMap(\.absoluteDate)
+    }
+
+    /// How many reminders `reminders_fetch` adds ReminderKit's fields to. Past it, reading each one costs too much.
+    static let fetchEnrichLimit = 200
+    /// How many reminders a view or a search page adds them to.
+    static let enrichLimit = 500
+
+    /// The complete record for each reminder: what EventKit says, plus what ReminderKit adds while
+    /// Private Reminders features is on (tags, links, flag, urgent state, section, parent, subtask count,
+    /// and with `withSubtasks` each subtask's own fields). Without ReminderKit the records are EventKit's alone
+    /// and the note says why. Reminders past `limit` get EventKit's fields alone, which the note says.
+    private func completeRecords(
+        _ reminders: [EKReminder],
+        withSubtasks: Bool = false,
+        limit: Int = RemindersService.enrichLimit,
+        base: ((EKReminder) throws -> Value)? = nil
+    ) async throws -> (items: [Value], note: String?) {
+        let build = base ?? { self.detail(for: $0) }
+        let covered = Array(reminders.prefix(limit))
+        let fetched = await RemindersPrivate.details(ids: covered.map(\.calendarItemIdentifier))
+        var subtaskRecords: [String: Value] = [:]
+        if withSubtasks, let rows = fetched.rows {
+            let children = covered.flatMap { rows[$0.calendarItemIdentifier.lowercased()]?.subtaskIds ?? [] }
+                .compactMap { eventStore.calendarItem(withIdentifier: $0) as? EKReminder }
+                .filter { listRefusal(for: $0) == nil }
+            let childDetails = await RemindersPrivate.details(ids: children.map(\.calendarItemIdentifier))
+            for child in children {
+                subtaskRecords[child.calendarItemIdentifier.lowercased()] = Self.merged(
+                    detail(for: child),
+                    with: childDetails.rows?[child.calendarItemIdentifier.lowercased()]
+                )
+            }
+        }
+        var items: [Value] = []
+        for reminder in reminders {
+            let record = try build(reminder)
+            let key = reminder.calendarItemIdentifier.lowercased()
+            guard let rows = fetched.rows, let details = rows[key] else {
+                items.append(record)
+                continue
+            }
+            let subtasks =
+                withSubtasks ? (details.subtaskIds ?? []).compactMap { subtaskRecords[$0.lowercased()] } : nil
+            items.append(Self.merged(record, with: details, subtasks: subtasks))
+        }
+        var note = fetched.note
+        if note == nil, reminders.count > covered.count {
+            note =
+                "Tags, links, flag, urgent state, section, and subtasks cover the first \(covered.count) of \(reminders.count) reminders; the rest have EventKit's fields only."
+        }
+        return (items, note)
+    }
+
+    /// A record with ReminderKit's fields added. Empty tags and links are left out, as the engine leaves them out.
+    static func merged(_ record: Value, with details: RemindersRecord.Details?, subtasks: [Value]? = nil) -> Value {
+        guard case .object(var fields) = record, let details else { return record }
+        if !details.tags.isEmpty { fields["tags"] = .array(details.tags.map { .string($0) }) }
+        if !details.links.isEmpty { fields["links"] = .array(details.links.map { .string($0) }) }
+        fields["flagged"] = .bool(details.flagged)
+        fields["urgent"] = .bool(details.urgent)
+        fields["isSubtask"] = .bool(details.parentId != nil)
+        if let parent = details.parentId {
+            fields["parentId"] = .string(parent)
+            fields["parentDeepLink"] = .string(RemindersDeepLink.link(for: parent))
+        }
+        if let section = details.section {
+            var row: [String: Value] = ["name": .string(section.name)]
+            if let id = section.id { row["id"] = .string(id) }
+            fields["section"] = .object(row)
+        }
+        if let ids = details.subtaskIds { fields["subtaskCount"] = .int(ids.count) }
+        if let subtasks, !subtasks.isEmpty { fields["subtasks"] = .array(subtasks) }
+        return .object(fields)
+    }
+
+    /// A result with the reason that ReminderKit's fields are missing or partial, when there is one.
+    static func withNote(_ result: Value, _ note: String?) -> Value {
+        guard let note, case .object(var fields) = result else { return result }
+        fields["privateNote"] = .string(note)
+        return .object(fields)
     }
 
     /// Local wall-clock text for a due date: a bare date for an all-day
@@ -2082,8 +2228,18 @@ final class RemindersService: Service {
         if let modified = reminder.lastModifiedDate {
             fields["modifiedAt"] = .string(Self.iso8601String(modified))
         }
+        if let display = RemindersRecord.displayComponents(
+            due: reminder.dueDateComponents,
+            absoluteAlarms: Self.absoluteAlarms(reminder),
+            calendar: Calendar.current
+        ), let text = Self.dueString(display) {
+            fields["displayDate"] = .string(text)
+        }
         if let rule = reminder.recurrenceRules?.first {
             fields["recurrence"] = Self.value(for: rule)
+        }
+        if let rules = reminder.recurrenceRules, !rules.isEmpty {
+            fields["recurrences"] = .array(rules.map { Self.value(for: $0) })
         }
         let alarms = (reminder.alarms ?? []).map { Self.value(for: $0) }
         if !alarms.isEmpty { fields["alarms"] = .array(alarms) }
@@ -2748,6 +2904,9 @@ final class RemindersService: Service {
 
         if let recurrenceRule = reminder.recurrenceRules?.first {
             fields["recurrence"] = Self.value(for: recurrenceRule)
+        }
+        if let rules = reminder.recurrenceRules, !rules.isEmpty {
+            fields["recurrences"] = .array(rules.map { Self.value(for: $0) })
         }
 
         return .object(fields)

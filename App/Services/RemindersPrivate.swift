@@ -29,6 +29,7 @@ enum RemindersPrivate {
         "reminders_sections", "reminders_subtasks", "reminders_list_appearance", "reminders_groups",
         "reminders_smart_lists", "reminders_templates", "reminders_restore", "reminders_list_pin",
         "reminders_sharees", "reminders_list_sharing", "reminders_recently_deleted",
+        "reminders_flagged", "reminders_urgent",
     ]
 
     /// Which of the tools offered to a client count as covering an engine tool.
@@ -182,6 +183,15 @@ enum RemindersPrivate {
         case "reminders_get_private":
             try reject(args, allowed: ["id"])
             return Request(action: "reminder.info", args: ["id": try identifier(args, "id")!])
+        case "reminders_flagged", "reminders_urgent":
+            try reject(args, allowed: [])
+            return Request(action: flaggedAction, args: ["kind": tool == "reminders_urgent" ? "urgent" : "flagged"])
+        case recordsTool:
+            try reject(args, allowed: ["ids", "fields"])
+            return Request(action: recordsAction, args: args)
+        case linksTool:
+            try reject(args, allowed: ["list_ids"])
+            return Request(action: linksAction, args: args)
         case "reminders_sections": return try sections(args)
         case "reminders_subtasks": return try subtasks(args)
         case "reminders_list_appearance": return try appearance(args)
@@ -219,6 +229,8 @@ enum RemindersPrivate {
         try reject(args, allowed: ["action", "id", "tags", "list", "list_id"])
         let action = try oneOf(args, "action", ["list", "add", "set", "remove", "clear"])
         if action == "list" {
+            // Without a list, the tags in use across the account.
+            if args["list"] == nil && args["list_id"] == nil { return Request(action: accountTagsAction, args: [:]) }
             return Request(action: "tags.list", args: try listSelector(args))
         }
         if args["list"] != nil || args["list_id"] != nil {
@@ -925,7 +937,7 @@ enum RemindersPrivate {
     /// The tools that only read, whatever they are called with.
     static let readOnlyTools: Set<String> = [
         "reminders_get_private", "reminders_sharees", "reminders_lists", "reminders_lists_get",
-        "reminders_recently_deleted",
+        "reminders_recently_deleted", "reminders_flagged", "reminders_urgent", "reminders_records", "reminders_links",
     ]
 
     /// Which tool calls write. `list` and `get` style calls only read.
@@ -1047,6 +1059,7 @@ enum RemindersPrivate {
             reply = try await performer(request)
         }
         var result = RemindersLists.addingGroupTotals(gate.filter(reply))
+        if request.action == accountTagsAction { result = RemindersRecord.accountTags(result) }
         if request.action == deletedAction {
             result = pageOfDeleted(
                 result,
@@ -1429,7 +1442,10 @@ enum RemindersStatus {
             "lists": inputs.lists.map {
                 ["total": .int($0.total), "shared": .int($0.shared), "hidden": .int($0.total - $0.shared)]
             }
-                ?? ["total": .null, "shared": .null, "hidden": .null, "note": "Reminders access is needed to count lists."],
+                ?? [
+                    "total": .null, "shared": .null, "hidden": .null,
+                    "note": "Reminders access is needed to count lists.",
+                ],
             "privateFeatures": [
                 "enabled": .bool(inputs.privateEnabled),
                 "reminderKit": check,
@@ -1468,5 +1484,95 @@ enum RemindersStatus {
         } catch {
             return .failed(code: "probe_failed", message: "\(error)")
         }
+    }
+}
+
+// MARK: - Reading many reminders at once
+
+extension RemindersPrivate {
+    static let flaggedAction = "reminders.flagged"
+    static let recordsAction = "reminders.records"
+    static let linksAction = "reminders.links"
+    static let accountTagsAction = "tags.all"
+    /// The internal tools that the complete record reads through, so a read passes the same checks as any private call.
+    /// They are never listed.
+    static let recordsTool = "reminders_records"
+    static let linksTool = "reminders_links"
+    /// The reminders that the bridge reads in one call.
+    static let recordBatch = 100
+
+    /// What ReminderKit adds to these reminders, by lowercased identifier, or `nil` and why not.
+    /// It never throws: the reminders are still returned from EventKit alone.
+    static func details(
+        ids: [String],
+        fields: [String] = [],
+        defaults: UserDefaults = .standard,
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
+    ) async -> (rows: [String: RemindersRecord.Details]?, note: String?) {
+        guard isEnabled(defaults: defaults) else { return (nil, RemindersRecord.privateOffNote) }
+        var rows: [String: RemindersRecord.Details] = [:]
+        var start = 0
+        while start < ids.count {
+            let batch = Array(ids[start ..< min(start + recordBatch, ids.count)])
+            start += recordBatch
+            var arguments: [String: Any] = ["ids": batch]
+            if !fields.isEmpty { arguments["fields"] = fields }
+            do {
+                let reply = try await run(
+                    tool: recordsTool,
+                    arguments: arguments,
+                    defaults: defaults,
+                    performer: performer,
+                    listGate: .open
+                )
+                rows.merge(RemindersRecord.detailsByID(reply)) { $1 }
+            } catch let error as RemindersInputError {
+                return (nil, "\(error.message) (\(error.code))")
+            } catch {
+                return (nil, "ReminderKit could not be read: \(error)")
+            }
+        }
+        return (rows, nil)
+    }
+
+    /// The identifiers of the incomplete reminders that carry the flag, or with `urgent` true the urgent state.
+    static func flaggedIDs(
+        urgent: Bool,
+        defaults: UserDefaults = .standard,
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
+    ) async throws -> [String] {
+        let reply = try await run(
+            tool: urgent ? "reminders_urgent" : "reminders_flagged",
+            arguments: [:],
+            defaults: defaults,
+            performer: performer,
+            listGate: .open
+        )
+        return (reply["ids"] as? [String]) ?? []
+    }
+
+    /// The lowercased identifiers of the reminders in these lists with a rich link that matches the query.
+    static func linkMatches(
+        query: String,
+        listIDs: [String],
+        defaults: UserDefaults = .standard,
+        performer: (Request) async throws -> [String: Any] = { try await RemindersPrivate.perform($0) }
+    ) async -> Set<String> {
+        guard isEnabled(defaults: defaults), !listIDs.isEmpty else { return [] }
+        let reply = try? await run(
+            tool: linksTool,
+            arguments: ["list_ids": listIDs],
+            defaults: defaults,
+            performer: performer,
+            listGate: .open
+        )
+        return reply.map { RemindersRecord.linkMatches(query: query, reply: $0) } ?? []
+    }
+}
+
+extension ReminderListGate {
+    /// A gate that checks nothing, for reads whose reminders the caller already limited to the shared lists.
+    static var open: ReminderListGate {
+        ReminderListGate(selection: CalendarSelection(), canCheck: true, lists: { [] }, listOfReminder: { _ in nil })
     }
 }

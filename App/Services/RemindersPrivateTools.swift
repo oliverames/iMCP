@@ -83,7 +83,7 @@ enum RemindersPrivateTools {
             name: "reminders_tags",
             title: "Reminder Tags",
             description:
-                "Read or change a reminder's real synced tags (not hashtags in the title). Actions: add (keeps existing tags), set (replaces the tag set), remove, clear, and list (the tags in use in a list, with counts). Tags are single words, with or without a leading #. Verified by reading the tags back.",
+                "Read or change a reminder's real synced tags (not hashtags in the title). Actions: add (keeps existing tags), set (replaces the tag set), remove, clear, and list (the tags in use, with counts, in one list, or across every shared list when no list is given). Tags are single words, with or without a leading #. Verified by reading the tags back.",
             properties: [
                 "action": actions(["list", "add", "set", "remove", "clear"]),
                 "id": .string(description: idHelp),
@@ -332,6 +332,47 @@ enum RemindersPrivateTools {
                 "offset": .integer(description: "How many to skip, from nextOffset"),
             ],
             readOnly: true
+        )
+    }
+
+    /// A view of the flagged or urgent reminders. `read` builds the answer from EventKit and ReminderKit,
+    /// and refuses while Private Reminders features is off.
+    private static func flaggedView(
+        name: String,
+        title: String,
+        description: String,
+        read: @escaping @Sendable () async throws -> Value
+    ) -> Tool {
+        Tool(
+            name: name,
+            description: description,
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(title: title, readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            guard arguments.isEmpty else {
+                throw RemindersInputError(code: "unknown_property", message: "\(name) takes no properties.")
+            }
+            return try await read()
+        }
+    }
+
+    static func flagged(_ read: @escaping @Sendable () async throws -> Value) -> Tool {
+        flaggedView(
+            name: "reminders_flagged",
+            title: "Flagged Reminders",
+            description:
+                "Every incomplete reminder that is flagged, in shared lists, by due date with the undated last. Each is the complete reminder record: tags, links, flag, urgent state, section, parent, subtasks, and every recurrence rule. Needs Private Reminders features.",
+            read: read
+        )
+    }
+
+    static func urgent(_ read: @escaping @Sendable () async throws -> Value) -> Tool {
+        flaggedView(
+            name: "reminders_urgent",
+            title: "Urgent Reminders",
+            description:
+                "Every incomplete reminder that is marked urgent, in shared lists, by due date with the undated last. Each is the complete reminder record, as reminders_flagged returns. Needs Private Reminders features.",
+            read: read
         )
     }
 

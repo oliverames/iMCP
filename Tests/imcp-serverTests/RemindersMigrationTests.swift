@@ -28,7 +28,28 @@ final class RemindersMigrationTests: XCTestCase {
         XCTAssertEqual(try off(in: run), ["remctl_run", "reminders_list_pin"])
         let read = try defaults(off: ["remctl_read"])
         RemindersMigration.migrate(defaults: read)
-        XCTAssertEqual(try off(in: read), ["remctl_read", "reminders_sharees", "reminders_list_icons"])
+        XCTAssertEqual(
+            try off(in: read),
+            ["remctl_read", "reminders_sharees", "reminders_list_icons", "reminders_urgent"]
+        )
+    }
+
+    func testTheViewsStartOffWhenTheEngineViewsWereOff() throws {
+        let flagged = try defaults(off: ["remctl_flagged"])
+        XCTAssertEqual(
+            RemindersMigration.migrate(defaults: flagged),
+            [.init(tool: "reminders_flagged", because: "remctl_flagged")]
+        )
+        XCTAssertEqual(try off(in: flagged), ["remctl_flagged", "reminders_flagged"])
+        // The step runs after M1's, so a switch already off for M1's tools is left as it is.
+        let outcome = RemindersMigration.apply(from: 1, to: ["remctl_flagged", "remctl_read"])
+        XCTAssertEqual(
+            outcome.moved,
+            [
+                .init(tool: "reminders_flagged", because: "remctl_flagged"),
+                .init(tool: "reminders_urgent", because: "remctl_read"),
+            ]
+        )
     }
 
     func testNothingMovesWhenTheEngineToolsWereOn() throws {

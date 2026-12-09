@@ -3,6 +3,7 @@
   "prefix": "reminders_",
   "names": {
     "export_remctl_file": "reminders_export_file",
+    "flagged": "reminders_flagged_numbered",
     "lists": "reminders_lists_numbered",
     "overdue": "reminders_overdue_numbered",
     "recently_deleted": "reminders_recently_deleted_numbered",
@@ -18,7 +19,7 @@
     "remctl_doctor": "reminders_doctor",
     "remctl_export_attachment": "reminders_export_attachment",
     "remctl_export_remctl_file": "reminders_export_file",
-    "remctl_flagged": "reminders_flagged",
+    "remctl_flagged": "reminders_flagged_numbered",
     "remctl_get_list": "reminders_get_list",
     "remctl_get_reminder": "reminders_get_reminder",
     "remctl_lists": "reminders_lists_numbered",
@@ -469,6 +470,33 @@
       ]
     },
     {
+      "tool": "reminders_today_numbered",
+      "by": [
+        "reminders_today",
+        "reminders_get_private"
+      ]
+    },
+    {
+      "tool": "reminders_upcoming_numbered",
+      "by": [
+        "reminders_upcoming",
+        "reminders_get_private"
+      ]
+    },
+    {
+      "tool": "reminders_overdue_numbered",
+      "by": [
+        "reminders_overdue",
+        "reminders_get_private"
+      ]
+    },
+    {
+      "tool": "reminders_flagged_numbered",
+      "by": [
+        "reminders_flagged"
+      ]
+    },
+    {
       "tool": "reminders_geocode_address",
       "by": [
         "reminders_resolve_location"
@@ -533,7 +561,7 @@
     "reminders_today_numbered": false,
     "reminders_upcoming_numbered": false,
     "reminders_overdue_numbered": false,
-    "reminders_flagged": false,
+    "reminders_flagged_numbered": false,
     "reminders_search_numbered": false,
     "reminders_show_list": false,
     "reminders_lists_numbered": false,
