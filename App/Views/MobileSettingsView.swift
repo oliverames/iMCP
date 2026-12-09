@@ -337,6 +337,7 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .device: return "Device"
         }
     }
 }

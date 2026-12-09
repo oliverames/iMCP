@@ -431,7 +431,8 @@ struct HubTrustStore: Codable, Equatable, Sendable {
 /// Out (per Mac): the hub identity, the tunnel, shared Files folders, and Terminal.
 enum SyncedSettings {
     static let serviceKeys: [String] = [
-        "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "filesEnabled", "healthEnabled",
+        "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "deviceEnabled", "filesEnabled",
+        "healthEnabled",
         "homeEnabled", "locationEnabled", "mapsEnabled", "mailEnabled", "messagesEnabled", "musicEnabled",
         "notesEnabled", "phoneEnabled", "photosEnabled", "remindersEnabled", "safariEnabled", "shortcutsEnabled",
         "utilitiesEnabled", "voiceMemosEnabled", "voicemailEnabled", "weatherEnabled",

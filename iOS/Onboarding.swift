@@ -262,7 +262,7 @@ private struct PermissionsStep: View {
                 symbol: "hand.raised",
                 title: "Choose What to Share",
                 message:
-                    "iMCP+ asks for each permission only when you tap its button. You can skip both and turn them on later."
+                    "iMCP+ asks for each permission only when you tap its button. You can skip any of them and turn them on later."
             )
             ForEach(MobileDomain.allCases, id: \.self) { domain in
                 PermissionCard(domain: domain)

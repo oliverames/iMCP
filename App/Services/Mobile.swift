@@ -210,7 +210,7 @@ actor MobileService: MobileBackend {
         defaults: UserDefaults = .standard,
         hasPairedDevice: @autoclosure () -> Bool = MobileService.shared.hasPairedDevice
     ) -> Bool {
-        ["alarmsEnabled", "healthEnabled"].contains { defaults.bool(forKey: $0) }
+        ["alarmsEnabled", "deviceEnabled", "healthEnabled"].contains { defaults.bool(forKey: $0) }
             || (RemoteApprovals.isEnabled(in: defaults) && hasPairedDevice())
     }
 
@@ -237,7 +237,7 @@ actor MobileService: MobileBackend {
 
     /// Whether `service` is one of the services that this actor serves.
     nonisolated static func serves(_ service: any Service) -> Bool {
-        service is HealthService || service is AlarmsService
+        service is HealthService || service is AlarmsService || service is DeviceService
     }
 
     /// Opens the cache and listens for paired devices, if there are any.
@@ -913,7 +913,9 @@ actor MobileService: MobileBackend {
             }
             let hello = try MobileCoding.decoder.decode(MobileHello.self, from: helloFrame)
             let (device, welcome, keys) = try await authenticate(
-                hello, requiresExchange: true, nonce: challenge.data
+                hello,
+                requiresExchange: true,
+                nonce: challenge.data
             )
             try await wire.sendFrame(try MobileCoding.encoder.encode(welcome))
             guard let device, let keys else {
@@ -1502,6 +1504,12 @@ actor MobileService: MobileBackend {
             if rows.isEmpty { note = MobileEnvelope.emptyHealthNote }
         case "alarms_list":
             rows = try await cache.records(.alarm, ascending: true)
+        case "device_status":
+            rows = try await cache.records(.deviceStatus, limit: 1)
+        case "device_motion_activity":
+            rows = try await cache.records(.motionActivity, start: start, end: end, limit: limit)
+        case "device_location":
+            rows = try await cache.records(.locationFix, limit: 1)
         default:
             throw MobileError(
                 "\(tool) needs iMCP+ to be open on the iPhone or iPad and connected to this Mac."
@@ -1825,6 +1833,14 @@ private final class ResumeOnce<T: Sendable, Failure: Error>: @unchecked Sendable
 struct HealthService: Service {
     static let shared = HealthService()
     var tools: [Tool] { return MobileTools.tools(for: .health, backend: MobileService.shared) }
+    var isActivated: Bool { get async { await MobileService.shared.isStarted } }
+    func activate() async throws { try await MobileService.shared.start() }
+}
+
+/// Battery, Focus, motion, and location from the paired iPhone or iPad.
+struct DeviceService: Service {
+    static let shared = DeviceService()
+    var tools: [Tool] { return MobileTools.tools(for: .device, backend: MobileService.shared) }
     var isActivated: Bool { get async { await MobileService.shared.isStarted } }
     func activate() async throws { try await MobileService.shared.start() }
 }
