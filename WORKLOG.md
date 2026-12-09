@@ -1,3 +1,33 @@
+## 2026-12-09 - Notes Tier 4: escape-hatch reads and templates (engines#10)
+
+**What changed**: The read side of the escape hatches is native. `notes_attachment_bytes` returns any attachment's bytes (base64, size, SHA-256; previews refused, locked notes refused, 8 MiB default / 25 MiB max enforced before reading). Templates are a native store mirroring the engine's (slug rules, no-replace without force, a Swift port of its validator) behind list/show/validate/save/delete tools; template files and stdin stay refused. The full read/run command audit is recorded on engines#10: most commands map fully; drawing/paper SVG reads, sync nudge/push, and the export template renderer remain named blockers, and `notes_read_command`/`notes_run` stay until those land.
+
+**Verified**: targeted Notes/NotesOrganize suites pass on the integrated branch (140 tests); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no live call was made. Attachment bytes come from the first matching file TopoText finds (gallery children unreachable), and folderless locked drafts are invisible to native reads; live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - Notes Tier 4: export pk ids and HTML embedding (engines#10)
+
+**What changed**: `notes_export_to_downloads` accepts everything the engine's export accepted. Numeric note ids and integer `folderId` resolve through a read-only pk lookup in the Notes database (`NotesIDTable` now maps Z_PK to identifier and script id); both export tools accept them beside UUID/script forms, mixed freely. HTML exports embed attachment assets as data URIs under the engine's caps (10 MiB per file, 32 MiB total), degrading missing or oversized files to references and naming every non-embedded attachment in the result. The manifest covers `notes_export_notes` (54 of 56 offered engine names; only `notes_read_command` and `notes_run` remain).
+
+**Verified**: targeted ID-mapper/organize/write/folder-resolver/notes suites pass on the integrated branch (220 tests); `engines/assemble.sh` and `check.sh` pass. Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no live call was made. Duplicate identifiers export twice natively (the engine deduplicates), HTML bodies still come from scripting rather than the engine's protobuf render, and JSON entries are the Downloads-slice subset; live checks belong in #13 in a run Oliver approves.
+
+---
+
+## 2026-12-09 - Notes Tier 4: workspace mutate completion (engines#10)
+
+**What changed**: The journaled dispatcher now executes every kind it previously refused: drawing preview/apply (through `notes_edit` `insert_drawing` tokens), prune preview/apply (five-digest tokens), and all eleven remaining apply-change kinds (table/link/link-card/section-link/checklist/tags/pin routes with dry-run tokens), plus engine-spelling aliases for the review tools. Check-by-match resolves inside the dispatcher the way the engine helper does (exact preferred, else unique contains, ambiguous refused) while direct `notes_checklist` keeps its exact-text behavior. Batch previews validate each note's folder up front, per-item. The manifest covers `notes_workspace_mutate` — leaving only `notes_read_command` and `notes_run` uncovered, by design, until the last read blockers land.
+
+**Verified**: targeted NotesWorkspace/Engine/ServiceWrites suites pass on the integrated branch (84 tests, 48 of them workspace). Built by a subagent in its own worktree and integrated here.
+
+**Not verified**: no live call was made. Highlight-without-match, row-less `add_table`, and `attach_file` with `revision_before` refuse as `unsupported_change`; previews for link/section kinds do not pre-refuse missing targets the way the engine's do, and tokens bind note+folder+hash rather than the exact change for tags/checklist/link kinds. Live checks belong in #13 in a run Oliver approves.
+
+---
+
 ## 2026-12-09 - Notes Tier 4: workspace query and mutate (engines#10)
 
 **What changed**: The plugin workspace surface is native. `notes_query_workspace` implements every operation (bootstrap counts and the 53-week activity grid, smart-folder counts via a ported stored-query→Boolean translation, all fifteen list views with engine-format pk cursors, detail, batched images under the engine's budget, and mentions bucketing). `notes_mutate_workspace` is a journaled at-most-once dispatcher (operationId replay/conflict/in-progress semantics mirroring the plugin, persisted in Application Support) over the native mutation tools, refusing staged files and the kinds it cannot yet dispatch. The manifest covers `notes_workspace_query` (52 of 56 offered engine names). `notes_workspace_mutate` stays uncovered until its dispatcher covers the drawing/prune pairs and the non-edit change kinds; previews there still validate builder rules without the engine's note-dependent refusals.
