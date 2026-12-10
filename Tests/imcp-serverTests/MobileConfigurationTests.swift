@@ -30,7 +30,8 @@ final class MobileConfigurationTests: XCTestCase {
         let features = MobileFeatures(
             approvals: true,
             activityHistory: false,
-            domains: ["contacts": true, "home": false]
+            domains: ["contacts": true, "home": false],
+            domainTimes: ["contacts": Date(timeIntervalSince1970: 1_767_225_600)]
         )
         let configuration = MobileConfiguration(
             revision: 3,
@@ -48,6 +49,7 @@ final class MobileConfigurationTests: XCTestCase {
         let legacy = #"{"revision":1,"macName":"Mac","service":"iMCP on Mac","features":{"approvals":true}}"#
         let older = try MobileCoding.decoder.decode(MobileConfiguration.self, from: Data(legacy.utf8))
         XCTAssertNil(older.features.domains)
+        XCTAssertNil(older.features.domainTimes)
         XCTAssertTrue(older.features.approvals)
     }
 

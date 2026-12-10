@@ -339,7 +339,8 @@ actor MobileService: MobileBackend {
                 features: MobileFeatures(
                     approvals: RemoteApprovals.isEnabled(in: defaults),
                     activityHistory: defaults.object(forKey: Self.activityHistoryKey) as? Bool ?? true,
-                    domains: phoneDomainPreferences()
+                    domains: phoneDomainPreferences(),
+                    domainTimes: phoneDomainTimes()
                 )
             )
         }
@@ -360,7 +361,9 @@ actor MobileService: MobileBackend {
         )
     }
 
-    /// The synced phone-domain preferences to offer the phone, or nil when none are set.
+    /// Every synced phone-domain preference the Macs hold, or nil when none
+    /// are set. The phone's own switches are authoritative; this mirror is
+    /// how the Macs keep each other's settings in sync.
     private func phoneDomainPreferences() -> [String: Bool]? {
         var preferences: [String: Bool] = [:]
         for domain in MobileDomain.allCases {
@@ -369,6 +372,17 @@ actor MobileService: MobileBackend {
             }
         }
         return preferences.isEmpty ? nil : preferences
+    }
+
+    /// When each synced phone-domain toggle happened, beside `phoneDomainPreferences()`.
+    private func phoneDomainTimes() -> [String: Date]? {
+        var times: [String: Date] = [:]
+        for domain in MobileDomain.allCases {
+            if let value = defaults.object(forKey: domain.preferenceTimeKey) as? Date {
+                times[domain.rawValue] = value
+            }
+        }
+        return times.isEmpty ? nil : times
     }
 
     /// What the Mac offers, with the revision that this offer has.
@@ -1224,18 +1238,34 @@ actor MobileService: MobileBackend {
 
     /// Writes the synced preference for a domain the person toggled on the phone.
     ///
-    /// Only a change is a preference: a first sighting sets the baseline when no preference
-    /// exists yet, and a steady state never overwrites one another Mac set, because the phone
-    /// would otherwise undo a Mac-side change before it has applied it.
+    /// The phone stamps each toggle and reports the stamp in its status, and
+    /// the newest stamp wins: a copy older than the synced one is never
+    /// recorded over it, whatever Mac reads the phone next. A first sighting
+    /// without a stamp proves nothing — writing the starting state (off, for
+    /// a domain nobody has turned on yet) as a preference of false is what
+    /// let an older mirror turn a domain back off on the phone after the
+    /// person turned it on there. A phone too old to stamp its toggles still
+    /// syncs, stamped when this Mac saw the change. Every domain syncs this
+    /// way; the hub keeps the Macs' copies in agreement.
     private func recordPhonePreferences(from status: Value, previous: Value?) {
         let services = status.objectValue?["services"]?.objectValue ?? [:]
         let previousServices = previous?.objectValue?["services"]?.objectValue ?? [:]
         for domain in MobileDomain.allCases {
             guard let enabled = services[domain.rawValue]?.objectValue?["enabled"]?.boolValue else { continue }
             let wasEnabled = previousServices[domain.rawValue]?.objectValue?["enabled"]?.boolValue
-            let baseline = wasEnabled == nil && defaults.object(forKey: domain.preferenceKey) == nil
-            guard baseline || wasEnabled != enabled else { continue }
+            let stamped =
+                services[domain.rawValue]?.objectValue?["enabled_at"]?.stringValue.flatMap(MobileArguments.parse)
+            let recordedTime = defaults.object(forKey: domain.preferenceTimeKey) as? Date
+            let time: Date
+            if let stamped {
+                if let recordedTime, stamped <= recordedTime { continue }
+                time = stamped
+            } else {
+                guard let wasEnabled, wasEnabled != enabled else { continue }
+                time = Date()
+            }
             defaults.set(enabled, forKey: domain.preferenceKey)
+            defaults.set(time, forKey: domain.preferenceTimeKey)
         }
     }
 
@@ -1262,7 +1292,14 @@ actor MobileService: MobileBackend {
     /// Calls `config_apply` on `link` and records the revision the phone says it holds.
     /// A phone from before configurations existed doesn't know the tool; that is not an error,
     /// because it still got the individual endpoints in its welcome.
+    ///
+    /// The phone's status is read first, every time: the configuration carries
+    /// the synced domain preferences, and a push built from an older copy
+    /// would turn a domain back off on the phone after the person turned it
+    /// on there, or back on after they turned it off. Settings sync both
+    /// ways, but the phone's own switch is the source each push reflects.
     func pushConfiguration(to link: any MobilePeerLink) async {
+        await refreshPhoneStatus(link)
         let configuration = currentConfiguration
         do {
             let request = MobileConfigApplyRequest(configuration: configuration)

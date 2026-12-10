@@ -18,10 +18,34 @@ enum MobileDomain: String, CaseIterable, Codable, Sendable {
     case home
 
     /// The Mac's synced preference key for whether this domain is on on the phone,
-    /// such as `phoneContactsEnabled`. The hosting Mac writes it when the phone's
-    /// owner toggles the domain on the device, the hub syncs it between Macs, and
-    /// the Mac sends it back to the phone in its configuration.
+    /// such as `phoneDeviceEnabled`. The hosting Mac writes it when the phone's
+    /// owner toggles the domain on the device, the hub syncs it between the
+    /// Macs so every Mac's settings agree, and the Mac sends it back to the
+    /// phone in its configuration — always after a fresh status read, so the
+    /// phone's own toggle is never overwritten by a stale copy.
     var preferenceKey: String { "phone\(rawValue.capitalized)Enabled" }
+
+    /// The synced key for when that toggle happened, such as
+    /// `phoneDeviceEnabledAt`. The newest stamp wins wherever settings
+    /// meet: a Mac never records an older toggle over a newer one, and the
+    /// phone never applies a preference older than its own last toggle.
+    var preferenceTimeKey: String { "phone\(rawValue.capitalized)EnabledAt" }
+
+    /// Whether this domain's data exists only on the phone, so the Mac reaches
+    /// it only through the phone: Health and Alarms have no Mac store, and
+    /// Device is this phone's battery, Focus, and motion. These are the
+    /// domains the iPhone app lists as shared with the Mac.
+    ///
+    /// The other domains (Contacts, Location, Calendar, Reminders, Home) are
+    /// ones the Mac already reaches through its own data. The phone's copies
+    /// are a fallback, there for an agent to reach into when the Macs can't
+    /// answer, so their switches stay on the phone alone.
+    var sharedWithMac: Bool {
+        switch self {
+        case .health, .alarms, .device: return true
+        case .contacts, .location, .calendar, .reminders, .home: return false
+        }
+    }
 }
 
 /// The kinds of data that the phone sends to the Mac's cache.

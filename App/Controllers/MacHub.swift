@@ -469,6 +469,7 @@ enum SyncedSettings {
         MobileService.activityHistoryKey,
     ]).union(calendarKeys)
         .union(Set(MobileDomain.allCases.map(\.preferenceKey)))
+        .union(Set(MobileDomain.allCases.map(\.preferenceTimeKey)))
         .union([serverOrderKey])
 
     static let prefixes = [ServiceWrites.settingKey(forService: "")]

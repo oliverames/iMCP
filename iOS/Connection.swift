@@ -250,7 +250,8 @@ final class PhoneConnection: ObservableObject {
         }
         credentials = updated
         if let domains = configuration.features.domains, !domains.isEmpty {
-            Task { await PhoneBackend.shared.applyDomainPreferences(domains) }
+            let times = configuration.features.domainTimes ?? [:]
+            Task { await PhoneBackend.shared.applyDomainPreferences(domains, times: times) }
         }
         return MobileConfigApplyResponse(revision: configuration.revision, applied: true)
     }
@@ -367,10 +368,10 @@ final class PhoneConnection: ObservableObject {
         activeTransport = transport
         lastConnected = Date()
         phase = .connected
-        // The welcome carried the Mac's configuration; its domain preferences apply here too.
-        if let domains = credentials?.configuration?.features.domains, !domains.isEmpty {
-            Task { await PhoneBackend.shared.applyDomainPreferences(domains) }
-        }
+        // The welcome carried the Mac's configuration, but its domain
+        // preferences do not apply here: the welcome is built before the Mac
+        // reads this phone's status, so they can be stale either way. The
+        // `config_apply` the Mac sends next, after that read, applies them.
         let tools = PhoneBackend.shared.tools
         let version = self.version
         serveTask = Task { [weak self] in

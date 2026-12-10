@@ -59,11 +59,20 @@ struct MobileFeatures: Codable, Equatable, Sendable {
     /// Which phone domains the owner wants on, by domain raw value, when they have a preference.
     /// Absent (or missing a domain) leaves that domain to the phone's own switch.
     var domains: [String: Bool]?
+    /// When each of those toggles happened, by domain raw value. The newest
+    /// stamp wins, so a stale copy never overwrites a more recent toggle.
+    var domainTimes: [String: Date]?
 
-    init(approvals: Bool = false, activityHistory: Bool = true, domains: [String: Bool]? = nil) {
+    init(
+        approvals: Bool = false,
+        activityHistory: Bool = true,
+        domains: [String: Bool]? = nil,
+        domainTimes: [String: Date]? = nil
+    ) {
         self.approvals = approvals
         self.activityHistory = activityHistory
         self.domains = domains
+        self.domainTimes = domainTimes
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +80,7 @@ struct MobileFeatures: Codable, Equatable, Sendable {
         approvals = try container.decodeIfPresent(Bool.self, forKey: .approvals) ?? false
         activityHistory = try container.decodeIfPresent(Bool.self, forKey: .activityHistory) ?? true
         domains = try container.decodeIfPresent([String: Bool].self, forKey: .domains)
+        domainTimes = try container.decodeIfPresent([String: Date].self, forKey: .domainTimes)
     }
 }
 

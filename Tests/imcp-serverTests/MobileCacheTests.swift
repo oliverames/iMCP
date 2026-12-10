@@ -398,7 +398,10 @@ final class MobileServiceOfflineTests: XCTestCase {
         await service.stop()
     }
 
-    private func makeRoutedService(defaults: UserDefaults) throws -> (MobileService, URL, RoutedFakeLink) {
+    private func makeRoutedService(
+        defaults: UserDefaults,
+        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+    ) throws -> (MobileService, URL, RoutedFakeLink) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -417,20 +420,65 @@ final class MobileServiceOfflineTests: XCTestCase {
             advertise: false,
             pollInterval: .seconds(60)
         )
-        return (service, directory, RoutedFakeLink(device: device))
+        return (service, directory, RoutedFakeLink(device: device, statusJSON: statusJSON))
     }
 
-    func testPhoneDomainsBecomeSyncedPreferences() async throws {
+    /// A first sighting of the phone's domains writes no preference, so a
+    /// domain nobody has turned on yet never enters the synced settings as
+    /// "off" — that false is what turned domains back off on the phone after
+    /// the person turned them on there. A stamped toggle syncs both ways, and
+    /// a stamp older than the synced one never overwrites it: the newest
+    /// change is the one kept.
+    func testPhoneDomainPreferencesSyncOnlyObservedChanges() async throws {
         let suiteName = "tests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
-        let (service, directory, link) = try makeRoutedService(defaults: defaults)
+        let allOff =
+            #"{"services":{"device":{"enabled":false},"contacts":{"enabled":false},"location":{"enabled":false}}}"#
+        let (service, directory, link) = try makeRoutedService(defaults: defaults, statusJSON: allOff)
         defer { try? FileManager.default.removeItem(at: directory) }
         let attached = await service.attach(link)
         XCTAssertTrue(attached)
         _ = try await service.call("mobile_status", [:])
-        XCTAssertEqual(defaults.bool(forKey: MobileDomain.contacts.preferenceKey), true)
-        XCTAssertEqual(defaults.bool(forKey: MobileDomain.location.preferenceKey), true)
+        for domain in [MobileDomain.device, .contacts, .location] {
+            XCTAssertNil(
+                defaults.object(forKey: domain.preferenceKey),
+                "A first sighting of \(domain.rawValue) must not write a preference."
+            )
+            XCTAssertNil(defaults.object(forKey: domain.preferenceTimeKey))
+        }
+        let turnedOnAt = "2026-12-10T12:00:00.000Z"
+        link.setStatusJSON(
+            #"{"services":{"device":{"enabled":true,"enabled_at":"\#(turnedOnAt)"},"contacts":{"enabled":true,"enabled_at":"\#(turnedOnAt)"},"location":{"enabled":true,"enabled_at":"\#(turnedOnAt)"}}}"#
+        )
+        _ = try await service.call("mobile_status", [:])
+        for domain in [MobileDomain.device, .contacts, .location] {
+            XCTAssertEqual(defaults.bool(forKey: domain.preferenceKey), true)
+            XCTAssertEqual(
+                defaults.object(forKey: domain.preferenceTimeKey) as? Date,
+                MobileArguments.parse(turnedOnAt)
+            )
+        }
+        // An older stamp arriving later is stale: the newer toggle stays kept.
+        link.setStatusJSON(
+            #"{"services":{"device":{"enabled":false,"enabled_at":"2026-12-10T11:00:00.000Z"}}}"#
+        )
+        _ = try await service.call("mobile_status", [:])
+        XCTAssertEqual(defaults.bool(forKey: MobileDomain.device.preferenceKey), true)
+        XCTAssertEqual(
+            defaults.object(forKey: MobileDomain.device.preferenceTimeKey) as? Date,
+            MobileArguments.parse(turnedOnAt)
+        )
+        // A newer stamp wins, in either direction.
+        link.setStatusJSON(
+            #"{"services":{"device":{"enabled":false,"enabled_at":"2026-12-10T13:00:00.000Z"}}}"#
+        )
+        _ = try await service.call("mobile_status", [:])
+        XCTAssertEqual(defaults.bool(forKey: MobileDomain.device.preferenceKey), false)
+        XCTAssertEqual(
+            defaults.object(forKey: MobileDomain.device.preferenceTimeKey) as? Date,
+            MobileArguments.parse("2026-12-10T13:00:00.000Z")
+        )
         await service.stop()
     }
 
@@ -470,9 +518,18 @@ private final class RoutedFakeLink: MobilePeerLink, @unchecked Sendable {
     let device: MobileDevice
     private let lock = NSLock()
     private var recorded: [Call] = []
+    private var status: String
 
-    init(device: MobileDevice) {
+    init(
+        device: MobileDevice,
+        statusJSON: String = #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+    ) {
         self.device = device
+        status = statusJSON
+    }
+
+    func setStatusJSON(_ json: String) {
+        lock.withLock { status = json }
     }
 
     var calls: [Call] { lock.withLock { recorded } }
@@ -481,7 +538,7 @@ private final class RoutedFakeLink: MobilePeerLink, @unchecked Sendable {
         lock.withLock { recorded.append(Call(tool: tool, input: input)) }
         switch tool {
         case MobileTools.statusTool:
-            return #"{"services":{"contacts":{"enabled":true},"location":{"enabled":true}}}"#
+            return lock.withLock { status }
         case MobileLink.pullTool:
             return String(
                 decoding: try MobileCoding.encoder.encode(MobileBatch(sequence: 0, syncedAt: [:], records: [])),

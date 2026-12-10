@@ -1462,7 +1462,10 @@ final class ServerController: ObservableObject {
         // The iPhone's activity history is part of its configuration, as when the toggle changes here.
         let activityChanged = keys.contains(MobileService.activityHistoryKey)
         // A phone-domain preference changed on another Mac goes to the phone in its configuration.
-        let phonePreferencesChanged = !keys.isDisjoint(with: Set(MobileDomain.allCases.map(\.preferenceKey)))
+        let phonePreferencesChanged = !keys.isDisjoint(
+            with: Set(MobileDomain.allCases.map(\.preferenceKey))
+                .union(MobileDomain.allCases.map(\.preferenceTimeKey))
+        )
         if activityChanged { refreshRemoteMobileConfiguration() }
         disabledToolsGeneration += 1
         let generation = disabledToolsGeneration

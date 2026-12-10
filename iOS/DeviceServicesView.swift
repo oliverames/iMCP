@@ -31,7 +31,10 @@ extension MobileDomain {
     }
 }
 
-/// What this device shares with the Mac: one row per service, like the Mac app's Services list.
+/// What this device shares with the Mac, and what it keeps for itself: one row
+/// per service, like the Mac app's Services list. The Mac's own data already
+/// covers Contacts, Location, Calendar, Reminders, and Home, so those stay
+/// under "On This iPhone" as a fallback for when the Macs can't answer.
 struct DeviceServicesView: View {
     // Each row reads its own state when the list appears again.
     @State private var generation = 0
@@ -39,7 +42,7 @@ struct DeviceServicesView: View {
     var body: some View {
         List {
             Section {
-                ForEach(MobileDomain.allCases, id: \.self) { domain in
+                ForEach(MobileDomain.allCases.filter(\.sharedWithMac), id: \.self) { domain in
                     NavigationLink(value: domain) {
                         DeviceServiceRow(domain: domain)
                     }
@@ -51,8 +54,21 @@ struct DeviceServicesView: View {
                     "AI apps you approve on your Mac can use what you turn on here."
                 )
             }
-            .id(generation)
+            Section {
+                ForEach(MobileDomain.allCases.filter { !$0.sharedWithMac }, id: \.self) { domain in
+                    NavigationLink(value: domain) {
+                        DeviceServiceRow(domain: domain)
+                    }
+                }
+            } header: {
+                Text("On This iPhone")
+            } footer: {
+                Text(
+                    "Your Mac already has its own contacts, calendar, reminders, Home, and location. These let an AI app reach this iPhone for them when your Macs can't answer. This iPhone's location is preferred over your Mac's."
+                )
+            }
         }
+        .id(generation)
         .navigationTitle(UIDevice.current.model)
         .navigationDestination(for: MobileDomain.self) { DeviceServiceView(domain: $0) }
         .onAppear { generation += 1 }
@@ -74,7 +90,7 @@ private struct DeviceServiceRow: View {
     }
 
     private func subtitle(isOn: Bool) -> String? {
-        guard isOn, let date = PhoneSettings.lastSync(domain) else { return nil }
+        guard domain.sharedWithMac, isOn, let date = PhoneSettings.lastSync(domain) else { return nil }
         return "Sent \(date.formatted(.relative(presentation: .named)))"
     }
 }
@@ -103,7 +119,7 @@ struct DeviceServiceView: View {
                     summary: domain.summary,
                     isOn: enabled
                 ) {
-                    Toggle("Share \(domain.title)", isOn: toggle)
+                    Toggle(toggleLabel, isOn: toggle)
                         .labelsHidden()
                 }
             } footer: {
@@ -141,7 +157,7 @@ struct DeviceServiceView: View {
                             }
                         }
                     }
-                    if let date = PhoneSettings.lastSync(domain) {
+                    if domain.sharedWithMac, let date = PhoneSettings.lastSync(domain) {
                         LabeledContent("Last sent to your Mac") {
                             Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
                         }
@@ -155,13 +171,21 @@ struct DeviceServiceView: View {
         }
         .navigationTitle(domain.title)
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Share \(domain.title) with your Mac?", isPresented: $confirming) {
+        .alert(confirmTitle, isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
             Button("Turn On") { Task { await setEnabled(true) } }
         } message: {
             Text(domain.disclosure)
         }
         .task { await refresh() }
+    }
+
+    private var toggleLabel: String {
+        domain.sharedWithMac ? "Share \(domain.title)" : "Turn on \(domain.title) on this iPhone"
+    }
+
+    private var confirmTitle: String {
+        domain.sharedWithMac ? "Share \(domain.title) with your Mac?" : "Turn on \(domain.title) on this iPhone?"
     }
 
     private var toggle: Binding<Bool> {

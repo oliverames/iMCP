@@ -309,7 +309,11 @@ private struct PermissionCard: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(working)
-                .accessibilityLabel("Turn on \(domain.title) and share it with your Mac")
+                .accessibilityLabel(
+                    domain.sharedWithMac
+                        ? "Turn on \(domain.title) and share it with your Mac"
+                        : "Turn on \(domain.title) on this iPhone"
+                )
             }
             if let error {
                 Text(error).font(.footnote).foregroundStyle(.red)

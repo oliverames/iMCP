@@ -50,19 +50,19 @@ extension MobileDomain {
                 "Sends this device's battery level, Focus status, motion activity, and location fixes to iMCP+ on your Mac, for the AI apps you approve there. Location asks for When In Use permission and is only read while iMCP+ is open here."
         case .contacts:
             return
-                "Sends calls about this device's contacts to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can search, create, and update contacts while Contacts is on in iMCP+."
+                "Your Mac already has its own contacts. Turn this on so an AI app can reach this device's contacts if your Macs can't answer. AI apps you approve on your Mac can then search, create, and update them."
         case .location:
             return
-                "Lets AI apps that you approve in iMCP+ ask for this device's current location while Location is on in iMCP+. The last fix is kept on your Mac for when this device is away."
+                "Your Mac has its own location, but this device's is where you are, and iMCP+ on your Mac prefers it. Turn this on so an AI app can ask for this device's current location. The last fix is kept on your Mac for when this device is away."
         case .calendar:
             return
-                "Sends calls about this device's calendars to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can view and change events while Calendar is on in iMCP+."
+                "Your Mac already has its own calendars. Turn this on so an AI app can reach this device's calendars if your Macs can't answer. AI apps you approve on your Mac can then view and change events."
         case .reminders:
             return
-                "Sends calls about this device's reminders to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can view and change reminders while Reminders is on in iMCP+."
+                "Your Mac already has its own reminders. Turn this on so an AI app can reach this device's reminders if your Macs can't answer. AI apps you approve on your Mac can then view and change them."
         case .home:
             return
-                "Lets AI apps that you approve in iMCP+ control your homes from this device while Home is on in iMCP+. Changes are still confirmed on your Mac first."
+                "Your Mac can already control your homes. Turn this on so an AI app can control them from this device if your Macs can't answer. Changes made through your Mac are still confirmed there first."
         }
     }
 }
@@ -76,6 +76,18 @@ enum PhoneSettings {
 
     static func setEnabled(_ domain: MobileDomain, _ enabled: Bool) {
         MobileAppGroup.defaults.set(enabled, forKey: "service.\(domain.rawValue)")
+        MobileAppGroup.defaults.set(Date(), forKey: toggledAtKey(domain))
+    }
+
+    /// When the switch last changed here, or nil while it never has. The Macs
+    /// sync this stamp beside the value, and the newest stamp wins, so a
+    /// stale preference arriving later cannot undo this toggle.
+    static func toggledAt(_ domain: MobileDomain) -> Date? {
+        MobileAppGroup.defaults.object(forKey: toggledAtKey(domain)) as? Date
+    }
+
+    private static func toggledAtKey(_ domain: MobileDomain) -> String {
+        "service.\(domain.rawValue).at"
     }
 
     static func lastSync(_ domain: MobileDomain) -> Date? {
@@ -275,12 +287,29 @@ actor PhoneBackend: MobileBackend {
         }
     }
 
-    /// Applies the Mac's synced preferences for which domains are on. Turning a domain off
-    /// needs no answer from iOS; turning one on happens only when iOS already allows it,
-    /// so a configuration arriving in the background never puts up a permission prompt.
-    func applyDomainPreferences(_ preferences: [String: Bool]) async {
+    /// Applies the Mac's synced preferences for which domains are on. This runs
+    /// only from `config_apply`, which the Mac sends after a fresh status read,
+    /// so the preferences it carries match this phone's own switches. Turning
+    /// a domain off needs no answer from iOS; turning one on happens only when
+    /// iOS already allows it, so a configuration arriving in the background
+    /// never puts up a permission prompt. The welcome on a new connection
+    /// never applies them: it is built before the Mac has read this phone, so
+    /// it can be stale in either direction.
+    ///
+    /// Each toggle carries the time it happened, on the phone and in the
+    /// Macs' synced copy alike. Only a strictly newer stamp applies here, so
+    /// a copy that left another Mac before the person's latest toggle on this
+    /// phone is ignored; a configuration without stamps (an older Mac) never
+    /// overrides a toggle this phone has recorded.
+    func applyDomainPreferences(_ preferences: [String: Bool], times: [String: Date] = [:]) async {
         for domain in MobileDomain.allCases {
             guard let desired = preferences[domain.rawValue], desired != PhoneSettings.isEnabled(domain) else {
+                continue
+            }
+            let localTime = PhoneSettings.toggledAt(domain)
+            if let incomingTime = times[domain.rawValue] {
+                if let localTime, incomingTime <= localTime { continue }
+            } else if localTime != nil {
                 continue
             }
             if !desired {
@@ -326,6 +355,9 @@ actor PhoneBackend: MobileBackend {
             var object: [String: Value] = ["enabled": .bool(PhoneSettings.isEnabled(domain))]
             if let service = self.services[domain], case .object(let details) = await service.status() {
                 object.merge(details) { _, new in new }
+            }
+            if let toggledAt = PhoneSettings.toggledAt(domain) {
+                object["enabled_at"] = .string(MobileArguments.format(toggledAt))
             }
             if let date = PhoneSettings.lastSync(domain) {
                 object["last_queued"] = .string(MobileArguments.format(date))

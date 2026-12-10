@@ -3,7 +3,7 @@ import SwiftUI
 /// A service of iMCP on the Mac, with the same name, symbol, color, and description
 /// that the Mac app's menu and Settings use, and the Siri actions on this iPhone that reach it.
 ///
-/// Health and Alarms come from this iPhone, so they are under "This iPhone", not here.
+/// Health, Alarms, and Device data come from this iPhone, so they are under "This iPhone", not here.
 /// Photos stays off on the Mac and isn't listed.
 struct MacService: Identifiable, Hashable {
     let id: String
