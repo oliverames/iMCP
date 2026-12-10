@@ -84,6 +84,31 @@ final class NotesTranscriptionTests: XCTestCase {
         XCTAssertEqual(NotesTranscription.timeoutSeconds(forDuration: 3600), 600)
     }
 
+    func testTimeoutReturnsOnCallerCancellationWhenTheOperationIgnoresIt() async throws {
+        let started = expectation(description: "operation started")
+        let task = Task<String, Error> {
+            try await NotesTranscription.withTimeout(
+                seconds: 600,
+                sleep: { _ in try await Task.sleep(for: .seconds(600)) }
+            ) {
+                started.fulfill()
+                // Ignores cancellation (swallows it and keeps going), then
+                // finishes late: the caller must still be freed at cancel
+                // time, not when the operation condescends to return.
+                for _ in 0 ..< 200 { try? await Task.sleep(for: .milliseconds(10)) }
+                return "late"
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        task.cancel()
+        do {
+            let value = try await task.value
+            XCTFail("returned \(value) instead of CancellationError")
+        } catch is CancellationError {
+            // Expected: freed by the cancellation handler, not the operation.
+        }
+    }
+
     // MARK: Permission
 
     func testOnlyAnAuthorizedGrantRuns() {

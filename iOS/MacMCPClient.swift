@@ -294,18 +294,24 @@ enum MacMCPClient: Sendable {
         // One exchange per connection: the connect and the request share the budget, and the
         // connection is closed when either is done. A client that only connects (a reachability
         // check) leaves as soon as it has its answer.
-        let outcome = await withTaskGroup(of: (T?, Error?).self) { group in
-            group.addTask {
-                do { return (try await request(client), nil) } catch { return (nil, error) }
+        let outcome = await withTaskCancellationHandler {
+            await withTaskGroup(of: (T?, Error?).self) { group in
+                group.addTask {
+                    do { return (try await request(client), nil) } catch { return (nil, error) }
+                }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    guard !Task.isCancelled else { return (nil, CancellationError()) }
+                    await client.disconnect()
+                    return (nil, MacClientError.timedOut("The Mac didn't answer in time."))
+                }
+                let first = await group.next()!
+                group.cancelAll()
+                _ = await group.next()
+                return first
             }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return (nil, MacClientError.timedOut("The Mac didn't answer in time."))
-            }
-            let first = await group.next()!
-            group.cancelAll()
-            _ = await group.next()
-            return first
+        } onCancel: {
+            Task { await client.disconnect() }
         }
         await client.disconnect()
         let (value, failure) = outcome
@@ -317,7 +323,8 @@ enum MacMCPClient: Sendable {
         _ endpoint: MacEndpoint,
         _ request: @escaping @Sendable (MCP.Client) async throws -> T
     ) async throws -> T {
-        let configuration = URLSessionConfiguration.default
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         configuration.timeoutIntervalForRequest = 25
         configuration.timeoutIntervalForResource = 60
         let transport = HTTPClientTransport(

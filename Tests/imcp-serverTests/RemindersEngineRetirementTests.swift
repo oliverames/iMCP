@@ -215,11 +215,11 @@ final class RemindersEngineRetirementTests: XCTestCase {
 
     func testTheMailMapNamesAReplacementForEveryCoveredToolItLists() {
         let map = EngineCatalog.retiredMailTools
-        XCTAssertEqual(map.count, 41)
+        // 41 covered names minus the 13 whose native replacement kept the
+        // engine's own name: those are offered natively and must not retire.
+        XCTAssertEqual(map.count, 28)
         XCTAssertEqual(map["mail_doctor"], ["mail_status"])
         XCTAssertEqual(map["mail_recent"], ["mail_messages_search"])
-        XCTAssertEqual(map["mail_attachment_fetch"], ["mail_attachment_fetch"])
-        XCTAssertEqual(map["mail_rule_set_enabled"], ["mail_rule_set_enabled"])
         XCTAssertEqual(map["mail_accounts"], ["mail_accounts_list"])
         XCTAssertEqual(map["mail_cli"], ["mail_template_delete", "mail_messages_open", "mail_status"])
         XCTAssertEqual(map["mail_run"]?.count, 34)
@@ -227,6 +227,14 @@ final class RemindersEngineRetirementTests: XCTestCase {
         XCTAssertEqual(map["mail_run"]?.last, "mail_vips_list")
         XCTAssertEqual(map["mail_mailboxes"], ["mail_mailboxes_list"])
         XCTAssertTrue(map.values.allSatisfy { !$0.isEmpty })
+        // No entry retires a name into itself: those names are the native tools.
+        XCTAssertTrue(map.allSatisfy { $0.value != [$0.key] })
+        for (name, other) in [
+            ("notes", EngineCatalog.retiredNotesTools),
+            ("reminders", EngineCatalog.retiredRemindersTools),
+        ] {
+            XCTAssertTrue(other.allSatisfy { $0.value != [$0.key] }, name)
+        }
     }
 
     func testTheNotesAndMailMapsRefuseWithTheirReplacements() throws {
@@ -247,15 +255,21 @@ final class RemindersEngineRetirementTests: XCTestCase {
             "reminders_today_numbered was retired. Use reminders_today instead."
         )
         // Both engine maps are active: covered tools refuse with their replacements
-        // even with no engine bundled (Notes at 55, Mail at 41).
+        // even with no engine bundled (Notes at 55, Mail at 28).
         XCTAssertEqual(
             catalog.retirementRefusal(for: "mail_doctor"),
             "mail_doctor was retired. Use mail_status instead."
         )
-        XCTAssertEqual(
-            catalog.retirementRefusal(for: "mail_rule_set_enabled"),
-            "mail_rule_set_enabled was retired. Use mail_rule_set_enabled instead."
-        )
+        // The thirteen covered tools whose native replacement kept the
+        // engine's name are live native tools: no entry, and no refusal.
+        for tool in [
+            "mail_draft_create", "mail_reply_draft", "mail_forward_draft", "mail_template_save",
+            "mail_thread", "mail_categories", "mail_summaries", "mail_attachment_fetch",
+            "mail_rule_set_enabled", "mail_drafts", "mail_inbox", "mail_info", "mail_show",
+        ] {
+            XCTAssertNil(EngineCatalog.retiredMailTools[tool], tool)
+            XCTAssertNil(catalog.retirementRefusal(for: tool), tool)
+        }
         XCTAssertEqual(
             catalog.retirementRefusal(for: "mail_cli"),
             "mail_cli was retired. Use mail_template_delete and mail_messages_open and mail_status instead."

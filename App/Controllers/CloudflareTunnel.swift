@@ -896,18 +896,44 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         env["NO_AUTOUPDATE"] = "true"
         process.environment = env
 
+        final class TailBuffer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func append(_ chunk: Data) {
+                lock.withLock {
+                    data.append(chunk)
+                    if data.count > 8192 {
+                        data = data.suffix(8192)
+                    }
+                }
+            }
+            func string() -> String {
+                lock.withLock { String(decoding: data, as: UTF8.self) }
+            }
+        }
         let stderrPipe = Pipe()
+        let stderrTail = TailBuffer()
+        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            stderrTail.append(chunk)
+        }
         process.standardError = stderrPipe
         process.standardOutput = FileHandle.nullDevice
 
         let status: Int32 = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(returning: proc.terminationStatus)
                 }
                 do {
                     try process.run()
                 } catch {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
                     process.terminationHandler = nil
                     continuation.resume(throwing: error)
                 }
@@ -916,8 +942,7 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
             if process.isRunning { process.terminate() }
         }
 
-        let errText = String(decoding: stderrPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let errText = stderrTail.string().trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard status == 0 else {
             throw CloudflareError.loginFailed(errText.isEmpty ? "exit code \(status)" : lastLine(of: errText))
@@ -1210,6 +1235,13 @@ final class CloudflareTunnelController: ObservableObject {
         }
         monitor.start(queue: DispatchQueue(label: "imcp.cloudflare.path"))
         pathMonitor = monitor
+    }
+
+    deinit {
+        pathMonitor?.cancel()
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+        }
     }
 
     /// Whether the tunnel is meant to be up but isn't, and isn't already starting.

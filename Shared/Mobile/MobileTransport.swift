@@ -99,40 +99,44 @@ actor MobileChannel: MobileTransportChannel {
     /// Closes the connection if it didn't negotiate `MobileTLS.cipherSuite`.
     func open(timeout: Duration = .seconds(15)) async throws {
         let connection = self.connection
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                let states = AsyncStream<NWConnection.State> { continuation in
-                    connection.stateUpdateHandler = { state in
-                        continuation.yield(state)
-                        switch state {
-                        case .ready, .failed, .cancelled: continuation.finish()
-                        default: break
+        try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    let states = AsyncStream<NWConnection.State> { continuation in
+                        connection.stateUpdateHandler = { state in
+                            continuation.yield(state)
+                            switch state {
+                            case .ready, .failed, .cancelled: continuation.finish()
+                            default: break
+                            }
                         }
                     }
-                }
-                connection.start(queue: .global())
-                for await state in states {
-                    switch state {
-                    case .ready: return
-                    case .failed(let error):
-                        throw MobileError("The connection failed: \(error.localizedDescription)")
-                    case .waiting(let error):
-                        // TLS failures, such as a key mismatch, report as waiting.
-                        connection.cancel()
-                        throw MobileError("The connection failed: \(error.localizedDescription)")
-                    case .cancelled: throw MobileError("The connection was cancelled.")
-                    default: continue
+                    connection.start(queue: .global())
+                    for await state in states {
+                        switch state {
+                        case .ready: return
+                        case .failed(let error):
+                            throw MobileError("The connection failed: \(error.localizedDescription)")
+                        case .waiting(let error):
+                            // TLS failures, such as a key mismatch, report as waiting.
+                            connection.cancel()
+                            throw MobileError("The connection failed: \(error.localizedDescription)")
+                        case .cancelled: throw MobileError("The connection was cancelled.")
+                        default: continue
+                        }
                     }
+                    throw MobileError("The connection closed before it was ready.")
                 }
-                throw MobileError("The connection closed before it was ready.")
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    connection.cancel()
+                    throw MobileError("The connection didn't open within \(timeout).")
+                }
+                defer { group.cancelAll() }
+                try await group.next()
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                connection.cancel()
-                throw MobileError("The connection didn't open within \(timeout).")
-            }
-            defer { group.cancelAll() }
-            try await group.next()
+        } onCancel: {
+            connection.cancel()
         }
         let suite = MobileTLS.negotiatedCipherSuite(connection)
         guard suite == MobileTLS.cipherSuite else {
@@ -383,7 +387,6 @@ enum MobileDialer {
         )
     }
 
-
     static func connect(
         to endpoint: NWEndpoint,
         with credentials: Credentials,
@@ -482,94 +485,108 @@ final class MobileNWByteStream: MobileByteStream, @unchecked Sendable {
 
     func open(timeout: Duration = .seconds(15)) async throws {
         let connection = self.connection
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                let states = AsyncStream<NWConnection.State> { continuation in
-                    connection.stateUpdateHandler = { state in
-                        continuation.yield(state)
-                        switch state {
-                        case .ready, .failed, .cancelled: continuation.finish()
-                        default: break
+        try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    let states = AsyncStream<NWConnection.State> { continuation in
+                        connection.stateUpdateHandler = { state in
+                            continuation.yield(state)
+                            switch state {
+                            case .ready, .failed, .cancelled: continuation.finish()
+                            default: break
+                            }
                         }
                     }
-                }
-                connection.start(queue: self.queue)
-                for await state in states {
-                    switch state {
-                    case .ready: return
-                    case .failed(let error):
-                        throw MobileError("The connection failed: \(error.localizedDescription)")
-                    case .cancelled:
-                        throw MobileError("The connection was cancelled.")
-                    default: continue
+                    connection.start(queue: self.queue)
+                    for await state in states {
+                        switch state {
+                        case .ready: return
+                        case .failed(let error):
+                            throw MobileError("The connection failed: \(error.localizedDescription)")
+                        case .cancelled:
+                            throw MobileError("The connection was cancelled.")
+                        default: continue
+                        }
                     }
+                    throw MobileError("The connection closed before it was ready.")
                 }
-                throw MobileError("The connection closed before it was ready.")
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    connection.cancel()
+                    throw MobileError("The connection didn't open within \(timeout).")
+                }
+                defer { group.cancelAll() }
+                try await group.next()
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                connection.cancel()
-                throw MobileError("The connection didn't open within \(timeout).")
-            }
-            defer { group.cancelAll() }
-            try await group.next()
+        } onCancel: {
+            connection.cancel()
         }
     }
 
     func receive(timeout: Duration) async throws -> Data {
-        try await withThrowingTaskGroup(of: Data.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { continuation in
-                    self.connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
-                        data,
-                        _,
-                        isComplete,
-                        error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                        } else if let data, !data.isEmpty {
-                            continuation.resume(returning: data)
-                        } else if isComplete {
-                            continuation.resume(returning: Data())
-                        } else {
-                            continuation.resume(returning: Data())
+        let connection = self.connection
+        return try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Data.self) { group in
+                group.addTask {
+                    try await withCheckedThrowingContinuation { continuation in
+                        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
+                            data,
+                            _,
+                            isComplete,
+                            error in
+                            if let error {
+                                continuation.resume(throwing: error)
+                            } else if let data, !data.isEmpty {
+                                continuation.resume(returning: data)
+                            } else if isComplete {
+                                continuation.resume(returning: Data())
+                            } else {
+                                continuation.resume(returning: Data())
+                            }
                         }
                     }
                 }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    connection.cancel()
+                    throw MobileError("Timed out waiting for data.")
+                }
+                defer { group.cancelAll() }
+                return try await group.next()!
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                self.connection.cancel()
-                throw MobileError("Timed out waiting for data.")
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
+        } onCancel: {
+            connection.cancel()
         }
     }
 
     func send(_ data: Data, timeout: Duration) async throws {
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    self.connection.send(
-                        content: data,
-                        completion: .contentProcessed { error in
-                            if let error {
-                                continuation.resume(throwing: error)
-                            } else {
-                                continuation.resume()
+        let connection = self.connection
+        try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        connection.send(
+                            content: data,
+                            completion: .contentProcessed { error in
+                                if let error {
+                                    continuation.resume(throwing: error)
+                                } else {
+                                    continuation.resume()
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    connection.cancel()
+                    throw MobileError("Timed out sending data.")
+                }
+                defer { group.cancelAll() }
+                try await group.next()
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                self.connection.cancel()
-                throw MobileError("Timed out sending data.")
-            }
-            defer { group.cancelAll() }
-            try await group.next()
+        } onCancel: {
+            connection.cancel()
         }
     }
 
@@ -751,25 +768,61 @@ actor MobileServerWebSocketWire: MobileFrameWire {
             let maskKey = try await readExact(4)
             var payload = payloadLength > 0 ? try await readExact(payloadLength) : Data()
             if payloadLength > 0 {
-                for index in 0 ..< payloadLength {
-                    payload[index] ^= maskKey[index % 4]
+                let m0 = maskKey[maskKey.startIndex]
+                let m1 = maskKey[maskKey.startIndex + 1]
+                let m2 = maskKey[maskKey.startIndex + 2]
+                let m3 = maskKey[maskKey.startIndex + 3]
+                payload.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                    let count = raw.count
+                    var i = 0
+                    while i + 4 <= count {
+                        base[i] ^= m0
+                        base[i + 1] ^= m1
+                        base[i + 2] ^= m2
+                        base[i + 3] ^= m3
+                        i += 4
+                    }
+                    let tail = [m0, m1, m2, m3]
+                    var t = 0
+                    while i < count {
+                        base[i] ^= tail[t]
+                        i += 1
+                        t += 1
+                    }
                 }
             }
 
             switch opcode {
             case 0x08:  // Close
+                guard fin, payloadLength <= 125 else {
+                    await close()
+                    throw MobileError("Invalid WebSocket control frame.")
+                }
                 let closeFrame = encodeFrame(opcode: 0x08, payload: Data())
                 try? await stream.send(closeFrame, timeout: .seconds(5))
                 await close()
                 return nil
             case 0x09:  // Ping -> Pong
+                guard fin, payloadLength <= 125 else {
+                    await close()
+                    throw MobileError("Invalid WebSocket control frame.")
+                }
                 let pong = encodeFrame(opcode: 0x0A, payload: payload)
                 try? await stream.send(pong, timeout: .seconds(5))
                 continue
             case 0x0A:  // Pong
+                guard fin, payloadLength <= 125 else {
+                    await close()
+                    throw MobileError("Invalid WebSocket control frame.")
+                }
                 continue
             case 0x01, 0x02:  // Text or Binary
-                if fin && !expectingContinuation {
+                guard !expectingContinuation else {
+                    await close()
+                    throw MobileError("Unexpected WebSocket data frame during fragmentation.")
+                }
+                if fin {
                     return payload
                 }
                 fragmented = payload
@@ -956,7 +1009,24 @@ actor MobileEncryptedChannel: MobileTransportChannel {
         await finish()
     }
 
+    private var sending = false
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
+
     func send(_ data: Data) async throws {
+        if sending {
+            await withCheckedContinuation { continuation in
+                sendWaiters.append(continuation)
+            }
+        }
+        sending = true
+        defer {
+            if let next = sendWaiters.first {
+                sendWaiters.removeFirst()
+                next.resume()
+            } else {
+                sending = false
+            }
+        }
         guard !closed else { throw MobileError("The encrypted channel is closed.") }
         let sealed = try seal(data)
         try await wire.sendFrame(sealed)

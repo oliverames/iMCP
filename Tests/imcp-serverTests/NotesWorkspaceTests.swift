@@ -990,6 +990,31 @@ final class NotesWorkspaceTests: XCTestCase {
         XCTAssertEqual(check.arguments["done"]?.boolValue, true)
     }
 
+    func testPlansRefuseConflictingOrWrongTypedAliases() {
+        // A wrong-typed dry_run used to read as absent and plan a real move
+        // for a caller that meant to preview; conflicting spellings refuse.
+        for arguments: [String: Value] in [
+            ["note_id": .string("N"), "folder": .string("Work"), "dry_run": .string("true")],
+            ["note_id": .string("N"), "folder": .string("Work"), "dry_run": .bool(true), "dryRun": .bool(false)],
+            ["note_id": .string("N"), "note_uuid": .string("OTHER"), "folder": .string("Work")],
+            ["note_id": .int(7), "folder": .string("Work")],
+        ] {
+            XCTAssertThrowsError(try plan("notes_move_reviewed", arguments)) { error in
+                XCTAssertEqual((error as? WorkspaceMutateError)?.code, "invalid_argument")
+            }
+        }
+        // Agreeing repeats plan once, on the camelCase the native tool takes.
+        XCTAssertNoThrow(
+            try plan(
+                "notes_move_reviewed",
+                [
+                    "note_id": .string("N"), "note_uuid": .string("N"), "folder": .string("Work"),
+                    "dry_run": .bool(true), "dryRun": .bool(true),
+                ]
+            )
+        )
+    }
+
     func testPlansForBatchAndEditPairs() throws {
         let previewBatch = try plan(
             "notes_preview_batch",

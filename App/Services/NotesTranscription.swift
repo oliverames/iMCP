@@ -180,6 +180,9 @@ enum NotesTranscription {
     ) async -> [AttachmentResult] {
         var results: [AttachmentResult] = []
         for input in inputs {
+            // A cancelled caller stops between recordings instead of running
+            // the remaining budgets (up to the per-recording limit each).
+            if Task.isCancelled { break }
             results.append(
                 await transcribeOne(
                     input,
@@ -282,6 +285,29 @@ enum NotesTranscription {
         }
     }
 
+    /// Stores the timeout continuation so the cancellation handler can resume
+    /// it: without this, an operation that ignores cancellation hangs the call
+    /// forever once the outer task is cancelled, because the timer and the
+    /// work both stop and nobody is left to resume.
+    private final class ContinuationBox<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, Error>?
+
+        func store(_ continuation: CheckedContinuation<T, Error>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func resume(throwing error: Error) {
+            lock.lock()
+            let stored = continuation
+            continuation = nil
+            lock.unlock()
+            stored?.resume(throwing: error)
+        }
+    }
+
     static func withTimeout<T: Sendable>(
         seconds: Double,
         sleep: @escaping @Sendable (Duration) async throws -> Void,
@@ -289,8 +315,17 @@ enum NotesTranscription {
     ) async throws -> T {
         let gate = TimeoutGate()
         let box = TimeoutTaskBox()
+        let contBox = ContinuationBox<T>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                contBox.store(continuation)
+                if gate.isClaimed {
+                    // Cancelled (or timed out) before the continuation was
+                    // stored: the claim winner found nothing to resume, so
+                    // resume here, exactly once under the gate.
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let work = Task {
                     do {
                         let value = try await operation()
@@ -334,7 +369,14 @@ enum NotesTranscription {
                 box.add { timer.cancel() }
             }
         } onCancel: {
-            box.cancelAll()
+            // Claim the gate and resume here: cancelling the work and timer
+            // is not enough, because an operation that ignores cancellation
+            // would never resume the continuation and the caller would hang
+            // past its own cancellation.
+            if gate.claim() {
+                box.cancelAll()
+                contBox.resume(throwing: CancellationError())
+            }
         }
     }
 }

@@ -604,8 +604,8 @@ final class PhotosService: Service {
             )
         }
         if let limit = try argument("limit", in: arguments, as: exactInt) {
-            guard limit >= 1 else {
-                throw PhotosError.invalidArgument("limit must be a positive integer")
+            guard (1 ... 500).contains(limit) else {
+                throw PhotosError.invalidArgument("limit must be between 1 and 500")
             }
             request.limit = limit
         }
@@ -887,8 +887,8 @@ final class PhotosService: Service {
             request.near = try region(from: near)
         }
         if let limit = try argument("limit", in: arguments, as: exactInt) {
-            guard limit >= 1 else {
-                throw PhotosError.invalidArgument("limit must be a positive integer")
+            guard (1 ... 500).contains(limit) else {
+                throw PhotosError.invalidArgument("limit must be between 1 and 500")
             }
             request.limit = limit
         }
@@ -1487,8 +1487,8 @@ final class PhotosService: Service {
             request.query = trimmed
         }
         if let limit = try argument("limit", in: arguments, as: exactInt) {
-            guard limit >= 1 else {
-                throw PhotosError.invalidArgument("limit must be a positive integer")
+            guard (1 ... 500).contains(limit) else {
+                throw PhotosError.invalidArgument("limit must be between 1 and 500")
             }
             request.limit = limit
         }

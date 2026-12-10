@@ -888,7 +888,12 @@ extension NotesIDMapping {
         guard !wanted.isEmpty else { return [:] }
         var found: [String: String] = [:]
         for attempt in 0 ..< (awaitingNew ? 5 : 1) {
-            if attempt > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+            if attempt > 0 {
+                // Cancelled: stop polling and return what was found (this
+                // lookup never throws, so cancellation ends the wait, not
+                // the result).
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { break }
+            }
             guard let current = try? await uuids(forScriptIDs: wanted.filter { found[$0] == nil }) else { break }
             found.merge(current) { $1 }
             if found.count == wanted.count { break }

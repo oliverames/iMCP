@@ -387,7 +387,8 @@ final class NotesSavedSearchStore: @unchecked Sendable {
     /// The file's searches: entries that are not id/name/query strings are dropped, and at
     /// most the first `maximumCount` are kept. Anything unreadable is no searches.
     private func load() -> [NotesSavedSearch] {
-        guard let data = try? Data(contentsOf: file),
+        guard let size = localStoreFileSize(file), size <= 1024 * 1024,
+            let data = try? Data(contentsOf: file),
             let object = try? JSONSerialization.jsonObject(with: data),
             let dictionary = object as? [String: Any],
             let entries = dictionary["items"] as? [[String: Any]]
@@ -405,17 +406,9 @@ final class NotesSavedSearchStore: @unchecked Sendable {
 
     /// Rewrites the file with `items`, atomically, in a 0700 folder as a 0600 file.
     private func persist(_ items: [NotesSavedSearch]) throws {
-        let directory = file.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let entries: [[String: Any]] = items.map { ["id": $0.id, "name": $0.name, "query": $0.query] }
         let data = try JSONSerialization.data(withJSONObject: ["items": entries], options: [.sortedKeys])
-        try data.write(to: file, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try writeAtomicallyPrivate(data, to: file)
     }
 }
 

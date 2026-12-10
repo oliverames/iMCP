@@ -880,4 +880,17 @@ final class MacEntityParsingTests: XCTestCase {
         XCTAssertEqual(contacts[0].emailAddresses, ["sarah@example.com"])
         XCTAssertEqual(contacts[1].phoneNumbers, [])
     }
+
+    func testNormalizedWebSocketURLRejectsCleartextRemoteAndIPv6LocalHostIsExact() {
+        XCTAssertNil(MobileLink.normalizedWebSocketURL("ws://imcp.example.com/mobile"))
+        XCTAssertNil(MobileLink.normalizedWebSocketURL("http://imcp.example.com/mobile"))
+        XCTAssertEqual(MobileLink.normalizedWebSocketURL("ws://127.0.0.1:9443/mobile"), "ws://127.0.0.1:9443/mobile")
+        XCTAssertEqual(MobileLink.normalizedWebSocketURL("https://imcp.example.com"), "wss://imcp.example.com/mobile")
+
+        XCTAssertTrue(MobileLink.isLocalHost("::1"))
+        XCTAssertTrue(MobileLink.isLocalHost("fd7a:115c:a1e0::1"))
+        XCTAssertTrue(MobileLink.isLocalHost("fe80::1"))
+        XCTAssertFalse(MobileLink.isLocalHost("fc::1"))
+        XCTAssertFalse(MobileLink.isLocalHost("fe8::1"))
+    }
 }

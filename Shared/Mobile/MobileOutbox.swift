@@ -126,7 +126,14 @@ actor MobileOutbox {
             return
         }
         do {
-            try database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            var busy: Int64 = 1
+            try database.run("PRAGMA wal_checkpoint(TRUNCATE)") { row in
+                busy = row.int(0) ?? 1
+            }
+            guard busy == 0 else {
+                database.close()
+                return
+            }
         } catch {
             database.close()
             return

@@ -41,16 +41,7 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-current")
         ) { arguments in
-            guard case let .double(latitude) = arguments["latitude"],
-                case let .double(longitude) = arguments["longitude"]
-            else {
-                log.error("Invalid coordinates")
-                throw NSError(
-                    domain: "WeatherServiceError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
-                )
-            }
+            let (latitude, longitude) = try Self.coordinates(from: arguments)
 
             let location = CLLocation(latitude: latitude, longitude: longitude)
             let currentWeather = try await self.weatherService.weather(
@@ -85,24 +76,9 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-daily")
         ) { arguments in
-            guard case let .double(latitude) = arguments["latitude"],
-                case let .double(longitude) = arguments["longitude"]
-            else {
-                log.error("Invalid coordinates")
-                throw NSError(
-                    domain: "WeatherServiceError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
-                )
-            }
+            let (latitude, longitude) = try Self.coordinates(from: arguments)
 
-            var days: Int = 7
-            if case let .int(daysRequested) = arguments["days"] {
-                days = daysRequested
-            } else if case let .double(daysRequested) = arguments["days"] {
-                days = Int(daysRequested)
-            }
-            days = days.clamped(to: 1 ... 10)
+            let days = Self.clampedCount(arguments["days"], default: 7, range: 1 ... 10)
 
             let location = CLLocation(latitude: latitude, longitude: longitude)
             let dailyForecast = try await self.weatherService.weather(
@@ -140,26 +116,9 @@ final class WeatherService: Service {
             ),
             meta: AppWidget.view.toolMeta(kind: "weather-hourly")
         ) { arguments in
-            guard case let .double(latitude) = arguments["latitude"],
-                case let .double(longitude) = arguments["longitude"]
-            else {
-                log.error("Invalid coordinates")
-                throw NSError(
-                    domain: "WeatherServiceError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
-                )
-            }
+            let (latitude, longitude) = try Self.coordinates(from: arguments)
 
-            let hours: Int
-            switch arguments["hours"] {
-            case let .int(hoursRequested):
-                hours = min(240, max(1, hoursRequested))
-            case let .double(hoursRequested):
-                hours = Int(min(240, max(1, hoursRequested)))
-            default:
-                hours = 24
-            }
+            let hours = Self.clampedCount(arguments["hours"], default: 24, range: 1 ... 240)
 
             let location = CLLocation(latitude: latitude, longitude: longitude)
             let hourlyForecasts = try await self.weatherService.weather(
@@ -196,24 +155,9 @@ final class WeatherService: Service {
                 openWorldHint: true
             )
         ) { arguments in
-            guard case let .double(latitude) = arguments["latitude"],
-                case let .double(longitude) = arguments["longitude"]
-            else {
-                log.error("Invalid coordinates")
-                throw NSError(
-                    domain: "WeatherServiceError",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
-                )
-            }
+            let (latitude, longitude) = try Self.coordinates(from: arguments)
 
-            var minutes: Int = 60
-            if case let .int(minutesRequested) = arguments["minutes"] {
-                minutes = minutesRequested
-            } else if case let .double(minutesRequested) = arguments["minutes"] {
-                minutes = Int(minutesRequested)
-            }
-            minutes = minutes.clamped(to: 1 ... 120)
+            let minutes = Self.clampedCount(arguments["minutes"], default: 60, range: 1 ... 120)
 
             let location = CLLocation(latitude: latitude, longitude: longitude)
             guard
@@ -233,6 +177,43 @@ final class WeatherService: Service {
                 minuteByMinuteForecast.prefix(minutes).map { WeatherForecast($0) },
                 properties: Self.attribution
             )
+        }
+    }
+
+    private static func coordinates(from arguments: [String: Value]) throws -> (Double, Double) {
+        let lat: Double? =
+            switch arguments["latitude"] {
+            case .double(let value): value
+            case .int(let value): Double(value)
+            default: nil
+            }
+        let lon: Double? =
+            switch arguments["longitude"] {
+            case .double(let value): value
+            case .int(let value): Double(value)
+            default: nil
+            }
+        guard let lat, let lon, lat.isFinite, lon.isFinite, (-90 ... 90).contains(lat), (-180 ... 180).contains(lon)
+        else {
+            log.error("Invalid coordinates")
+            throw NSError(
+                domain: "WeatherServiceError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
+            )
+        }
+        return (lat, lon)
+    }
+
+    private static func clampedCount(_ value: Value?, default defaultValue: Int, range: ClosedRange<Int>) -> Int {
+        switch value {
+        case .int(let count):
+            return count.clamped(to: range)
+        case .double(let count) where count.isFinite:
+            let clamped = Swift.max(Double(range.lowerBound), Swift.min(count, Double(range.upperBound)))
+            return Int(clamped)
+        default:
+            return defaultValue
         }
     }
 }

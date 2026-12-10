@@ -1018,7 +1018,7 @@ final class RemindersService: Service {
                     "completed", "completion_date", "location_alarm",
                 ]
                 let hasOtherChanges = arguments.keys.contains {
-                    changeKeys.contains($0) && arguments[$0] != .null
+                    changeKeys.contains($0)
                 }
                 guard !hasOtherChanges, privateFields.onlySectionOrGrocery else {
                     throw RemindersInputError(
@@ -3453,7 +3453,21 @@ final class RemindersService: Service {
     /// Writes the journal entry before the change runs, so a crash or timeout replays as uncertain.
     private func reserveJournal(_ context: JournalContext) throws {
         guard let operationID = context.operationID, let digest = context.digest else { return }
-        try RemindersJournal.reserve(operationID: operationID, digest: digest)
+        switch try RemindersJournal.reserveIfAbsent(operationID: operationID, digest: digest) {
+        case .miss:
+            return
+        case .conflict:
+            throw RemindersInputError(
+                code: "operation_conflict",
+                message: "operation_id has already been used for a different change. Use a new operation_id."
+            )
+        case .uncertain, .replay:
+            throw RemindersInputError(
+                code: "operation_uncertain",
+                message:
+                    "This change was already started with the same operation_id. Read the result back, for example with reminders_get, before making another change."
+            )
+        }
     }
 
     /// Stores a finished call's result in the journal and returns it for the tool handler.

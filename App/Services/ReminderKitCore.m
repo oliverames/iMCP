@@ -164,8 +164,9 @@ id rkFindContainer(NSDictionary *args, NSString *idKey, NSString *nameKey, BOOL 
     if (![wantID isKindOfClass:[NSString class]] && ![wantName isKindOfClass:[NSString class]]) {
         rkFail(@"invalid_arguments", [NSString stringWithFormat:@"Pass %@ (name) or %@ (identifier).", nameKey, idKey]);
     }
+    NSArray *allContainers = rkAllListsAndGroups();
     NSMutableArray *matches = [NSMutableArray array];
-    for (id l in rkAllListsAndGroups()) {
+    for (id l in allContainers) {
         if (rkIsGroup(l) != wantGroup) continue;
         if ([wantID isKindOfClass:[NSString class]]) {
             if ([[rkIdOf(l) lowercaseString] isEqualToString:[wantID lowercaseString]]) return l;
@@ -175,7 +176,7 @@ id rkFindContainer(NSDictionary *args, NSString *idKey, NSString *nameKey, BOOL 
     }
     if ([wantID isKindOfClass:[NSString class]]) rkFail(@"not_found", [NSString stringWithFormat:@"No %@ with id %@.", noun, wantID]);
     if (matches.count == 0) {
-        for (id l in rkAllListsAndGroups()) {
+        for (id l in allContainers) {
             if (rkIsGroup(l) == wantGroup && [rkNameOf(l) caseInsensitiveCompare:wantName] == NSOrderedSame) [matches addObject:l];
         }
     }

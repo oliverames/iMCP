@@ -42,15 +42,34 @@ struct AlarmLabel: Codable, Equatable, Identifiable, Sendable {
     }
 
     private static let key = "alarm.labels"
+    private static let lock = NSLock()
 
     static func all() -> [UUID: AlarmLabel] {
+        lock.withLock { loadLocked() }
+    }
+
+    static func save(_ labels: [UUID: AlarmLabel]) {
+        lock.withLock { saveLocked(labels) }
+    }
+
+    @discardableResult
+    static func update<T>(_ body: (inout [UUID: AlarmLabel]) -> T) -> T {
+        lock.withLock {
+            var labels = loadLocked()
+            let result = body(&labels)
+            saveLocked(labels)
+            return result
+        }
+    }
+
+    private static func loadLocked() -> [UUID: AlarmLabel] {
         guard let data = MobileAppGroup.defaults.data(forKey: key),
             let labels = try? JSONDecoder().decode([AlarmLabel].self, from: data)
         else { return [:] }
         return Dictionary(labels.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
     }
 
-    static func save(_ labels: [UUID: AlarmLabel]) {
+    private static func saveLocked(_ labels: [UUID: AlarmLabel]) {
         let sorted = labels.values.sorted { $0.createdAt < $1.createdAt }
         MobileAppGroup.defaults.set(try? JSONEncoder().encode(sorted), forKey: key)
     }
@@ -89,7 +108,7 @@ struct AlarmsPhoneService: PhoneService {
     }
 
     private func create(_ request: MobileAlarmRequest) async throws -> Value {
-        var labels = AlarmLabel.all()
+        let labels = AlarmLabel.all()
         // A retried call carries the same ID; return the alarm it already created.
         if let label = labels[request.id] {
             return Self.payload(label, alarm: Self.alarms().first { $0.id == request.id })
@@ -156,9 +175,7 @@ struct AlarmsPhoneService: PhoneService {
             throw MobileError("iMCP+ has reached AlarmKit's limit of alarms. Cancel one and try again.")
         }
         let label = AlarmLabel(request)
-        labels = AlarmLabel.all()
-        labels[request.id] = label
-        AlarmLabel.save(labels)
+        AlarmLabel.update { $0[request.id] = label }
         await PhoneBackend.shared.sync(.alarms)
         return Self.payload(label, alarm: alarm)
     }
@@ -166,9 +183,7 @@ struct AlarmsPhoneService: PhoneService {
     private func cancel(_ id: UUID) async throws -> Value {
         let existed = Self.alarms().contains { $0.id == id }
         if existed { try manager.cancel(id: id) }
-        var labels = AlarmLabel.all()
-        let label = labels.removeValue(forKey: id)
-        AlarmLabel.save(labels)
+        let label = AlarmLabel.update { $0.removeValue(forKey: id) }
         await PhoneBackend.shared.sync(.alarms)
         return .object([
             "id": .string(id.uuidString),
@@ -188,12 +203,11 @@ struct AlarmsPhoneService: PhoneService {
     /// Labels for alarms that AlarmKit no longer has, such as one-time alarms that ended, are dropped.
     static func snapshot() -> [Value] {
         let alarms = Self.alarms()
-        var labels = AlarmLabel.all()
         let live = Set(alarms.map(\.id))
-        let stale = labels.keys.filter { !live.contains($0) }
-        if !stale.isEmpty {
-            for id in stale { labels.removeValue(forKey: id) }
-            AlarmLabel.save(labels)
+        let labels = AlarmLabel.update { stored -> [UUID: AlarmLabel] in
+            let stale = stored.keys.filter { !live.contains($0) }
+            for id in stale { stored.removeValue(forKey: id) }
+            return stored
         }
         return alarms.map { alarm in
             payload(labels[alarm.id] ?? fallbackLabel(alarm), alarm: alarm)

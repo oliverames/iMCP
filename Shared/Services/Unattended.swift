@@ -55,18 +55,24 @@ enum ToolCallApproval {
         arguments: [String: Value],
         clientName: String?,
         defaults: UserDefaults = .standard,
-        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil
+        isToolAllowed: (@Sendable (Tool) async -> Bool)? = nil,
+        effectiveIsWrite: Bool? = nil
     ) async throws -> Value {
         if let isToolAllowed, await !isToolAllowed(tool) {
             throw ToolNotAllowedError(tool: tool.name)
         }
-        if tool.isWrite, !service.areWritesEnabled(defaults: defaults) {
+        // The argument-aware classification, when the caller computed one: a
+        // dry run or workspace preview of a write tool is a read, so the
+        // writes switch alone must not refuse it before its handler (which
+        // re-checks per call) can preview. Defaults to the annotation.
+        let isWrite = effectiveIsWrite ?? tool.isWrite
+        if isWrite, !service.areWritesEnabled(defaults: defaults) {
             throw WritesDisabledError(tool: tool.name)
         }
         // A write tool has passed the token check and the switch. A reader may change things only if
         // the token allows changes through a tool it can't name; a local client without a token may.
         let mayMakeChanges: Bool
-        if tool.isWrite {
+        if isWrite {
             mayMakeChanges = true
         } else if let isToolAllowed {
             mayMakeChanges = await isToolAllowed(changing(tool))

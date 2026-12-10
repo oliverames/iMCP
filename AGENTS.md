@@ -209,7 +209,7 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 
 - The gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` must exist (`Scripts/generate-bootstrap-secrets.sh`
   makes it).
-- Tests: scheme `imcp-serverTests`. A stale `../engines/dist` fails the build; run `../engines/assemble.sh`.
+- Tests: scheme `imcp-serverTests`. The `../engines/dist` stamp goes stale whenever either repository's HEAD moves (its check compares both recorded commits and the checker scripts' hashes); the release script runs `../engines/check.sh`, normal builds do not gate on it. Run `../engines/assemble.sh` to re-stamp after committing on either side.
   A Release build stops if it would embed engines without that check; Debug only warns.
 - Signed app: `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES
   -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>`, which runs `codesign --verify --deep

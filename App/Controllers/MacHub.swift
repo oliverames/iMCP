@@ -547,8 +547,11 @@ enum CalendarPortability {
         return try? JSONEncoder().encode(selection)
     }
 
+    private static let sharedStore = EKEventStore()
+
     /// This Mac's calendars and reminder lists, or `nil` for a kind iMCP can't read, whose choice then isn't synced.
-    static func currentNames(store: EKEventStore = EKEventStore()) -> [String: CalendarNames] {
+    static func currentNames(store: EKEventStore? = nil) -> [String: CalendarNames] {
+        let store = store ?? sharedStore
         var result: [String: CalendarNames] = [:]
         let kinds: [(String, EKEntityType)] = [
             (CalendarSelectionStore.key, .event),
@@ -794,15 +797,97 @@ struct HubClient: Sendable {
         configuration.timeoutIntervalForResource = timeout * 2
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         let session = URLSession(configuration: configuration)
+        let limit = maximumResponseBytes
         return { request in
-            let (bytes, response) = try await session.bytes(for: request)
-            if response.expectedContentLength > Int64(maximumResponseBytes) { throw HubError.tooLarge }
-            var data = Data()
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > maximumResponseBytes { throw HubError.tooLarge }
+            final class BoundedDataDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+                private let limit: Int
+                private let lock = NSLock()
+                private var data = Data()
+                private var response: URLResponse?
+                private var overflowed = false
+                private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+                init(limit: Int, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+                    self.limit = limit
+                    self.continuation = continuation
+                }
+
+                private func finish(_ result: Result<(Data, URLResponse), Error>) {
+                    let cont = lock.withLock { () -> CheckedContinuation<(Data, URLResponse), Error>? in
+                        defer { continuation = nil }
+                        return continuation
+                    }
+                    cont?.resume(with: result)
+                }
+
+                func urlSession(
+                    _ session: URLSession,
+                    dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+                ) {
+                    if response.expectedContentLength > Int64(limit) {
+                        lock.withLock { overflowed = true }
+                        completionHandler(.cancel)
+                        finish(.failure(HubError.tooLarge))
+                        return
+                    }
+                    lock.withLock {
+                        self.response = response
+                        if response.expectedContentLength > 0 {
+                            data.reserveCapacity(Int(response.expectedContentLength))
+                        }
+                    }
+                    completionHandler(.allow)
+                }
+
+                func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+                    let exceeded = lock.withLock { () -> Bool in
+                        if data.count + chunk.count > limit {
+                            overflowed = true
+                            return true
+                        }
+                        data.append(chunk)
+                        return false
+                    }
+                    if exceeded {
+                        dataTask.cancel()
+                        finish(.failure(HubError.tooLarge))
+                    }
+                }
+
+                func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+                    let (didOverflow, payload, resp) = lock.withLock { (overflowed, data, response) }
+                    if didOverflow {
+                        finish(.failure(HubError.tooLarge))
+                    } else if let error {
+                        finish(.failure(error))
+                    } else if let resp {
+                        finish(.success((payload, resp)))
+                    } else {
+                        finish(.failure(URLError(.badServerResponse)))
+                    }
+                }
             }
-            return (data, response)
+
+            final class ActiveTaskBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var task: URLSessionDataTask?
+                func set(_ task: URLSessionDataTask) { lock.withLock { self.task = task } }
+                func cancel() { lock.withLock { task }?.cancel() }
+            }
+            let taskBox = ActiveTaskBox()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let delegate = BoundedDataDelegate(limit: limit, continuation: continuation)
+                    let task = session.dataTask(with: request)
+                    task.delegate = delegate
+                    taskBox.set(task)
+                    task.resume()
+                }
+            } onCancel: {
+                taskBox.cancel()
+            }
         }
     }
 
@@ -1213,9 +1298,6 @@ final class HubController: ObservableObject {
             stamped.sig = nil
         }
         macs = stamped
-        if let updatedAt = stamped.updatedAt, updatedAt > lastAcceptedArrangementUpdatedAt {
-            lastAcceptedArrangementUpdatedAt = updatedAt
-        }
         do {
             let reply = try await client.setMacs(stamped)
             lastError = nil

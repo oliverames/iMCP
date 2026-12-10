@@ -15,9 +15,12 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
         manager.pausesLocationUpdatesAutomatically = true
         return manager
     }()
-    private var latestLocation: CLLocation?
+    @MainActor private var latestLocation: CLLocation?
+    @MainActor private var locationWaiters: [UUID: CheckedContinuation<CLLocation, Error>] = [:]
     @MainActor private var authorizationTask: Task<Void, Error>?
     @MainActor private var authorizationContinuation: CheckedContinuation<Void, Error>?
+    private static let locationFreshnessWindow: TimeInterval = 60
+    private static let authorizationTimeout: Duration = .seconds(30)
 
     static let shared = LocationService()
 
@@ -68,47 +71,100 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
     @MainActor
     private func requestAuthorization() async throws {
+        let status = locationManager.authorizationStatus
+        switch status {
+        case .authorizedWhenInUse, .authorizedAlways:
+            log.debug("Location access authorized")
+            return
+        case .denied, .restricted:
+            log.error("Location access denied")
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 7,
+                userInfo: [NSLocalizedDescriptionKey: "Location access denied"]
+            )
+        case .notDetermined:
+            guard CLLocationManager.locationServicesEnabled() else {
+                throw NSError(
+                    domain: "LocationServiceError",
+                    code: 7,
+                    userInfo: [NSLocalizedDescriptionKey: "Location services are disabled"]
+                )
+            }
+        @unknown default:
+            log.error("Unknown location authorization status")
+            throw NSError(
+                domain: "LocationServiceError",
+                code: 8,
+                userInfo: [NSLocalizedDescriptionKey: "Unknown authorization status"]
+            )
+        }
+
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
             self.authorizationContinuation = continuation
             locationManager.delegate = self
+            log.debug("Requesting location access")
+            locationManager.requestWhenInUseAuthorization()
 
-            // Check current authorization status first
-            let status = locationManager.authorizationStatus
-            switch status {
-            case .authorizedWhenInUse, .authorizedAlways:
-                // Already authorized, resume immediately
-                log.debug("Location access authorized")
-                continuation.resume()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.authorizationTimeout)
+                guard let self, let pending = self.authorizationContinuation else { return }
                 self.authorizationContinuation = nil
-            case .denied, .restricted:
-                // Already denied, throw error immediately
-                log.error("Location access denied")
-                continuation.resume(
+                pending.resume(
                     throwing: NSError(
                         domain: "LocationServiceError",
-                        code: 7,
-                        userInfo: [NSLocalizedDescriptionKey: "Location access denied"]
+                        code: 9,
+                        userInfo: [NSLocalizedDescriptionKey: "Location authorization timed out"]
                     )
                 )
-                self.authorizationContinuation = nil
-            case .notDetermined:
-                // Need to request authorization
-                log.debug("Requesting location access")
-                locationManager.requestWhenInUseAuthorization()
-            @unknown default:
-                // Handle unknown future cases
-                log.error("Unknown location authorization status")
-                continuation.resume(
-                    throwing: NSError(
-                        domain: "LocationServiceError",
-                        code: 8,
-                        userInfo: [NSLocalizedDescriptionKey: "Unknown authorization status"]
-                    )
-                )
-                self.authorizationContinuation = nil
             }
         }
+    }
+
+    @MainActor
+    private func fetchCurrentLocation() async throws -> CLLocation {
+        if let location = latestLocation,
+            abs(location.timestamp.timeIntervalSinceNow) < Self.locationFreshnessWindow
+        {
+            return location
+        }
+
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let shouldStart = locationWaiters.isEmpty
+                locationWaiters[waiterID] = continuation
+                if shouldStart {
+                    locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+                    locationManager.startUpdatingLocation()
+                }
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    self?.failLocationWaiter(
+                        id: waiterID,
+                        error: NSError(
+                            domain: "LocationServiceError",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "Failed to get location"]
+                        )
+                    )
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.failLocationWaiter(id: waiterID, error: CancellationError())
+            }
+        }
+    }
+
+    @MainActor
+    private func failLocationWaiter(id: UUID, error: Error) {
+        guard let continuation = locationWaiters.removeValue(forKey: id) else { return }
+        if locationWaiters.isEmpty {
+            locationManager.stopUpdatingLocation()
+        }
+        continuation.resume(throwing: error)
     }
 
     var tools: [Tool] {
@@ -126,65 +182,8 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
             )
         ) { _ in
             try await self.activate()
-
-            return try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<GeoCoordinates, Error>) in
-                Task {
-                    // If we already have a recent location, use it
-                    if let location = self.latestLocation {
-                        continuation.resume(
-                            returning: GeoCoordinates(location)
-                        )
-                        return
-                    }
-
-                    // Otherwise, request a new location update
-                    self.locationManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
-                    self.locationManager.startUpdatingLocation()
-
-                    // Modern timeout pattern using task group
-                    let location = await withTaskGroup(of: CLLocation?.self) { group in
-                        // Start location monitoring task
-                        group.addTask {
-                            while self.latestLocation == nil {
-                                try? await Task.sleep(nanoseconds: 100_000_000)
-                                if Task.isCancelled { return nil }
-                            }
-                            return self.latestLocation
-                        }
-
-                        // Start timeout task
-                        group.addTask {
-                            try? await Task.sleep(nanoseconds: 10_000_000_000)  // 10 seconds
-                            return nil
-                        }
-
-                        // Return first non-nil result or nil if timeout
-                        for await result in group {
-                            group.cancelAll()
-                            return result
-                        }
-
-                        return nil
-                    }
-
-                    self.locationManager.stopUpdatingLocation()
-
-                    if let location = location {
-                        continuation.resume(
-                            returning: GeoCoordinates(location)
-                        )
-                    } else {
-                        continuation.resume(
-                            throwing: NSError(
-                                domain: "LocationServiceError",
-                                code: 2,
-                                userInfo: [NSLocalizedDescriptionKey: "Failed to get location"]
-                            )
-                        )
-                    }
-                }
-            }
+            let location = try await self.fetchCurrentLocation()
+            return GeoCoordinates(location)
         }
 
         Tool(
@@ -486,8 +485,17 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         log.debug("Location manager did update locations")
-        if let location = locations.last {
+        guard let location = locations.last else { return }
+        Task { @MainActor in
             self.latestLocation = location
+            if !self.locationWaiters.isEmpty {
+                let waiters = self.locationWaiters.values
+                self.locationWaiters.removeAll()
+                self.locationManager.stopUpdatingLocation()
+                for waiter in waiters {
+                    waiter.resume(returning: location)
+                }
+            }
         }
     }
 

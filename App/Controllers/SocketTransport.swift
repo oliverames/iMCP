@@ -44,6 +44,7 @@ actor SocketTransport: Transport {
         // so the framer sees chunks in order.
         let framer = LineFramer(maximumLength: Self.maximumMessageLength)
         let continuation = self.continuation
+        let channel = self.channel
         channel.read(offset: 0, length: Int.max, queue: queue) { done, data, error in
             if let data, !data.isEmpty {
                 do {
@@ -51,6 +52,7 @@ actor SocketTransport: Transport {
                         continuation.yield(message)
                     }
                 } catch {
+                    channel.close(flags: .stop)
                     continuation.finish(throwing: error)
                     return
                 }
@@ -119,15 +121,25 @@ final class LineFramer: @unchecked Sendable {
     func append(_ data: Data) throws -> [Data] {
         pending.append(data)
         var messages: [Data] = []
-        while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
-            let message = Data(pending[..<newline])
-            pending.removeSubrange(...newline)
-            guard message.count <= maximumLength else { throw MessageTooLong() }
-            if !message.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }) {
-                messages.append(message)
+        var cursor = pending.startIndex
+        while let newline = pending[cursor...].firstIndex(of: UInt8(ascii: "\n")) {
+            let slice = pending[cursor ..< newline]
+            cursor = pending.index(after: newline)
+            guard slice.count <= maximumLength else {
+                pending.removeAll(keepingCapacity: false)
+                throw MessageTooLong()
+            }
+            if !slice.allSatisfy({ $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }) {
+                messages.append(Data(slice))
             }
         }
-        guard pending.count <= maximumLength else { throw MessageTooLong() }
+        if cursor > pending.startIndex {
+            pending.removeSubrange(pending.startIndex ..< cursor)
+        }
+        guard pending.count <= maximumLength else {
+            pending.removeAll(keepingCapacity: false)
+            throw MessageTooLong()
+        }
         return messages
     }
 }

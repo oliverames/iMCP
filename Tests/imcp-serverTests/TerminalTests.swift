@@ -1375,4 +1375,26 @@ final class TerminalPathScopeTests: XCTestCase {
         }
         XCTAssertFalse(TerminalPathScope.allows(shared + "/a.txt", workingDirectory: "/", roots: [], home: "/h"))
     }
+
+    func testGitAlternatesResolvesRelativeDashCAgainstWorkingDirectory() throws {
+        let manager = FileManager.default
+        let base = manager.temporaryDirectory.appendingPathComponent("TerminalGitAlt-\(UUID().uuidString)")
+        try manager.createDirectory(at: base, withIntermediateDirectories: true)
+        addTeardownBlock { try? manager.removeItem(at: base) }
+        let top = try XCTUnwrap(FilesAccess.realPath(base.path))
+        let shared = top + "/shared"
+        let outside = top + "/outside/objects"
+        let infoDir = shared + "/repo/.git/objects/info"
+        try manager.createDirectory(atPath: infoDir, withIntermediateDirectories: true)
+        try manager.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try "\(outside)\n".write(toFile: infoDir + "/alternates", atomically: true, encoding: .utf8)
+
+        let allowed = TerminalService.gitAlternatesStayInside(
+            program: "/usr/bin/git",
+            workingDirectory: shared,
+            arguments: ["-C", "repo", "log", "-n", "1"],
+            isInside: { $0 == shared || $0.hasPrefix(shared + "/") }
+        )
+        XCTAssertFalse(allowed, "Relative -C repo must resolve against workingDirectory, not process CWD.")
+    }
 }

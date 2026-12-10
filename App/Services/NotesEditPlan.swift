@@ -230,11 +230,15 @@ enum NotesEdit {
     static func parse(_ args: [String: Any]) throws -> Parsed {
         try NotesPrivate.reject(args, allowed: allowedProperties)
         // The note under any of its spellings: `id` here, `note_uuid` and `note_id` as the Notes
-        // engine's edit tools take them.
-        let idText =
-            try NotesPrivate.string(args, "id", limit: 600)
-            ?? NotesPrivate.string(args, "note_uuid", limit: 600)
-            ?? NotesPrivate.string(args, "note_id", limit: 600)
+        // engine's edit tools take them. Two spellings naming different notes refuses, as the
+        // folder guard below does: picking the first would edit the wrong note.
+        let idSpellings = try ["id", "note_uuid", "note_id"].map { try NotesPrivate.string(args, $0, limit: 600) }
+        if let first = idSpellings.compactMap({ $0 }).first,
+            idSpellings.compactMap({ $0 }).contains(where: { $0 != first })
+        {
+            throw fail("invalid_arguments", "Pass id, note_uuid, or note_id, not two different notes.")
+        }
+        let idText = idSpellings.compactMap { $0 }.first
         guard let idText else { throw fail("missing_id", "id is required.") }
         let id = try NotesPrivate.noteIdentifier(idText)
         // The folder guard, under either spelling (the engine's `folder_identifier` included).
@@ -244,12 +248,22 @@ enum NotesEdit {
             throw fail("invalid_arguments", "Pass folderIdentifier or folder_identifier, not both.")
         }
         let folderIdentifier = folderCamel ?? folderSnake
-        let dryRun = try NotesPrivate.bool(args, "dryRun") ?? NotesPrivate.bool(args, "dry_run") ?? false
+        // Both spellings given and disagreeing refuses: picking one silently
+        // could turn a preview (`dry_run: true`) into a real write.
+        let dryRunCamel = try NotesPrivate.bool(args, "dryRun")
+        let dryRunSnake = try NotesPrivate.bool(args, "dry_run")
+        if let dryRunCamel, let dryRunSnake, dryRunCamel != dryRunSnake {
+            throw fail("invalid_arguments", "Pass dryRun or dry_run, not both.")
+        }
+        let dryRun = dryRunCamel ?? dryRunSnake ?? false
         // The dry-run token: it carries the hash a real call is held to, so the caller need not
         // pass expectedContentHash beside it.
-        let revisionText =
-            try NotesPrivate.string(args, "revisionBefore", limit: 1024)
-            ?? NotesPrivate.string(args, "revision_before", limit: 1024)
+        let revisionCamel = try NotesPrivate.string(args, "revisionBefore", limit: 1024)
+        let revisionSnake = try NotesPrivate.string(args, "revision_before", limit: 1024)
+        if let revisionCamel, let revisionSnake, revisionCamel != revisionSnake {
+            throw fail("invalid_arguments", "Pass revisionBefore or revision_before, not both.")
+        }
+        let revisionText = revisionCamel ?? revisionSnake
         var revision: EditRevision?
         if let revisionText {
             guard !dryRun else { throw fail("invalid_arguments", "dryRun takes no revisionBefore.") }
@@ -2358,7 +2372,21 @@ extension NotesEdit {
             switch source {
             case .path(let path):
                 do {
-                    args["path"] = try NotesAttachmentFolder.resolveExisting(path)
+                    let resolved = try NotesAttachmentFolder.resolveExisting(path)
+                    // The bridge copies the file into Notes with no cap of its
+                    // own, so the base64 route's limit applies here too: a
+                    // huge file in the attachments folder must refuse in the
+                    // plan, not fill the disk (or memory) on the way in.
+                    let size = (try? FileManager.default.attributesOfItem(atPath: resolved))?[.size] as? Int
+                    guard let size, size <= NotesAttachmentStaging.maximumBytes else {
+                        throw fail(
+                            "invalid_path",
+                            "that file is over the \(NotesAttachmentStaging.maximumBytes / 1024 / 1024) MB attach limit"
+                        )
+                    }
+                    args["path"] = resolved
+                } catch let error as NotesPrivate.Failure {
+                    throw error
                 } catch {
                     throw fail("invalid_path", error.localizedDescription)
                 }
@@ -2858,10 +2886,18 @@ extension NotesEdit {
         }
         bounds = bounds.insetBy(dx: -24, dy: -24)
         let rawWidth = ceil(bounds.width * 2), rawHeight = ceil(bounds.height * 2)
-        let width = max(Int(rawWidth), 64), height = max(Int(rawHeight), 64)
+        // Range-check in the Double domain first: converting a huge bounds
+        // value to Int traps before the pixel guard below could refuse it.
         guard bounds.width.isFinite, bounds.height.isFinite,
-            rawWidth > 0, rawHeight > 0, rawWidth <= 8_192, rawHeight <= 8_192,
-            width <= 16_777_216 / height
+            rawWidth > 0, rawHeight > 0, rawWidth <= 8_192, rawHeight <= 8_192
+        else {
+            throw fail(
+                "invalid_drawing",
+                "The drawing's preview exceeds the 8192-pixel axis or pixel limit, so it cannot be added."
+            )
+        }
+        let width = max(Int(rawWidth), 64), height = max(Int(rawHeight), 64)
+        guard width <= 16_777_216 / height
         else {
             throw fail(
                 "invalid_drawing",
@@ -3139,6 +3175,17 @@ extension NotesEdit {
     /// The helper's per-type shape rules: which fields a shape must not carry,
     /// and the ranges its counts and radii stay in.
     private static func validateDrawingShape(_ shape: DrawingShape) throws {
+        // Frame and line endpoints stay in the range drawing points already
+        // enforce (abs ≤ 1_000_000): densification turns these into Int counts,
+        // and an unbounded coordinate traps that conversion before any count
+        // check runs.
+        guard shape.frame.allSatisfy({ abs($0) <= 1_000_000 }) else {
+            throw fail("invalid_drawing", "A \(shape.shape) shape's frame is outside the supported range.")
+        }
+        for pair in [shape.lineStart, shape.lineEnd] {
+            guard let pair, pair.allSatisfy({ abs($0) <= 1_000_000 }) else { continue }
+            throw fail("invalid_drawing", "A \(shape.shape) shape's line endpoints are outside the supported range.")
+        }
         let width = shape.frame[2], height = shape.frame[3]
         let dimensionsOK =
             shape.shape == "line" ? (width >= 0 && height >= 0 && (width > 0 || height > 0)) : (width > 0 && height > 0)
@@ -3220,7 +3267,10 @@ extension NotesEdit {
         -> [DrawingPoint]
     {
         let distance = max(1, hypot(x2 - x1, y2 - y1))
-        let count = max(2, Int(ceil(distance / step)))
+        // Clamp in the Double domain: the conversion traps past Int.max, and
+        // callers' coordinates are range-checked, so this only ever binds on
+        // a programming error above.
+        let count = max(2, Int(min(ceil(distance / step), 1_000_000)))
         return (0 ..< count).map { index in
             let t = Double(index) / Double(count - 1)
             return DrawingPoint(x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t)
@@ -3329,7 +3379,7 @@ extension NotesEdit {
         func roundedRectangleVertices(radius requested: Double) -> [DrawingPoint] {
             let radius = min(requested, min(w, h) / 2)
             guard radius > 0 else { return [point(x, y), point(x + w, y), point(x + w, y + h), point(x, y + h)] }
-            let segments = min(32, max(4, Int(ceil(Double.pi * radius / 2 / 4))))
+            let segments = min(32, max(4, Int(min(ceil(Double.pi * radius / 2 / 4), 32))))
             return arc(
                 centerX: x + radius,
                 centerY: y + radius,
@@ -3371,7 +3421,7 @@ extension NotesEdit {
         func ellipseVertices() -> [DrawingPoint] {
             let radiusX = w / 2, radiusY = h / 2
             let circumference = 2 * Double.pi * ((radiusX * radiusX + radiusY * radiusY) / 2).squareRoot()
-            let segments = min(512, max(48, Int(ceil(circumference / 4))))
+            let segments = min(512, max(48, Int(min(ceil(circumference / 4), 512))))
             return (0 ..< segments).map { index in
                 let angle = Double(index) / Double(segments) * 2 * Double.pi
                 return point(centerX + cos(angle) * radiusX, centerY + sin(angle) * radiusY)
@@ -3398,7 +3448,7 @@ extension NotesEdit {
             let bodyHeight = h * 0.78
             let bodyBottom = y + bodyHeight
             let radius = min(w, bodyHeight) * 0.14
-            let segments = min(24, max(4, Int(ceil(Double.pi * radius / 2 / 4))))
+            let segments = min(24, max(4, Int(min(ceil(Double.pi * radius / 2 / 4), 24))))
             return arc(
                 centerX: x + radius,
                 centerY: y + radius,
@@ -4878,7 +4928,8 @@ extension NotesEdit {
             guard step > 0, step.isFinite else {
                 throw fail("svg_complexity_limit", "ellipse cannot meet the flattening tolerance.")
             }
-            let count = max(2, Int(ceil(abs(angle) / step)))
+            // Clamp before converting: the guard below refuses, the conversion must not trap.
+            let count = max(2, Int(min(ceil(abs(angle) / step), 100_001)))
             guard count <= 100_000 else {
                 throw fail("svg_complexity_limit", "ellipse exceeds the flattening limit.")
             }
@@ -5336,10 +5387,18 @@ extension NotesEdit.SVGAnalyzer {
         var pathLength = 0.0
         for pair in zip(points, points.dropFirst()) { pathLength += hypot(pair.1.0 - pair.0.0, pair.1.1 - pair.0.1) }
         let projectedCycles = pathLength / total
-        guard projectedCycles.isFinite else {
-            throw fail("svg_complexity_limit", "stroke dash expansion exceeds the work limit.")
+        // Bound in the Double domain before converting: a cycle count past
+        // Int.max traps the conversion, and the multiplication below can
+        // overflow Int even when the count itself fits.
+        let projectedWorkDouble =
+            ceil(projectedCycles) * Double(pattern.count) + Double(pattern.count + points.count)
+        guard projectedCycles.isFinite, projectedWorkDouble <= Double(100_000 - dashWork) else {
+            throw fail(
+                "svg_complexity_limit",
+                "stroke dash expansion exceeds the cumulative work limit (maximum 100000)."
+            )
         }
-        let projectedWork = Int(ceil(projectedCycles)) * pattern.count + pattern.count + points.count
+        let projectedWork = Int(projectedWorkDouble)
         guard projectedWork <= 100_000 - dashWork else {
             throw fail(
                 "svg_complexity_limit",
@@ -5708,7 +5767,8 @@ extension NotesEdit.SVGAnalyzer {
         guard step > 0, step.isFinite else {
             throw fail("svg_complexity_limit", "path arc cannot meet the flattening tolerance.")
         }
-        let count = max(2, Int(ceil(abs(delta) / step)))
+        // Clamp before converting: the guard below refuses, the conversion must not trap.
+        let count = max(2, Int(min(ceil(abs(delta) / step), 100_001)))
         guard count <= 100_000 else {
             throw fail("svg_complexity_limit", "path arc exceeds the flattening limit.")
         }

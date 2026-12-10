@@ -1742,6 +1742,13 @@ final class MailTierDTests: XCTestCase {
         XCTAssertFalse(MailAddressing.isValidAddress("@example.com"))
         XCTAssertFalse(MailAddressing.isValidAddress("a@"))
         XCTAssertFalse(MailAddressing.isValidAddress("a@b.example\nBcc: x@y.example"))
+        // Only the extracted token was validated before: a second address or
+        // extra tokens beside it now refuse the whole string.
+        XCTAssertFalse(MailAddressing.isValidAddress("a@b.example, evil@x.example"))
+        XCTAssertFalse(MailAddressing.isValidAddress("a b@c.example"))
+        XCTAssertFalse(MailAddressing.isValidAddress("a@b.example, Name <c@d.example>"))
+        XCTAssertFalse(MailAddressing.isValidAddress("Name <c@d.example> extra@x.example"))
+        XCTAssertTrue(MailAddressing.isValidAddress("Name <c@d.example>"))
         XCTAssertThrowsError(try MailAddressing.validated(["nope"], field: "to"))
     }
 
@@ -1751,7 +1758,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: <abc123@example.com>\nFrom: sender@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["<abc123@example.com>"]]
         runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "false", "true", "INBOX"]]
 
         let payload = try await changePayload(runner: runner, snapshots: [snapshot()], action: .setFlagged(true))
@@ -1760,7 +1767,7 @@ final class MailTierDTests: XCTestCase {
         XCTAssertEqual(payload.objectValue?["changed"], .int(1))
         XCTAssertEqual(results?.first?.objectValue?["verified"], .bool(true))
         XCTAssertEqual(results?.first?.objectValue?["flagged"], .bool(true))
-        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageSource", "applyToMessage"])
+        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageHeader", "applyToMessage"])
     }
 
     func testExpectationFailureRunsNoScript() async {
@@ -1798,7 +1805,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
         runner.responses["applyToMessage"] = [
             ["ok", "101", "Hello", "sender@example.com", "false", "false", "Archive"]
         ]
@@ -1820,7 +1827,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
         runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "true", "false", "INBOX"]]
 
         let payload = try await changePayload(
@@ -1839,7 +1846,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
         runner.errors["applyToMessage"] = MailWriteError.scriptFailedNumber(number: -1712, message: "timed out")
 
         let payload = try await changePayload(runner: runner, snapshots: [snapshot()], action: .setFlagged(true))
@@ -2017,6 +2024,70 @@ final class MailTierDTests: XCTestCase {
         XCTAssertEqual(runner.handlers.filter { $0 == "makeDraft" }.count, 1)
     }
 
+    func testDraftRequestIDFingerprintCoversReplyAll() {
+        // replyAll changes who the draft goes to without changing the composed
+        // body, cc, or bcc, so a replay keyed without it returned the wrong draft.
+        func fingerprint(variant: String) -> String {
+            MailDraftRequestStore.fingerprint(
+                verb: "reply-draft",
+                variant: variant,
+                to: [],
+                cc: [],
+                bcc: [],
+                subject: "",
+                body: "same body",
+                account: nil,
+                attachmentSHA256s: [],
+                sourceKey: "source"
+            )
+        }
+        XCTAssertNotEqual(fingerprint(variant: "single"), fingerprint(variant: "all"))
+        XCTAssertEqual(fingerprint(variant: "all"), fingerprint(variant: "all"))
+    }
+
+    func testDraftBuilderRefusesControlCharacters() throws {
+        var fields = MailDraftFields()
+        fields.to = ["a@example.com"]
+        fields.subject = "bad\nsubject"
+        XCTAssertThrowsError(try MailDraftBuilder.build(fields))
+        fields.subject = "fine subject"
+        fields.body = "bad\u{0}body"
+        XCTAssertThrowsError(try MailDraftBuilder.build(fields))
+        fields.body = "line one\nline two\twith tab"
+        XCTAssertNoThrow(try MailDraftBuilder.build(fields))
+    }
+
+    func testTrappingNumberConversionsReadAsNil() {
+        // A corrupt REAL column can hold magnitudes Int64 cannot: converting
+        // trapped the process; out-of-range now reads as absent.
+        XCTAssertNil(MailIndexValue(kind: .double(1e300)).int64Value)
+        XCTAssertNil(MailIndexValue(kind: .double(.nan)).int64Value)
+        XCTAssertNil(MailIndexValue(kind: .double(.infinity)).int64Value)
+        XCTAssertEqual(MailIndexValue(kind: .double(42.9)).int64Value, 42)
+        XCTAssertEqual(MailRuleToggle.keyString(.double(1e300)), "1e+300")
+        XCTAssertEqual(MailRuleToggle.keyString(.double(7)), "7")
+    }
+
+    func testMboxPathRefusesEscapingSegments() {
+        let version = URL(fileURLWithPath: "/tmp/Mail/V10")
+        XCTAssertEqual(
+            MailLocator.mboxPath(versionURL: version, mailboxURL: "imap://host/%2e%2e%2fsecret"),
+            version
+        )
+        let normal = MailLocator.mboxPath(versionURL: version, mailboxURL: "imap://host/[Gmail]/Sent")
+        XCTAssertTrue(normal.path.hasSuffix("host/[Gmail].mbox/Sent.mbox"), normal.path)
+    }
+
+    func testAttachmentSpecRefusesOversizedContentBeforeDecoding() {
+        let oversized = String(repeating: "A", count: 21_000_000)
+        XCTAssertThrowsError(
+            try MailAttachmentSpec.parse(
+                .object(["name": .string("big.bin"), "content_base64": .string(oversized)]),
+                index: 0
+            )
+        )
+    }
+
     func testDraftRequestIDDifferentContentRefused() async throws {
         let runner = FakeMailRunner()
         runner.responses["makeDraft"] = [draftReadBackFields()]
@@ -2153,7 +2224,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: <abc123@example.com>\nFrom: sender@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["<abc123@example.com>"]]
         runner.responses["replyDraft"] = [
             draftReadBackFields(
                 subject: "Re: Hello",
@@ -2222,7 +2293,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
         runner.responses["forwardDraft"] = [
             draftReadBackFields(
                 subject: "Fwd: Hello",
@@ -2264,7 +2335,7 @@ final class MailTierDTests: XCTestCase {
         let runner = FakeMailRunner()
         runner.responses["listAccounts"] = [accountsFields()]
         runner.responses["messageRows"] = [candidateFields()]
-        runner.responses["messageSource"] = [["Message-ID: abc123@example.com\n\nbody"]]
+        runner.responses["messageHeader"] = [["abc123@example.com"]]
         runner.responses["forwardDraft"] = [
             draftReadBackFields(
                 subject: "Fwd: Hello",
@@ -2559,7 +2630,7 @@ final class MailTierDTests: XCTestCase {
         runner.responses = [
             "listAccounts": [accountsFields()],
             "messageRows": [candidateFields()],
-            "messageSource": [["Message-ID: <abc123@example.com>\r\n\r\nbody"]],
+            "messageHeader": [["<abc123@example.com>"]],
             "openMessage": [openFields],
         ]
         return runner
@@ -2577,7 +2648,7 @@ final class MailTierDTests: XCTestCase {
         XCTAssertEqual(payload.objectValue?["account"], .string("iCloud"))
         XCTAssertEqual(payload.objectValue?["mailbox"], .string("INBOX"))
         // Resolve in Mail first, then the opening script re-verifies inside Mail.
-        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageSource", "openMessage"])
+        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageHeader", "openMessage"])
         let openCall = runner.calls.last
         XCTAssertEqual(openCall?.parameters.count, 12)
         XCTAssertTrue(openCall?.parameters.contains(.string("iCloud")) ?? false)
@@ -4380,6 +4451,11 @@ final class MailQueryPureTests: XCTestCase {
         XCTAssertEqual(try MailQuery.parseAge("7d"), 7 * 86_400)
         XCTAssertEqual(try MailQuery.parseAge("2w"), 14 * 86_400)
         XCTAssertEqual(try MailQuery.parseAge("1m"), 30 * 86_400)
+        // Operands near Int64.max parse, then would trap on multiplication
+        // before the days guard could refuse them.
+        XCTAssertThrowsError(try MailQuery.parseAge("2000000000000000000w"))
+        XCTAssertThrowsError(try MailQuery.parseAge("999999999999999999m"))
+        XCTAssertThrowsError(try MailQuery.parseAge("10000001d"))
         let larger = try MailQuery.compile("larger:10k", context: context(schema: fullSchema()))
         XCTAssertEqual(larger.bindings, [.integer(10_000)])
         let newer = try MailQuery.compile(
@@ -4426,6 +4502,17 @@ final class MailQueryPureTests: XCTestCase {
         let html = "<p>Hello <b>World</b></p><script>evil()</script><a href=\"https://x.test/a\">link</a> &amp; more"
         XCTAssertEqual(MailHTMLText.text(in: html), "Hello World\nlink & more")
         XCTAssertEqual(MailHTMLText.hrefs(in: html), ["https://x.test/a"])
+        // Attribute lookup must not index the original string with offsets
+        // from a lowercased copy: İ (2 bytes) lowercases to 3 bytes and the
+        // Kelvin sign (3 bytes) to 1, shifting every later index.
+        XCTAssertEqual(
+            MailHTMLText.hrefs(in: "<a title=\"İ\" href=\"https://x.test/i\">i</a>"),
+            ["https://x.test/i"]
+        )
+        XCTAssertEqual(
+            MailHTMLText.hrefs(in: "<a title=\"\u{212A}\" href=\"https://x.test/k\">k</a>"),
+            ["https://x.test/k"]
+        )
         let snippet = MailSnippet.make(text: "aaaa bbbb SECRET cccc", terms: ["secret"])
         XCTAssertTrue(snippet.contains("SECRET"))
     }
@@ -6020,7 +6107,7 @@ final class MailMiscTests: XCTestCase {
                 size: 5,
                 downloaded: true,
                 isStub: false,
-                payload: Data("hello".utf8),
+                encodedPayload: .inline(Data("hello".utf8)),
                 isAttachment: false,
                 charset: "utf-8"
             ),
@@ -6031,7 +6118,7 @@ final class MailMiscTests: XCTestCase {
                 size: ics.count,
                 downloaded: true,
                 isStub: false,
-                payload: Data(ics.utf8),
+                encodedPayload: .inline(Data(ics.utf8)),
                 isAttachment: true,
                 charset: nil
             ),
@@ -6042,7 +6129,7 @@ final class MailMiscTests: XCTestCase {
                 size: ics.count,
                 downloaded: true,
                 isStub: false,
-                payload: Data(ics.utf8),
+                encodedPayload: .inline(Data(ics.utf8)),
                 isAttachment: false,
                 charset: nil
             ),

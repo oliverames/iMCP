@@ -651,6 +651,11 @@ enum NotesSyncPush {
         // caller whose budget runs out cancels between the quit and the relaunch, and the
         // compensating relaunch below runs detached so the cancellation cannot stop it too.
         var quitAttempted = false
+        // Set once the quit is confirmed and cleared by a successful relaunch:
+        // between those two points Notes is closed, so any failure there —
+        // cancellation or not — owes it one detached relaunch attempt.
+        var quitConfirmed = false
+        var relaunched = false
         do {
             quitAttempted = true
             try await environment.quitNotes()
@@ -664,7 +669,9 @@ enum NotesSyncPush {
                         "Notes.app did not quit in time, so it was not forced and nothing was relaunched. Inspect Notes before retrying.",
                 )
             }
+            quitConfirmed = true
             try await environment.launchNotes()
+            relaunched = true
             let launched = try await waitUntil(timeout: timeout, pollInterval: pollInterval, environment: environment) {
                 await environment.isNotesRunning()
             }
@@ -713,7 +720,7 @@ enum NotesSyncPush {
             }
             return result
         } catch is CancellationError {
-            if quitAttempted {
+            if quitAttempted && !relaunched {
                 // Notes may still be in the middle of terminating when cancelled; relaunch
                 // unconditionally so a cancelled sync push never leaves Notes closed.
                 do {
@@ -725,6 +732,21 @@ enum NotesSyncPush {
                 }
             }
             throw CancellationError()
+        } catch {
+            if quitConfirmed && !relaunched {
+                // Notes is confirmed quit and the relaunch itself failed with
+                // an ordinary error: one detached retry, then the original
+                // error propagates. Without this the push could leave Notes
+                // closed on any launch failure, not just cancellation.
+                do {
+                    try await Task.detached { try await environment.launchNotes() }.value
+                } catch {
+                    log.error(
+                        "Relaunching Notes after a failed sync push relaunch failed: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
+            throw error
         }
     }
 

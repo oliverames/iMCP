@@ -186,13 +186,114 @@ final class ShortcutsService: Service {
 
     // MARK: - Private Implementation
 
-    private func runProcess(_ process: Process) async throws {
-        try process.run()
-        await withCheckedContinuation { continuation in
-            process.terminationHandler = { _ in
-                continuation.resume()
+    private func runProcess(
+        _ process: Process,
+        outputPipe: Pipe? = nil,
+        errorPipe: Pipe? = nil,
+        timeout: Duration? = nil,
+        timeoutError: (@Sendable () -> Error)? = nil
+    ) async throws -> (status: Int32, stdout: Data, stderr: Data) {
+        final class PipeBuffer: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            private let limit: Int
+            init(limit: Int = 8 * 1024 * 1024) { self.limit = limit }
+            func append(_ chunk: Data) {
+                lock.withLock {
+                    guard data.count < limit else { return }
+                    let remaining = limit - data.count
+                    data.append(chunk.prefix(remaining))
+                }
+            }
+            func snapshot() -> Data { lock.withLock { data } }
+        }
+
+        let stdoutBuffer = PipeBuffer()
+        let stderrBuffer = PipeBuffer()
+
+        if let outputPipe {
+            process.standardOutput = outputPipe
+            outputPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    stdoutBuffer.append(chunk)
+                }
             }
         }
+        if let errorPipe {
+            process.standardError = errorPipe
+            errorPipe.fileHandleForReading.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    stderrBuffer.append(chunk)
+                }
+            }
+        }
+
+        let terminateWithEscalation: @Sendable () -> Void = {
+            guard process.isRunning else { return }
+            let pid = process.processIdentifier
+            process.terminate()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
+                if process.isRunning, pid > 0 {
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
+            }
+        }
+
+        let waitForExit: @Sendable () async throws -> Int32 = {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    process.terminationHandler = { proc in
+                        outputPipe?.fileHandleForReading.readabilityHandler = nil
+                        errorPipe?.fileHandleForReading.readabilityHandler = nil
+                        continuation.resume(returning: proc.terminationStatus)
+                    }
+                    do {
+                        try process.run()
+                    } catch {
+                        outputPipe?.fileHandleForReading.readabilityHandler = nil
+                        errorPipe?.fileHandleForReading.readabilityHandler = nil
+                        process.terminationHandler = nil
+                        continuation.resume(throwing: error)
+                    }
+                }
+            } onCancel: {
+                terminateWithEscalation()
+            }
+        }
+
+        let status: Int32
+        if let timeout {
+            status = try await withThrowingTaskGroup(of: Int32.self) { group in
+                group.addTask { try await waitForExit() }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    terminateWithEscalation()
+                    throw timeoutError?() ?? CancellationError()
+                }
+                guard let first = try await group.next() else {
+                    throw CancellationError()
+                }
+                group.cancelAll()
+                return first
+            }
+        } else {
+            status = try await waitForExit()
+        }
+
+        // Drain any remaining buffered bytes after EOF.
+        if let outputPipe, let rest = try? outputPipe.fileHandleForReading.readToEnd(), !rest.isEmpty {
+            stdoutBuffer.append(rest)
+        }
+        if let errorPipe, let rest = try? errorPipe.fileHandleForReading.readToEnd(), !rest.isEmpty {
+            stderrBuffer.append(rest)
+        }
+        return (status, stdoutBuffer.snapshot(), stderrBuffer.snapshot())
     }
 
     private static let createDescription =
@@ -205,18 +306,16 @@ final class ShortcutsService: Service {
 
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        let outputHandle = outputPipe.fileHandleForReading
-        let errorHandle = errorPipe.fileHandleForReading
         defer {
-            outputHandle.closeFile()
-            errorHandle.closeFile()
+            outputPipe.fileHandleForReading.readabilityHandler = nil
+            errorPipe.fileHandleForReading.readabilityHandler = nil
+            outputPipe.fileHandleForReading.closeFile()
+            errorPipe.fileHandleForReading.closeFile()
         }
 
+        let result: (status: Int32, stdout: Data, stderr: Data)
         do {
-            try await runProcess(process)
+            result = try await runProcess(process, outputPipe: outputPipe, errorPipe: errorPipe)
         } catch {
             log.error("Failed to run shortcuts command: \(error.localizedDescription, privacy: .private)")
             throw NSError(
@@ -228,13 +327,10 @@ final class ShortcutsService: Service {
             )
         }
 
-        let outputData = (try? outputHandle.readToEnd()) ?? Data()
-        let errorData = (try? errorHandle.readToEnd()) ?? Data()
-
-        guard process.terminationStatus == 0 else {
-            let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
+        guard result.status == 0 else {
+            let errorMessage = String(data: result.stderr, encoding: .utf8) ?? "Unknown error"
             log.error(
-                "shortcuts \(arguments[0]) failed with status \(process.terminationStatus): \(errorMessage, privacy: .private)"
+                "shortcuts \(arguments[0]) failed with status \(result.status): \(errorMessage, privacy: .private)"
             )
             throw NSError(
                 domain: "ShortcutsError",
@@ -243,7 +339,7 @@ final class ShortcutsService: Service {
             )
         }
 
-        return String(data: outputData, encoding: .utf8) ?? ""
+        return String(data: result.stdout, encoding: .utf8) ?? ""
     }
 
     private func listShortcuts(folder: String?) async throws -> Value {
@@ -273,7 +369,18 @@ final class ShortcutsService: Service {
         )
     }
 
+    private func validateShortcutName(_ name: String) throws {
+        guard !name.isEmpty, !name.hasPrefix("-") else {
+            throw NSError(
+                domain: "ShortcutsError",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Shortcut name must not be empty or start with '-'."]
+            )
+        }
+    }
+
     private func viewShortcut(name: String) async throws -> Value {
+        try validateShortcutName(name)
         _ = try await runCLI(["view", name])
         return .object(["opened": .bool(true), "shortcut": .string(name)])
     }
@@ -294,6 +401,7 @@ final class ShortcutsService: Service {
     }
 
     private func runShortcut(name: String, input: String?) async throws -> Value {
+        try validateShortcutName(name)
         log.info("Running shortcut: \(name, privacy: .private)")
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -321,56 +429,39 @@ final class ShortcutsService: Service {
         process.arguments = arguments
 
         let errorPipe = Pipe()
-        process.standardError = errorPipe
-        let errorHandle = errorPipe.fileHandleForReading
-        defer { errorHandle.closeFile() }
+        process.standardOutput = FileHandle.nullDevice
+        defer {
+            errorPipe.fileHandleForReading.readabilityHandler = nil
+            errorPipe.fileHandleForReading.closeFile()
+        }
 
-        var errorData = Data()
+        let result: (status: Int32, stdout: Data, stderr: Data)
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    try await self.runProcess(process)
-                }
-
-                group.addTask {
-                    try await Task.sleep(for: self.executionTimeout)
-                    process.terminate()
-                    throw NSError(
+            result = try await runProcess(
+                process,
+                errorPipe: errorPipe,
+                timeout: executionTimeout,
+                timeoutError: {
+                    NSError(
                         domain: "ShortcutsError",
                         code: 6,
                         userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Shortcut '\(name)' timed out after 5 minutes"
+                            NSLocalizedDescriptionKey: "Shortcut '\(name)' timed out after 5 minutes"
                         ]
                     )
                 }
-
-                _ = try await group.next()
-                group.cancelAll()
-            }
+            )
         } catch {
-            if process.isRunning {
-                process.terminate()
-            }
-            errorData = (try? errorHandle.readToEnd()) ?? Data()
-            if !errorData.isEmpty {
-                let stderrMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
-                log.error("Shortcut '\(name, privacy: .private)' stderr: \(stderrMessage, privacy: .private)")
-            }
             log.error(
                 "Failed to run shortcut '\(name, privacy: .private)': \(error.localizedDescription, privacy: .private)"
             )
             throw error
         }
 
-        if errorData.isEmpty {
-            errorData = (try? errorHandle.readToEnd()) ?? Data()
-        }
-
-        guard process.terminationStatus == 0 else {
-            let errorMessage = String(data: errorData, encoding: .utf8) ?? "Unknown error"
+        guard result.status == 0 else {
+            let errorMessage = String(data: result.stderr, encoding: .utf8) ?? "Unknown error"
             log.error(
-                "Shortcut '\(name, privacy: .private)' failed with status \(process.terminationStatus): \(errorMessage, privacy: .private)"
+                "Shortcut '\(name, privacy: .private)' failed with status \(result.status): \(errorMessage, privacy: .private)"
             )
             throw NSError(
                 domain: "ShortcutsError",

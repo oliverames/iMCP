@@ -393,7 +393,7 @@ struct NotesAttachmentGuard: Sendable {
     ) async throws -> String? {
         var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
         for delay in delays {
-            if delay > .zero { try? await Task.sleep(for: delay) }
+            if delay > .zero { try await Task.sleep(for: delay) }
             let after: NotesAttachmentState
             do {
                 after = try await reader.state(ofNote: scriptID ?? snapshot.scriptID)
@@ -488,7 +488,7 @@ struct NotesAttachmentGuard: Sendable {
         var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
         var repairedSinceRead = false
         for delay in watchDelays {
-            if delay > .zero { try? await Task.sleep(for: delay) }
+            if delay > .zero { try await Task.sleep(for: delay) }
             let after: NotesAttachmentState
             do {
                 after = try await reader.state(ofNote: id)
@@ -512,10 +512,14 @@ struct NotesAttachmentGuard: Sendable {
         }
         // The last repair has not been read back yet.
         if repairedSinceRead {
+            try Task.checkCancellation()
             do {
                 last = Self.problems(before: baseline, after: try await reader.state(ofNote: id))
                 lastError = nil
             } catch {
+                // Cancellation is not an unverified read: propagate it rather
+                // than reporting a warning to a caller who has gone away.
+                if Task.isCancelled { throw CancellationError() }
                 lastError = error
             }
         }
@@ -555,7 +559,7 @@ struct NotesAttachmentGuard: Sendable {
         var lastError: Error? = NotesAttachmentGuardError(message: "no read was made")
         var repairedSinceRead = false
         for delay in delays {
-            if delay > .zero { try? await Task.sleep(for: delay) }
+            if delay > .zero { try await Task.sleep(for: delay) }
             let after: NotesAttachmentState
             do {
                 after = try await reader.state(ofNote: snapshot.scriptID)
@@ -575,10 +579,12 @@ struct NotesAttachmentGuard: Sendable {
             }
         }
         if repairedSinceRead {
+            try Task.checkCancellation()
             do {
                 last = Self.problems(before: kept, after: try await reader.state(ofNote: snapshot.scriptID))
                 lastError = nil
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 lastError = error
             }
         }

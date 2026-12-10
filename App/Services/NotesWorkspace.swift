@@ -236,7 +236,9 @@ private func workspaceSmartInt(_ value: Value) -> Int? {
     switch value {
     case .int(let number): return number
     case .double(let number) where number.isFinite && number.rounded() == number:
-        return Int(number)
+        // A stored query can carry a magnitude Int cannot hold; Int(number)
+        // would trap, so out-of-range reads as absent.
+        return Int(exactly: number)
     default: return nil
     }
 }

@@ -36,11 +36,23 @@ enum ImageDownscale {
     ) -> Result? {
         guard
             let source = CGImageSourceCreateWithData(data as CFData, nil),
-            CGImageSourceGetCount(source) > 0,
-            let full = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            CGImageSourceGetCount(source) > 0
         else { return nil }
-        let width = full.width
-        let height = full.height
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let rawWidth = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue
+        let rawHeight = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+        let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let swapsAxes = (5 ... 8).contains(orientation)
+        let width: Int
+        let height: Int
+        if let rawWidth, let rawHeight, rawWidth > 0, rawHeight > 0 {
+            width = swapsAxes ? rawHeight : rawWidth
+            height = swapsAxes ? rawWidth : rawHeight
+        } else {
+            guard let full = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            width = full.width
+            height = full.height
+        }
         let mime = mimeType?.lowercased()
         let passThrough = ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime ?? "")
         if max(width, height) <= maxDimension, data.count <= keepBytes, passThrough || !reencodeUnsupported,
@@ -57,17 +69,14 @@ enum ImageDownscale {
                 resized: false
             )
         }
-        var image = full
-        if max(width, height) > maxDimension {
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxDimension,
-            ]
-            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-                return nil
-            }
-            image = thumbnail
+        let targetMaxPixelSize = min(maxDimension, max(width, height))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: targetMaxPixelSize,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
         }
         var encoded: Data?
         var outMime = "image/jpeg"

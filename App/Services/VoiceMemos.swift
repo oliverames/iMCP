@@ -88,8 +88,8 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
             var request = TSRP.Recording.FetchRequest(
                 limit: try self.argument("limit", in: arguments, as: \.intValue) ?? defaultLimit
             )
-            guard request.limit >= 1 else {
-                throw ArgumentError.invalid("limit must be a positive integer")
+            guard (1 ... 500).contains(request.limit) else {
+                throw ArgumentError.invalid("limit must be between 1 and 500")
             }
             request.query = try self.argument("query", in: arguments, as: \.stringValue)
             if try self.argument("recentlyDeleted", in: arguments, as: \.boolValue) == true {
@@ -246,7 +246,13 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
                 guard file.size <= maxBytes else {
                     throw RecordingError.tooLarge(id, file.size, maxBytes)
                 }
-                return (mimeType, try Data(contentsOf: file.url))
+                let handle = try FileHandle(forReadingFrom: file.url)
+                defer { try? handle.close() }
+                let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+                guard data.count <= maxBytes else {
+                    throw RecordingError.tooLarge(id, data.count, maxBytes)
+                }
+                return (mimeType, data)
             }
             return Value.data(mimeType: audio.mimeType, audio.data)
         }

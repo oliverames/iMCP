@@ -41,12 +41,7 @@ final class FocusStatusProvider: FocusStatusProviding, @unchecked Sendable {
 
     func focusReading() async -> FocusReading {
         let center = INFocusStatusCenter.default
-        var status = center.authorizationStatus
-        if status == .notDetermined {
-            status = await withCheckedContinuation { continuation in
-                center.requestAuthorization { continuation.resume(returning: $0) }
-            }
-        }
+        let status = center.authorizationStatus
         switch status {
         case .authorized:
             guard let isFocused: Bool = center.focusStatus.isFocused else {
@@ -156,17 +151,19 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
         created.delegate = self
         created.desiredAccuracy = kCLLocationAccuracyHundredMeters
         self.manager = created
+        let current = created.authorizationStatus
+        lock.withLock { cachedAuthorizationStatus = current }
         return created
     }
+
+    private var cachedAuthorizationStatus: CLAuthorizationStatus = .notDetermined
 
     func authorizationState() -> String {
         let status: CLAuthorizationStatus
         if Thread.isMainThread {
             status = MainActor.assumeIsolated { ensureManager().authorizationStatus }
         } else {
-            status = DispatchQueue.main.sync {
-                MainActor.assumeIsolated { ensureManager().authorizationStatus }
-            }
+            status = lock.withLock { cachedAuthorizationStatus }
         }
         switch status {
         case .authorizedWhenInUse: return "authorizedWhenInUse"
@@ -180,11 +177,17 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
     func requestAuthorization() async {
         let shouldPrompt = await MainActor.run { () -> Bool in
             guard UIApplication.shared.applicationState == .active else { return false }
-            return ensureManager().authorizationStatus == .notDetermined
+            let status = ensureManager().authorizationStatus
+            lock.withLock { cachedAuthorizationStatus = status }
+            return status == .notDetermined
         }
         guard shouldPrompt else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let first = lock.withLock { () -> Bool in
+                guard cachedAuthorizationStatus == .notDetermined else {
+                    continuation.resume()
+                    return false
+                }
                 let wasEmpty = authorizationContinuations.isEmpty
                 authorizationContinuations.append(continuation)
                 return wasEmpty
@@ -193,7 +196,22 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
                 Task { @MainActor [weak self] in
                     self?.ensureManager().requestWhenInUseAuthorization()
                 }
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    self?.resumeAuthorizationWaiters()
+                }
             }
+        }
+    }
+
+    private func resumeAuthorizationWaiters() {
+        let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            let current = authorizationContinuations
+            authorizationContinuations.removeAll()
+            return current
+        }
+        for continuation in continuations {
+            continuation.resume()
         }
     }
 
@@ -259,14 +277,10 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-            let current = authorizationContinuations
-            authorizationContinuations.removeAll()
-            return current
-        }
-        for continuation in continuations {
-            continuation.resume()
-        }
+        let status = manager.authorizationStatus
+        lock.withLock { cachedAuthorizationStatus = status }
+        guard status != .notDetermined else { return }
+        resumeAuthorizationWaiters()
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

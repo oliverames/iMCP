@@ -1883,4 +1883,8 @@ final class FilesTests: XCTestCase {
         XCTAssertLessThanOrEqual(long.utf8.count, 255)
         XCTAssertTrue(long.hasSuffix("(replaced \(stamp)).md"))
     }
+
+    func testIncompleteUTF8SuffixLengthHandlesEmptyData() {
+        XCTAssertEqual(FilesText.incompleteUTF8SuffixLength(Data()), 0)
+    }
 }

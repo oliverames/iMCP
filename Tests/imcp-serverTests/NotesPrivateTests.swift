@@ -298,6 +298,8 @@ final class NotesPrivateTests: XCTestCase {
             Set(NotesPrivate.readActions.keys)
                 .union([
                     "notes_structure", "notes_edit", "notes_status", "notes_stored_transcript", "notes_list_drawings",
+                    // Their dry runs are reads, offered the same way as notes_edit's.
+                    "notes_pin", "notes_append_rich", "notes_delete_smart_folder",
                 ])
         )
         for tool in listed {
@@ -3100,19 +3102,22 @@ final class NotesPrivateTests: XCTestCase {
         XCTAssertNotNil(created["warning"] as? String, "an unverified write read back warns")
     }
 
-    func testSmartFolderToolsAreOfferedAsWrites() throws {
+    func testSmartFolderToolAnnotationsFollowTheWritesSwitch() throws {
         let tools = NotesPrivateTools.all(defaults: suite())
-        for name in ["notes_create_smart_folder", "notes_delete_smart_folder"] {
-            let tool = try XCTUnwrap(tools.first { $0.name == name }, name)
-            XCTAssertEqual(tool.annotations.readOnlyHint, false, name)
-            let data = try JSONEncoder().encode(tool.inputSchema)
-            let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], name)
-            XCTAssertEqual(schema["type"] as? String, "object", name)
-        }
-        let delete = try XCTUnwrap(tools.first { $0.name == "notes_delete_smart_folder" })
-        XCTAssertEqual(delete.annotations.destructiveHint, true)
+        // Create is a write. Delete's dry run is a read, so with writes off in
+        // this suite it is offered read-only like notes_edit (and its handler
+        // refuses an actual delete), instead of vanishing from the list.
         let create = try XCTUnwrap(tools.first { $0.name == "notes_create_smart_folder" })
+        XCTAssertEqual(create.annotations.readOnlyHint, false)
         XCTAssertEqual(create.annotations.destructiveHint, false)
+        let delete = try XCTUnwrap(tools.first { $0.name == "notes_delete_smart_folder" })
+        XCTAssertEqual(delete.annotations.readOnlyHint, true)
+        XCTAssertEqual(delete.annotations.destructiveHint, false)
+        for tool in [create, delete] {
+            let data = try JSONEncoder().encode(tool.inputSchema)
+            let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any], tool.name)
+            XCTAssertEqual(schema["type"] as? String, "object", tool.name)
+        }
     }
 
     // MARK: Sync nudge and push
@@ -3489,6 +3494,54 @@ private actor FakeParagraphEditor: NotesParagraphEditor {
     }
 }
 
+/// An editor whose first `note` read blocks until released, so a test can
+/// hold a service turn and queue a second caller behind it.
+private actor GatedParagraphEditor: NotesParagraphEditor {
+    private var paragraphs: [NotesParagraphLinks.Paragraph]
+    private(set) var assigned: [String] = []
+    private var entered = false
+    private var released = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gateWaiters: [CheckedContinuation<Void, Never>] = []
+
+    init(_ lines: [(String, String?)]) {
+        paragraphs = FakeParagraphEditor.paragraphs(lines)
+    }
+
+    func note(_ id: String) async throws -> NotesParagraphLinks.Note {
+        entered = true
+        let waiters = enteredWaiters
+        enteredWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+        if !released {
+            await withCheckedContinuation { gateWaiters.append($0) }
+        }
+        return NotesParagraphLinks.Note(
+            identifier: FakeParagraphEditor.noteID,
+            title: "Plans",
+            paragraphs: paragraphs
+        )
+    }
+
+    func assign(_ identifier: String, to paragraph: NotesParagraphLinks.Paragraph, in note: String) async throws {
+        paragraphs[paragraph.index].identifier = identifier
+        paragraphs[paragraph.index].identifiers = [identifier]
+        assigned.append(paragraph.text)
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { enteredWaiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        let waiters = gateWaiters
+        gateWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+}
+
 private actor OpenedLinks {
     private(set) var urls: [String] = []
     func add(_ url: URL) { urls.append(url.absoluteString) }
@@ -3525,6 +3578,39 @@ final class NotesParagraphLinkTests: XCTestCase {
             ("Call the electrician", shared),
             ("Order lumber", nil),
         ]
+    }
+
+    func testACancelledQueuedCreateNeverRunsItsBody() async throws {
+        // The first create holds the turn inside the editor; the second queues
+        // behind it and is cancelled there. It must throw CancellationError
+        // when its turn would have come, without writing (no assign, no record
+        // of its own), instead of running after its caller went away.
+        let editor = GatedParagraphEditor([
+            ("Plans", first),
+            ("Order lumber", nil),
+        ])
+        let service = NotesParagraphLinkService(file: file, editor: editor, settle: .zero) { _ in true }
+        let firstTask = Task {
+            try await service.create(note: "n", text: "Order lumber", choice: nil, label: nil)
+        }
+        await editor.waitUntilEntered()
+        let secondTask = Task {
+            try await service.create(note: "n", text: "Plans", choice: nil, label: nil)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        secondTask.cancel()
+        await editor.release()
+        _ = try await firstTask.value
+        do {
+            _ = try await secondTask.value
+            XCTFail("the cancelled create ran")
+        } catch is CancellationError {
+            // Expected.
+        }
+        let assigned = await editor.assigned
+        XCTAssertEqual(assigned, ["Order lumber"])
+        let records = try await service.records()
+        XCTAssertEqual(records.count, 1)
     }
 
     func testOnlyAWholeParagraphLinkIsRead() throws {

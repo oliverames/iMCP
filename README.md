@@ -1716,9 +1716,12 @@ ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PAR
 The Notes and Mail engines used to be assembled from local files outside this repository.
 Every tool they offered is covered by a native tool now, and its old name is retired:
 a call to one is refused with the native tools that replace it.
-A build from source still reads `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`)
-and [`Scripts/embed-engines.sh`](/Scripts/embed-engines.sh) still fails the build when that folder is stale,
+A build from source still reads `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`),
 but the current assembly carries no engines, so a build has no engine tools.
+The release script runs the engines repo's `check.sh` on that folder (the stamp records both
+repositories' commits and the checker scripts' hashes, so either moving makes it stale until
+`../engines/assemble.sh` runs again); a normal build does not gate on the stamp, because with
+no engines staged there is nothing for it to embed.
 In the public download the helper still runs Terminal tools and the Voice Memos rename,
 and its Home tools explain the missing entitlement.
 

@@ -499,6 +499,7 @@ enum FilesText {
 
     /// How many bytes of `data` are the start of a UTF-8 character that the data cuts off.
     static func incompleteUTF8SuffixLength(_ data: Data) -> Int {
+        guard !data.isEmpty else { return 0 }
         let bytes = [UInt8](data)
         for back in 1 ... min(3, bytes.count) {
             let byte = bytes[bytes.count - back]

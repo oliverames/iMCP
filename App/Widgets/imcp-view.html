@@ -554,7 +554,11 @@ body {
     if (place) card.append(el("div", "foot", folderIcon(), el("span", null, place)));
     // Measured again when the width changes, since the text then wraps differently.
     const measure = () => { if (clip.scrollHeight > 176) card.dataset.long = ""; else delete card.dataset.long; };
-    card.afterMount = () => { measure(); window.addEventListener("resize", measure); };
+    card.afterMount = () => {
+      measure();
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    };
     return card;
   }
 
@@ -1724,9 +1728,28 @@ body {
     return d.getFullYear() === now.getFullYear() ? d.toLocaleDateString(locale, { month: "long" }) : String(d.getFullYear());
   }
   function renderNotesList(data) {
-    const notes = itemsOf(data).filter((n) => n && typeof n === "object");
     const card = el("article", "card mac reminders");
-    if (!notes.length) { card.append(el("div", "empty", "No notes")); return card; }
+    // notes_query_workspace is one tool with other operations (bootstrap,
+    // detail, smartCounts, images): those are not note lists, and drawing
+    // them as one says "No notes" (or nameless rows) for a successful read.
+    // The auto card draws them properly; images get a count-only card and
+    // never their base64.
+    const op = toolArgs && toolArgs.operation;
+    if (op && op !== "list" && op !== "mentions") {
+      if (op === "images") {
+        const imgs = data && data.items && typeof data.items === "object" ? Object.keys(data.items) : [];
+        card.append(header("Images", count(imgs.length, "image", "images")));
+        return card;
+      }
+      return null;
+    }
+    const notes = itemsOf(data).filter((n) => n && typeof n === "object");
+    if (!notes.length) {
+      const carries = data && typeof data === "object" && Object.entries(data).some(([k, v]) =>
+        !["@context", "@type"].includes(k) && v != null && !(Array.isArray(v) && !v.length));
+      if (carries) return null;
+      card.append(el("div", "empty", "No notes")); return card;
+    }
     card.append(header(str(data && data.name, 80) || "Notes", count(notes.length, "note", "notes")));
     let group = null, rows = null; const nodes = [];
     for (const n of notes.slice(0, 200)) {
@@ -2675,17 +2698,24 @@ body {
     try { return JSON.parse(block.text); } catch (_) { return typeof block.text === "string" ? block.text : null; }
   }
 
+  let cleanupMount = null;
+
   function show(kind, data) {
+    if (typeof cleanupMount === "function") {
+      try { cleanupMount(); } catch (_) {}
+      cleanupMount = null;
+    }
     root.textContent = "";
     // A result that gets no card, for a host that still has the tools from before cards were limited.
     if (kind === "none") { document.documentElement.dataset.hidden = ""; return; }
     delete document.documentElement.dataset.hidden;
     let node = null;
     const done = /^done:/.test(kind) ? kind.slice(5) : null, set = /^collection:/.test(kind) ? kind.slice(11) : null;
-    try { node = data != null ? (done ? renderDone(done, data) : set ? renderCollection(set, data) : (RENDERERS[kind] || renderAuto)(data)) : null; } catch (_) { node = null; }
+    const renderer = Object.hasOwn(RENDERERS, kind) ? RENDERERS[kind] : renderAuto;
+    try { node = data != null ? (done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data)) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
-    if (node && node.afterMount) node.afterMount();
+    if (node && node.afterMount) cleanupMount = node.afterMount() || null;
   }
 
   // MCP Apps bridge: JSON-RPC 2.0 over postMessage with the host.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import JSONSchema
 import MCP
@@ -1188,15 +1189,10 @@ enum NotesOrganizeTools {
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let expectedArgument = try string("expectedContentHash", in: arguments)
-                let dryRunArgument = try bool("dryRun", in: arguments)
-                let dryRunEngineArgument = try bool("dry_run", in: arguments)
-                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
-                let revisionArgument = try string("revisionBefore", in: arguments)
-                let revisionEngineArgument = try string("revision_before", in: arguments)
-                let revisionText = revisionArgument ?? revisionEngineArgument
-                let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
-                let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
-                let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
+                let folderIdentifier =
+                    try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
                 var expected = expectedArgument
                 if dryRun || revisionText != nil || folderIdentifier != nil {
                     let current = try await fetchNote(id, runner: runner)
@@ -1330,15 +1326,10 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
-                let dryRunArgument = try bool("dryRun", in: arguments)
-                let dryRunEngineArgument = try bool("dry_run", in: arguments)
-                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
-                let revisionArgument = try string("revisionBefore", in: arguments)
-                let revisionEngineArgument = try string("revision_before", in: arguments)
-                let revisionText = revisionArgument ?? revisionEngineArgument
-                let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
-                let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
-                let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
+                let folderIdentifier =
+                    try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
                 // The engine's --unguarded: the move's default here, refused beside a guard.
                 if try bool("unguarded", in: arguments) ?? false, dryRun || revisionText != nil {
                     throw NotesWriteError.invalid("unguarded can't be combined with dryRun or revisionBefore")
@@ -1541,9 +1532,7 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let guardItems = try batchGuardItems(in: arguments)
-                let dryRunArgument = try bool("dryRun", in: arguments)
-                let dryRunEngineArgument = try bool("dry_run", in: arguments)
-                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
                 let hasIDs = arguments["ids"].map { !$0.isNull } ?? false
                 if guardItems != nil && hasIDs {
                     throw NotesWriteError.invalid("Pass items or ids, not both")
@@ -1684,9 +1673,7 @@ enum NotesOrganizeTools {
             ) { arguments in
                 try NotesWriteTools.requireEnabled(isEnabled())
                 let guardItems = try batchGuardItems(in: arguments)
-                let dryRunArgument = try bool("dryRun", in: arguments)
-                let dryRunEngineArgument = try bool("dry_run", in: arguments)
-                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
                 let hasIDs = arguments["ids"].map { !$0.isNull } ?? false
                 if guardItems != nil && hasIDs {
                     throw NotesWriteError.invalid("Pass items or ids, not both")
@@ -1876,17 +1863,12 @@ enum NotesOrganizeTools {
                     }
                 }
                 _ = try string("uti", in: arguments)
-                let dryRunArgument = try bool("dryRun", in: arguments)
-                let dryRunEngineArgument = try bool("dry_run", in: arguments)
-                let dryRun = dryRunArgument ?? dryRunEngineArgument ?? false
-                let pathArgument = try string("path", in: arguments)
-                let macPathArgument = try string("macPath", in: arguments)
-                let macPathEngineArgument = try string("mac_path", in: arguments)
-                let givenPath = pathArgument ?? macPathArgument ?? macPathEngineArgument
-                let base64Argument = try string("base64", in: arguments)
-                let dataBase64Argument = try string("dataBase64", in: arguments)
-                let dataBase64EngineArgument = try string("data_base64", in: arguments)
-                let encoded = base64Argument ?? dataBase64Argument ?? dataBase64EngineArgument
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                let givenPath = try aliasedString(["path", "macPath", "mac_path"], in: arguments)
+                let encoded = try aliasedString(["base64", "dataBase64", "data_base64"], in: arguments)
+                if givenPath != nil, encoded != nil {
+                    throw NotesWriteError.invalid("Give path or base64, not both")
+                }
                 var path: String
                 var cleanup: URL?
                 if let givenPath {
@@ -1903,20 +1885,12 @@ enum NotesOrganizeTools {
                     throw NotesWriteError.invalid("give path or base64")
                 }
                 defer { cleanup.map { try? FileManager.default.removeItem(at: $0) } }
-                let data: Data
-                do {
-                    data = try Data(contentsOf: URL(fileURLWithPath: path))
-                } catch {
-                    throw NotesWriteError.scriptFailed(
-                        "could not read the file to attach: \(error.localizedDescription)"
-                    )
-                }
-                let digest = sha256Hex(data)
+                let digest = try NotesAttachmentStaging.digest(of: URL(fileURLWithPath: path))
                 if dryRun {
                     return [
                         "dryRun": .bool(true),
-                        "sha256": .string(digest),
-                        "size": .int(data.count),
+                        "sha256": .string(digest.sha256),
+                        "size": .int(digest.bytes),
                         "filename": .string(URL(fileURLWithPath: path).lastPathComponent),
                         "note": .object(await identifiers(id, known: resolved, mapper: mapper)),
                     ] as Value
@@ -1927,7 +1901,7 @@ enum NotesOrganizeTools {
                 )
                 return [
                     "identifier": .string(fields.first ?? ""), "name": .string(fields.dropFirst().first ?? ""),
-                    "sha256": .string(digest), "size": .int(data.count),
+                    "sha256": .string(digest.sha256), "size": .int(digest.bytes),
                     "note": .object(await identifiers(id, known: resolved, mapper: mapper)),
                 ] as Value
             },
@@ -2732,6 +2706,46 @@ enum NotesOrganizeTools {
         return bool
     }
 
+    /// A boolean under any of its spellings (camelCase and the engine's
+    /// snake_case). Both given and disagreeing refuses, so a schema default
+    /// beside an agent-set value can never silently turn a preview into a
+    /// write; agreeing repeats are one value.
+    private static func aliasedBool(_ names: [String], in arguments: [String: Value]) throws -> Bool? {
+        var agreed: Bool?
+        for name in names {
+            guard let value = try bool(name, in: arguments) else { continue }
+            if let agreed, agreed != value {
+                throw NotesWriteError.invalid("Pass \(names.joined(separator: " or ")), not both.")
+            }
+            agreed = value
+        }
+        return agreed
+    }
+
+    /// A string under any of its spellings, on the same terms as `aliasedBool`.
+    private static func aliasedString(
+        _ names: [String],
+        in arguments: [String: Value],
+        caseInsensitive: Bool = false
+    ) throws -> String? {
+        var agreed: String?
+        for name in names {
+            guard let value = try string(name, in: arguments) else { continue }
+            if let agreed {
+                let same =
+                    caseInsensitive
+                    ? agreed.caseInsensitiveCompare(value) == .orderedSame
+                    : agreed == value
+                guard same else {
+                    throw NotesWriteError.invalid("Pass \(names.joined(separator: " or ")), not both.")
+                }
+            } else {
+                agreed = value
+            }
+        }
+        return agreed
+    }
+
     private static func int(_ name: String, in arguments: [String: Value]) throws -> Int? {
         guard let value = arguments[name], !value.isNull else { return nil }
         guard let int = value.intValue else { throw NotesWriteError.invalid("\(name) must be a whole number") }
@@ -2860,6 +2874,44 @@ enum NotesAttachmentStaging {
         let file = folder.appendingPathComponent(filename)
         try data.write(to: file)
         return file
+    }
+
+    /// The size and SHA-256 of the file at `url`, streamed in chunks and
+    /// refused past `maximumBytes`: the path route to an attach carries the
+    /// base64 route's cap without loading the file whole just to hash it.
+    static func digest(of url: URL) throws -> (sha256: String, bytes: Int) {
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+            size > maximumBytes
+        {
+            throw NotesWriteError.invalid("the file can have at most \(maximumBytes / 1024 / 1024) MB")
+        }
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw NotesWriteError.scriptFailed(
+                "could not read the file to attach: \(error.localizedDescription)"
+            )
+        }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var bytes = 0
+        do {
+            while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+                bytes += chunk.count
+                guard bytes <= maximumBytes else {
+                    throw NotesWriteError.invalid("the file can have at most \(maximumBytes / 1024 / 1024) MB")
+                }
+                hasher.update(data: chunk)
+            }
+        } catch let error as NotesWriteError {
+            throw error
+        } catch {
+            throw NotesWriteError.scriptFailed(
+                "could not read the file to attach: \(error.localizedDescription)"
+            )
+        }
+        return (hasher.finalize().map { String(format: "%02x", $0) }.joined(), bytes)
     }
 }
 

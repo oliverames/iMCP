@@ -464,7 +464,7 @@ struct HealthPhoneService: PhoneService {
             includeEmpty: true
         )
         let records = buckets.compactMap { bucket -> MobileRecord? in
-            let id = "\(name)|\(Self.dayFormatter.string(from: bucket.start))"
+            let id = "\(name)|\(Self.dayString(from: bucket.start))"
             if !everyDay, !days.contains(bucket.start) { return nil }
             guard bucket.hasData else { return MobileRecord.deletion(kind: .healthStatistic, id: id) }
             return MobileRecord(
@@ -659,21 +659,66 @@ struct HealthPhoneService: PhoneService {
         try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: data)
     }
 
-    private static let dayFormatter: DateFormatter = {
+    private static func dayString(from date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
+        formatter.timeZone = .autoupdatingCurrent
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
+        return formatter.string(from: date)
+    }
+}
+
+/// One-shot HealthKit completion handler carried across tasks until the sync finishes.
+/// HealthKit hands the block to the query callback to invoke once delivery is done;
+/// invoking it later, exactly once, is the documented contract, so it is safe to send.
+private final class ObserverCompletion: @unchecked Sendable {
+    private let handler: () -> Void
+
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+
+    func call() { handler() }
 }
 
 /// Observer queries that wake the app when HealthKit has new data.
 actor HealthObservers {
     static let shared = HealthObservers()
     private var queries: [String: HKObserverQuery] = [:]
+    private var pendingCompletions: [ObserverCompletion] = []
+    private var syncTask: Task<Void, Never>?
     private let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "health")
+
+    private func enqueueWake(_ completion: @escaping @Sendable () -> Void) {
+        pendingCompletions.append(ObserverCompletion(completion))
+        guard syncTask == nil else { return }
+        syncTask = Task {
+            // Brief coalesce window so a launch/wake burst of up to 41 observers shares one sync + assertion.
+            try? await Task.sleep(for: .milliseconds(200))
+            await BackgroundWork.run("HealthKit sync") {
+                await PhoneBackend.shared.sync(.health)
+                await self.finishCompletions()
+                await PhoneConnection.shared.flush()
+            }
+            self.clearSyncTask()
+        }
+    }
+
+    private func finishCompletions() {
+        let handlers = pendingCompletions
+        pendingCompletions.removeAll()
+        for handler in handlers { handler.call() }
+    }
+
+    private func clearSyncTask() {
+        syncTask = nil
+        if !pendingCompletions.isEmpty {
+            let drained = pendingCompletions
+            pendingCompletions.removeAll()
+            for handler in drained {
+                enqueueWake { handler.call() }
+            }
+        }
+    }
 
     func start(types: [HKSampleType], store: HKHealthStore) async {
         for type in types where queries[type.identifier] == nil {
@@ -682,15 +727,9 @@ actor HealthObservers {
                     completion()
                     return
                 }
+                let boxed = ObserverCompletion(completion)
                 Task {
-                    // HealthKit wakes the app briefly; hold a background task until the sync
-                    // and the send finish, so iOS can't suspend the app mid-write.
-                    await BackgroundWork.run("HealthKit sync") {
-                        // Concurrent wakes share one sync; HealthKit needs only the changes queued.
-                        await PhoneBackend.shared.sync(.health)
-                        completion()
-                        await PhoneConnection.shared.flush()
-                    }
+                    await HealthObservers.shared.enqueueWake { boxed.call() }
                 }
             }
             queries[type.identifier] = query

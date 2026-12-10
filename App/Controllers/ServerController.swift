@@ -2118,26 +2118,27 @@ actor ServerNetworkManager {
             log.debug("Connection \(id) already removed, skipping")
             return
         }
+        let connectionManager = connections.removeValue(forKey: id)
+        let task = connectionTasks.removeValue(forKey: id)
+        let hadUnapproved = unapprovedConnections.remove(id) != nil
+        let hadAwaiting = awaitingApproval.remove(id) != nil
+        let hadTimeout = setupTimeoutTasks.removeValue(forKey: id)
+        guard connectionManager != nil || task != nil || hadUnapproved || hadAwaiting || hadTimeout != nil else {
+            return
+        }
         removedConnections.insert(id)
+        defer { removedConnections.remove(id) }
 
         log.debug("Removing connection: \(id)")
 
-        if let connectionManager = connections[id] {
+        hadTimeout?.cancel()
+        if let connectionManager {
             await connectionManager.stop()
         }
-
-        if let task = connectionTasks[id] {
-            task.cancel()
-        }
-
-        connections.removeValue(forKey: id)
-        connectionTasks.removeValue(forKey: id)
-        unapprovedConnections.remove(id)
-        cancelSetupTimeout(for: id)
+        task?.cancel()
 
         // Release the connection's approval dialog, if no other connection waits on it,
         // and its place in the record of credential sessions.
-        awaitingApproval.remove(id)
         await connectionClosedHandler?(id)
     }
 
@@ -2831,7 +2832,8 @@ actor ServerNetworkManager {
                                                 in: service,
                                                 arguments: params.arguments ?? [:],
                                                 clientName: resolvedClient,
-                                                isToolAllowed: effectiveAllowed
+                                                isToolAllowed: effectiveAllowed,
+                                                effectiveIsWrite: effectiveIsWrite
                                             )
                                         }
                                     }

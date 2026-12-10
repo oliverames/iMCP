@@ -58,6 +58,7 @@ actor MobileCache {
                 PRIMARY KEY (kind, id)
             );
             CREATE INDEX IF NOT EXISTS records_by_key ON records (kind, key, start);
+            CREATE INDEX IF NOT EXISTS records_by_start ON records (kind, start, id);
             CREATE TABLE IF NOT EXISTS sync_state (
                 domain TEXT PRIMARY KEY,
                 synced_at REAL NOT NULL
@@ -206,6 +207,7 @@ actor MobileCache {
             bindings.append(.int(Int64(limit)))
         }
         var rows: [Row] = []
+        let decoder = JSONDecoder()
         try db().run(sql, bindings) { row in
             let id = row.text(0) ?? ""
             let data = try self.open(row.blob(4) ?? Data(), kind: kind, id: id)
@@ -215,7 +217,7 @@ actor MobileCache {
                     key: row.text(1),
                     start: row.double(2).map(Date.init(timeIntervalSince1970:)),
                     end: row.double(3).map(Date.init(timeIntervalSince1970:)),
-                    payload: try JSONDecoder().decode(Value.self, from: data)
+                    payload: try decoder.decode(Value.self, from: data)
                 )
             )
         }

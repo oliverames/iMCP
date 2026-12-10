@@ -377,8 +377,12 @@ final class EngineCatalog: @unchecked Sendable {
         ],
     ]
 
-    /// The Mail engine's covered tools, each naming the native tools that replace it.
-    /// Regenerated from the Mail manifest's `covered` list (engines at 615f1b4, 41 tools).
+    /// The Mail engine's own tools, each naming the native tools that replace it.
+    /// From the Mail manifest's `covered` list (engines at 615f1b4), minus the
+    /// thirteen whose native replacement kept the engine's own name
+    /// (`mail_draft_create`, `mail_thread`, and the like): those names are
+    /// offered natively now, so refusing them as retired would refuse the
+    /// native tools themselves. 28 entries remain.
     /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
     /// these tools is refused with its replacements, as the Reminders engine's tools have
     /// been since M8. The escape hatches (`mail_run`, `mail_cli`) are here too: every
@@ -398,32 +402,19 @@ final class EngineCatalog: @unchecked Sendable {
         "mail_flag": ["mail_messages_flag"],
         "mail_mark_read": ["mail_messages_mark_read"],
         "mail_mailbox_create": ["mail_mailboxes_create"],
-        "mail_draft_create": ["mail_draft_create"],
-        "mail_reply_draft": ["mail_reply_draft"],
-        "mail_forward_draft": ["mail_forward_draft"],
-        "mail_template_save": ["mail_template_save"],
         "mail_templates": ["mail_templates_list"],
         "mail_flagged": ["mail_messages_flagged"],
         "mail_urgent": ["mail_messages_urgent"],
         "mail_follow_up": ["mail_messages_follow_up"],
-        "mail_thread": ["mail_thread"],
-        "mail_categories": ["mail_categories"],
-        "mail_summaries": ["mail_summaries"],
-        "mail_attachment_fetch": ["mail_attachment_fetch"],
         "mail_attachments": ["mail_messages_attachments"],
         "mail_stats": ["mail_store_stats"],
         "mail_remind_me": ["mail_remind_me_list"],
         "mail_unsubscribe_info": ["mail_messages_unsubscribe_info"],
-        "mail_rule_set_enabled": ["mail_rule_set_enabled"],
         "mail_accounts": ["mail_accounts_list"],
         "mail_body": ["mail_messages_body"],
-        "mail_drafts": ["mail_drafts"],
         "mail_headers": ["mail_messages_headers"],
-        "mail_inbox": ["mail_inbox"],
-        "mail_info": ["mail_info"],
         "mail_links": ["mail_messages_links"],
         "mail_search": ["mail_messages_search"],
-        "mail_show": ["mail_show"],
         "mail_mailboxes": ["mail_mailboxes_list"],
         "mail_cli": ["mail_template_delete", "mail_messages_open", "mail_status"],
         "mail_run": [
@@ -528,11 +519,17 @@ final class EngineCatalog: @unchecked Sendable {
     /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
     /// and the Notes and Mail engines' covered tools refuse from theirs ahead of them,
     /// escape hatches included, both maps activated once their engines' last tools
-    /// were covered (Notes at 55, Mail at 41).
+    /// were covered (Notes at 55, Mail at 28 of its 41 covered names).
     func retirementRefusal(for tool: String) -> String? {
         if let replacement = retirements()[tool] ?? Self.retiredNotesTools[tool]
             ?? Self.retiredMailTools[tool] ?? Self.retiredRemindersTools[tool]
         {
+            // A tool whose only replacement is itself is a live native tool
+            // under the engine's name, never a retirement: the manifest's
+            // covered lists kept some names, and refusing those refused the
+            // native tools. Guarded here as well as in the maps, so a future
+            // regenerated map cannot reintroduce it.
+            guard replacement != [tool] else { return nil }
             return EngineRetirement(tool: tool, replacement: replacement).refusal
         }
         return nil

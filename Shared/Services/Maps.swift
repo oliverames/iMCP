@@ -93,6 +93,13 @@ final class MapsService: NSObject, Service {
                 let lon = regionArg["longitude"]?.doubleValue
             {
                 let radius = regionArg["radius"]?.doubleValue ?? defaultSearchRadius
+                guard (-90 ... 90).contains(lat), (-180 ... 180).contains(lon), radius > 0, radius.isFinite else {
+                    throw NSError(
+                        domain: "MapsServiceError",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Invalid search region coordinates or radius"]
+                    )
+                }
                 let center = CLLocationCoordinate2D(latitude: lat, longitude: lon)
                 let region = MKCoordinateRegion(
                     center: center,
@@ -291,7 +298,8 @@ final class MapsService: NSObject, Service {
                     ),
                     "limit": .integer(
                         description: "Maximum results to return",
-                        default: .int(defaultSearchLimit)
+                        default: .int(defaultSearchLimit),
+                        minimum: 1
                     ),
                 ],
                 required: ["category", "latitude", "longitude"],
@@ -315,7 +323,16 @@ final class MapsService: NSObject, Service {
             }
 
             let radius = arguments["radius"]?.doubleValue ?? defaultSearchRadius
-            let limit = arguments["limit"]?.intValue ?? defaultSearchLimit
+            let limit = max(arguments["limit"]?.intValue ?? defaultSearchLimit, 1)
+
+            guard (-90 ... 90).contains(latitude), (-180 ... 180).contains(longitude), radius > 0, radius.isFinite
+            else {
+                throw NSError(
+                    domain: "MapsServiceError",
+                    code: 6,
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates or radius"]
+                )
+            }
 
             guard let category = MKPointOfInterestCategory.from(string: categoryString) else {
                 throw NSError(
@@ -530,6 +547,22 @@ final class MapsService: NSObject, Service {
 
             let width = arguments["width"]?.intValue ?? Int(defaultMapImageSize.width)
             let height = arguments["height"]?.intValue ?? Int(defaultMapImageSize.height)
+            guard (-90 ... 90).contains(latitude),
+                (-180 ... 180).contains(longitude),
+                latitudeDelta > 0, latitudeDelta <= 180,
+                longitudeDelta > 0, longitudeDelta <= 360,
+                (1 ... 4096).contains(width),
+                (1 ... 4096).contains(height)
+            else {
+                throw NSError(
+                    domain: "MapsServiceError",
+                    code: 12,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Invalid map coordinates, span, or image dimensions (width/height must be 1...4096)"
+                    ]
+                )
+            }
             let mapTypeString = arguments["mapType"]?.stringValue ?? "standard"
 
             let options = MKMapSnapshotter.Options()

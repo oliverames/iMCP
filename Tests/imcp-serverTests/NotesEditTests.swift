@@ -400,6 +400,21 @@ final class NotesEditTests: XCTestCase {
             "invalid_arguments"
         )
         XCTAssertEqual(code([one], extra: ["revisionBefore": "garbage"]), "invalid_revisionBefore")
+        // Conflicting spellings of the same switch refuse instead of silently
+        // picking one: a preview flag must never lose to a write flag beside it.
+        XCTAssertEqual(code([one], extra: ["dryRun": true, "dry_run": false]), "invalid_arguments")
+        XCTAssertEqual(code([one], extra: ["dryRun": false, "dry_run": true]), "invalid_arguments")
+        let otherToken = NotesEdit.encodeEditRevision(NotesEdit.EditRevision(note: id, folder: "F1", hash: "xyz"))
+        XCTAssertEqual(
+            code([one], extra: ["revisionBefore": token, "revision_before": otherToken]),
+            "invalid_arguments"
+        )
+        XCTAssertEqual(
+            code([one], extra: ["note_uuid": "6B2B2A52-9999-8888-7777-666655554444"]),
+            "invalid_arguments"
+        )
+        // Agreeing repeats are one value, not a conflict.
+        XCTAssertNoThrow(try NotesEdit.parse(["id": id, "dryRun": true, "dry_run": true, "edits": [one]]))
     }
 
     func testFormatTextHighlightParsesAColorNameOrItsRemoval() throws {
@@ -2640,7 +2655,42 @@ final class NotesEditObjectTests: XCTestCase {
             ]),
             "invalid_drawing"
         )
+        // Coordinates past the supported range refuse in validation: turning
+        // them into segment counts used to trap (Int overflow) at parse time,
+        // before any writes gate could refuse the call.
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing",
+                "drawing": ["shapes": [["shape": "rectangle", "frame": [0, 0, 1e200, 10]]]],
+            ]),
+            "invalid_drawing"
+        )
+        XCTAssertEqual(
+            drawingCode([
+                "op": "insert_drawing",
+                "drawing": [
+                    "shapes": [
+                        ["shape": "line", "frame": [0, 0, 10, 10], "lineStart": [0, 0], "lineEnd": [1e200, 0]]
+                    ]
+                ],
+            ]),
+            "invalid_drawing"
+        )
         XCTAssertEqual(drawingCode(["op": "insert_drawing", "svg": "  "]), "invalid_svg")
+    }
+
+    func testSVGTinyDashPatternRefusesOverTheWorkLimitInsteadOfTrapping() {
+        // A 1e-250 dash over a 1e6-long path projects ~1e256 cycles: the
+        // count conversion now refuses in the Double domain instead of
+        // trapping in Int(ceil(...)) at parse time.
+        let svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\">"
+            + "<path d=\"M0 0 L1000000 0\" stroke=\"#000000\" stroke-width=\"2\" stroke-linecap=\"round\" "
+            + "stroke-linejoin=\"round\" fill=\"none\" stroke-dasharray=\"1e-250\"/></svg>"
+        XCTAssertEqual(
+            drawingCode(["op": "insert_drawing", "svg": svg]),
+            "svg_complexity_limit"
+        )
     }
 
     func testSVGLineArtIsSafeAndItsApplyNeedsThePreviewDigest() throws {

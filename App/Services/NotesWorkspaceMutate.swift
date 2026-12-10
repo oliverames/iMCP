@@ -173,7 +173,8 @@ final class NotesWorkspaceJournalStore: @unchecked Sendable {
     }
 
     private func load() -> [NotesWorkspaceJournalEntry] {
-        guard let data = try? Data(contentsOf: file),
+        guard let size = localStoreFileSize(file), size <= 16 * 1024 * 1024,
+            let data = try? Data(contentsOf: file),
             let shape = try? JSONDecoder().decode(FileShape.self, from: data)
         else { return [] }
         return shape.entries.compactMap { entry in
@@ -192,13 +193,6 @@ final class NotesWorkspaceJournalStore: @unchecked Sendable {
     /// Rewrites the file with `entries`, atomically, in a 0700 folder as a
     /// 0600 file, as the saved-search store persists.
     private func persist(_ entries: [NotesWorkspaceJournalEntry]) throws {
-        let directory = file.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let shape = FileShape(
             entries: entries.map { entry in
                 EntryShape(
@@ -214,8 +208,7 @@ final class NotesWorkspaceJournalStore: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(shape)
-        try data.write(to: file, options: [.atomic])
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try writeAtomicallyPrivate(data, to: file)
     }
 }
 
@@ -365,14 +358,43 @@ private func workspaceMutateUnsupported(_ message: String) -> WorkspaceMutateErr
     WorkspaceMutateError(code: "unsupported_change", message: message)
 }
 
-private func workspaceArgString(_ arguments: [String: Value], _ keys: [String]) -> String? {
+/// A string under any of its spellings. Present but not a string refuses, and
+/// two spellings carrying different values refuse: silently taking the first
+/// (or treating a wrong-typed value as absent) once planned a real move for
+/// a call that meant to preview. A null value counts as absent.
+private func workspaceArgString(_ arguments: [String: Value], _ keys: [String]) throws -> String? {
+    var agreed: String?
     for key in keys {
-        if let value = arguments[key]?.stringValue { return value }
+        guard let raw = arguments[key], !raw.isNull else { continue }
+        guard let value = raw.stringValue else {
+            throw workspaceMutateInvalid("\(key) must be a string")
+        }
+        if let agreed, agreed != value {
+            throw workspaceMutateInvalid("Pass \(keys.joined(separator: " or ")), not both.")
+        }
+        agreed = value
     }
-    return nil
+    return agreed
 }
 
-private func workspaceArgBool(_ arguments: [String: Value], _ keys: [String]) -> Bool? {
+private func workspaceArgBool(_ arguments: [String: Value], _ keys: [String]) throws -> Bool? {
+    var agreed: Bool?
+    for key in keys {
+        guard let raw = arguments[key], !raw.isNull else { continue }
+        guard let value = raw.boolValue else {
+            throw workspaceMutateInvalid("\(key) must be true or false")
+        }
+        if let agreed, agreed != value {
+            throw workspaceMutateInvalid("Pass \(keys.joined(separator: " or ")), not both.")
+        }
+        agreed = value
+    }
+    return agreed
+}
+
+/// The lenient bool read, for write classification only: it must never throw,
+/// and a wrong-typed or disagreeing value simply does not count as a preview.
+private func workspaceArgBoolLenient(_ arguments: [String: Value], _ keys: [String]) -> Bool? {
     for key in keys {
         if let value = arguments[key]?.boolValue { return value }
     }
@@ -381,10 +403,12 @@ private func workspaceArgBool(_ arguments: [String: Value], _ keys: [String]) ->
 
 /// The note a guarded change names (`note_uuid` in the engine's spellings).
 private func workspaceGuardedNote(_ arguments: [String: Value]) throws -> (id: String, folder: String) {
-    guard let id = workspaceArgString(arguments, ["note_uuid", "note_id", "id"]), !id.isEmpty else {
+    guard let id = try workspaceArgString(arguments, ["note_uuid", "note_id", "id"]), !id.isEmpty else {
         throw workspaceMutateInvalid("note_uuid is required")
     }
-    guard let folder = workspaceArgString(arguments, ["folder_identifier", "folderIdentifier"]), !folder.isEmpty else {
+    guard let folder = try workspaceArgString(arguments, ["folder_identifier", "folderIdentifier"]),
+        !folder.isEmpty
+    else {
         throw workspaceMutateInvalid("folder_identifier is required")
     }
     return (id, folder)
@@ -395,7 +419,7 @@ private func workspaceRequiredString(
     _ keys: [String],
     _ message: String
 ) throws -> String {
-    guard let value = workspaceArgString(arguments, keys), !value.isEmpty else {
+    guard let value = try workspaceArgString(arguments, keys), !value.isEmpty else {
         throw workspaceMutateInvalid(message)
     }
     return value
@@ -479,28 +503,28 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
         let title = try workspaceRequiredString(arguments, ["title"], "title is required")
         let blocks = try workspaceRequiredArray(arguments, "blocks", "blocks is required")
         var native: [String: Value] = ["title": .string(title), "blocks": .array(blocks)]
-        if let folder = workspaceArgString(arguments, ["folder"]) { native["folder"] = .string(folder) }
-        if let account = workspaceArgString(arguments, ["account"]) { native["account"] = .string(account) }
+        if let folder = try workspaceArgString(arguments, ["folder"]) { native["folder"] = .string(folder) }
+        if let account = try workspaceArgString(arguments, ["account"]) { native["account"] = .string(account) }
         return WorkspaceMutatePlan(tool: "notes_create_markdown", arguments: native)
 
     case "notes_import_markdown":
         let markdown = try workspaceRequiredString(arguments, ["markdown"], "markdown is required")
         let title = try workspaceRequiredString(arguments, ["title"], "title is required")
         var native: [String: Value] = ["markdown": .string(markdown), "title": .string(title)]
-        if let folder = workspaceArgString(arguments, ["folder"]) { native["folder"] = .string(folder) }
+        if let folder = try workspaceArgString(arguments, ["folder"]) { native["folder"] = .string(folder) }
         return WorkspaceMutatePlan(tool: "notes_create_markdown", arguments: native)
 
     case "notes_move_reviewed":
-        guard let id = workspaceArgString(arguments, ["note_id", "note_uuid", "id"]), !id.isEmpty else {
+        guard let id = try workspaceArgString(arguments, ["note_id", "note_uuid", "id"]), !id.isEmpty else {
             throw workspaceMutateInvalid("note_id is required")
         }
         let folder = try workspaceRequiredString(arguments, ["folder"], "folder is required")
         var native: [String: Value] = ["id": .string(id), "folder": .string(folder)]
-        if let guardFolder = workspaceArgString(arguments, ["folder_identifier", "folderIdentifier"]) {
+        if let guardFolder = try workspaceArgString(arguments, ["folder_identifier", "folderIdentifier"]) {
             native["folderIdentifier"] = .string(guardFolder)
         }
-        if let dryRun = workspaceArgBool(arguments, ["dry_run", "dryRun"]) { native["dryRun"] = .bool(dryRun) }
-        if let revision = workspaceArgString(arguments, ["revision_before", "revisionBefore"]) {
+        if let dryRun = try workspaceArgBool(arguments, ["dry_run", "dryRun"]) { native["dryRun"] = .bool(dryRun) }
+        if let revision = try workspaceArgString(arguments, ["revision_before", "revisionBefore"]) {
             native["revisionBefore"] = .string(revision)
         }
         return WorkspaceMutatePlan(tool: "notes_move", arguments: native)
@@ -508,8 +532,8 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
     case "notes_mkfolder":
         let name = try workspaceRequiredString(arguments, ["name"], "name is required")
         var native: [String: Value] = ["name": .string(name)]
-        if let parent = workspaceArgString(arguments, ["parent"]) { native["parent"] = .string(parent) }
-        if let account = workspaceArgString(arguments, ["account"]) { native["account"] = .string(account) }
+        if let parent = try workspaceArgString(arguments, ["parent"]) { native["parent"] = .string(parent) }
+        if let account = try workspaceArgString(arguments, ["account"]) { native["account"] = .string(account) }
         return WorkspaceMutatePlan(tool: "notes_create_folder", arguments: native)
 
     case "notes_add_tags", "notes_remove_tags":
@@ -531,7 +555,7 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
             "action": .string("add"), "id": .string(id), "items": .array(items),
             "folderIdentifier": .string(folder),
         ]
-        if let checked = workspaceArgBool(arguments, ["checked"]) { native["done"] = .bool(checked) }
+        if let checked = try workspaceArgBool(arguments, ["checked"]) { native["done"] = .bool(checked) }
         return WorkspaceMutatePlan(tool: "notes_checklist", arguments: native)
 
     case "notes_check", "notes_uncheck":
@@ -627,7 +651,7 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
             "id": .string(id), "folderIdentifier": .string(folder),
             "position": .string(position), "blocks": .array(blocks),
         ]
-        if let preserve = workspaceArgBool(arguments, ["preserve_attachments", "preserveAttachments"]) {
+        if let preserve = try workspaceArgBool(arguments, ["preserve_attachments", "preserveAttachments"]) {
             native["preserveAttachments"] = .bool(preserve)
         }
         if tool == "notes_preview_add_content" {
@@ -650,14 +674,13 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
                 message: "The workspace attaches uploaded bytes only; mac_path is refused"
             )
         }
-        guard let data = workspaceArgString(arguments, ["data_base64", "dataBase64"]),
-            let filename = workspaceArgString(arguments, ["filename"]), !filename.isEmpty
+        guard let data = try workspaceArgString(arguments, ["data_base64", "dataBase64"]),
+            let filename = try workspaceArgString(arguments, ["filename"]), !filename.isEmpty
         else {
             throw workspaceMutateInvalid("Attach a file with data_base64 and filename")
         }
-        if tool == "notes_attach_file",
-            workspaceArgString(arguments, ["revision_before", "revisionBefore"]) != nil
-        {
+        let attachRevision = try workspaceArgString(arguments, ["revision_before", "revisionBefore"])
+        if tool == "notes_attach_file", attachRevision != nil {
             throw workspaceMutateUnsupported(
                 "notes_attach_file with revision_before is not supported through the workspace dispatcher: "
                     + "the native attach (notes_add_attachment) previews with a sha256 and size, not a revision "
@@ -668,7 +691,7 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
             "id": .string(id), "folderIdentifier": .string(folder),
             "dataBase64": .string(data), "filename": .string(filename),
         ]
-        if let uti = workspaceArgString(arguments, ["uti"]) { native["uti"] = .string(uti) }
+        if let uti = try workspaceArgString(arguments, ["uti"]) { native["uti"] = .string(uti) }
         if tool == "notes_preview_attach_file" { native["dryRun"] = .bool(true) }
         return WorkspaceMutatePlan(tool: "notes_add_attachment", arguments: native)
 
@@ -800,7 +823,7 @@ func workspaceMutatePlan(tool: String, arguments: [String: Value]) throws -> Wor
             } else if arguments["allow_svg_loss"] != nil {
                 throw workspaceMutateInvalid("allow_svg_loss must be an array of loss modes")
             }
-            if let digest = workspaceArgString(arguments, ["svg_analysis_digest"]) {
+            if let digest = try workspaceArgString(arguments, ["svg_analysis_digest"]) {
                 edit["svg_analysis_digest"] = .string(digest)
             } else if tool == "notes_apply_drawing" {
                 // As the engine's drawing builder refuses before the apply:
@@ -912,7 +935,7 @@ private func workspaceTableCellText(_ value: Value, kind: String) throws -> Stri
 /// folder mismatch), as the engine's previews refuse them up front.
 private func workspaceChangePlan(tool: String, arguments: [String: Value]) throws -> WorkspaceMutatePlan {
     let (id, folder) = try workspaceGuardedNote(arguments)
-    guard let kind = workspaceArgString(arguments, ["kind"]), !kind.isEmpty else {
+    guard let kind = try workspaceArgString(arguments, ["kind"]), !kind.isEmpty else {
         throw workspaceMutateInvalid("kind is required")
     }
     guard let change = arguments["change"]?.objectValue else {
@@ -1543,15 +1566,16 @@ func workspaceMutateIsPreviewChange(_ tool: String, arguments: [String: Value]) 
         "notes_preview_edit", "notes_preview_prune_table", "notes_preview_trash":
         return true
     case "notes_move_reviewed":
-        // Must match workspaceMutatePlan's precedence (`dry_run` before `dryRun`) and
-        // refuse to classify as preview when the two spellings disagree.
+        // The two spellings must agree to count as a preview (the plan refuses
+        // a disagreement or a wrong type outright, so this only decides which
+        // refusal the caller meets first).
         if let snake = arguments["dry_run"]?.boolValue,
             let camel = arguments["dryRun"]?.boolValue,
             snake != camel
         {
             return false
         }
-        return workspaceArgBool(arguments, ["dry_run", "dryRun"]) == true
+        return workspaceArgBoolLenient(arguments, ["dry_run", "dryRun"]) == true
     default:
         return false
     }

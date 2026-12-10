@@ -15,7 +15,7 @@ final class CaptureService: NSObject, Service {
     private var captureSession: AVCaptureSession?
     private var audioRecorder: AVAudioRecorder?
     private var photoOutput: AVCapturePhotoOutput?
-    private var currentPhotoDelegate: PhotoCaptureDelegate?
+    private var activePhotoDelegates: [UUID: PhotoCaptureDelegate] = [:]
     /// Asks the person before each capture. See `CaptureConfirmation`.
     private let confirmer: any OutboundConfirming
 
@@ -184,7 +184,15 @@ final class CaptureService: NSObject, Service {
             let autoExposure = arguments["autoExposure"]?.boolValue ?? true
             let autoFocus = arguments["autoFocus"]?.boolValue ?? true
             let autoWhiteBalance = arguments["autoWhiteBalance"]?.boolValue ?? true
-            let delay = arguments["delay"]?.doubleValue ?? 1.0
+            let rawDelay = arguments["delay"].flatMap { Double($0) } ?? 1.0
+            guard rawDelay.isFinite, (0.0 ... 60.0).contains(rawDelay) else {
+                throw NSError(
+                    domain: "CaptureServiceError",
+                    code: 10,
+                    userInfo: [NSLocalizedDescriptionKey: "delay must be between 0 and 60 seconds"]
+                )
+            }
+            let delay = rawDelay
             try await self.confirmer.approve(
                 CaptureConfirmation.picture(
                     camera: "\(device.rawValue), \(position.rawValue)",
@@ -246,6 +254,7 @@ final class CaptureService: NSObject, Service {
             captureSession.addOutput(photoOutput)
 
             return try await withCheckedThrowingContinuation { continuation in
+                let delegateID = UUID()
                 let resumeGate = ResumeGate()
                 let resumeOnce: (Result<Value, Error>, (() async -> Void)?) async -> Void = {
                     result,
@@ -257,8 +266,15 @@ final class CaptureService: NSObject, Service {
                     continuation.resume(with: result)
                 }
 
+                final class CaptureTaskBox: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var task: Task<Void, Never>?
+                    func set(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
+                    func cancel() { lock.withLock { task }?.cancel() }
+                }
+                let captureTaskBox = CaptureTaskBox()
                 let timeoutTask = Task {
-                    try await Task.sleep(for: .seconds(10))
+                    try await Task.sleep(for: .seconds(delay + 10))
                     await resumeOnce(
                         .failure(
                             NSError(
@@ -269,8 +285,9 @@ final class CaptureService: NSObject, Service {
                         ),
                         {
                             await MainActor.run {
+                                captureTaskBox.cancel()
                                 captureSession.stopRunning()
-                                self.currentPhotoDelegate = nil
+                                self.activePhotoDelegates.removeValue(forKey: delegateID)
                             }
                         }
                     )
@@ -278,38 +295,40 @@ final class CaptureService: NSObject, Service {
 
                 captureSession.startRunning()
 
-                Task { @MainActor in
-                    do {
-                        if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-                    } catch {
-                        timeoutTask.cancel()
-                        captureSession.stopRunning()
-                        self.currentPhotoDelegate = nil
-                        await resumeOnce(.failure(error), nil)
-                        return
-                    }
-
-                    let settings = AVCapturePhotoSettings()
-                    if photoOutput.supportedFlashModes.contains(flash.avFlashMode) {
-                        settings.flashMode = flash.avFlashMode
-                    }
-
-                    let delegate = PhotoCaptureDelegate(
-                        format: format,
-                        quality: quality,
-                        completion: { [weak self = self] result in
-                            Task { @MainActor in
-                                timeoutTask.cancel()
-                                captureSession.stopRunning()
-                                self?.currentPhotoDelegate = nil
-                                await resumeOnce(result, nil)
-                            }
+                captureTaskBox.set(
+                    Task { @MainActor in
+                        do {
+                            if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                        } catch {
+                            timeoutTask.cancel()
+                            captureSession.stopRunning()
+                            self.activePhotoDelegates.removeValue(forKey: delegateID)
+                            await resumeOnce(.failure(error), nil)
+                            return
                         }
-                    )
 
-                    self.currentPhotoDelegate = delegate
-                    photoOutput.capturePhoto(with: settings, delegate: delegate)
-                }
+                        let settings = AVCapturePhotoSettings()
+                        if photoOutput.supportedFlashModes.contains(flash.avFlashMode) {
+                            settings.flashMode = flash.avFlashMode
+                        }
+
+                        let delegate = PhotoCaptureDelegate(
+                            format: format,
+                            quality: quality,
+                            completion: { [weak self = self] result in
+                                Task { @MainActor in
+                                    timeoutTask.cancel()
+                                    captureSession.stopRunning()
+                                    self?.activePhotoDelegates.removeValue(forKey: delegateID)
+                                    await resumeOnce(result, nil)
+                                }
+                            }
+                        )
+
+                        self.activePhotoDelegates[delegateID] = delegate
+                        photoOutput.capturePhoto(with: settings, delegate: delegate)
+                    }
+                )
             }
         }
 
@@ -345,7 +364,15 @@ final class CaptureService: NSObject, Service {
                     rawValue: arguments["format"]?.stringValue ?? AudioFormat.default.rawValue
                 )
                 ?? .mp4
-            let duration = arguments["duration"].flatMap { Double($0) } ?? 10.0
+            let rawDuration = arguments["duration"].flatMap { Double($0) } ?? 10.0
+            guard rawDuration.isFinite, (1.0 ... 300.0).contains(rawDuration) else {
+                throw NSError(
+                    domain: "CaptureServiceError",
+                    code: 10,
+                    userInfo: [NSLocalizedDescriptionKey: "duration must be between 1 and 300 seconds"]
+                )
+            }
+            let duration = rawDuration
             let quality = arguments["quality"]?.stringValue ?? "medium"
             try await self.confirmer.approve(
                 CaptureConfirmation.audio(durationSeconds: duration, clientName: ToolCallContext.clientName)
@@ -381,24 +408,23 @@ final class CaptureService: NSObject, Service {
                 }
             }()
 
-            let recorder = try AVAudioRecorder(url: tempURL, settings: settings)
-            recorder.record(forDuration: duration)
-
-            return try await withCheckedThrowingContinuation { continuation in
-                Task {
-                    defer { recorder.stop() }
-                    do {
-                        try await Task.sleep(for: .seconds(duration + 0.5))
-                        recorder.stop()
-                        let audioData = try Data(contentsOf: tempURL)
-                        try FileManager.default.removeItem(at: tempURL)
-                        let audioValue = Value.data(mimeType: format.mimeType, audioData)
-                        continuation.resume(returning: audioValue)
-                    } catch {
-                        continuation.resume(throwing: error)
-                    }
-                }
+            defer {
+                try? FileManager.default.removeItem(at: tempURL)
             }
+
+            let recorder = try AVAudioRecorder(url: tempURL, settings: settings)
+            guard recorder.record(forDuration: duration) else {
+                throw NSError(
+                    domain: "CaptureServiceError",
+                    code: 11,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to start audio recording"]
+                )
+            }
+            defer { recorder.stop() }
+            try await Task.sleep(for: .seconds(duration + 0.5))
+            recorder.stop()
+            let audioData = try Data(contentsOf: tempURL)
+            return Value.data(mimeType: format.mimeType, audioData)
         }
 
         Tool(
@@ -458,8 +484,32 @@ final class CaptureService: NSObject, Service {
                 ) ?? .medium
             let includesCursor = arguments["includesCursor"]?.boolValue ?? true
 
-            let displayId = arguments["displayId"]?.intValue.map { CGDirectDisplayID($0) }
-            let windowId = arguments["windowId"]?.intValue.map { CGWindowID($0) }
+            let displayId: CGDirectDisplayID?
+            if let rawDisplay = arguments["displayId"]?.intValue {
+                guard let id = UInt32(exactly: rawDisplay) else {
+                    throw NSError(
+                        domain: "CaptureServiceError",
+                        code: 10,
+                        userInfo: [NSLocalizedDescriptionKey: "displayId must be an unsigned 32-bit integer"]
+                    )
+                }
+                displayId = id
+            } else {
+                displayId = nil
+            }
+            let windowId: CGWindowID?
+            if let rawWindow = arguments["windowId"]?.intValue {
+                guard let id = UInt32(exactly: rawWindow) else {
+                    throw NSError(
+                        domain: "CaptureServiceError",
+                        code: 10,
+                        userInfo: [NSLocalizedDescriptionKey: "windowId must be an unsigned 32-bit integer"]
+                    )
+                }
+                windowId = id
+            } else {
+                windowId = nil
+            }
             let bundleId = arguments["bundleId"]?.stringValue
 
             // Get available content

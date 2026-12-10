@@ -327,11 +327,18 @@ final class LoopbackListener: LocalForwardListener, @unchecked Sendable {
         parameters.acceptLocalOnly = true
         let listener = try NWListener(using: parameters)
         let queue = DispatchQueue(label: "iMCP.RemoteAccess.Loopback")
-        let (stream, continuation) = AsyncStream<NWConnection>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (stream, continuation) = AsyncStream<NWConnection>.makeStream(bufferingPolicy: .bufferingOldest(64))
         listener.newConnectionHandler = { connection in
-            // A full buffer drops the oldest connection, which closes it when it's released.
-            if case .dropped(let dropped) = continuation.yield(connection) { dropped.cancel() }
-            connection.start(queue: queue)
+            switch continuation.yield(connection) {
+            case .enqueued:
+                connection.start(queue: queue)
+            case .dropped(let dropped):
+                dropped.cancel()
+            case .terminated:
+                connection.cancel()
+            @unknown default:
+                connection.cancel()
+            }
         }
         continuation.onTermination = { _ in listener.cancel() }
 
@@ -394,9 +401,11 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let once = ResumeOnce(continuation)
-                queue.asyncAfter(deadline: .now() + timeout.seconds) {
+                let timer = DispatchWorkItem {
                     once.resume(.failure(POSIXError(.ETIMEDOUT)))
                 }
+                once.onResume = { timer.cancel() }
+                queue.asyncAfter(deadline: .now() + timeout.seconds, execute: timer)
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, _, error in
                     if let error {
                         once.resume(.failure(error))
@@ -412,21 +421,27 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
     }
 
     func send(_ data: Data, timeout: Duration) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let once = ResumeOnce(continuation)
-            queue.asyncAfter(deadline: .now() + timeout.seconds) {
-                once.resume(.failure(POSIXError(.ETIMEDOUT)))
-            }
-            connection.send(
-                content: data,
-                completion: .contentProcessed { error in
-                    if let error {
-                        once.resume(.failure(error))
-                    } else {
-                        once.resume(.success(()))
-                    }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let once = ResumeOnce(continuation)
+                let timer = DispatchWorkItem {
+                    once.resume(.failure(POSIXError(.ETIMEDOUT)))
                 }
-            )
+                once.onResume = { timer.cancel() }
+                queue.asyncAfter(deadline: .now() + timeout.seconds, execute: timer)
+                connection.send(
+                    content: data,
+                    completion: .contentProcessed { error in
+                        if let error {
+                            once.resume(.failure(error))
+                        } else {
+                            once.resume(.success(()))
+                        }
+                    }
+                )
+            }
+        } onCancel: {
+            connection.cancel()
         }
     }
 
@@ -439,16 +454,33 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
 private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
+    private var cleanup: (() -> Void)?
+
+    var onResume: (() -> Void)? {
+        get { lock.withLock { cleanup } }
+        set {
+            let runImmediately = lock.withLock { () -> Bool in
+                if continuation == nil { return true }
+                cleanup = newValue
+                return false
+            }
+            if runImmediately { newValue?() }
+        }
+    }
 
     init(_ continuation: CheckedContinuation<Value, Error>) {
         self.continuation = continuation
     }
 
     func resume(_ result: Result<Value, Error>) {
-        let continuation = lock.withLock {
-            defer { self.continuation = nil }
-            return self.continuation
+        let (continuation, cleanup) = lock.withLock {
+            defer {
+                self.continuation = nil
+                self.cleanup = nil
+            }
+            return (self.continuation, self.cleanup)
         }
+        cleanup?()
         continuation?.resume(with: result)
     }
 }

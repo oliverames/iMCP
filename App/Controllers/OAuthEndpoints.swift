@@ -406,7 +406,11 @@ final class OAuthEndpoints: @unchecked Sendable {
                     }
                     return waitingPage(request)
                 }
-                try? await Task.sleep(for: .milliseconds(200))
+                do {
+                    try await Task.sleep(for: .milliseconds(200))
+                } catch {
+                    return Self.errorPage("This request was cancelled.")
+                }
             }
         }
     }

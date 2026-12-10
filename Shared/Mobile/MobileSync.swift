@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 // Types that iMCP on iOS and on the Mac exchange.
@@ -158,8 +159,13 @@ enum MobileLink {
         else { return nil }
         switch scheme {
         case "https": components.scheme = "wss"
-        case "http": components.scheme = "ws"
-        case "wss", "ws": components.scheme = scheme
+        case "http":
+            guard isLocalHost(host) else { return nil }
+            components.scheme = "ws"
+        case "wss": components.scheme = "wss"
+        case "ws":
+            guard isLocalHost(host) else { return nil }
+            components.scheme = "ws"
         default: return nil
         }
         if components.path.isEmpty || components.path == "/" {
@@ -620,10 +626,20 @@ extension MobileLink {
                 || (a == 100 && (64 ... 127).contains(b))  // Tailscale (100.64.0.0/10), encrypted by WireGuard
         }
         guard host.contains(":") else { return false }
-        // IPv6: loopback, unique local (fc00::/7, including Tailscale's fd7a:115c:a1e0::/48), link-local.
-        if host == "::1" { return true }
-        if host.hasPrefix("fc") || host.hasPrefix("fd") { return true }
-        return ["fe8", "fe9", "fea", "feb"].contains { host.hasPrefix($0) }
+        // IPv6: loopback (::1), unique local (fc00::/7, including Tailscale's fd7a:115c:a1e0::/48), link-local (fe80::/10).
+        var addr = in6_addr()
+        guard inet_pton(AF_INET6, host, &addr) == 1 else { return false }
+        return withUnsafeBytes(of: addr) { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard bytes.count == 16 else { return false }
+            // ::1 loopback
+            if bytes[0 ..< 15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }
+            // fc00::/7 unique local
+            if (bytes[0] & 0xFE) == 0xFC { return true }
+            // fe80::/10 link-local
+            if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return true }
+            return false
+        }
     }
 
     private static func ipv4Octets(_ host: String) -> [Int]? {

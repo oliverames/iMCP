@@ -1954,6 +1954,24 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(runner.recorded.last?.parameters, [.string(noteID), .string("Plan\nline"), .boolean(true)])
     }
 
+    func testDeleteRefusesConflictingDryRunSpellingsBeforeReading() async throws {
+        let runner = FakeRunner(plain: "Plan\nline")
+        let delete = try XCTUnwrap(tools(runner: runner)["notes_delete"])
+        do {
+            _ = try await delete([
+                "id": .string(noteID),
+                "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+                "dryRun": .bool(true),
+                "dry_run": .bool(false),
+            ])
+            XCTFail("ran with conflicting dryRun spellings")
+        } catch {
+            XCTAssertEqual(error as? NotesWriteError, .invalid("Pass dryRun or dry_run, not both."))
+        }
+        // The conflict is refused before the note is fetched for the change.
+        XCTAssertTrue(runner.recorded.isEmpty)
+    }
+
     func testALockedNoteIsDeletedWithoutAHashAndRefusesAnOldOne() async throws {
         let runner = FakeRunner(locked: true)
         let delete = try XCTUnwrap(tools(runner: runner)["notes_delete"])

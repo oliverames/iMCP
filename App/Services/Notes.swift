@@ -1602,10 +1602,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     private func noteID(from arguments: [String: Value]) async throws -> TopoText.Note.ID {
         // `note_id` is the spelling the Notes engine's tools took, accepted here so a caller
         // moving from an engine tool to its native replacement keeps its argument.
-        let idArgument = try self.argument("id", in: arguments, as: \.stringValue)
-        let noteIDArgument = try self.argument("note_id", in: arguments, as: \.stringValue)
-        let noteUUIDArgument = try self.argument("note_uuid", in: arguments, as: \.stringValue)
-        guard let argument = idArgument ?? noteIDArgument ?? noteUUIDArgument else {
+        let argument = try aliasedArgument(["id", "note_id", "note_uuid"], in: arguments, as: \.stringValue)
+        guard let argument else {
             throw ArgumentError.invalid("id is required")
         }
         let text = argument.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1737,33 +1735,23 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// content, with its sizes and digest as structured content, as the engine's `notes_fetch_image`
     /// answers. The file TopoText finds may be a preview when the original is not downloaded here.
     private func fetchAttachmentImageResult(_ arguments: [String: Value]) async throws -> Value {
-        let attachmentArgument = try self.argument("attachmentId", in: arguments, as: \.stringValue)
-        let attachmentIdentifierArgument = try self.argument(
-            "attachmentIdentifier",
-            in: arguments,
-            as: \.stringValue
-        )
-        let attachmentEngineArgument = try self.argument(
-            "attachment_identifier",
+        let attachmentValue = try aliasedArgument(
+            ["attachmentId", "attachmentIdentifier", "attachment_identifier"],
             in: arguments,
             as: \.stringValue
         )
         guard
-            let attachmentText =
-                (attachmentArgument ?? attachmentIdentifierArgument ?? attachmentEngineArgument)?
+            let attachmentText = attachmentValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !attachmentText.isEmpty
         else {
             throw ArgumentError.invalid("attachmentId is required")
         }
-        let maxDimensionArgument = try self.argument("maxDimension", in: arguments, as: \.intValue)
-        let maxDimensionEngineArgument = try self.argument("max_dimension", in: arguments, as: \.intValue)
-        let maxDimension = maxDimensionArgument ?? maxDimensionEngineArgument ?? 2048
+        let maxDimension =
+            try aliasedArgument(["maxDimension", "max_dimension"], in: arguments, as: \.intValue) ?? 2048
         guard (64 ... 8192).contains(maxDimension) else {
             throw ArgumentError.invalid("maxDimension must be between 64 and 8192")
         }
-        let maxBytesArgument = try self.argument("maxBytes", in: arguments, as: \.intValue)
-        let maxBytesEngineArgument = try self.argument("max_bytes", in: arguments, as: \.intValue)
-        let maxBytesRequested = maxBytesArgument ?? maxBytesEngineArgument
+        let maxBytesRequested = try aliasedArgument(["maxBytes", "max_bytes"], in: arguments, as: \.intValue)
         if let maxBytesRequested, !(1 ... 25_000_000).contains(maxBytesRequested) {
             throw ArgumentError.invalid("maxBytes must be between 1 and 25000000")
         }
@@ -1782,6 +1770,10 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             wanted = attachmentText
         }
         try self.checkDatabaseAccess()
+        // The byte limit comes first, so the read below can refuse while it
+        // reads instead of loading a multi-gigabyte attachment whole and only
+        // then saying no (the chunked pattern notes_attachment_bytes uses).
+        let limit = noteImageByteLimit(original: original, requested: maxBytesRequested)
         let (isScan, data, attachmentID) = try await self.withStore { store in
             try await store.withSnapshot { snapshot -> (Bool, Data, String) in
                 let content = try snapshot.content(for: id)
@@ -1810,9 +1802,30 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "that attachment is not downloaded to this Mac; save it with notes_save_attachment"
                     )
                 }
+                if let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+                    fileSize > limit
+                {
+                    throw ArgumentError.invalid(
+                        "that attachment is \(fileSize) bytes, over the \(limit)-byte limit; "
+                            + "save it to a file with notes_save_attachment"
+                    )
+                }
                 let data: Data
                 do {
-                    data = try Data(contentsOf: url)
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    var read = Data()
+                    while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+                        read.append(chunk)
+                        if read.count > limit {
+                            throw ArgumentError.invalid(
+                                "that attachment grew past the \(limit)-byte limit while it was read; fetch it again"
+                            )
+                        }
+                    }
+                    data = read
+                } catch let error as ArgumentError {
+                    throw error
                 } catch {
                     throw ArgumentError.invalid(
                         "could not read that attachment: \(error.localizedDescription)"
@@ -1821,7 +1834,6 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 return (attachment.kind == .scannedDocument, data, attachment.id.description)
             }
         }
-        let limit = noteImageByteLimit(original: original, requested: maxBytesRequested)
         guard data.count <= limit else {
             throw ArgumentError.invalid(
                 "that attachment is \(data.count) bytes, over the \(limit)-byte limit; "
@@ -1860,6 +1872,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                     )
                 }
                 let box = pdfPage.bounds(for: .mediaBox)
+                guard box.width.isFinite, box.height.isFinite else {
+                    throw ArgumentError.invalid("that PDF page has no usable size")
+                }
                 let longest = max(box.width, box.height, 1)
                 let scale = min(1, Double(maxDimension) / Double(longest))
                 let size = NSSize(width: max(1, box.width * scale), height: max(1, box.height * scale))
@@ -1933,27 +1948,20 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// TopoText finds first for a drawing or a scan) is refused rather than returned as
     /// the original, and a file that changes size while it is read is refused.
     private func fetchAttachmentBytesResult(_ arguments: [String: Value]) async throws -> Value {
-        let attachmentArgument = try self.argument("attachmentId", in: arguments, as: \.stringValue)
-        let attachmentIdentifierArgument = try self.argument(
-            "attachmentIdentifier",
-            in: arguments,
-            as: \.stringValue
-        )
-        let attachmentEngineArgument = try self.argument(
-            "attachment_identifier",
+        let attachmentValue = try aliasedArgument(
+            ["attachmentId", "attachmentIdentifier", "attachment_identifier"],
             in: arguments,
             as: \.stringValue
         )
         guard
-            let attachmentText =
-                (attachmentArgument ?? attachmentIdentifierArgument ?? attachmentEngineArgument)?
+            let attachmentText = attachmentValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !attachmentText.isEmpty
         else {
             throw ArgumentError.invalid("attachmentId is required")
         }
-        let maxBytesArgument = try self.argument("maxBytes", in: arguments, as: \.intValue)
-        let maxBytesEngineArgument = try self.argument("max_bytes", in: arguments, as: \.intValue)
-        let limit = maxBytesArgument ?? maxBytesEngineArgument ?? noteAttachmentBytesDefaultLimit
+        let limit =
+            try aliasedArgument(["maxBytes", "max_bytes"], in: arguments, as: \.intValue)
+            ?? noteAttachmentBytesDefaultLimit
         guard (1 ... noteAttachmentBytesMaximumLimit).contains(limit) else {
             throw ArgumentError.invalid(
                 "maxBytes must be between 1 and \(noteAttachmentBytesMaximumLimit)"
@@ -2234,9 +2242,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// The `notes_list_links` result: one note's links, or the links across a folder, an
     /// account, or every note (newest first), deduplicated as the engine deduplicates them.
     private func linkListResult(_ arguments: [String: Value]) async throws -> Value {
-        let includeInlineArgument = try self.argument("includeInline", in: arguments, as: \.boolValue)
-        let includeInlineEngineArgument = try self.argument("include_inline", in: arguments, as: \.boolValue)
-        let includeInline = includeInlineArgument ?? includeInlineEngineArgument ?? false
+        let includeInline =
+            try aliasedArgument(["includeInline", "include_inline"], in: arguments, as: \.boolValue) ?? false
         let idArgument = try self.argument("id", in: arguments, as: \.stringValue)
         let noteIDArgument = try self.argument("note_id", in: arguments, as: \.stringValue)
 
@@ -2761,6 +2768,26 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             throw ArgumentError.invalid("\(name) has the wrong type")
         }
         return result
+    }
+
+    /// One argument under any of its spellings (camelCase and the engine's
+    /// snake_case): both given and disagreeing refuses instead of silently
+    /// taking the first, so a client-set default beside an agent-set value
+    /// can never pick the wrong note, attachment, or cap.
+    private func aliasedArgument<T: Equatable>(
+        _ names: [String],
+        in arguments: [String: Value],
+        as transform: (Value) -> T?
+    ) throws -> T? {
+        var agreed: T?
+        for name in names {
+            guard let value = try argument(name, in: arguments, as: transform) else { continue }
+            if let agreed, agreed != value {
+                throw ArgumentError.invalid("Pass \(names.joined(separator: " or ")), not both.")
+            }
+            agreed = value
+        }
+        return agreed
     }
 
     private var canAccessDatabaseAtDefaultPath: Bool {

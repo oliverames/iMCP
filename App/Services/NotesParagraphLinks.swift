@@ -123,7 +123,7 @@ enum NotesParagraphLinks {
     }
 
     /// The paragraphs that have text.
-    private static func written(_ note: Note) -> [Paragraph] {
+    static func written(_ note: Note) -> [Paragraph] {
         note.paragraphs.filter { !normalized($0.text).isEmpty }
     }
 
@@ -159,7 +159,13 @@ enum NotesParagraphLinks {
     /// and then for similar text between both recorded neighbours.
     static func find(_ record: Record, in note: Note) -> Search {
         let all = written(note)
-        let texts = all.map { normalized($0.text) }
+        return find(record, in: note, written: all, texts: all.map { normalized($0.text) })
+    }
+
+    /// `find` over a note whose written paragraphs and normalized texts the
+    /// caller already computed (a create scanning many records against one
+    /// note), so normalization is not repeated per record.
+    static func find(_ record: Record, in note: Note, written all: [Paragraph], texts: [String]) -> Search {
         func neighbours(_ position: Int) -> Int {
             let before = position > 0 ? texts[position - 1] : nil
             let after = position + 1 < texts.count ? texts[position + 1] : nil
@@ -305,7 +311,17 @@ actor NotesParagraphLinkService {
     /// How long Notes gets to take in a repair before the paragraph is opened.
     private let settle: Duration
     private var busy = false
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [ParagraphLinkWaiter] = []
+
+    /// One queued `exclusively` caller. `handedOff` is set (on the actor) by
+    /// the holder releasing the turn, before the continuation resumes: a
+    /// waiter cancelled while queued is resumed with it still false, which is
+    /// how it tells "your turn" from "you were cancelled".
+    private final class ParagraphLinkWaiter {
+        let id = UUID()
+        var continuation: CheckedContinuation<Void, Never>?
+        var handedOff = false
+    }
 
     init(
         file: URL,
@@ -349,10 +365,17 @@ actor NotesParagraphLinkService {
         try await exclusively { () async throws -> Outcome in
             let note = try await self.editor.note(id)
             let paragraph = try NotesParagraphLinks.paragraph(containing: text, choice: choice, in: note)
-            let existing = try self.load().first {
-                $0.note == note.identifier && NotesParagraphLinks.find($0, in: note) == .found(paragraph)
+            // One load, one normalization pass: scanning every record for an
+            // existing link to this paragraph used to re-read and re-decode
+            // the store twice and re-normalize the note per record.
+            let records = try self.load()
+            let written = NotesParagraphLinks.written(note)
+            let texts = written.map { NotesParagraphLinks.normalized($0.text) }
+            let existing = records.first {
+                $0.note == note.identifier
+                    && NotesParagraphLinks.find($0, in: note, written: written, texts: texts) == .found(paragraph)
             }
-            if existing == nil, try self.load().count >= Self.maximumRecords {
+            if existing == nil, records.count >= Self.maximumRecords {
                 throw NotesParagraphLinks.failure("too_many_links", "Delete a saved paragraph link first.")
             }
             return try await self.settleOn(
@@ -419,20 +442,59 @@ actor NotesParagraphLinkService {
     // MARK: - Private
 
     /// Runs one change at a time, since an actor lets others in while one waits for Notes.
+    /// A caller cancelled while queued is taken out of the queue and never runs its
+    /// body: without the cancellation handler it would be resumed in its turn and
+    /// write (assign an identifier, save records) after its caller had gone away.
     private func exclusively<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
         if busy {
-            await withCheckedContinuation { waiting.append($0) }
-        } else {
-            busy = true
-        }
-        defer {
-            if waiting.isEmpty {
-                busy = false
-            } else {
-                waiting.removeFirst().resume()
+            let waiter = ParagraphLinkWaiter()
+            let waiterID = waiter.id
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled {
+                        // Already cancelled: never queued; resume so the
+                        // handedOff guard below throws CancellationError.
+                        continuation.resume()
+                    } else {
+                        waiter.continuation = continuation
+                        waiting.append(waiter)
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: waiterID) }
             }
+            guard waiter.handedOff else { throw CancellationError() }
+            // Our turn, but cancelled in the same moment: hand the turn on
+            // (the defer below) and run nothing.
+            defer { releaseTurn() }
+            try Task.checkCancellation()
+            return try await body()
         }
+        busy = true
+        defer { releaseTurn() }
         return try await body()
+    }
+
+    /// The holder is done: the next queued caller takes the turn, or the
+    /// service goes idle.
+    private func releaseTurn() {
+        if waiting.isEmpty {
+            busy = false
+        } else {
+            let next = waiting.removeFirst()
+            next.handedOff = true
+            next.continuation?.resume()
+        }
+    }
+
+    /// Removes one cancelled waiter from the queue and resumes it so it can
+    /// throw instead of running its body. A no-op once the turn was handed to
+    /// it (the hand-off already removed it, and `handedOff` says so).
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        let cancelled = waiting.remove(at: index)
+        cancelled.continuation?.resume()
     }
 
     private func settleOn(
@@ -490,18 +552,20 @@ actor NotesParagraphLinkService {
 
     private func load() throws -> [NotesParagraphLinks.Record] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        if let size = localStoreFileSize(file), size > 16 * 1024 * 1024 {
+            throw NotesParagraphLinks.failure(
+                "corrupt_store",
+                "the paragraph-link store is \(size) bytes, over the 16 MB limit; it was left unchanged"
+            )
+        }
         // A file that can't be read is left alone, so that saving never replaces it with less.
         return try JSONDecoder().decode([NotesParagraphLinks.Record].self, from: Data(contentsOf: file))
     }
 
     private func save(_ records: [NotesParagraphLinks.Record]) throws {
-        try FileManager.default.createDirectory(
-            at: file.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try JSONEncoder().encode(records).write(to: file, options: .atomic)
-        // The records hold the text of the linked paragraphs.
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        // The records hold the text of the linked paragraphs: private from
+        // the first write, not chmodded after a world-readable moment.
+        try writeAtomicallyPrivate(JSONEncoder().encode(records), to: file)
     }
 }
 

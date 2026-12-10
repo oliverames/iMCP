@@ -931,17 +931,30 @@ final class MessagesStore {
     /// The handles in chat.db that match phone numbers or email addresses as given,
     /// the same way the iMessage package matches them: exactly, as typed, or as a suffix.
     func handles(matching aliases: [String]) throws -> [String] {
-        let normalized = aliases.map { alias -> String in
+        let pairs: [(raw: String, normalized: String)] = aliases.compactMap { alias in
             let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.contains("@") { return trimmed.lowercased() }
-            return trimmed.replacingOccurrences(of: #"[\s()\-.]"#, with: "", options: .regularExpression)
-        }.filter { !$0.isEmpty }
-        guard !normalized.isEmpty else { return [] }
-        let p = Self.placeholders(normalized.count)
-        let suffix = normalized.map { _ in "h.id LIKE '%' || ?" }.joined(separator: " OR ")
+            let norm: String
+            if trimmed.contains("@") {
+                norm = trimmed.lowercased()
+            } else {
+                norm = trimmed.replacingOccurrences(of: #"[\s()\-.]"#, with: "", options: .regularExpression)
+            }
+            return norm.isEmpty ? nil : (raw: alias, normalized: norm)
+        }
+        guard !pairs.isEmpty else { return [] }
+        let normalized = pairs.map(\.normalized)
+        let rawAliases = pairs.map(\.raw)
+        let escapedSuffixes = normalized.map { value in
+            value
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+        }
+        let p = Self.placeholders(pairs.count)
+        let suffix = escapedSuffixes.map { _ in #"h.id LIKE '%' || ? ESCAPE '\'"# }.joined(separator: " OR ")
         var result: [String] = []
         let bindings =
-            normalized.map(Binding.text) + aliases.map(Binding.text) + normalized.map(Binding.text)
+            normalized.map(Binding.text) + rawAliases.map(Binding.text) + escapedSuffixes.map(Binding.text)
         try query(
             """
             SELECT DISTINCT h.id FROM handle h

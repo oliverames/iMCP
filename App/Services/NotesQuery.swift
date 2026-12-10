@@ -1931,6 +1931,43 @@ func noteImageByteLimit(original: Bool, requested: Int?) -> Int {
     return requested ?? 25 * 1024 * 1024
 }
 
+/// Writes `data` to `url` atomically, private from the start: the folder is
+/// created 0700 and the temp file is chmodded 0600 before it replaces the
+/// destination by rename, so the destination never exists with umask
+/// permissions — the window a write-then-chmod leaves store files readable
+/// by other local accounts. (The template store's pattern.)
+func writeAtomicallyPrivate(_ data: Data, to url: URL) throws {
+    let directory = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(
+        at: directory,
+        withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700]
+    )
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+    do {
+        try data.write(to: temporary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        guard rename(temporary.path, url.path) == 0 else {
+            throw NSError(
+                domain: NSCocoaErrorDomain,
+                code: NSFileWriteUnknownError,
+                userInfo: [NSLocalizedDescriptionKey: "could not replace \(url.lastPathComponent)"]
+            )
+        }
+    } catch {
+        try? FileManager.default.removeItem(at: temporary)
+        throw error
+    }
+}
+
+/// The size of a local store file, or nil when it cannot be stat'ed. Store
+/// loaders refuse past a cap instead of loading a damaged or hostile file
+/// whole.
+func localStoreFileSize(_ url: URL) -> Int? {
+    (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+}
+
 /// The byte limit `notes_attachment_bytes` applies when the caller asks for none:
 /// the Notes engine's `fetch-attachment` default.
 let noteAttachmentBytesDefaultLimit = 8 * 1024 * 1024
@@ -2513,13 +2550,23 @@ enum NotesDrawingSVG {
                 bottom = max(bottom, point.y + radius)
             }
         }
-        guard left <= right else { return nil }
+        guard left.isFinite, top.isFinite, right.isFinite, bottom.isFinite, left <= right, top <= bottom
+        else { return nil }
         let x = floor(left)
         let y = floor(top)
+        let width = ceil(right) - x
+        let height = ceil(bottom) - y
+        // Stored drawing points are not range-checked on the way in, and the
+        // Int64 conversions (and the width subtraction) trap past Int64.max:
+        // an out-of-range box exports without width/viewBox instead.
+        let limit = 9.223_372_036_854_776e18
+        guard x >= -limit, x < limit, y >= -limit, y < limit,
+            width >= 0, width < limit, height >= 0, height < limit
+        else { return nil }
         return (
             Int64(x), Int64(y),
-            max(1, Int64(ceil(right) - x)),
-            max(1, Int64(ceil(bottom) - y))
+            max(1, Int64(width)),
+            max(1, Int64(height))
         )
     }
 

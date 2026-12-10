@@ -1224,8 +1224,13 @@ extension NotesService {
         // translates notes and folders), so they are omitted below.
         return try await withStore { store in
             try await store.withSnapshot { snapshot -> Value in
-                var prepared: [(identifier: String, data: Data, mimeType: String, width: Int?, height: Int?)] = []
+                // One at a time, charged to the response budget as it is
+                // encoded: loading every image first (24 × up to 25 MiB)
+                // and encoding twice only to measure blew memory long
+                // before the budget could refuse anything.
+                var items: [String: Value] = [:]
                 var omittedReasons: [String: String] = [:]
+                var budgetUsed = 0
                 for identifier in identifiers {
                     if let script = NotesScriptID(identifier), script.kind == .attachment {
                         omittedReasons[identifier] = "invalid_identifier"
@@ -1270,14 +1275,14 @@ extension NotesService {
                         continue
                     }
                     let mime = sniffImageMimeType(data)
+                    let payload: (data: Data, mimeType: String, width: Int?, height: Int?)
                     switch workspaceImageDecision(fileBytes: fileSize, mimeType: mime, size: size) {
                     case .omit(let reason):
                         omittedReasons[identifier] = reason
+                        continue
                     case .passthrough:
                         let dimensions = workspaceImageDimensions(data)
-                        prepared.append(
-                            (identifier, data, mime ?? "image/jpeg", dimensions?.0, dimensions?.1)
-                        )
+                        payload = (data, mime ?? "image/jpeg", dimensions?.0, dimensions?.1)
                     case .downscale(let maxDimension):
                         guard
                             let scaled = ImageDownscale.scaled(
@@ -1289,30 +1294,27 @@ extension NotesService {
                             omittedReasons[identifier] = "unreadable_image"
                             continue
                         }
-                        prepared.append(
-                            (identifier, scaled.data, scaled.mimeType, scaled.width, scaled.height)
-                        )
+                        payload = (scaled.data, scaled.mimeType, scaled.width, scaled.height)
                     }
-                }
-                let budget = workspaceImageBudget(
-                    encodedLengths: prepared.map {
-                        (identifier: $0.identifier, length: $0.data.base64EncodedString().count)
+                    // Charge the budget by the encoded length (4 chars per 3
+                    // bytes) before encoding; encode exactly once, only for
+                    // an image that fits (the same first-fit order
+                    // workspaceImageBudget applies).
+                    let encodedLength = 4 * ((payload.data.count + 2) / 3)
+                    guard budgetUsed + encodedLength <= workspaceImageResponseBudget else {
+                        omittedReasons[identifier] = "budget_exceeded"
+                        continue
                     }
-                )
-                var items: [String: Value] = [:]
-                for entry in prepared where budget.included.contains(entry.identifier) {
+                    budgetUsed += encodedLength
                     var item: [String: Value] = [
-                        "mimeType": .string(entry.mimeType),
-                        "data": .string(entry.data.base64EncodedString()),
+                        "mimeType": .string(payload.mimeType),
+                        "data": .string(payload.data.base64EncodedString()),
                     ]
-                    if let width = entry.width, let height = entry.height {
+                    if let width = payload.width, let height = payload.height {
                         item["width"] = .int(width)
                         item["height"] = .int(height)
                     }
-                    items[entry.identifier] = .object(item)
-                }
-                for identifier in budget.omitted {
-                    omittedReasons[identifier] = "budget_exceeded"
+                    items[identifier] = .object(item)
                 }
                 let omitted = identifiers.compactMap { identifier -> Value? in
                     omittedReasons[identifier].map { reason in

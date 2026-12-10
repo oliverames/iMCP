@@ -495,8 +495,8 @@ actor MobileService: MobileBackend {
         try await startListening(keys: keys)
         if advertise {
             await stopWebSocketListener()
-            if UserDefaults.standard.bool(forKey: Self.cloudflareEnabledKey) {
-                let storedPort = UserDefaults.standard.integer(forKey: Self.cloudflareLocalPortKey)
+            if defaults.bool(forKey: Self.cloudflareEnabledKey) {
+                let storedPort = defaults.integer(forKey: Self.cloudflareLocalPortKey)
                 let wsPort =
                     (storedPort > 0 && storedPort <= Int(UInt16.max))
                     ? UInt16(storedPort)
@@ -1068,7 +1068,11 @@ actor MobileService: MobileBackend {
         let limit = Self.toolSessionLimit
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await server.waitUntilCompleted() }
-            group.addTask { try? await Task.sleep(for: limit) }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                guard !Task.isCancelled else { return }
+                await channel.disconnect()
+            }
             await group.next()
             group.cancelAll()
         }
@@ -1327,7 +1331,9 @@ actor MobileService: MobileBackend {
                         MobileActivitySyncResponse.self,
                         from: Data(text.utf8)
                     )
+                    let previousAcked = await store.ackedSequence(for: link.device.id)
                     let acked = response.ackedSequence > 0 ? response.ackedSequence : (pending.last?.sequence ?? 0)
+                    guard acked > previousAcked else { return }
                     await store.acknowledge(acked, for: link.device.id)
                 } catch is MobileLinkLost {
                     detach(link)

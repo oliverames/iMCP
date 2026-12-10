@@ -254,6 +254,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_export_to_downloads": return "done:Notes Exported"
         case "notes_deep_link": return "collection:Note Link"
         case "notes_list_links": return "collection:Links"
+        case "notes_recover": return "done:Note Recovered"
+        case "notes_list_drawings": return "collection:Drawings"
         case "notes_list_tables": return "collection:Tables"
         case "notes_save_attachment": return "done:Attachment Saved"
         case "notes_mutate_workspace": return "done:Change Applied"

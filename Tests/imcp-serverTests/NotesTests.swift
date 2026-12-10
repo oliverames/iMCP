@@ -1351,6 +1351,27 @@ final class NotesTests: XCTestCase {
         XCTAssertTrue(svg.contains("stroke-width=\"0\""), svg)
     }
 
+    func testDrawingSVGWithHugeStoredCoordinatesExportsWithoutBox() {
+        // A crafted or synced drawing can carry points past Int64 range: the
+        // stroke box used to trap converting them. It now exports boxless.
+        let drawing: [String: Any] = [
+            "strokes": [
+                [
+                    "width": 2,
+                    "points": [
+                        ["x": 1e30, "y": 0] as [String: Any],
+                        ["x": 1e30, "y": 10] as [String: Any],
+                    ],
+                ] as [String: Any]
+            ] as [Any]
+        ]
+        let svg = NotesDrawingSVG.svg(drawing: drawing)
+        XCTAssertTrue(
+            svg.hasPrefix("<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">"),
+            svg
+        )
+    }
+
     func testJoinedDrawingSVGStacksDocumentsWithTheEngineGap() {
         // The exact string the engine's join_svg_documents returns for these
         // two documents: 102 wide, 102 + 16 + 12 tall.

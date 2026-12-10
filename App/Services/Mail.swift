@@ -193,6 +193,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 openWorldHint: false
             )
         ) { _ -> Value in
+            MailDraftWrites.purgeStaleStaging(self.stagingDirectory)
             var storeName: String?
             var indexPresent = false
             do {
@@ -527,7 +528,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             var readLaterItems: [Value] = []
             var readLaterUnavailable: String?
             do {
-                let laterRows = try self.withMailIndex { reader, _ -> [MailIndexMessageRow] in
+                let (laterRows, readLaterTruncated) = try self.withMailIndex { reader, _ in
                     try reader.readLaterRows(
                         scope: MailIndexScope(
                             mailboxRowIDs: scope.mailboxRowIDs.map { $0.sorted() },
@@ -553,6 +554,10 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                         ] as [String: Value]
                     }
                     .map(Value.object)
+                if readLaterTruncated {
+                    readLaterUnavailable =
+                        "message_global_data.read_later_date has over \(MailIndexReader.maximumReadLaterRows) rows in this scope, so only the first \(MailIndexReader.maximumReadLaterRows) are listed here."
+                }
             } catch {
                 readLaterUnavailable =
                     "message_global_data.read_later_date could not be read from this store's index (\(error.localizedDescription)), so items Mail keeps only there are not listed."
@@ -900,7 +905,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_messages_body",
             description:
-                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars (also max_chars) cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes (the engine's field) and emlx the whole .emlx file, both base64, and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
+                "The decoded body of one message. By default the plain-text body when Mail has one (a blank plain part beside an HTML part falls back to the HTML text), else the HTML source; html returns the HTML source instead when Mail kept one. maxChars (also max_chars) cuts text after that many characters, default 20000. part returns one MIME part by the partId mail_messages_attachments lists: a downloaded text part as text, other downloaded bytes as base64; a part Mail has not fetched is partial, never empty bytes. raw returns the whole message as received: rfc822 is the RFC 822 bytes (the engine's field) and emlx the whole .emlx file, both base64, up to 4 MiB as stored (larger is partial with bodyAvailability too_large), and raw wins over part and html. A message whose file cannot be read is partial with bodyAvailability not_downloaded. id accepts a mail_messages_search @id, a bare row number, mid:, or gid:, as mail_messages_read does. Requires folder access.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -2684,6 +2689,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             )
         }
         return try withMailIndex { reader, _ -> Value in
+            var unavailable = unavailable
             if let predicate {
                 try reader.requireListSupport(predicate: predicate, sort: options.sort)
             }
@@ -2710,13 +2716,17 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     offset: options.offset,
                     additional: additional
                 )
-                let rows = try reader.rowsInConversations(
+                let (rows, threadsTruncated) = try reader.rowsInConversations(
                     conversations,
                     predicate: predicate,
                     scope: scope,
                     sort: options.sort,
                     additional: additional
                 )
+                if threadsTruncated {
+                    unavailable["threads"] =
+                        "This page's conversations hold over \(MailIndexReader.maximumThreadRows) messages in all, so some thread messages are not shown here."
+                }
                 let threads = MailThreads.threadValues(conversations: conversations, rows: rows)
                 let count = try reader.conversationCount(
                     predicate: predicate,
@@ -3531,7 +3541,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             )
         }
 
-        return try await withMailIndex { reader, _ -> Value in
+        return try await withMailIndex { reader, store -> Value in
             let context = MailQueryContext(
                 schema: reader.schema,
                 resolveMailbox: mailboxResolver,
@@ -3580,9 +3590,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 let scanned = Array(candidates.prefix(candidateLimit))
                 var matched: [Int64] = []
                 for row in scanned {
-                    guard let identifier = Envelope.Message.Identifier(row.idText),
-                        let content = try? await self.content(of: identifier)
-                    else { continue }
+                    // Through the store already open for this search: the
+                    // per-candidate `content(of:)` reopened the bookmark,
+                    // scope, and store (and re-parsed) up to 500 times.
+                    guard let identifier = Envelope.Message.Identifier(row.idText) else { continue }
+                    let content: Envelope.Content
+                    do {
+                        content = try await store.readMessage(identifier) { file in
+                            try Envelope.Content(emlx: file.data, expectedMessageID: file.message.messageID)
+                        }
+                    } catch { continue }
                     let haystack = content.body.lowercased()
                     let included = compiled.freeText.allSatisfy {
                         haystack.contains($0.lowercased())
@@ -3644,13 +3661,17 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                     offset: options.offset,
                     additional: additional
                 )
-                let rows = try reader.rowsInConversations(
+                let (rows, threadsTruncated) = try reader.rowsInConversations(
                     conversations,
                     predicate: nil,
                     scope: scope,
                     sort: options.sort,
                     additional: additional
                 )
+                if threadsTruncated {
+                    unavailable["threads"] =
+                        "This page's conversations hold over \(MailIndexReader.maximumThreadRows) messages in all, so some thread messages are not shown here."
+                }
                 return finish(
                     MailThreads.threadValues(conversations: conversations, rows: rows),
                     count: try reader.conversationCount(predicate: nil, scope: scope, additional: additional)
@@ -3718,6 +3739,30 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             }
             let location = self.emlxLocation(reader: reader, row: row)
             if rawFlag {
+                // The cap attachment fetch applies, for the same reason: raw
+                // returns whole base64 payloads, and two of them (the RFC 822
+                // bytes and the whole .emlx) would otherwise grow without bound.
+                let maximumRawBytes = 4 * 1024 * 1024
+                if data.count > maximumRawBytes {
+                    return .object([
+                        "@id": .string(identifier.description),
+                        "id": .int(Int(identifier.rowID)),
+                        "status": .string("partial"),
+                        "bodyAvailability": .string("too_large"),
+                        "size": .int(data.count),
+                        "maxBytes": .int(maximumRawBytes),
+                        "encoding": .string("base64"),
+                        "emlx": .object([
+                            "path": location.map { Value.string($0.path.path) } ?? .null,
+                            "kind": location.map { Value.string($0.kind) } ?? .null,
+                        ]),
+                        "unavailable": .object([
+                            "body": .string(
+                                "This message is \(data.count) bytes as stored, over the \(maximumRawBytes)-byte limit for a raw read, so its bytes are not returned. Read mail_messages_body without raw for the text, or mail_messages_attachments for one part."
+                            )
+                        ]),
+                    ])
+                }
                 let rfc822 = MailMimeParts.rfc822Payload(in: data) ?? data
                 var object: [String: Value] = [
                     "@id": .string(identifier.description),
@@ -3815,15 +3860,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         var data: Data?
         var tooLargeSize: Int?
         if let path = entry.path {
-            if let fileSize = MailAttachments.fileSize(path), fileSize > maximumBytes {
-                tooLargeSize = fileSize
-            } else {
-                data = try? Data(contentsOf: path)
-            }
+            let bounded = MailAttachments.boundedData(path, maxBytes: maximumBytes)
+            data = bounded.data
+            tooLargeSize = bounded.tooLargeSize
         }
         if data == nil, tooLargeSize == nil, let part = entry.part, part.downloaded, !part.isStub {
-            if part.payload.count > maximumBytes {
-                tooLargeSize = part.payload.count
+            if part.payloadCount > maximumBytes {
+                tooLargeSize = part.payloadCount
             } else {
                 data = part.payload
             }
@@ -4412,7 +4455,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         guard (1 ... 200_000).contains(maxChars) else {
             throw MailError.invalidArgument("maxChars must be 1 through 200000")
         }
-        let resolved = try withMailIndex { reader, _ -> (rows: [MailIndexMessageRow], matches: Int?) in
+        // Bodies are whole-message reads, one per message: past this many the
+        // thread lists rows without loading bodies, and says so per message.
+        let maximumThreadBodies = 200
+        let resolved = try await withMailIndex {
+            reader,
+            store -> (
+                rows: [MailIndexMessageRow], matches: Int?, truncated: Bool, contents: [Int64: Envelope.Content]
+            ) in
             var matches: Int?
             let conversationID: Int64
             switch reference {
@@ -4440,22 +4490,37 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 }
                 conversationID = value
             }
-            let rows = try reader.conversationRows(conversationID: conversationID)
+            let (rows, truncated) = try reader.conversationRows(conversationID: conversationID)
             guard !rows.isEmpty else {
                 throw MailError.invalidArgument("thread not found: \(idText)")
             }
-            return (rows, matches)
+            // Bodies through the store already open here, not a fresh
+            // bookmark/scope/store pass per message.
+            var contents: [Int64: Envelope.Content] = [:]
+            if bodies {
+                for row in rows.prefix(maximumThreadBodies) where row.mailboxRowID != nil {
+                    guard let identifier = Envelope.Message.Identifier(row.idText) else { continue }
+                    let content: Envelope.Content
+                    do {
+                        content = try await store.readMessage(identifier) { file in
+                            try Envelope.Content(emlx: file.data, expectedMessageID: file.message.messageID)
+                        }
+                    } catch { continue }
+                    contents[row.rowID] = content
+                }
+            }
+            return (rows, matches, truncated, contents)
         }
         var objects: [Value] = []
-        for row in resolved.rows {
+        for (index, row) in resolved.rows.enumerated() {
             var object = row.value(forFields: .full).objectValue ?? [:]
-            if bodies {
+            if bodies, index >= maximumThreadBodies {
+                object["bodyAvailability"] = .string("not_loaded")
+                object["warnings"] = .array([.string("thread_bodies_limit")])
+            } else if bodies {
                 object["bodyAvailability"] = .string("not_downloaded")
                 object["warnings"] = .array([.string("emlx_missing")])
-                if row.mailboxRowID != nil,
-                    let identifier = Envelope.Message.Identifier(row.idText),
-                    let content = try? await self.content(of: identifier)
-                {
+                if let content = resolved.contents[row.rowID] {
                     let cut = MailTextTruncation.truncated(content.body, maxChars: maxChars)
                     object["body"] = .string(cut.text)
                     object["bodyFormat"] = .string(content.mediaType == "text/html" ? "html" : "text")
@@ -4473,6 +4538,14 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         )
         if let matches = resolved.matches {
             thread["matches"] = .int(matches)
+        }
+        if resolved.truncated {
+            thread["truncated"] = .bool(true)
+            thread["warnings"] = .array([
+                .string(
+                    "This thread has over \(MailIndexReader.maximumThreadRows) messages, so only the newest \(MailIndexReader.maximumThreadRows) are listed here."
+                )
+            ])
         }
         return .object(thread)
     }
@@ -4859,20 +4932,15 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             var data: Data?
             var tooLargeSize: Int?
             if let path = entry.path {
-                let fileSize = MailAttachments.fileSize(path)
-                if let fileSize, fileSize > maxBytes {
-                    // The engine hashes the bytes before refusing; the native read
-                    // refuses on size alone and reports no hash for a too-large part.
-                    tooLargeSize = fileSize
-                } else {
-                    data = try? Data(contentsOf: path)
-                }
+                let bounded = MailAttachments.boundedData(path, maxBytes: maxBytes)
+                data = bounded.data
+                tooLargeSize = bounded.tooLargeSize
             }
             if data == nil, tooLargeSize == nil, let mimePart = entry.part,
                 mimePart.downloaded, !mimePart.isStub
             {
-                if mimePart.payload.count > maxBytes {
-                    tooLargeSize = mimePart.payload.count
+                if mimePart.payloadCount > maxBytes {
+                    tooLargeSize = mimePart.payloadCount
                 } else {
                     data = mimePart.payload
                 }
@@ -5004,12 +5072,23 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         guard areMailWritesEnabled else { throw WritesDisabledError(tool: "mail write") }
     }
 
-    /// Returns a string-array argument.
+    /// Returns a string-array argument: a recipient list (to/cc/bcc), bounded
+    /// to the schema's 100 items and a sane per-address length. The schemas
+    /// declare both caps, but the local call path never validates against the
+    /// schema, so they are enforced here where every recipient list passes.
     func stringArrayArg(_ name: String, in arguments: [String: Value]) throws -> [String] {
         guard let items = try argument(name, in: arguments, as: \.arrayValue) else { return [] }
+        guard items.count <= 100 else {
+            throw MailError.invalidArgument("\(name) names \(items.count) addresses; a draft takes at most 100")
+        }
         return try items.enumerated().map { index, item in
             guard let string = item.stringValue else {
                 throw MailError.invalidArgument("\(name)[\(index)] has the wrong type")
+            }
+            guard string.count <= 1024 else {
+                throw MailError.invalidArgument(
+                    "\(name)[\(index)] is longer than 1024 characters; it is not an address"
+                )
             }
             return string
         }
@@ -5103,6 +5182,23 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         }
         guard items.count <= MailDraftBuilder.maximumAttachments else {
             throw MailError.invalidArgument("a draft takes at most \(MailDraftBuilder.maximumAttachments) attachments")
+        }
+        // Refuse by encoded length before anything is decoded: the caps are
+        // on decoded bytes (15 MiB a file, 18 MiB in all), and base64 inflates
+        // by a third, so an over-cap payload is refused here instead of after
+        // every attachment has been allocated.
+        var encodedTotal = 0
+        for item in items {
+            if let object = item.objectValue,
+                let encoded = (object["content_base64"] ?? object["contentBase64"])?.stringValue
+            {
+                encodedTotal += encoded.count
+            }
+        }
+        guard encodedTotal <= MailDraftBuilder.maximumTotalBytes / 3 * 4 + 4 * items.count else {
+            throw MailError.invalidArgument(
+                "attachments total more than \(MailDraftBuilder.maximumTotalBytes) bytes encoded; a draft takes at most that much in all"
+            )
         }
         return try items.enumerated().map { index, item in
             try MailAttachmentSpec.parse(item, index: index)
@@ -6468,7 +6564,7 @@ enum MailAccountsDirectory {
         case .text(let text):
             return text
         case .integer(let number):
-            return Int(number)
+            return Int(clamping: number)
         case .double(let number):
             return number
         case .null:
@@ -6482,18 +6578,20 @@ enum MailAccountsDirectory {
         return trimmed.contains("@") && !trimmed.contains(" ")
     }
 
-    private static func collectAddresses(_ decoded: Any?, into addresses: inout [String]) {
-        guard let decoded else { return }
+    private static func collectAddresses(_ decoded: Any?, into addresses: inout [String], depth: Int = 0) {
+        // Depth-capped: the input is Mail's own plists, but a corrupt or
+        // crafted one must not stack-overflow the walk.
+        guard let decoded, depth <= 64 else { return }
         if looksLikeEmail(decoded), let text = decoded as? String {
             if !addresses.contains(text) { addresses.append(text) }
             return
         }
         if let array = decoded as? [Any] {
-            for item in array { collectAddresses(item, into: &addresses) }
+            for item in array { collectAddresses(item, into: &addresses, depth: depth + 1) }
             return
         }
         if let dict = decoded as? [String: Any] {
-            for item in dict.values { collectAddresses(item, into: &addresses) }
+            for item in dict.values { collectAddresses(item, into: &addresses, depth: depth + 1) }
         }
     }
 
@@ -7031,8 +7129,9 @@ enum MailHTMLText {
 
     /// One HTML attribute value from inside a tag, quoted or bare.
     private static func attribute(_ name: String, in tag: String) -> String? {
-        let lowered = tag.lowercased()
-        guard let nameRange = lowered.range(of: name) else { return nil }
+        // Search the original string case-insensitively: lowercasing can change
+        // byte length (İ, K), and its indices would not address `tag`.
+        guard let nameRange = tag.range(of: name, options: .caseInsensitive) else { return nil }
         var rest = tag[nameRange.upperBound...]
         rest = rest.drop(while: { $0.isWhitespace })
         guard rest.first == "=" else { return nil }
@@ -7982,13 +8081,19 @@ enum MailPlists {
     }
 
     /// A plist value as a tool `Value`. Data becomes its base64 text.
+    /// Depth-capped: past 64 levels the rest reads as null rather than
+    /// recursing a corrupt or crafted plist to a stack overflow.
     static func value(from plist: Any?) -> Value {
-        guard let plist, !(plist is NSNull) else { return .null }
+        value(from: plist, depth: 0)
+    }
+
+    private static func value(from plist: Any?, depth: Int) -> Value {
+        guard let plist, !(plist is NSNull), depth <= 64 else { return .null }
         if let dict = plist as? [String: Any] {
-            return .object(dict.mapValues { value(from: $0) })
+            return .object(dict.mapValues { value(from: $0, depth: depth + 1) })
         }
         if let array = plist as? [Any] {
-            return .array(array.map { value(from: $0) })
+            return .array(array.map { value(from: $0, depth: depth + 1) })
         }
         if let string = plist as? String {
             return .string(string)
@@ -8096,31 +8201,61 @@ enum MailPlists {
         let top = (plist["$top"] as? [String: Any]) ?? [:]
         // The engine's `unarchive_keyed` unwraps a lone root reference
         // instead of returning the $top wrapper dictionary.
+        var remaining = 100_000
         if let root = top["root"] {
-            return resolveUID(root, objects: objects, seen: [])
+            return resolveUID(root, objects: objects, seen: [], depth: 0, remaining: &remaining)
         }
-        return resolveUID(top, objects: objects, seen: [])
+        return resolveUID(top, objects: objects, seen: [], depth: 0, remaining: &remaining)
     }
 
-    private static func resolveUID(_ object: Any, objects: [Any], seen: Set<Int>) -> Any? {
+    /// Depth- and work-capped: `seen` stops cycles on one path, but a DAG of
+    /// shared UIDs re-expands per path, so total resolutions are budgeted too.
+    private static func resolveUID(
+        _ object: Any,
+        objects: [Any],
+        seen: Set<Int>,
+        depth: Int,
+        remaining: inout Int
+    ) -> Any? {
+        guard depth <= 64, remaining > 0 else { return nil }
+        remaining -= 1
         if let index = keyedArchiverUIDIndex(object) {
             guard !seen.contains(index), objects.indices.contains(index) else { return nil }
-            return resolveUID(objects[index], objects: objects, seen: seen.union([index]))
+            return resolveUID(
+                objects[index],
+                objects: objects,
+                seen: seen.union([index]),
+                depth: depth + 1,
+                remaining: &remaining
+            )
         }
         if let dict = object as? [String: Any] {
             if let string = dict["NS.string"] {
-                return resolveUID(string, objects: objects, seen: seen)
+                return resolveUID(string, objects: objects, seen: seen, depth: depth + 1, remaining: &remaining)
             }
             if dict["NSString"] != nil, dict["NSAttributes"] != nil || dict["$class"] != nil,
                 let text = dict["NSString"]
             {
-                return resolveUID(text, objects: objects, seen: seen)
+                return resolveUID(text, objects: objects, seen: seen, depth: depth + 1, remaining: &remaining)
             }
             if let keys = dict["NS.keys"] as? [Any], let values = dict["NS.objects"] as? [Any] {
                 var out: [String: Any] = [:]
                 for (key, value) in zip(keys, values) {
-                    guard let resolvedKey = resolveUID(key, objects: objects, seen: seen),
-                        let resolvedValue = resolveUID(value, objects: objects, seen: seen)
+                    guard
+                        let resolvedKey = resolveUID(
+                            key,
+                            objects: objects,
+                            seen: seen,
+                            depth: depth + 1,
+                            remaining: &remaining
+                        ),
+                        let resolvedValue = resolveUID(
+                            value,
+                            objects: objects,
+                            seen: seen,
+                            depth: depth + 1,
+                            remaining: &remaining
+                        )
                     else { continue }
                     out[keyString(resolvedKey)] = resolvedValue
                 }
@@ -8129,18 +8264,28 @@ enum MailPlists {
             if dict["NS.keys"] == nil, let values = dict["NS.objects"] as? [Any] {
                 // An archived array: the engine's other walk
                 // (`unarchive_keyed`) resolves this shape to the list.
-                return values.compactMap { resolveUID($0, objects: objects, seen: seen) }
+                return values.compactMap {
+                    resolveUID($0, objects: objects, seen: seen, depth: depth + 1, remaining: &remaining)
+                }
             }
             var out: [String: Any] = [:]
             for (key, value) in dict where !["$class", "$classes", "$classname"].contains(key) {
-                if let resolved = resolveUID(value, objects: objects, seen: seen) {
+                if let resolved = resolveUID(
+                    value,
+                    objects: objects,
+                    seen: seen,
+                    depth: depth + 1,
+                    remaining: &remaining
+                ) {
                     out[key] = resolved
                 }
             }
             return out
         }
         if let array = object as? [Any] {
-            return array.compactMap { resolveUID($0, objects: objects, seen: seen) }
+            return array.compactMap {
+                resolveUID($0, objects: objects, seen: seen, depth: depth + 1, remaining: &remaining)
+            }
         }
         if let string = object as? String, string == "$null" {
             return nil
@@ -8432,7 +8577,7 @@ enum MailRemindMe {
             return .null
         }
         if let number = Int64(trimmed) {
-            return .int(Int(number))
+            return .int(Int(clamping: number))
         }
         return .string(trimmed)
     }
@@ -9469,17 +9614,16 @@ enum MailQuery {
         else {
             throw MailError.invalidArgument("mail_query: invalid age: '\(trimmed)'")
         }
-        let days: Int64
-        switch trimmed[unitRange].lowercased() {
-        case "d": days = count
-        case "w": days = count * 7
-        default: days = count * 30
-        }
-        guard days <= 10_000_000 else {
+        // Bound before multiplying: an operand near Int64.max would trap on
+        // overflow before the days guard below could run.
+        let unit = trimmed[unitRange].lowercased()
+        let factor: Int64 = unit == "w" ? 7 : unit == "m" ? 30 : 1
+        guard count <= 10_000_000 / factor else {
             throw MailError.invalidArgument(
                 "mail_query: age out of range: '\(String(trimmed.prefix(40)))'"
             )
         }
+        let days = count * factor
         return days * 86_400
     }
 
@@ -9568,6 +9712,22 @@ enum MailIndexBinding: Sendable, Equatable {
     case double(Double)
 }
 
+private extension Double {
+    /// `Int64(self)` traps for non-finite values and magnitudes past
+    /// Int64.max, which a corrupt REAL column can hold; those read as nil.
+    var int64ValueIfFinite: Int64? {
+        guard isFinite, self < 9.223_372_036_854_776e18, self >= -9.223_372_036_854_776e18 else {
+            return nil
+        }
+        return Int64(self)
+    }
+
+    var intValueIfFinite: Int? {
+        guard let value = int64ValueIfFinite else { return nil }
+        return Int(exactly: value)
+    }
+}
+
 /// One column value read from the index, typed the way SQLite stored it.
 struct MailIndexValue: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
@@ -9583,7 +9743,7 @@ struct MailIndexValue: Sendable, Equatable {
     var int64Value: Int64? {
         switch kind {
         case .integer(let value): value
-        case .double(let value): Int64(value)
+        case .double(let value): value.int64ValueIfFinite
         default: nil
         }
     }
@@ -9609,7 +9769,7 @@ struct MailIndexValue: Sendable, Equatable {
     var toolValue: Value {
         switch kind {
         case .null: .null
-        case .integer(let value): .int(Int(value))
+        case .integer(let value): .int(Int(clamping: value))
         case .double(let value): .double(value)
         case .text(let value): .string(value)
         case .blob(let value): .string(value.base64EncodedString())
@@ -9811,7 +9971,7 @@ enum MailSchemaCensus {
         func intProperty(_ key: String) -> Int? {
             switch properties[key] {
             case .int(let value): value
-            case .double(let value): Int(value)
+            case .double(let value): value.intValueIfFinite
             case .string(let value): Int(value)
             default: nil
             }
@@ -10410,9 +10570,12 @@ enum MailIndexQuery {
         whereClause: String,
         bindings: [MailIndexBinding]
     ) -> Built {
+        // Bounded: a mid:/gid: lookup names a handful of rows in any real
+        // store; the cap keeps a pathological duplicate set from loading
+        // the whole messages table through the low-level row reader.
         let sql =
             "SELECT \(selectList(schema: schema)) FROM messages m \(joins(schema: schema)) "
-            + "WHERE \(whereClause) ORDER BY m.ROWID ASC"
+            + "WHERE \(whereClause) ORDER BY m.ROWID ASC LIMIT 1001"
         return Built(sql: sql, bindings: bindings)
     }
 
@@ -11445,15 +11608,20 @@ final class MailIndexReader {
         return try scalarCount(built.sql, built.bindings)
     }
 
-    /// Every matching row inside one page of conversations, newest first.
+    /// Every matching row inside one page of conversations, newest first,
+    /// capped at `maximumThreadRows` (one extra row fetched to say so): a
+    /// page of 500 conversations with giant threads must not materialise
+    /// unbounded rows, and truncation is reported, never silent.
+    static let maximumThreadRows = 10_000
+
     func rowsInConversations(
         _ conversations: [Int64?],
         predicate: MailIndexListPredicate?,
         scope: MailIndexScope,
         sort: MailIndexSort,
         additional: (String, [MailIndexBinding])? = nil
-    ) throws -> [MailIndexMessageRow] {
-        guard !conversations.isEmpty else { return [] }
+    ) throws -> (rows: [MailIndexMessageRow], truncated: Bool) {
+        guard !conversations.isEmpty else { return ([], false) }
         var clauses: [String] = []
         var bindings: [MailIndexBinding] = []
         let ids = conversations.compactMap { $0 }
@@ -11476,25 +11644,32 @@ final class MailIndexReader {
             predicate: predicate,
             scope: scope,
             sort: sort,
-            limit: nil,
+            limit: Self.maximumThreadRows + 1,
             offset: 0,
             additional: (combined, bindings)
         )
-        return mapRows(try run(built))
+        var rows = mapRows(try run(built))
+        let truncated = rows.count > Self.maximumThreadRows
+        if truncated { rows.removeLast(rows.count - Self.maximumThreadRows) }
+        return (rows, truncated)
     }
 
-    /// Every message in one conversation, newest first.
-    func conversationRows(conversationID: Int64) throws -> [MailIndexMessageRow] {
+    /// Every message in one conversation, newest first, capped like
+    /// `rowsInConversations` at `maximumThreadRows` fetched rows.
+    func conversationRows(conversationID: Int64) throws -> (rows: [MailIndexMessageRow], truncated: Bool) {
         let built = try MailIndexQuery.rows(
             schema: schema,
             predicate: nil,
             scope: MailIndexScope(mailboxRowIDs: nil, unreadOnly: false, since: nil, excludeDeleted: false),
             sort: .received,
-            limit: nil,
+            limit: Self.maximumThreadRows + 1,
             offset: 0,
             additional: ("m.conversation_id = ?", [.integer(conversationID)])
         )
-        return mapRows(try run(built))
+        var rows = mapRows(try run(built))
+        let truncated = rows.count > Self.maximumThreadRows
+        if truncated { rows.removeLast(rows.count - Self.maximumThreadRows) }
+        return (rows, truncated)
     }
 
     /// Grouped category counts for `mail_categories`.
@@ -11511,17 +11686,23 @@ final class MailIndexReader {
         }
     }
 
-    /// Messages Mail keeps only in read_later_date, under the caller's scope.
-    func readLaterRows(scope: MailIndexScope) throws -> [MailIndexMessageRow] {
+    /// Messages Mail keeps only in read_later_date, under the caller's scope,
+    /// capped at `maximumReadLaterRows` fetched rows (truncation reported).
+    static let maximumReadLaterRows = 10_000
+
+    func readLaterRows(scope: MailIndexScope) throws -> (rows: [MailIndexMessageRow], truncated: Bool) {
         let built = try MailIndexQuery.rows(
             schema: schema,
             predicate: .readLater,
             scope: scope,
             sort: .received,
-            limit: nil,
+            limit: Self.maximumReadLaterRows + 1,
             offset: 0
         )
-        return mapRows(try run(built))
+        var rows = mapRows(try run(built))
+        let truncated = rows.count > Self.maximumReadLaterRows
+        if truncated { rows.removeLast(rows.count - Self.maximumReadLaterRows) }
+        return (rows, truncated)
     }
 
     /// The index unsubscribe_type for one message.
@@ -11930,7 +12111,7 @@ final class MailIndexReader {
     static func value(from stored: MailIndexValue) -> Value {
         switch stored.kind {
         case .null: .null
-        case .integer(let number): .int(Int(number))
+        case .integer(let number): .int(Int(clamping: number))
         case .double(let number): .double(number)
         case .text(let text): .string(text)
         case .blob(let data): .string(data.base64EncodedString())
@@ -12048,6 +12229,91 @@ private let mailIndexSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_
 /// Part identifiers follow the engine's walk (`iter_body_parts` in
 /// engine/emlx.py): multipart children are numbered from 1 and nested
 /// parts join the numbers with dots (`2`, `1.2`); a lone leaf is `1`.
+/// A part's bytes, still transfer-encoded until read. Most walks never need
+/// an attachment's bytes, so decoding is deferred to `decoded` instead of
+/// materialising every part's payload for every read tool.
+enum MailMimePayload: Sendable, Equatable {
+    case inline(Data)
+    case base64(Data)
+    case quotedPrintable(Data)
+
+    var decoded: Data {
+        switch self {
+        case .inline(let data):
+            data
+        case .base64(let data):
+            Data(base64Encoded: String(decoding: data, as: UTF8.self), options: [.ignoreUnknownCharacters]) ?? Data()
+        case .quotedPrintable(let data):
+            MailMimeParts.decodeQuotedPrintable(Array(data))
+        }
+    }
+
+    /// The decoded length without decoding: base64 counts alphabet sextets,
+    /// quoted-printable counts escapes exactly as the decoder consumes them.
+    var decodedCount: Int {
+        switch self {
+        case .inline(let data):
+            data.count
+        case .base64(let data):
+            Self.base64DecodedCount(data)
+        case .quotedPrintable(let data):
+            Self.quotedPrintableDecodedCount(Array(data))
+        }
+    }
+
+    private static func base64DecodedCount(_ data: Data) -> Int {
+        var valid = 0
+        var padding = 0
+        for byte in data {
+            switch byte {
+            case 65 ... 90, 97 ... 122, 48 ... 57, 43, 47:
+                valid += 1
+            case 61:
+                padding += 1
+            default:
+                break
+            }
+        }
+        guard valid > 0 else { return 0 }
+        var count = (valid / 4) * 3
+        switch valid % 4 {
+        case 2: count += 1
+        case 3: count += 2
+        case 0: count -= min(padding, 2)
+        default: break
+        }
+        return max(count, 0)
+    }
+
+    private static func quotedPrintableDecodedCount(_ bytes: [UInt8]) -> Int {
+        func isHex(_ byte: UInt8) -> Bool {
+            (0x30 ... 0x39).contains(byte) || (0x41 ... 0x46).contains(byte) || (0x61 ... 0x66).contains(byte)
+        }
+        var count = 0
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0x3D {
+                if index + 2 < bytes.count, bytes[index + 1] == 0x0D, bytes[index + 2] == 0x0A {
+                    index += 3
+                    continue
+                }
+                if index + 1 < bytes.count, bytes[index + 1] == 0x0A {
+                    index += 2
+                    continue
+                }
+                if index + 2 < bytes.count, isHex(bytes[index + 1]), isHex(bytes[index + 2]) {
+                    count += 1
+                    index += 3
+                    continue
+                }
+            }
+            count += 1
+            index += 1
+        }
+        return count
+    }
+}
+
 struct MailMimePart: Sendable, Equatable {
     let partID: String
     let contentType: String
@@ -12058,7 +12324,12 @@ struct MailMimePart: Sendable, Equatable {
     let downloaded: Bool
     /// Whether Mail kept the bytes outside the file and left only a stub.
     let isStub: Bool
-    let payload: Data
+    /// The part's bytes as encoded in the message; `payload` decodes on read.
+    let encodedPayload: MailMimePayload
+    /// The decoded bytes. Decoding is paid only by readers that need them.
+    var payload: Data { encodedPayload.decoded }
+    /// The decoded byte count, computed without decoding.
+    var payloadCount: Int { encodedPayload.decodedCount }
     let isAttachment: Bool
     /// The Content-Type charset parameter, when the part named one.
     let charset: String?
@@ -12243,30 +12514,32 @@ enum MailMimeParts {
         let disposition = parameters(in: header("content-disposition") ?? "")
         let filename = disposition.params["filename"] ?? contentType.params["name"]
         let encoding = (header("content-transfer-encoding") ?? "").lowercased()
-        let payload: Data
+        // Retained as encoded; decoding is deferred until a reader asks for
+        // this part's bytes (see MailMimePayload).
+        let encodedPayload: MailMimePayload
         switch encoding {
         case "base64":
-            let text = String(decoding: body, as: UTF8.self)
-            payload = Data(base64Encoded: text, options: [.ignoreUnknownCharacters]) ?? Data()
+            encodedPayload = .base64(body)
         case "quoted-printable":
-            payload = decodeQuotedPrintable(Array(body))
+            encodedPayload = .quotedPrintable(body)
         default:
-            payload = body
+            encodedPayload = .inline(body)
         }
+        let decodedCount = encodedPayload.decodedCount
         let appleLength = header("x-apple-content-length").flatMap {
             Int($0.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        let isStub = appleLength != nil && payload.isEmpty
-        let size = payload.isEmpty ? appleLength : payload.count
+        let isStub = appleLength != nil && decodedCount == 0
+        let size = decodedCount == 0 ? appleLength : decodedCount
         parts.append(
             MailMimePart(
                 partID: partID.isEmpty ? "1" : partID,
                 contentType: contentType.main.isEmpty ? "text/plain" : contentType.main,
                 filename: filename,
                 size: size,
-                downloaded: !isStub && !payload.isEmpty,
+                downloaded: !isStub && decodedCount > 0,
                 isStub: isStub,
-                payload: payload,
+                encodedPayload: encodedPayload,
                 isAttachment: disposition.main == "attachment" || filename != nil,
                 charset: contentType.params["charset"]
             )
@@ -12558,8 +12831,17 @@ enum MailLocator {
         // ("[Gmail].mbox", "Sent Messages.mbox"), not its URL spelling.
         for segment in components.percentEncodedPath.split(separator: "/") {
             let decoded = String(segment).removingPercentEncoding ?? String(segment)
+            // A decoded segment carrying a separator (or a dot segment) would
+            // let `appendingPathComponent` walk out of the store: the mailbox
+            // URL comes from the index an IMAP server can name folders into,
+            // so refuse the construction instead of probing outside
+            // `versionURL`, as the direct-.mbox branch above already requires.
+            guard !decoded.isEmpty, decoded != ".", decoded != "..",
+                !decoded.contains("/"), !decoded.contains("\\")
+            else { return versionURL }
             url = url.appendingPathComponent("\(decoded).mbox")
         }
+        guard isContained(path: url.path, in: versionURL.path) else { return versionURL }
         return url
     }
 
@@ -12684,6 +12966,32 @@ enum MailAttachments {
             return nil
         }
         return size.intValue
+    }
+
+    /// The file's bytes when they fit, or the size that refused them. The read
+    /// itself is bounded: a size that could not be read, or a file that grows
+    /// between the size check and the read, never loads past `maxBytes`.
+    static func boundedData(_ url: URL, maxBytes: Int) -> (data: Data?, tooLargeSize: Int?) {
+        if let fileSize = fileSize(url), fileSize > maxBytes {
+            return (nil, fileSize)
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return (nil, nil) }
+        defer { try? handle.close() }
+        var data = Data()
+        data.reserveCapacity(min(maxBytes, 1 << 20))
+        while true {
+            let chunk: Data
+            do {
+                chunk = try handle.read(upToCount: 1 << 16) ?? Data()
+            } catch {
+                return (nil, nil)
+            }
+            if chunk.isEmpty { return (data, nil) }
+            data.append(chunk)
+            if data.count > maxBytes {
+                return (nil, fileSize(url) ?? data.count)
+            }
+        }
     }
 
     static func merged(
@@ -13747,7 +14055,23 @@ enum MailAddressing {
     static func isValidAddress(_ raw: String) -> Bool {
         let control = CharacterSet.controlCharacters
         guard !raw.unicodeScalars.contains(where: control.contains) else { return false }
-        let address = extract(raw)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = extract(trimmed)
+        // The raw text must be the one address itself, or a display name with
+        // that single address in angle brackets. Anything else — a comma list,
+        // a second address after the brackets, extra tokens before a bare
+        // address — names more (or other) recipients than `extract` returns,
+        // and validating only the extracted token would bless the whole string.
+        if trimmed.contains("<") || trimmed.contains(">") {
+            guard trimmed.hasSuffix(">"),
+                trimmed.filter({ $0 == "<" }).count == 1,
+                trimmed.filter({ $0 == ">" }).count == 1,
+                let open = trimmed.firstIndex(of: "<"),
+                !trimmed[..<open].contains(",")
+            else { return false }
+        } else {
+            guard trimmed == address, !trimmed.contains(",") else { return false }
+        }
         guard address.contains("@"), !address.hasPrefix("@"), !address.hasSuffix("@") else { return false }
         guard !address.contains(where: { $0.isWhitespace }) else { return false }
         let sides = address.split(separator: "@", omittingEmptySubsequences: false)
@@ -14062,18 +14386,28 @@ enum MailScript {
     static let source = #"""
         on splitText(theText, theDelimiter)
             set oldDelimiters to AppleScript's text item delimiters
-            set AppleScript's text item delimiters to theDelimiter
-            set theItems to text items of theText
-            set AppleScript's text item delimiters to oldDelimiters
-            return theItems
+            try
+                set AppleScript's text item delimiters to theDelimiter
+                set theItems to text items of theText
+                set AppleScript's text item delimiters to oldDelimiters
+                return theItems
+            on error errMsg number errNum
+                set AppleScript's text item delimiters to oldDelimiters
+                error errMsg number errNum
+            end try
         end splitText
 
         on joinText(theItems, theDelimiter)
             set oldDelimiters to AppleScript's text item delimiters
-            set AppleScript's text item delimiters to theDelimiter
-            set theText to theItems as text
-            set AppleScript's text item delimiters to oldDelimiters
-            return theText
+            try
+                set AppleScript's text item delimiters to theDelimiter
+                set theText to theItems as text
+                set AppleScript's text item delimiters to oldDelimiters
+                return theText
+            on error errMsg number errNum
+                set AppleScript's text item delimiters to oldDelimiters
+                error errMsg number errNum
+            end try
         end joinText
 
         on trimText(theText)
@@ -14178,13 +14512,17 @@ enum MailScript {
                 set ok to true
                 if foundSubject is not expSubject then set ok to false
                 if foundSender is not expSender then set ok to false
-                set d to date received of theMessage
-                if (year of d) is not (expYear as integer) then set ok to false
-                if ((month of d) as integer) is not (expMonth as integer) then set ok to false
-                if (day of d) is not (expDay as integer) then set ok to false
-                if (hours of d) is not (expHour as integer) then set ok to false
-                if (minutes of d) is not (expMinute as integer) then set ok to false
-                if (seconds of d) is not (expSecond as integer) then set ok to false
+                try
+                    set d to date received of theMessage
+                    if (year of d) is not (expYear as integer) then set ok to false
+                    if ((month of d) as integer) is not (expMonth as integer) then set ok to false
+                    if (day of d) is not (expDay as integer) then set ok to false
+                    if (hours of d) is not (expHour as integer) then set ok to false
+                    if (minutes of d) is not (expMinute as integer) then set ok to false
+                    if (seconds of d) is not (expSecond as integer) then set ok to false
+                on error
+                    set ok to false
+                end try
                 if expMessageID is not "" then
                     set src to ""
                     try
@@ -14241,24 +14579,28 @@ enum MailScript {
                 repeat with m in hits
                     try
                         set d to date received of m
-                        set end of out to (id of m) as text
-                        set end of out to my subjectOf(m)
-                        set end of out to my senderAddressOf(m)
-                        set end of out to (year of d) as text
-                        set end of out to ((month of d) as integer) as text
-                        set end of out to (day of d) as text
-                        set end of out to (hours of d) as text
-                        set end of out to (minutes of d) as text
-                        set end of out to (seconds of d) as text
-                        set end of out to (read status of m) as text
-                        set end of out to (flagged status of m) as text
+                        set row to {}
+                        set end of row to (id of m) as text
+                        set end of row to my subjectOf(m)
+                        set end of row to my senderAddressOf(m)
+                        set end of row to (year of d) as text
+                        set end of row to ((month of d) as integer) as text
+                        set end of row to (day of d) as text
+                        set end of row to (hours of d) as text
+                        set end of row to (minutes of d) as text
+                        set end of row to (seconds of d) as text
+                        set end of row to (read status of m) as text
+                        set end of row to (flagged status of m) as text
+                        repeat with field in row
+                            set end of out to field
+                        end repeat
                     end try
                 end repeat
                 return out
             end tell
         end messageRows
 
-        on messageSource(accountName, pathText, idText)
+        on messageHeader(accountName, pathText, idText, headerName)
             tell application "Mail"
                 set mb to my mailboxOf(accountName, pathText)
                 set hits to every message of mb whose id is (idText as integer)
@@ -14268,9 +14610,9 @@ enum MailScript {
                     set src to source of item 1 of hits
                 end try
                 if src is missing value then set src to ""
-                return {src as text}
+                return {my headerValue(src as text, headerName as text)}
             end tell
-        end messageSource
+        end messageHeader
 
         on applyToMessage(accountName, pathText, idText, actionText, destAccountName, destPathText, expSubject, expSender, expYear, expMonth, expDay, expHour, expMinute, expSecond, expMessageID)
             tell application "Mail"
@@ -14312,10 +14654,6 @@ enum MailScript {
                 try
                     set leafAfter to name of mailbox of m
                 end try
-                if actionText is "move" and leafAfter is leafBefore then
-                    set parts to my splitText(destPathText, "/")
-                    if (count of parts) > 0 then set leafAfter to last item of parts as text
-                end if
                 return {"ok", idText, item 2 of chk, item 3 of chk, readAfter, flaggedAfter, leafAfter}
             end tell
         end applyToMessage
@@ -14402,19 +14740,25 @@ enum MailScript {
                 set tos to {}
                 try
                     repeat with r in to recipients of theMessage
-                        set end of tos to address of r
+                        try
+                            if address of r is not missing value then set end of tos to address of r
+                        end try
                     end repeat
                 end try
                 set ccs to {}
                 try
                     repeat with r in cc recipients of theMessage
-                        set end of ccs to address of r
+                        try
+                            if address of r is not missing value then set end of ccs to address of r
+                        end try
                     end repeat
                 end try
                 set bccs to {}
                 try
                     repeat with r in bcc recipients of theMessage
-                        set end of bccs to address of r
+                        try
+                            if address of r is not missing value then set end of bccs to address of r
+                        end try
                     end repeat
                 end try
                 set atts to {}
@@ -14422,13 +14766,14 @@ enum MailScript {
                     repeat with att in attachments of theMessage
                         set attName to ""
                         try
-                            set attName to name of att
+                            if name of att is not missing value then set attName to name of att
                         end try
-                        if attName is "" then
+                        if attName is "" or attName is missing value then
                             try
-                                set attName to (file name of att) as text
+                                if (file name of att) is not missing value then set attName to (file name of att) as text
                             end try
                         end if
+                        if attName is missing value then set attName to ""
                         set end of atts to attName
                     end repeat
                 end try
@@ -14450,11 +14795,14 @@ enum MailScript {
                 end if
                 my addRecipients(m, toList, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                set saveStatus to "ok"
                 try
                     save m
+                on error
+                    set saveStatus to "savefailed"
                 end try
                 set f to my outgoingFields(m)
-                return {"ok"} & f
+                return {saveStatus} & f
             end tell
         end makeDraft
 
@@ -14512,11 +14860,14 @@ enum MailScript {
                 if replyAllFlag then my removeRecipients(m, excludeList)
                 my addRecipients(m, {}, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                set saveStatus to "ok"
                 try
                     save m
+                on error
+                    set saveStatus to "savefailed"
                 end try
                 set f to my outgoingFields(m)
-                return {"ok"} & f
+                return {saveStatus} & f
             end tell
         end replyDraft
 
@@ -14531,11 +14882,14 @@ enum MailScript {
                 if setContentFlag then set content of m to contentText
                 my addRecipients(m, toList, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                set saveStatus to "ok"
                 try
                     save m
+                on error
+                    set saveStatus to "savefailed"
                 end try
                 set f to my outgoingFields(m)
-                return {"ok"} & f
+                return {saveStatus} & f
             end tell
         end forwardDraft
         """#
@@ -14553,8 +14907,13 @@ enum MailScript {
         )
     }
 
-    static func messageSource(account: String, path: String, id: Int64) -> NSAppleScript.Subroutine {
-        NSAppleScript.Subroutine("messageSource", [.string(account), .string(path), .string(String(id))])
+    /// One header of one message, extracted inside Mail: the whole source
+    /// stays there, only the header value crosses to Swift.
+    static func messageHeader(account: String, path: String, id: Int64, header: String) -> NSAppleScript.Subroutine {
+        NSAppleScript.Subroutine(
+            "messageHeader",
+            [.string(account), .string(path), .string(String(id)), .string(header)]
+        )
     }
 
     static func apply(
@@ -15224,10 +15583,14 @@ enum MailMessageWrites {
     ) async throws -> String {
         let fields = try await runner.run(
             MailScript.source,
-            calling: MailScript.messageSource(account: accountName, path: snapshot.mailboxPathText, id: mailID)
+            calling: MailScript.messageHeader(
+                account: accountName,
+                path: snapshot.mailboxPathText,
+                id: mailID,
+                header: "Message-ID"
+            )
         )
-        guard let source = fields.first else { return "" }
-        return MailMessageID.headerValue(in: source, name: "Message-ID") ?? ""
+        return fields.first ?? ""
     }
 }
 
@@ -15254,6 +15617,13 @@ struct MailAttachmentSpec: Equatable {
         }
         guard let encoded = (object["content_base64"] ?? object["contentBase64"])?.stringValue else {
             throw MailError.invalidArgument("attachments[\(index)] needs content_base64 with its bytes")
+        }
+        // Each encoded character carries 6 bits: refuse by length before
+        // decoding, at the per-file cap `MailDraftBuilder.decode` enforces.
+        guard encoded.count <= MailDraftBuilder.maximumFileBytes / 3 * 4 + 4 else {
+            throw MailError.invalidArgument(
+                "attachments[\(index)] (\(name)) is too large to attach; a draft file can be at most \(MailDraftBuilder.maximumFileBytes) bytes"
+            )
         }
         guard let data = Data(base64Encoded: encoded, options: []) else {
             throw MailError.invalidArgument("attachments[\(index)].content_base64 is not base64")
@@ -15317,6 +15687,22 @@ enum MailDraftBuilder {
     static let maximumTotalBytes = 18 * 1024 * 1024
     static let maximumSubjectCharacters = 2048
     static let maximumBodyCharacters = 100_000
+
+    /// Refuses control characters Mail would mangle or reject mid-draft: C0
+    /// controls and DEL, except tab (and newlines in a body). They travel as
+    /// AppleEvent text, so this is about a draft that reads back `partial`
+    /// for a subject nobody can fix, not about injection.
+    static func refuseControlCharacters(_ text: String, field: String, allowNewlines: Bool) throws {
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            guard value < 0x20 || value == 0x7F else { continue }
+            let allowed = value == 0x09 || (allowNewlines && (value == 0x0A || value == 0x0D))
+            guard !allowed else { continue }
+            throw MailError.invalidArgument(
+                "\(field) contains a control character (U+\(String(value, radix: 16, uppercase: true))); remove it and try again"
+            )
+        }
+    }
 
     static func build(_ input: MailDraftFields) throws -> MailBuiltDraft {
         var to = input.to
@@ -15382,6 +15768,8 @@ enum MailDraftBuilder {
         guard bodyText.count <= maximumBodyCharacters else {
             throw MailError.invalidArgument("body is longer than \(maximumBodyCharacters) characters")
         }
+        try refuseControlCharacters(subjectText, field: "subject", allowNewlines: false)
+        try refuseControlCharacters(bodyText, field: "body", allowNewlines: true)
         return MailBuiltDraft(
             to: try MailAddressing.validated(to, field: "to"),
             cc: try MailAddressing.validated(cc, field: "cc"),
@@ -15791,6 +16179,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
     /// What makes two calls the same call: the content and the message answered.
     static func fingerprint(
         verb: String,
+        variant: String = "",
         to: [String],
         cc: [String],
         bcc: [String],
@@ -15802,6 +16191,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
     ) -> String {
         let shape: [String: Any] = [
             "verb": verb,
+            "variant": variant,
             "to": to,
             "cc": cc,
             "bcc": bcc,
@@ -15812,7 +16202,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
             "source": sourceKey ?? "",
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: shape, options: [.sortedKeys]) else {
-            return "v1:" + MailDigest.sha256Hex(verb + subject + body)
+            return "v1:" + MailDigest.sha256Hex(verb + variant + subject + body)
         }
         return "v1:" + MailDigest.sha256Hex(data)
     }
@@ -15839,35 +16229,9 @@ final class MailDraftRequestStore: @unchecked Sendable {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         purgeStale(now: now)
         let url = fileURL(for: requestID)
-        if FileManager.default.fileExists(atPath: url.path) {
-            guard let data = try? Data(contentsOf: url),
-                let earlier = try? JSONDecoder().decode(Record.self, from: data)
-            else {
-                throw MailWriteError.draftStateUncertain(
-                    "An earlier call with request id \(requestID) started and did not say how it ended, so its draft may already be in Drafts. Look there before making it again, and use a new request id if it is not."
-                )
-            }
-            let pendingDetail =
-                earlier.state != "done"
-                ? " That call never said how it ended, so its draft may already be in Drafts. Look there before trying again."
-                : " Use a new one."
-            if earlier.sourceKey != nil, sourceKey != nil, earlier.sourceKey != sourceKey {
-                throw MailWriteError.requestIDReused(
-                    "The request id \(requestID) was already used for a draft on a different message.\(pendingDetail)"
-                )
-            }
-            guard earlier.fingerprint == fingerprint else {
-                throw MailWriteError.requestIDReused(
-                    "The request id \(requestID) was already used for a different draft.\(pendingDetail)"
-                )
-            }
-            if earlier.state == "done", let payload = earlier.payload {
-                return .replay(payload)
-            }
-            throw MailWriteError.draftStateUncertain(
-                "An earlier call with request id \(requestID) started and did not say how it ended, so its draft may already be in Drafts. Look there before making it again, and use a new request id if it is not."
-            )
-        }
+        // Claim first, exclusively: the in-process lock alone let two
+        // processes both observe "no claim" and both proceed. Losing the
+        // O_EXCL race falls through to the existing-record handling below.
         let record = Record(
             state: "pending",
             fingerprint: fingerprint,
@@ -15875,24 +16239,100 @@ final class MailDraftRequestStore: @unchecked Sendable {
             payload: nil,
             startedAt: now
         )
-        try write(record, to: url)
-        return .proceed
+        do {
+            try writeClaim(record, to: url)
+            return .proceed
+        } catch is ClaimAlreadyExists {
+            // Held by an earlier call (maybe another process): read it below.
+        }
+        guard let data = try? Data(contentsOf: url),
+            let earlier = try? JSONDecoder().decode(Record.self, from: data)
+        else {
+            throw MailWriteError.draftStateUncertain(
+                "An earlier call with request id \(requestID) started and did not say how it ended, so its draft may already be in Drafts. Look there before making it again, and use a new request id if it is not."
+            )
+        }
+        let pendingDetail =
+            earlier.state != "done"
+            ? " That call never said how it ended, so its draft may already be in Drafts. Look there before trying again."
+            : " Use a new one."
+        if earlier.sourceKey != nil, sourceKey != nil, earlier.sourceKey != sourceKey {
+            throw MailWriteError.requestIDReused(
+                "The request id \(requestID) was already used for a draft on a different message.\(pendingDetail)"
+            )
+        }
+        guard earlier.fingerprint == fingerprint else {
+            throw MailWriteError.requestIDReused(
+                "The request id \(requestID) was already used for a different draft.\(pendingDetail)"
+            )
+        }
+        if earlier.state == "done", let payload = earlier.payload {
+            return .replay(payload)
+        }
+        throw MailWriteError.draftStateUncertain(
+            "An earlier call with request id \(requestID) started and did not say how it ended, so its draft may already be in Drafts. Look there before making it again, and use a new request id if it is not."
+        )
     }
 
-    /// Records a finished call's result for replay.
-    func finish(requestID: String, payload: Value) throws {
+    private enum ClaimAlreadyExists: Error { case alreadyExists }
+
+    /// Creates the claim file only if it does not exist yet, so the claim is
+    /// atomic across processes as well as threads.
+    private func writeClaim(_ record: Record, to url: URL) throws {
+        let data = try JSONEncoder().encode(record)
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else {
+            if errno == EEXIST { throw ClaimAlreadyExists.alreadyExists }
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(errno),
+                userInfo: [
+                    NSLocalizedDescriptionKey: "could not claim the request id: \(String(cString: strerror(errno)))"
+                ]
+            )
+        }
+        defer { close(descriptor) }
+        try data.withUnsafeBytes { buffer in
+            var written = 0
+            while written < buffer.count {
+                let count = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: written), buffer.count - written)
+                guard count > 0 else {
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain,
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "could not write the request claim"]
+                    )
+                }
+                written += count
+            }
+        }
+    }
+
+    /// Records a finished call's result for replay. The claim on disk must be
+    /// the one `begin` wrote for this fingerprint; a claim file that vanished
+    /// or rotted is rewritten under the caller's fingerprint, never under an
+    /// empty one a replay could not match.
+    func finish(requestID: String, fingerprint: String, payload: Value) throws {
         lock.lock()
         defer { lock.unlock() }
         let url = fileURL(for: requestID)
-        var record: Record =
-            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
-            ?? Record(
+        var record: Record
+        if let data = try? Data(contentsOf: url), let existing = try? JSONDecoder().decode(Record.self, from: data) {
+            guard existing.fingerprint == fingerprint else {
+                throw MailWriteError.draftStateUncertain(
+                    "The saved request record for \(requestID) does not match this draft, so iMCP+ cannot record the outcome safely. The draft was made; a retry with the same id will report it as uncertain rather than make another."
+                )
+            }
+            record = existing
+        } else {
+            record = Record(
                 state: "pending",
-                fingerprint: "",
+                fingerprint: fingerprint,
                 sourceKey: nil,
                 payload: nil,
                 startedAt: Date().timeIntervalSince1970
             )
+        }
         record.state = "done"
         record.payload = payload
         try write(record, to: url)
@@ -16081,8 +16521,11 @@ enum MailDraftWrites {
             sender = address
         }
 
-        let stage = try stage(decoded, in: stagingDirectory)
+        // Purge before staging, so this call's fresh folder can never be the
+        // one a same-call purge removes; a concurrent call's in-flight folder
+        // is safe for the same reason (it is younger than the TTL cutoff).
         purgeStaleStaging(stagingDirectory)
+        let stage = try stage(decoded, in: stagingDirectory)
         let fingerprint = MailDraftRequestStore.fingerprint(
             verb: "draft-create",
             to: built.to,
@@ -16188,6 +16631,7 @@ enum MailDraftWrites {
             if !finishClaim(
                 requestStore: requestStore,
                 requestID: requestID,
+                fingerprint: fingerprint,
                 payload: .object(payload),
                 warnings: &warnings
             ) {
@@ -16235,6 +16679,9 @@ enum MailDraftWrites {
                 "body is longer than \(MailDraftBuilder.maximumBodyCharacters) characters"
             )
         }
+        if let body {
+            try MailDraftBuilder.refuseControlCharacters(body, field: "body", allowNewlines: true)
+        }
         let decoded = try MailDraftBuilder.decode(attachments)
         let resolved = try await resolveSource(
             runner: runner,
@@ -16263,10 +16710,14 @@ enum MailDraftWrites {
         }
         own.formUnion(MailComposeText.deliveredTo(source))
 
-        let stage = try stage(decoded, in: stagingDirectory)
+        // Purge before staging, so this call's fresh folder can never be the
+        // one a same-call purge removes; a concurrent call's in-flight folder
+        // is safe for the same reason (it is younger than the TTL cutoff).
         purgeStaleStaging(stagingDirectory)
+        let stage = try stage(decoded, in: stagingDirectory)
         let fingerprint = MailDraftRequestStore.fingerprint(
             verb: "reply-draft",
+            variant: replyAll ? "all" : "single",
             to: [],
             cc: extraCC,
             bcc: extraBCC,
@@ -16373,6 +16824,7 @@ enum MailDraftWrites {
             if !finishClaim(
                 requestStore: requestStore,
                 requestID: requestID,
+                fingerprint: fingerprint,
                 payload: .object(payload),
                 warnings: &warnings
             ) {
@@ -16424,6 +16876,9 @@ enum MailDraftWrites {
                 "body is longer than \(MailDraftBuilder.maximumBodyCharacters) characters"
             )
         }
+        if let body {
+            try MailDraftBuilder.refuseControlCharacters(body, field: "body", allowNewlines: true)
+        }
         let decoded = try MailDraftBuilder.decode(attachments)
         let resolved = try await resolveSource(
             runner: runner,
@@ -16447,8 +16902,11 @@ enum MailDraftWrites {
         let content = MailComposeText.compose(verb: "forward-draft", body: body, source: source, original: original)
         let setContent = !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        let stage = try stage(decoded, in: stagingDirectory)
+        // Purge before staging, so this call's fresh folder can never be the
+        // one a same-call purge removes; a concurrent call's in-flight folder
+        // is safe for the same reason (it is younger than the TTL cutoff).
         purgeStaleStaging(stagingDirectory)
+        let stage = try stage(decoded, in: stagingDirectory)
         let fingerprint = MailDraftRequestStore.fingerprint(
             verb: "forward-draft",
             to: recipients,
@@ -16595,6 +17053,7 @@ enum MailDraftWrites {
             if !finishClaim(
                 requestStore: requestStore,
                 requestID: requestID,
+                fingerprint: fingerprint,
                 payload: .object(payload),
                 warnings: &warnings
             ) {
@@ -16702,6 +17161,11 @@ enum MailDraftWrites {
                 "Mail no longer has that message, so no draft was saved. Read it again before writing."
             )
         }
+        if status == "savefailed" {
+            throw MailWriteError.outcomeUnknown(
+                "Mail did not save the draft (its save failed), so the draft may not exist in Drafts. Look there before trying again."
+            )
+        }
         guard status == "ok" else {
             throw MailWriteError.scriptFailed("Mail returned an unexpected draft answer")
         }
@@ -16729,11 +17193,12 @@ enum MailDraftWrites {
     private static func finishClaim(
         requestStore: MailDraftRequestStore,
         requestID: String,
+        fingerprint: String,
         payload: Value,
         warnings: inout [String]
     ) -> Bool {
         do {
-            try requestStore.finish(requestID: requestID, payload: payload)
+            try requestStore.finish(requestID: requestID, fingerprint: fingerprint, payload: payload)
             return true
         } catch {
             warnings.append(
@@ -16758,11 +17223,18 @@ enum MailDraftWrites {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         var paths: [String] = []
-        for item in decoded {
-            let url = directory.appendingPathComponent(item.name)
-            try item.data.write(to: url)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            paths.append(url.path)
+        do {
+            for item in decoded {
+                let url = directory.appendingPathComponent(item.name)
+                try item.data.write(to: url)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                paths.append(url.path)
+            }
+        } catch {
+            // A write that fails partway leaves the earlier files behind; the
+            // caller never learns this folder's path, so remove it here.
+            cleanup(directory)
+            throw error
         }
         return (directory, paths)
     }
@@ -16771,7 +17243,10 @@ enum MailDraftWrites {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private static func purgeStaleStaging(_ root: URL) {
+    /// Removes staging folders older than the TTL. Runs before each draft
+    /// stages and on `mail_status`, so folders an uncertain outcome retained
+    /// do not sit in Application Support until the next draft happens.
+    static func purgeStaleStaging(_ root: URL) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
         let cutoff = Date().timeIntervalSince1970 - stagingTTLSeconds
         for name in names {
@@ -16882,7 +17357,12 @@ enum MailRuleToggle {
             return flag ? "1" : "0"
         }
         if let number = value.doubleValue {
-            return number.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(number))" : "\(number)"
+            if number.isFinite, number.truncatingRemainder(dividingBy: 1) == 0,
+                let int = number.intValueIfFinite
+            {
+                return "\(int)"
+            }
+            return "\(number)"
         }
         return nil
     }

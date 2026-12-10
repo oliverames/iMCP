@@ -50,7 +50,12 @@ enum MacLANClient {
             do {
                 let channel = try await dial(candidate, device: device, name: name, key: key, timeout: timeout)
                 let client = MCP.Client(name: "iMCP iOS", version: Bundle.main.shortVersionString ?? "unknown")
-                try await client.connect(transport: channel)
+                do {
+                    try await client.connect(transport: channel)
+                } catch {
+                    await channel.disconnect()
+                    throw error
+                }
                 MacRouteMemory.noteWorked(candidate.mode)
                 MacCallLog.note(
                     "route \(candidate.mode.shortLabel) connected in \(start.duration(to: .now))"

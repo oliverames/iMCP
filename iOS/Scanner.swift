@@ -3,6 +3,7 @@ import VisionKit
 
 /// Scans the pairing QR code that iMCP shows on the Mac.
 struct PairingScanner: UIViewControllerRepresentable {
+    var active: Bool = true
     let found: (String) -> Void
 
     @MainActor static var isAvailable: Bool {
@@ -20,7 +21,13 @@ struct PairingScanner: UIViewControllerRepresentable {
         return scanner
     }
 
-    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
+        if active, !scanner.isScanning {
+            try? scanner.startScanning()
+        } else if !active, scanner.isScanning {
+            scanner.stopScanning()
+        }
+    }
 
     static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
         scanner.stopScanning()
@@ -39,7 +46,8 @@ struct PairingScanner: UIViewControllerRepresentable {
         ) {
             for item in addedItems {
                 if case .barcode(let barcode) = item, let text = barcode.payloadStringValue,
-                    text.hasPrefix("imcp:")
+                    let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    MobilePairingCode(url: url) != nil
                 {
                     dataScanner.stopScanning()
                     found(text)

@@ -1287,7 +1287,12 @@ final class CalendarService: Service {
                 event.alarms = []
             }
 
-            try self.eventStore.save(event, span: span)
+            do {
+                try self.eventStore.save(event, span: span)
+            } catch {
+                event.rollback()
+                throw error
+            }
 
             var result = Event(event)
             result.identifier = event.eventIdentifier

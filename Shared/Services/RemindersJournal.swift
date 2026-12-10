@@ -96,6 +96,25 @@ enum RemindersJournal {
         }
     }
 
+    /// Atomically checks for an existing entry and reserves `operationID` if absent.
+    /// Returns `.miss` when the reservation succeeded, or the existing state if another caller raced ahead.
+    static func reserveIfAbsent(operationID: String, digest: String) throws -> Lookup {
+        try queue.sync {
+            var entries = load()
+            if let entry = entries[operationID] {
+                let storedDigest = entry["digest"] as? String ?? ""
+                guard storedDigest == digest else { return .conflict }
+                if let result = entry["result"] as? [String: Any] {
+                    return .replay(result: result)
+                }
+                return .uncertain
+            }
+            entries[operationID] = ["digest": digest, "storedAt": Date().timeIntervalSince1970]
+            try save(pruned(entries))
+            return .miss
+        }
+    }
+
     /// Attaches the result to a reserved entry, keeping its digest. With no
     /// entry there is nothing to attach to (for example when an older build
     /// skipped the reserve), so this is a no-op rather than inventing one.

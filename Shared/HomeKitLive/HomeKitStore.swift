@@ -193,6 +193,10 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         }
         let id = UUID()
         activeReads.insert(id)
+        let eviction = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            self?.activeReads.remove(id)
+        }
         return try await withCheckedThrowingContinuation { continuation in
             reads[id] = continuation
             let timeout = Task { [weak self] in
@@ -205,6 +209,7 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
                 Task { @MainActor in
                     guard let self else { return }
                     timeout.cancel()
+                    eviction.cancel()
                     self.activeReads.remove(id)
                     let continuation = self.reads.removeValue(forKey: id)
                     if let error {

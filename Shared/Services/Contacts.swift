@@ -240,16 +240,28 @@ final class ContactsService: Service {
                 )
             }
 
-            let finalPredicate =
-                predicates.count == 1
-                ? predicates[0]
-                : NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
-
-            let contacts = try await self.runContactStore {
-                try self.contactStore.unifiedContacts(
-                    matching: finalPredicate,
-                    keysToFetch: contactKeys
-                )
+            let contacts = try await self.runContactStore { () -> [CNContact] in
+                if predicates.count == 1 {
+                    return try self.contactStore.unifiedContacts(
+                        matching: predicates[0],
+                        keysToFetch: contactKeys
+                    )
+                }
+                var intersection: [CNContact]?
+                for predicate in predicates {
+                    let matched = try self.contactStore.unifiedContacts(
+                        matching: predicate,
+                        keysToFetch: contactKeys
+                    )
+                    if let current = intersection {
+                        let ids = Set(matched.map(\.identifier))
+                        intersection = current.filter { ids.contains($0.identifier) }
+                    } else {
+                        intersection = matched
+                    }
+                    if intersection?.isEmpty == true { break }
+                }
+                return intersection ?? []
             }
 
             let limit = arguments["limit"]?.intValue.map { max($0, 1) } ?? Int.max
@@ -290,20 +302,28 @@ final class ContactsService: Service {
                 offset = value
             }
 
-            let contacts = try await self.runContactStore {
-                var results: [CNContact] = []
+            let people = try await self.runContactStore { () -> [Person] in
+                var results: [Person] = []
+                var skipped = 0
                 let request = CNContactFetchRequest(keysToFetch: contactKeys)
                 request.unifyResults = true
                 request.sortOrder = .userDefault
-                try self.contactStore.enumerateContacts(with: request) { contact, _ in
-                    results.append(contact)
+                try self.contactStore.enumerateContacts(with: request) { contact, stop in
+                    // Filter before paging so skipped organizations do not shorten pages.
+                    guard let person = listedPerson(from: contact) else { return }
+                    if skipped < offset {
+                        skipped += 1
+                        return
+                    }
+                    results.append(person)
+                    if results.count >= limit {
+                        stop.pointee = true
+                    }
                 }
                 return results
             }
 
-            // Filter before paging so skipped organizations do not shorten pages.
-            let people = contacts.compactMap { listedPerson(from: $0) }
-            return JSONLDGraph(Array(people.dropFirst(offset).prefix(limit)))
+            return JSONLDGraph(people)
         }
 
         Tool(

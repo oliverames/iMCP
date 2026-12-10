@@ -55,8 +55,8 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
             log.debug("Starting call history fetch with arguments: \(arguments)")
 
             let limit = try self.argument("limit", in: arguments, as: \.intValue) ?? defaultLimit
-            guard limit >= 1 else {
-                throw ArgumentError.invalid("limit must be a positive integer")
+            guard (1 ... 500).contains(limit) else {
+                throw ArgumentError.invalid("limit must be between 1 and 500")
             }
             var request = CallRecord.FetchRequest(limit: limit)
             request.participant = try Self.participant(

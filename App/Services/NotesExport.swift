@@ -2471,23 +2471,41 @@ enum NotesTemplateExporter {
                     throw assetFailure("asset destination is not a regular file: \(target)")
                 }
             }
-            let data: Data
-            if let source {
-                data = try Data(contentsOf: URL(fileURLWithPath: source))
-            } else {
-                data = Data((content ?? "").utf8)
-            }
             let temporary = (root as NSString).appendingPathComponent(".notesctl-asset-\(UUID().uuidString).tmp")
             do {
                 guard
                     FileManager.default.createFile(
                         atPath: temporary,
-                        contents: data,
+                        contents: nil,
                         attributes: [.posixPermissions: 0o600]
                     )
                 else {
                     throw assetFailure("could not create temporary asset file in \(root)")
                 }
+                let output = try FileHandle(forWritingTo: URL(fileURLWithPath: temporary))
+                defer { try? output.close() }
+                // Streamed, capped copy: an asset is a note attachment, and a
+                // whole-file read would load it (and its base64 twin elsewhere)
+                // into memory before any limit could refuse it.
+                if let source {
+                    let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: source))
+                    defer { try? input.close() }
+                    var written = 0
+                    while let chunk = try input.read(upToCount: 65_536), !chunk.isEmpty {
+                        written += chunk.count
+                        guard written <= NotesExportLimits.maximumBytes else {
+                            throw assetFailure("asset \(source) exceeds the export size limit")
+                        }
+                        try output.write(contentsOf: chunk)
+                    }
+                } else {
+                    let data = Data((content ?? "").utf8)
+                    guard data.count <= NotesExportLimits.maximumBytes else {
+                        throw assetFailure("asset content exceeds the export size limit")
+                    }
+                    try output.write(contentsOf: data)
+                }
+                try output.close()
                 guard rename(temporary, target) == 0 else {
                     throw assetFailure("could not replace asset destination: \(target)")
                 }

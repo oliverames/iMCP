@@ -126,6 +126,11 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
                 if !inbox.hasUndeliveredAnswers { break }
                 try? await Task.sleep(for: .milliseconds(300))
             }
+            await MainActor.run {
+                if UIApplication.shared.applicationState != .active {
+                    PhoneConnection.shared.stop()
+                }
+            }
         }
     }
 }

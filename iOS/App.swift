@@ -76,11 +76,27 @@ final class MobileAppDelegate: NSObject, UIApplicationDelegate {
 
     private static func handleRefresh(_ task: BGTask) {
         scheduleRefresh()
+        final class CompletionOnce: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func finish(_ task: BGTask, success: Bool) {
+                let shouldFinish = lock.withLock { () -> Bool in
+                    guard !done else { return false }
+                    done = true
+                    return true
+                }
+                if shouldFinish { task.setTaskCompleted(success: success) }
+            }
+        }
+        let completion = CompletionOnce()
         let work = Task {
             await PhoneBackend.shared.syncAll()
             let flushed = await PhoneConnection.shared.flush()
-            task.setTaskCompleted(success: flushed)
+            completion.finish(task, success: flushed)
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            work.cancel()
+            completion.finish(task, success: false)
+        }
     }
 }

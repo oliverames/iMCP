@@ -174,12 +174,8 @@ enum NotesWriteTools {
                 }
                 // Attach before reporting back, as the engine's create-with-attachment does in one
                 // save: the note exists from here on, so a failed attach is reported on it, not thrown.
-                let macPathArgument = try string("macPath", in: arguments)
-                let macPathEngineArgument = try string("mac_path", in: arguments)
-                let givenAttachPath = macPathArgument ?? macPathEngineArgument
-                let dataBase64Argument = try string("dataBase64", in: arguments)
-                let dataBase64EngineArgument = try string("data_base64", in: arguments)
-                let encodedAttach = dataBase64Argument ?? dataBase64EngineArgument
+                let givenAttachPath = try aliasedString(["macPath", "mac_path"], in: arguments)
+                let encodedAttach = try aliasedString(["dataBase64", "data_base64"], in: arguments)
                 if givenAttachPath != nil || encodedAttach != nil {
                     _ = try string("uti", in: arguments)
                     var cleanup: URL?
@@ -204,7 +200,7 @@ enum NotesWriteTools {
                         } else {
                             attachPath = ""
                         }
-                        let data = try Data(contentsOf: URL(fileURLWithPath: attachPath))
+                        let digest = try NotesAttachmentStaging.digest(of: URL(fileURLWithPath: attachPath))
                         let fields = try await runner.run(
                             NotesOrganizeScripts.source,
                             calling: NotesOrganizeScripts.addAttachment(id: result[0], path: attachPath)
@@ -213,8 +209,8 @@ enum NotesWriteTools {
                         if let name = fields.dropFirst().first {
                             object["attachmentName"] = .string(name)
                         }
-                        object["sha256"] = .string(sha256Hex(data))
-                        object["size"] = .int(data.count)
+                        object["sha256"] = .string(digest.sha256)
+                        object["size"] = .int(digest.bytes)
                     } catch {
                         object["attachmentError"] = .string(error.localizedDescription)
                     }
@@ -331,6 +327,20 @@ enum NotesWriteTools {
             throw NotesWriteError.invalid("\(name) must be true or false")
         }
         return bool
+    }
+
+    /// A string under any of its spellings: both given and disagreeing refuses,
+    /// so a path can't silently win over the base64 beside it (or the reverse).
+    private static func aliasedString(_ names: [String], in arguments: [String: Value]) throws -> String? {
+        var agreed: String?
+        for name in names {
+            guard let value = try string(name, in: arguments) else { continue }
+            if let agreed, agreed != value {
+                throw NotesWriteError.invalid("Pass \(names.joined(separator: " or ")), not both.")
+            }
+            agreed = value
+        }
+        return agreed
     }
 
     private static func format(in arguments: [String: Value]) throws -> NotesContentFormat {

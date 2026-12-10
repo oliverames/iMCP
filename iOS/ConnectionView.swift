@@ -252,16 +252,18 @@ struct PairingView: View {
             Form {
                 if PairingScanner.isAvailable {
                     Section {
-                        PairingScanner { text in submit(text) }
-                            .aspectRatio(1, contentMode: .fit)
-                            .listRowInsets(EdgeInsets())
-                            .overlay {
-                                if connection.isPairing {
-                                    ProgressView("Pairing…")
-                                        .padding()
-                                        .glassEffect(in: .rect(cornerRadius: 16))
-                                }
+                        PairingScanner(active: !connection.isPairing && connection.pendingPairing == nil) { text in
+                            submit(text)
+                        }
+                        .aspectRatio(1, contentMode: .fit)
+                        .listRowInsets(EdgeInsets())
+                        .overlay {
+                            if connection.isPairing {
+                                ProgressView("Pairing…")
+                                    .padding()
+                                    .glassEffect(in: .rect(cornerRadius: 16))
                             }
+                        }
                     } footer: {
                         Text(
                             "In iMCP+ on your Mac, open Settings > iPhone & iPad and click Pair a New Device, then point the camera at the code."

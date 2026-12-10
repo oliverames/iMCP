@@ -558,7 +558,7 @@ final class PhoneConnection: ObservableObject {
         adopt(channel, transport: result.transport)
         loop = Task { [weak self] in
             try? await self?.serveTask?.value
-            guard let self else { return }
+            guard !Task.isCancelled, let self, self.credentials != nil else { return }
             self.loop = nil
             self.start()
         }

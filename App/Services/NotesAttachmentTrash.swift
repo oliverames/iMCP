@@ -68,7 +68,7 @@ struct NotesAttachmentTrash: Sendable {
     func intercept(tool: String, arguments: [String: Value]) async throws -> EngineResult? {
         switch tool {
         case "notes_preview_trash":
-            guard let uuid = arguments["note_uuid"]?.stringValue, await attachmentCount(ofNote: uuid) > 0 else {
+            guard let uuid = arguments["note_uuid"]?.stringValue, await attachmentCount(ofNote: uuid) != 0 else {
                 return nil
             }
             return await single(tool, uuid, .trash, folder: arguments["folder_identifier"]?.stringValue, apply: nil)
@@ -85,7 +85,7 @@ struct NotesAttachmentTrash: Sendable {
                 )
             }
             // A preview that the engine made, for a note that has attachments by now.
-            guard await attachmentCount(ofNote: uuid) > 0 else { return nil }
+            guard await attachmentCount(ofNote: uuid) != 0 else { return nil }
             return failure(tool, code: "revision_conflict", message: Self.previewAgain)
         case "notes_move_reviewed":
             guard let note = arguments["note_id"]?.stringValue, let folder = arguments["folder"]?.stringValue else {
@@ -131,10 +131,21 @@ struct NotesAttachmentTrash: Sendable {
             )
         case "notes_run":
             let args = arguments["args"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            guard let index = args.prefix(3).firstIndex(of: "move"), !args.contains("--dry-run"),
-                let note = args[(index + 1)...].first(where: { !$0.hasPrefix("-") }),
-                await movesAtRisk(note)
-            else { return nil }
+            // Every non-flag token after `move` is a candidate note: a value
+            // flag (`--folder X`) puts the folder where a first-token parse
+            // used to stop, and checking the note past it is what keeps the
+            // scripting move (which loses attachments) from running. A folder
+            // name never resolves to a note, so extra candidates cost a lookup.
+            let candidates: [String] =
+                args.firstIndex(of: "move").map { Array(args[($0 + 1)...].filter { !$0.hasPrefix("-") }) } ?? []
+            var atRisk = false
+            if args.prefix(3).contains("move"), !args.contains("--dry-run"), !args.contains("--dry_run") {
+                for candidate in candidates where await movesAtRisk(candidate) {
+                    atRisk = true
+                    break
+                }
+            }
+            guard atRisk else { return nil }
             return failure(
                 tool,
                 code: "attachments_at_risk",
@@ -167,7 +178,7 @@ struct NotesAttachmentTrash: Sendable {
         switch tool {
         case "notes_preview_trash", "notes_trash":
             guard let uuid = arguments["note_uuid"]?.stringValue else { return false }
-            return await attachmentCount(ofNote: uuid) > 0
+            return await attachmentCount(ofNote: uuid) != 0
         case "notes_move_reviewed":
             guard let note = arguments["note_id"]?.stringValue else { return false }
             return await movesAtRisk(note)
@@ -395,12 +406,15 @@ struct NotesAttachmentTrash: Sendable {
 
     // MARK: - Attachments
 
-    /// How many attachments with content the note has, or 0 when that can't be read: the engine's own check then decides.
-    private func attachmentCount(ofNote uuid: String) async -> Int {
+    /// How many attachments with content the note has, or nil when that can't
+    /// be read. Callers treat nil as at-risk, as `movesAtRisk` does: a trash
+    /// the database can't check is not left to the engine's marking route,
+    /// which is the loss this interceptor exists to avoid.
+    private func attachmentCount(ofNote uuid: String) async -> Int? {
         guard let reference = try? NotesOrganizeInput.validatedNoteReference(uuid),
             let resolved = try? await mapper.resolve(reference, kind: .note),
             let state = try? await attachmentGuard.reader.state(ofNote: resolved.scriptID)
-        else { return 0 }
+        else { return nil }
         return state.contentRows.count
     }
 
@@ -417,7 +431,7 @@ struct NotesAttachmentTrash: Sendable {
     private func anyAtRisk(_ uuids: [String], _ operation: Operation) async -> Bool {
         for uuid in uuids {
             switch operation {
-            case .trash: if await attachmentCount(ofNote: uuid) > 0 { return true }
+            case .trash: if await attachmentCount(ofNote: uuid) != 0 { return true }
             case .move: if await movesAtRisk(uuid) { return true }
             }
         }

@@ -651,7 +651,8 @@ final class TerminalService: Service {
         } else {
             start = workingDirectory
         }
-        var dir = URL(fileURLWithPath: start).resolvingSymlinksInPath()
+        let startPath = start.hasPrefix("/") ? start : (workingDirectory as NSString).appendingPathComponent(start)
+        var dir = URL(fileURLWithPath: startPath).resolvingSymlinksInPath()
         while true {
             let dotGit = dir.appendingPathComponent(".git")
             var isDirectory: ObjCBool = false

@@ -147,4 +147,14 @@ final class RemindersJournalTests: XCTestCase {
         XCTAssertNotNil(stored?["seed-500"])
         XCTAssertNotNil(stored?["operation-new"])
     }
+
+    func testReserveIfAbsentDetectsConcurrentReservationAndConflict() throws {
+        let operationID = "operation-0004"
+        let digestA = RemindersJournal.digest(tool: "reminders_add", arguments: ["title": "A"])
+        let digestB = RemindersJournal.digest(tool: "reminders_add", arguments: ["title": "B"])
+
+        XCTAssertEqual(try RemindersJournal.reserveIfAbsent(operationID: operationID, digest: digestA), .miss)
+        XCTAssertEqual(try RemindersJournal.reserveIfAbsent(operationID: operationID, digest: digestA), .uncertain)
+        XCTAssertEqual(try RemindersJournal.reserveIfAbsent(operationID: operationID, digest: digestB), .conflict)
+    }
 }

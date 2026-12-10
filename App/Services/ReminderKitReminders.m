@@ -359,32 +359,37 @@ NSDictionary *rkActionAttachmentAdd(NSDictionary *args) {
     if (!data) rkFail(@"invalid_image_data", @"data is not valid base64.");
     if (data.length == 0 || data.length > 8 * 1024 * 1024) rkFail(@"image_too_large", @"That image is empty or larger than 8 MB.");
     NSString *filename = [args[@"filename"] isKindOfClass:[NSString class]] ? args[@"filename"] : @"";
+    NSSet<NSString *> *allowedExts = [NSSet setWithObjects:@"png", @"jpg", @"jpeg", @"heic", @"heif", @"webp", @"gif", @"tiff", @"tif", @"bmp", nil];
     NSString *ext = @"";
     NSRange dot = [filename rangeOfString:@"." options:NSBackwardsSearch];
-    if (dot.location != NSNotFound && dot.location + 1 < filename.length) ext = [filename substringFromIndex:dot.location + 1];
+    if (dot.location != NSNotFound && dot.location + 1 < filename.length) {
+        NSString *candidate = [[filename substringFromIndex:dot.location + 1] lowercaseString];
+        if ([allowedExts containsObject:candidate]) ext = candidate;
+    }
     NSString *tempName = [[NSUUID UUID] UUIDString];
     if (ext.length) tempName = [tempName stringByAppendingFormat:@".%@", ext];
     NSString *tempPath = [NSTemporaryDirectory() stringByAppendingPathComponent:tempName];
     if (![data writeToFile:tempPath atomically:YES]) rkFail(@"attachment_failed", @"That image could not be written to a temporary file.");
-    NSURL *url = [NSURL fileURLWithPath:tempPath];
-    NSImage *image = [[NSImage alloc] initWithContentsOfURL:url];
-    if (!image || image.size.width <= 0 || image.size.height <= 0) {
-        [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
-        rkFail(@"invalid_image", @"That data is not a readable image.");
-    }
     NSInteger beforeCount = rkAttachmentsOf(reminder).count;
-    id save = rkNewSave();
-    id change = [save updateReminder:reminder];
-    id ctx = [change attachmentContext];
-    NEED(ctx, addImageAttachmentWithURL:width:height:error:);
-    NSError *e = nil;
-    id attachment = [ctx addImageAttachmentWithURL:url width:(NSUInteger)lrint(image.size.width) height:(NSUInteger)lrint(image.size.height) error:&e];
-    if (!attachment || e) {
+    @try {
+        NSURL *url = [NSURL fileURLWithPath:tempPath];
+        NSImage *image = [[NSImage alloc] initWithContentsOfURL:url];
+        if (!image || image.size.width <= 0 || image.size.height <= 0) {
+            rkFail(@"invalid_image", @"That data is not a readable image.");
+        }
+        id save = rkNewSave();
+        id change = [save updateReminder:reminder];
+        id ctx = [change attachmentContext];
+        NEED(ctx, addImageAttachmentWithURL:width:height:error:);
+        NSError *e = nil;
+        id attachment = [ctx addImageAttachmentWithURL:url width:(NSUInteger)lrint(image.size.width) height:(NSUInteger)lrint(image.size.height) error:&e];
+        if (!attachment || e) {
+            rkFail(@"attachment_failed", [NSString stringWithFormat:@"That image could not be attached: %@", rkErrText(e)]);
+        }
+        rkCommit(save);
+    } @finally {
         [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
-        rkFail(@"attachment_failed", [NSString stringWithFormat:@"That image could not be attached: %@", rkErrText(e)]);
     }
-    rkCommit(save);
-    [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
     NSArray *attachments = rkAttachmentsOf(rkFetchReminder(args[@"id"]));
     // ReminderKit may store the image under the temporary file's name, so a new attachment is the proof.
     BOOL verified = NO;
@@ -405,6 +410,10 @@ NSDictionary *rkActionAttachmentData(NSDictionary *args) {
     NSDictionary *info = pair[@"info"];
     NSURL *url = [pair[@"url"] isKindOfClass:[NSURL class]] ? pair[@"url"] : nil;
     if (!url || ![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
+    NSNumber *fileSize = nil;
+    if ([url getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil] && fileSize != nil && fileSize.unsignedLongLongValue > 8ULL * 1024ULL * 1024ULL) {
+        rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");
+    }
     NSData *data = [NSData dataWithContentsOfURL:url];
     if (!data) rkFail(@"attachment_unavailable", @"That attachment's file isn't on this Mac yet.");
     if (data.length > 8 * 1024 * 1024) rkFail(@"attachment_too_large", @"That attachment is larger than 8 MB.");

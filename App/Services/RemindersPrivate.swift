@@ -1405,18 +1405,83 @@ enum RemindersPrivate {
     private static let queue = DispatchQueue(label: "com.amesconsulting.imcp.reminderkit", qos: .userInitiated)
 
     /// Runs one request on a private serial queue and returns the parsed result.
+    /// The caller can cancel, and a bridge that never answers times out: the
+    /// serial queue stays wedged behind a hung call either way, but the
+    /// caller is freed with an honest error instead of hanging forever.
     static func perform(_ request: Request) async throws -> [String: Any] {
         guard let bridge = NSClassFromString("IMCPReminderKitBridge") as AnyObject? else {
             throw fail("bridge_missing", "This build of iMCP+ does not include the ReminderKit bridge.")
         }
         let json = request.json
-        let reply: String = await withCheckedContinuation { continuation in
-            queue.async {
-                let unmanaged = bridge.perform(Selector(("perform:")), with: json)
-                continuation.resume(returning: unmanaged?.takeUnretainedValue() as? String ?? "")
+        let holder = BridgeResumeHolder()
+        return try await withTaskCancellationHandler {
+            let reply: String = try await withCheckedThrowingContinuation { continuation in
+                let box = BridgeResumeBox(continuation)
+                holder.store(box)
+                queue.async {
+                    let unmanaged = bridge.perform(Selector(("perform:")), with: json)
+                    // The bridge returns an alloc-init string through
+                    // perform:, which does not retain it: takeRetainedValue
+                    // owns that +1 (takeUnretainedValue leaked one reply per
+                    // call).
+                    box.resume(returning: unmanaged?.takeRetainedValue() as? String ?? "")
+                }
+                Task {
+                    try? await Task.sleep(for: .seconds(120))
+                    box.resume(
+                        throwing: fail(
+                            "bridge_timeout",
+                            "ReminderKit did not answer within 120 seconds. iMCP+ may have wedged against Reminders; restart iMCP+ and Reminders, then try again."
+                        )
+                    )
+                }
             }
+            return try parse(response: reply)
+        } onCancel: {
+            holder.box()?.resume(throwing: CancellationError())
         }
-        return try parse(response: reply)
+    }
+
+    /// One bridge continuation, resumed exactly once by whichever of the
+    /// result, the cancellation, or the watchdog gets there first.
+    private final class BridgeResumeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<String, Error>?
+
+        init(_ continuation: CheckedContinuation<String, Error>) {
+            self.continuation = continuation
+        }
+
+        func resume(returning value: String) { take()?.resume(returning: value) }
+
+        func resume(throwing error: Error) { take()?.resume(throwing: error) }
+
+        private func take() -> CheckedContinuation<String, Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            let taken = continuation
+            continuation = nil
+            return taken
+        }
+    }
+
+    /// Hands the resume box to the cancellation handler, which is registered
+    /// before the continuation exists.
+    private final class BridgeResumeHolder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: BridgeResumeBox?
+
+        func store(_ box: BridgeResumeBox) {
+            lock.lock()
+            stored = box
+            lock.unlock()
+        }
+
+        func box() -> BridgeResumeBox? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
     }
 
     /// The per-tool Settings switch that governs a private tool call, or nil for a read.

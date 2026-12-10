@@ -4,7 +4,7 @@ import MCP
 import OrderedCollections
 
 /// The private Notes tools, built on Apple's unsupported NotesShared framework.
-/// They are off until "Private Notes features" is turned on in iMCP Settings, and the ones that
+/// They follow the "Private Notes features" setting (on by default), and the ones that
 /// change a note also need "Allow tools that make changes".
 /// While "Allow tools that make changes" is off, a tool that both reads and changes is offered as a read-only tool
 /// that has only its reading actions (`NotesPrivate.readActions`).
@@ -53,8 +53,14 @@ enum NotesPrivateTools {
         var properties = properties
         let reads = NotesPrivate.readActions[name]
         // Whether this definition offers only the reading actions of a tool that can also change things.
-        // notes_edit has one: a dry run.
-        let readsOnly = (reads != nil || name == NotesEdit.toolName) && !NotesWriteTools.writesEnabled(in: defaults)
+        // notes_edit has one: a dry run. So do the pin, rich-append and smart-folder-delete tools:
+        // `isWrite` already counts their dry runs as reads, so they offer the same way (the
+        // handler-side gate below refuses an actual change), instead of vanishing from the
+        // list and refusing previews while writes are off.
+        let dryRunOnlyTools: Set<String> = ["notes_pin", "notes_append_rich", "notes_delete_smart_folder"]
+        let readsOnly =
+            (reads != nil || name == NotesEdit.toolName || dryRunOnlyTools.contains(name))
+            && !NotesWriteTools.writesEnabled(in: defaults)
         if readsOnly, let reads {
             properties["action"] = actions(reads)
             description +=
