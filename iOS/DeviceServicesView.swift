@@ -7,6 +7,7 @@ extension MobileDomain {
         switch self {
         case .health: return "heart.fill"
         case .alarms: return "alarm.fill"
+        case .device: return "battery.75percent"
         case .contacts: return "person.crop.circle.fill"
         case .location: return "location.fill"
         case .calendar: return "calendar"
@@ -20,6 +21,7 @@ extension MobileDomain {
         switch self {
         case .health: return .pink
         case .alarms: return .orange
+        case .device: return .yellow
         case .contacts: return .brown
         case .location: return .blue
         case .calendar: return .red
@@ -130,6 +132,14 @@ struct DeviceServiceView: View {
                                 SettingsIcon(symbol: "timer", color: .orange)
                             }
                         }
+                    } else if domain == .device {
+                        NavigationLink {
+                            DeviceStatusView()
+                        } label: {
+                            RowLabel(title: "Device Status") {
+                                SettingsIcon(symbol: "battery.75percent", color: .yellow)
+                            }
+                        }
                     }
                     if let date = PhoneSettings.lastSync(domain) {
                         LabeledContent("Last sent to your Mac") {
@@ -192,6 +202,7 @@ extension MobileDomain {
         switch self {
         case .health: return "Health samples, statistics, workouts, and clinical records."
         case .alarms: return "Alarms and timers that AI apps set on this device."
+        case .device: return "Battery, Focus, motion activity, and location."
         case .contacts: return "Search, create, and update contacts on this device."
         case .location: return "This device's current location, and address conversion."
         case .calendar: return "View, create, update, and delete events on this device."

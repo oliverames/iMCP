@@ -213,8 +213,8 @@ actor MobileService: MobileBackend {
         hasPairedDevice: @autoclosure () -> Bool = MobileService.shared.hasPairedDevice
     ) -> Bool {
         [
-            "alarmsEnabled", "healthEnabled", "contactsEnabled", "locationEnabled", "calendarEnabled",
-            "remindersEnabled", "homeEnabled",
+            "alarmsEnabled", "deviceEnabled", "healthEnabled", "contactsEnabled", "locationEnabled",
+            "calendarEnabled", "remindersEnabled", "homeEnabled",
         ].contains { defaults.bool(forKey: $0) }
             || (RemoteApprovals.isEnabled(in: defaults) && hasPairedDevice())
     }
@@ -244,8 +244,8 @@ actor MobileService: MobileBackend {
     nonisolated static func serves(_ service: any Service) -> Bool {
         // By name, so this file does not depend on every service's file being in every target.
         [
-            "HealthService", "AlarmsService", "ContactsService", "LocationService", "CalendarService",
-            "RemindersService", "HomeService",
+            "HealthService", "AlarmsService", "DeviceService", "ContactsService", "LocationService",
+            "CalendarService", "RemindersService", "HomeService",
         ].contains(service.serviceID)
     }
 
@@ -1717,6 +1717,12 @@ actor MobileService: MobileBackend {
             if rows.isEmpty { note = MobileEnvelope.emptyHealthNote }
         case "alarms_list":
             rows = try await cache.records(.alarm, ascending: true)
+        case "device_status":
+            rows = try await cache.records(.deviceStatus, limit: 1)
+        case "device_motion_activity":
+            rows = try await cache.records(.motionActivity, start: start, end: end, limit: limit)
+        case "device_location":
+            rows = try await cache.records(.deviceLocationFix, limit: 1)
         default:
             throw MobileError(
                 "\(tool) needs iMCP+ to be open on the iPhone or iPad and connected to this Mac."
@@ -2040,6 +2046,14 @@ private final class ResumeOnce<T: Sendable, Failure: Error>: @unchecked Sendable
 struct HealthService: Service {
     static let shared = HealthService()
     var tools: [Tool] { return MobileTools.tools(for: .health, backend: MobileService.shared) }
+    var isActivated: Bool { get async { await MobileService.shared.isStarted } }
+    func activate() async throws { try await MobileService.shared.start() }
+}
+
+/// Battery, Focus, motion, and location from the paired iPhone or iPad.
+struct DeviceService: Service {
+    static let shared = DeviceService()
+    var tools: [Tool] { return MobileTools.tools(for: .device, backend: MobileService.shared) }
     var isActivated: Bool { get async { await MobileService.shared.isStarted } }
     func activate() async throws { try await MobileService.shared.start() }
 }

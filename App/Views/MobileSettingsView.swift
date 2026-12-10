@@ -337,6 +337,7 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .device: return "Device"
         case .contacts: return "Contacts"
         case .location: return "Location"
         case .calendar: return "Calendar"
@@ -349,6 +350,7 @@ extension MobileDomain {
         switch self {
         case .health: return "heart.fill"
         case .alarms: return "alarm.fill"
+        case .device: return "iphone.gen3"
         case .contacts: return "person.crop.circle.fill"
         case .location: return "location.fill"
         case .calendar: return "calendar"
@@ -361,6 +363,7 @@ extension MobileDomain {
         switch self {
         case .health: return .pink
         case .alarms: return .orange
+        case .device: return .teal
         case .contacts: return .brown
         case .location: return .blue
         case .calendar: return .red

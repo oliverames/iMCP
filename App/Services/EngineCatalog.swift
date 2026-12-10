@@ -183,6 +183,13 @@ final class EngineCatalog: @unchecked Sendable {
         }
     }
 
+    /// iMCP's own companion tools for an engine's service, without any engine tools.
+    /// A service appends these instead of ``tools(for:)`` once its engine is gone:
+    /// with no engine bundled they are all that chunk ever held (see `notes_attach_clipboard`).
+    func companionTools(for engine: String) -> [Tool] {
+        lock.withLock { companions[engine] ?? [] }
+    }
+
     /// The names of the engine's own tools.
     func toolNames(for engine: String) -> Set<String> {
         lock.withLock { Set((cache[engine] ?? []).map(\.name)) }
@@ -277,6 +284,186 @@ final class EngineCatalog: @unchecked Sendable {
         ],
     ]
 
+    /// The Notes engine's covered tools, each naming the native tools that replace it.
+    /// Regenerated from the Notes manifest's `covered` list (engines drop-final, 55 tools).
+    /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
+    /// these tools is refused with its replacements, as the Reminders engine's tools have
+    /// been since M8. The escape hatches retire last, with the by-lists the engines
+    /// manifest declares: every read/run command now has a native equivalent (sync-push
+    /// `--verify-folder` in `notes_sync_push`, templated export in
+    /// `notes_export_to_downloads`, sync-status in `notes_stats`, tombstoned trash rows
+    /// in `notes_fetch`, and the Link Service health check in
+    /// `notes_paragraph_link_status`), apart from the recorded drops the manifest names
+    /// (presentation flags, write-command `--timeout`, `reveal --separately`, and
+    /// compose `--require-non-system-paper`).
+    static let retiredNotesTools: [String: [String]] = [
+        "notes_account_identifiers": ["notes_accounts"],
+        "notes_doctor": ["notes_status"],
+        "notes_capabilities": ["notes_status"],
+        "notes_folder_identifiers": ["notes_folders", "notes_smart_folders"],
+        "notes_detected_tags": ["notes_tags"],
+        "notes_recent": ["notes_recent_changes"],
+        "notes_search": ["notes_fetch"],
+        "notes_attachment_identifiers": ["notes_attachments"],
+        "notes_open_link": ["notes_deep_link"],
+        "notes_links": ["notes_list_links"],
+        "notes_decode_tables": ["notes_list_tables"],
+        "notes_transcribe": ["notes_stored_transcript"],
+        "notes_create_from_blocks": ["notes_create_markdown"],
+        "notes_import_markdown": ["notes_create_markdown"],
+        "notes_move_reviewed": ["notes_move"],
+        "notes_mkfolder": ["notes_create_folder"],
+        "notes_add_tags": ["notes_native_tags"],
+        "notes_remove_tags": ["notes_native_tags"],
+        "notes_checklist_add": ["notes_checklist"],
+        "notes_check": ["notes_checklist"],
+        "notes_uncheck": ["notes_checklist"],
+        "notes_pin_by_uuid": ["notes_pin"],
+        "notes_unpin": ["notes_pin"],
+        "notes_preview_trash": ["notes_delete"],
+        "notes_trash": ["notes_delete"],
+        "notes_preview_batch": ["notes_batch_delete", "notes_batch_move"],
+        "notes_apply_batch": ["notes_batch_delete", "notes_batch_move"],
+        "notes_attach_file": ["notes_add_attachment"],
+        "notes_preview_attach_file": ["notes_add_attachment"],
+        "notes_create_with_attachment": ["notes_create"],
+        "notes_reveal": ["notes_show", "notes_show_folder", "notes_show_account", "notes_show_attachment"],
+        "notes_fetch_image": ["notes_attachment_image"],
+        "notes_read_blocks": ["notes_read"],
+        "notes_preview_add_content": ["notes_append_rich"],
+        "notes_add_content": ["notes_append_rich"],
+        "notes_saved_searches": ["notes_list_saved_searches"],
+        "notes_save_search": ["notes_save_saved_search"],
+        "notes_delete_search": ["notes_delete_saved_search"],
+        "notes_preview_edit": ["notes_edit"],
+        "notes_apply_edit": ["notes_edit"],
+        "notes_preview_delete_table_row": ["notes_edit"],
+        "notes_apply_delete_table_row": ["notes_edit"],
+        "notes_apply_change": [
+            "notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin",
+        ],
+        "notes_preview_change": [
+            "notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin",
+        ],
+        "notes_save_to_downloads": ["notes_save_attachment"],
+        "notes_cli": ["notes_delete_folder", "notes_create_smart_folder", "notes_delete_smart_folder"],
+        "notes_preview_drawing": ["notes_edit"],
+        "notes_apply_drawing": ["notes_edit"],
+        "notes_preview_prune_table": ["notes_edit"],
+        "notes_apply_prune_table": ["notes_edit"],
+        "notes_workspace_query": ["notes_query_workspace"],
+        "notes_export_notes": ["notes_export_to_downloads"],
+        "notes_workspace_mutate": ["notes_mutate_workspace"],
+        "notes_read_command": [
+            "notes_accounts", "notes_folder_tree", "notes_smart_folders", "notes_folders", "notes_tags",
+            "notes_stats", "notes_selected", "notes_default_location", "notes_status", "notes_list_tables",
+            "notes_fetch", "notes_recent_changes", "notes_list_recent", "notes_read", "notes_attachments",
+            "notes_list_links", "notes_attachment_bytes", "notes_list_drawings", "notes_deep_link",
+            "notes_export_to_downloads",
+        ],
+        "notes_run": [
+            "notes_accounts", "notes_folder_tree", "notes_smart_folders", "notes_folders", "notes_tags",
+            "notes_stats", "notes_selected", "notes_default_location", "notes_status", "notes_list_tables",
+            "notes_fetch", "notes_recent_changes", "notes_list_recent", "notes_read", "notes_attachments",
+            "notes_list_links", "notes_attachment_bytes", "notes_list_drawings", "notes_deep_link",
+            "notes_export_to_downloads", "notes_paragraph_link_status", "notes_stored_transcript",
+            "notes_transcribe_audio", "notes_show", "notes_show_folder", "notes_show_account",
+            "notes_show_attachment", "notes_edit", "notes_query_workspace", "notes_list_templates",
+            "notes_template", "notes_delete_template", "notes_validate_template", "notes_save_template",
+            "notes_paragraph_links", "notes_paragraph_link", "notes_create", "notes_create_markdown",
+            "notes_append", "notes_append_rich", "notes_move", "notes_create_folder", "notes_sync_nudge",
+            "notes_sync_push", "notes_native_tags", "notes_pin", "notes_checklist", "notes_link",
+            "notes_rename_folder", "notes_table", "notes_batch_delete", "notes_batch_move",
+        ],
+    ]
+
+    /// The Mail engine's covered tools, each naming the native tools that replace it.
+    /// Regenerated from the Mail manifest's `covered` list (engines at 615f1b4, 41 tools).
+    /// Activated in `retirementRefusal(for:)` ahead of the Reminders map: a call to one of
+    /// these tools is refused with its replacements, as the Reminders engine's tools have
+    /// been since M8. The escape hatches (`mail_run`, `mail_cli`) are here too: every
+    /// command they could reach has a native tool above or a recorded deliberate drop
+    /// (`mail_status` names the body index and attachments --save; its permissions
+    /// entries name the prompting forms it never raises).
+    static let retiredMailTools: [String: [String]] = [
+        "mail_doctor": ["mail_status"],
+        "mail_capabilities": ["mail_status"],
+        "mail_recent": ["mail_messages_search"],
+        "mail_unread": ["mail_messages_search"],
+        "mail_rules": ["mail_rules_list"],
+        "mail_signatures": ["mail_signatures_list"],
+        "mail_smart_mailboxes": ["mail_smart_mailboxes_list"],
+        "mail_archive": ["mail_messages_archive"],
+        "mail_move": ["mail_messages_move"],
+        "mail_flag": ["mail_messages_flag"],
+        "mail_mark_read": ["mail_messages_mark_read"],
+        "mail_mailbox_create": ["mail_mailboxes_create"],
+        "mail_draft_create": ["mail_draft_create"],
+        "mail_reply_draft": ["mail_reply_draft"],
+        "mail_forward_draft": ["mail_forward_draft"],
+        "mail_template_save": ["mail_template_save"],
+        "mail_templates": ["mail_templates_list"],
+        "mail_flagged": ["mail_messages_flagged"],
+        "mail_urgent": ["mail_messages_urgent"],
+        "mail_follow_up": ["mail_messages_follow_up"],
+        "mail_thread": ["mail_thread"],
+        "mail_categories": ["mail_categories"],
+        "mail_summaries": ["mail_summaries"],
+        "mail_attachment_fetch": ["mail_attachment_fetch"],
+        "mail_attachments": ["mail_messages_attachments"],
+        "mail_stats": ["mail_store_stats"],
+        "mail_remind_me": ["mail_remind_me_list"],
+        "mail_unsubscribe_info": ["mail_messages_unsubscribe_info"],
+        "mail_rule_set_enabled": ["mail_rule_set_enabled"],
+        "mail_accounts": ["mail_accounts_list"],
+        "mail_body": ["mail_messages_body"],
+        "mail_drafts": ["mail_drafts"],
+        "mail_headers": ["mail_messages_headers"],
+        "mail_inbox": ["mail_inbox"],
+        "mail_info": ["mail_info"],
+        "mail_links": ["mail_messages_links"],
+        "mail_search": ["mail_messages_search"],
+        "mail_show": ["mail_show"],
+        "mail_mailboxes": ["mail_mailboxes_list"],
+        "mail_cli": ["mail_template_delete", "mail_messages_open", "mail_status"],
+        "mail_run": [
+            "mail_accounts_list",
+            "mail_attachment_fetch",
+            "mail_businesses_list",
+            "mail_categories",
+            "mail_drafts",
+            "mail_flags_list",
+            "mail_inbox",
+            "mail_info",
+            "mail_mailboxes_list",
+            "mail_messages_attachments",
+            "mail_messages_body",
+            "mail_messages_events",
+            "mail_messages_flagged",
+            "mail_messages_follow_up",
+            "mail_messages_headers",
+            "mail_messages_high_impact",
+            "mail_messages_in_mailbox",
+            "mail_messages_links",
+            "mail_messages_search",
+            "mail_messages_send_later",
+            "mail_messages_unsubscribe_info",
+            "mail_messages_urgent",
+            "mail_remind_me_list",
+            "mail_rules_list",
+            "mail_senders_list",
+            "mail_show",
+            "mail_signatures_list",
+            "mail_smart_mailboxes_list",
+            "mail_status",
+            "mail_index_schema",
+            "mail_store_stats",
+            "mail_summaries",
+            "mail_thread",
+            "mail_vips_list",
+        ],
+    ]
+
     private func retirements() -> [String: [String]] {
         lock.withLock {
             // The bundled descriptions count too, so a surface saved by an earlier build changes nothing.
@@ -338,9 +525,14 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
-    /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone.
+    /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
+    /// and the Notes and Mail engines' covered tools refuse from theirs ahead of them,
+    /// escape hatches included, both maps activated once their engines' last tools
+    /// were covered (Notes at 55, Mail at 41).
     func retirementRefusal(for tool: String) -> String? {
-        if let replacement = retirements()[tool] ?? Self.retiredRemindersTools[tool] {
+        if let replacement = retirements()[tool] ?? Self.retiredNotesTools[tool]
+            ?? Self.retiredMailTools[tool] ?? Self.retiredRemindersTools[tool]
+        {
             return EngineRetirement(tool: tool, replacement: replacement).refusal
         }
         return nil

@@ -81,6 +81,16 @@ struct ServiceSettingsView: View {
                     .disabled(!isOn)
             }
 
+            if config.service is MailService {
+                MailFolderSection()
+                    .disabled(!isOn)
+            }
+
+            if config.service is MailService {
+                MailAccountsSection()
+                    .disabled(!isOn)
+            }
+
             if config.service is RemindersService {
                 CalendarSelectionSection(
                     isOn: isOn,
@@ -433,6 +443,177 @@ private struct NotesDownloadsSection: View {
             try grant.storeGrant(for: url)
             errorMessage = nil
         } catch let failure as NotesDownloadsGrant.Failure {
+            errorMessage = failure.errorDescription
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        reload()
+    }
+}
+
+/// The read-write grant of the Mail folder that reading runs under and that
+/// `mail_rule_set_enabled` writes through.
+///
+/// Grants stored before rule writes existed are read-only: they keep working
+/// for reads, and the button below is how a person upgrades one. A grant made
+/// here (or by the activation picker) is read-write, because turning a rule on
+/// or off replaces `RulesActiveState.plist` inside the folder.
+private struct MailFolderSection: View {
+    @State private var hasGrant = MailDirectoryGrant().hasGrant
+    @State private var accessLevel = MailDirectoryGrant().accessLevel
+    @State private var errorMessage: String?
+
+    private var grant: MailDirectoryGrant { MailDirectoryGrant() }
+
+    private var grantButtonTitle: String {
+        guard hasGrant else { return "Grant Mail Folder Access…" }
+        return accessLevel == .readWrite ? "Choose Mail Folder Again…" : "Grant Read-Write Mail Access…"
+    }
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Mail folder")
+                Spacer()
+                Text(hasGrant ? grant.expectedFolder.path : "Not granted")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if hasGrant {
+                HStack {
+                    Text("Access")
+                    Spacer()
+                    Text(accessLevel == .readWrite ? "Read-write" : "Read-only")
+                        .font(.caption)
+                        .foregroundStyle(accessLevel == .readWrite ? Color.secondary : Color.orange)
+                }
+            }
+            Button(grantButtonTitle, action: grantFolder)
+                .help(
+                    "Grant read-write access to ~/Library/Mail. Reading works with a read-only grant too, but turning a rule on or off with mail_rule_set_enabled writes RulesActiveState.plist, so it needs read-write access."
+                )
+            if hasGrant {
+                Button("Remove Mail Access", role: .destructive) {
+                    grant.removeGrant()
+                    reload()
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Mail Folder")
+        } footer: {
+            Text(
+                "Native Mail reads run under this grant of ~/Library/Mail. New grants are read-write; a grant stored read-only keeps reading and refuses rule writes until you grant again here."
+            )
+        }
+        .task { reload() }
+    }
+
+    private func reload() {
+        let grant = MailDirectoryGrant()
+        hasGrant = grant.hasGrant
+        accessLevel = grant.accessLevel
+    }
+
+    private func grantFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Grant Access"
+        panel.message =
+            "Select your Mail folder (~/Library/Mail). This grant is read-write so mail_rule_set_enabled can turn rules on and off."
+        let expected = grant.expectedFolder
+        panel.directoryURL =
+            FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try grant.storeGrant(for: url, accessLevel: .readWrite)
+            errorMessage = nil
+        } catch let failure as MailDirectoryGrant.Failure {
+            errorMessage = failure.errorDescription
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        reload()
+    }
+}
+
+/// The read-only grant of the real Accounts folder that the full Mail
+/// account records read through.
+///
+/// Accounts4.sqlite sits in ~/Library/Accounts, outside the Mail folder
+/// grant (~/Library/Mail), so account names, types and special-mailbox
+/// settings need their own grant: a security-scoped bookmark chosen
+/// here in a panel, as the Notes Downloads grant is chosen, and it can
+/// be removed again. Without a grant those records are not read and the
+/// tools say so; the Envelope-derived account list stands.
+private struct MailAccountsSection: View {
+    @State private var hasGrant = MailAccountsGrant().hasGrant
+    @State private var errorMessage: String?
+
+    private var grant: MailAccountsGrant { MailAccountsGrant() }
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Accounts folder")
+                Spacer()
+                Text(hasGrant ? grant.expectedFolder.path : "Not granted")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Button(hasGrant ? "Choose Accounts Folder Again…" : "Grant Accounts Access…", action: grantFolder)
+            if hasGrant {
+                Button("Remove Accounts Access", role: .destructive) {
+                    grant.removeGrant()
+                    reload()
+                }
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Mail Accounts")
+        } footer: {
+            Text(
+                "mail_accounts_list reads full account records (names, types, addresses and special-mailbox settings) from ~/Library/Accounts/Accounts4.sqlite, read-only, and mailbox roles use the same settings. Without this grant those records are not read and the tools name the gap."
+            )
+        }
+        .task { reload() }
+    }
+
+    private func reload() {
+        hasGrant = grant.hasGrant
+    }
+
+    private func grantFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Grant Access"
+        panel.message = "Select your Accounts folder (~/Library/Accounts) to read Mail account records."
+        let expected = grant.expectedFolder
+        panel.directoryURL =
+            FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try grant.storeGrant(for: url)
+            errorMessage = nil
+        } catch let failure as MailAccountsGrant.Failure {
             errorMessage = failure.errorDescription
         } catch {
             errorMessage = error.localizedDescription

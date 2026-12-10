@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import MCP
+import os
 
 /// Views that iMCP's own tools show their results in, for clients that support MCP Apps.
 ///
@@ -16,14 +17,43 @@ enum AppWidget: String, CaseIterable, Sendable {
     static let viewKey = "imcp/view"
     private static let scheme = "ui://imcp/"
 
+    /// The widgets' loaded files and addresses, kept for the process: a bundle
+    /// resource cannot change while the app runs, and listing tools asks for the
+    /// address of every tool, so reading and hashing the file each time would
+    /// re-read the whole widget per tool per list.
+    private struct LoadedWidgets {
+        var html: [String: String] = [:]
+        var uri: [String: String] = [:]
+    }
+
+    private static let loaded = OSAllocatedUnfairLock<LoadedWidgets>(initialState: LoadedWidgets())
+
     var html: String? {
-        guard let url = Bundle.main.url(forResource: rawValue, withExtension: "html") else { return nil }
-        return try? String(contentsOf: url, encoding: .utf8)
+        Self.loaded.withLock { Self.html(named: rawValue, state: &$0) }
     }
 
     var uri: String {
-        let digest = html.map { SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() } ?? ""
-        return Self.scheme + rawValue + "-" + digest.prefix(12) + ".html"
+        Self.loaded.withLock { state in
+            if let uri = state.uri[rawValue] { return uri }
+            let digest =
+                Self.html(named: rawValue, state: &state).map {
+                    SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+                } ?? ""
+            let uri = Self.scheme + rawValue + "-" + digest.prefix(12) + ".html"
+            state.uri[rawValue] = uri
+            return uri
+        }
+    }
+
+    /// The named widget's file, loading and keeping it in `state` on first use.
+    /// Call with the lock held, through ``loaded``.
+    private static func html(named name: String, state: inout LoadedWidgets) -> String? {
+        if let html = state.html[name] { return html }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "html"),
+            let html = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        state.html[name] = html
+        return html
     }
 
     /// The widget at `uri`, at this address or an earlier one.
@@ -54,7 +84,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     static func kind(forTool name: String) -> String? {
         let binary = [
             "capture_", "photo", "_audio_fetch", "messages_attachment_read", "mail_attachment_fetch",
-            "notes_fetch_image", "maps_generate", "files_read",
+            "notes_fetch_image", "notes_attachment_image", "maps_generate", "files_read",
         ]
         if binary.contains(where: { name.hasPrefix($0) || name.hasSuffix($0) || name == $0 }) { return nil }
         switch name {
@@ -66,21 +96,23 @@ enum AppWidget: String, CaseIterable, Sendable {
             "notes_add_attachment":
             return "note"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
-            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up", "mail_summaries":
+            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up", "mail_summaries",
+            "mail_messages_flagged", "mail_messages_urgent", "mail_messages_follow_up":
             return "mail-list"
         case "mail_messages_read", "mail_show", "mail_body", "mail_info", "mail_headers", "mail_links",
-            "mail_unsubscribe_info":
+            "mail_unsubscribe_info", "mail_messages_headers", "mail_messages_body", "mail_messages_links",
+            "mail_messages_attachments", "mail_messages_unsubscribe_info":
             return "mail-message"
         case "mail_draft_create", "mail_reply_draft", "mail_forward_draft": return "mail-draft"
-        case "mail_doctor", "mail_capabilities": return "mail-checks"
+        case "mail_doctor", "mail_capabilities", "mail_status": return "mail-checks"
         case "mail_cli", "mail_run": return "mail-output"
-        case "mail_rules": return "collection:Rules"
-        case "mail_signatures": return "collection:Signatures"
-        case "mail_templates": return "collection:Templates"
+        case "mail_rules", "mail_rules_list": return "collection:Rules"
+        case "mail_signatures", "mail_signatures_list": return "collection:Signatures"
+        case "mail_templates", "mail_templates_list": return "collection:Templates"
         case "mail_categories": return "collection:Categories"
-        case "mail_smart_mailboxes": return "collection:Smart Mailboxes"
+        case "mail_smart_mailboxes", "mail_smart_mailboxes_list": return "collection:Smart Mailboxes"
         case "mail_attachments": return "collection:Attachments"
-        case "mail_mailbox_create": return "done:Mailbox Created"
+        case "mail_mailbox_create", "mail_mailboxes_create": return "done:Mailbox Created"
         case "maps_search", "maps_explore", "location_geocode": return "maps-places"
         case "maps_directions", "maps_eta": return "maps-trip"
         case "location_current": return "location"
@@ -104,26 +136,28 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "contacts_list", "contacts_create", "contacts_update": return "contacts"
         case "events_create", "events_update": return "events"
         case "location_reverse-geocode": return "maps-places"
-        case "notes_list_recent", "notes_selected", "notes_recent_changes": return "notes-list"
+        case "notes_list_recent", "notes_selected", "notes_recent_changes", "notes_query_workspace":
+            return "notes-list"
         case "notes_folders": return "notes-folders"
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
         case "mail_archive", "mail_move", "mail_flag", "mail_mark_read", "mail_rule_set_enabled",
-            "mail_template_save":
+            "mail_template_save", "mail_template_delete", "mail_messages_open", "mail_messages_archive",
+            "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read":
             return "mail-change"
         case "weather_minute": return "weather-minute"
         case "homes_list": return "home-homes"
         case "rooms_list": return "home-rooms"
         case "scenes_list": return "home-scenes"
         case "shortcuts_folders": return "shortcut-folders"
-        case "mail_accounts": return "mail-accounts"
+        case "mail_accounts", "mail_accounts_list": return "mail-accounts"
         case "zones_list": return "home-zones"
         case "automations_list": return "home-automations"
         case "health_statistics": return "health-stats"
         case "workouts_fetch": return "workouts"
         case "health_fetch": return "health-samples"
         case "safari_bookmark_folders": return "safari-folders"
-        case "mail_stats": return "mail-stats"
+        case "mail_stats", "mail_store_stats": return "mail-stats"
         case "mail_mailboxes_list", "mail_mailboxes": return "mail-mailboxes"
         case "files_roots": return "files-roots"
         case "messages_tapback_types": return "messages-tapbacks"
@@ -147,7 +181,8 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "voice_memo_rename": return "done:Recording Renamed"
         case "mail_compose": return "done:New Message Opened in Mail"
         case "utilities_beep": return "done:Sound Played"
-        case "voice_memo_transcript_fetch", "voicemail_transcript_fetch", "notes_stored_transcript":
+        case "voice_memo_transcript_fetch", "voicemail_transcript_fetch", "notes_stored_transcript",
+            "notes_transcribe_audio":
             return "transcript"
         case "messages_attachments": return "messages-attachments"
         case "phone_call": return "done:Call Requested"
@@ -209,6 +244,18 @@ enum AppWidget: String, CaseIterable, Sendable {
             return "done:Opened in Notes"
         case "notes_export": return "done:Note Exported"
         case "notes_save_attachment": return "done:Attachment Saved"
+        case "notes_mutate_workspace": return "done:Change Applied"
+        case "notes_list_saved_searches": return "collection:Saved Searches"
+        case "notes_save_saved_search": return "done:Search Saved"
+        case "notes_delete_saved_search": return "done:Saved Search Deleted"
+        case "notes_list_templates": return "collection:Templates"
+        case "notes_template", "notes_validate_template": return "collection:Template"
+        case "notes_save_template": return "done:Template Saved"
+        case "notes_delete_template": return "done:Template Deleted"
+        case "notes_create_smart_folder": return "done:Smart Folder Created"
+        case "notes_delete_smart_folder": return "done:Smart Folder Deleted"
+        case "notes_sync_nudge": return "done:Sync Started"
+        case "notes_sync_push": return "done:Notes Relaunched"
         case "terminal_discover", "terminal_add_tool": return "auto"
         case _ where name.hasPrefix("terminal_"): return "terminal"
         default: return "auto"

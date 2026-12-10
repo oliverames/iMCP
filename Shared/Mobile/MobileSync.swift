@@ -9,6 +9,7 @@ import Foundation
 enum MobileDomain: String, CaseIterable, Codable, Sendable {
     case health
     case alarms
+    case device
     case contacts
     case location
     case calendar
@@ -29,6 +30,9 @@ enum MobileKind: String, Codable, CaseIterable, Sendable {
     case workout = "health.workout"
     case clinicalRecord = "health.clinical"
     case alarm = "alarm"
+    case deviceStatus = "device.status"
+    case motionActivity = "device.motion"
+    case deviceLocationFix = "device.location"
     /// The last location fix the phone reported, for `location_current` while it is away.
     case locationFix = "location.fix"
 
@@ -36,6 +40,7 @@ enum MobileKind: String, Codable, CaseIterable, Sendable {
         switch self {
         case .healthSample, .healthStatistic, .workout, .clinicalRecord: return .health
         case .alarm: return .alarms
+        case .deviceStatus, .motionActivity, .deviceLocationFix: return .device
         case .locationFix: return .location
         }
     }

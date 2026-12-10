@@ -27,6 +27,8 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <sqlite3.h>
+#import <sys/stat.h>
 
 #import "NotesPrivateRules.h"
 
@@ -954,10 +956,12 @@ static NSDictionary *actionSyncStatus(NSDictionary *args) {
     });
 }
 
-/// Of the notes named in `ids` (store URIs or UUIDs: the notes iMCP changed), the ones whose own change waits to
-/// upload, as store URIs that Notes' scripting accepts as note ids (read only, never forces a sync). With no `ids`,
-/// none. Notes that are password protected, have no folder, are marked for deletion, or are in Recently Deleted are
-/// left out: a scripting `move` of a note in Recently Deleted marks its attachments for deletion.
+/// Of the notes named in `ids` (store URIs or UUIDs: the notes iMCP changed), the ones whose upload waits
+/// (their own change or an attachment: uploadPending as `sync.status` counts it), as store URIs that Notes'
+/// scripting accepts as note ids (read only, never forces a sync). With `all` true and no `ids`, every such
+/// note in the library, which is what an explicit sync nudge asks for. With neither, none. Notes that are
+/// password protected, have no folder, are marked for deletion, or are in Recently Deleted are left out: a
+/// scripting `move` of a note in Recently Deleted marks its attachments for deletion.
 /// Stops after `syncPendingLimit` notes and says so.
 static const NSUInteger syncPendingLimit = 200;
 
@@ -968,26 +972,38 @@ static NSDictionary *actionSyncPending(NSDictionary *args) {
     if ([args[@"ids"] isKindOfClass:[NSArray class]]) {
         for (id item in args[@"ids"]) if ([item isKindOfClass:[NSString class]]) [wanted addObject:[item lowercaseString]];
     }
-    if (wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
+    BOOL all = [args[@"all"] boolValue];
+    if (!all && wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
         f.stalenessInterval = 0;
         NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
         r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
+        if (all) r.fetchLimit = syncStatusNoteLimit + 1;
         r.fetchBatchSize = 200;
         NSError *e = nil;
         NSArray *notes = [f executeFetchRequest:r error:&e];
         if (!notes) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+        BOOL truncated = all && notes.count > syncStatusNoteLimit;
+        NSUInteger seen = 0;
         NSMutableArray *ids = [NSMutableArray array];
-        BOOL truncated = NO;
         for (id note in notes) {
+            if (all && seen >= syncStatusNoteLimit) { truncated = YES; break; }
+            seen++;
             @autoreleasepool {
                 NSString *uri = noteURI(note);
                 NSString *uuid = strVal(note, @"identifier");
-                BOOL named = [wanted containsObject:uri.lowercaseString] || (uuid && [wanted containsObject:uuid.lowercaseString]);
-                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note) && [cloudSyncOf(note)[@"notePending"] isEqual:@YES]) {
-                    if (ids.count >= syncPendingLimit) { truncated = YES; break; }
-                    [ids addObject:uri];
+                BOOL named = all || [wanted containsObject:uri.lowercaseString]
+                    || (uuid && [wanted containsObject:uuid.lowercaseString]);
+                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note)) {
+                    NSDictionary *sync = cloudSyncOf(note);
+                    id attachments = sync[@"attachmentsPending"];
+                    BOOL pending = [sync[@"notePending"] isEqual:@YES]
+                        || ([attachments isKindOfClass:[NSNumber class]] && [attachments unsignedIntegerValue] > 0);
+                    if (pending) {
+                        if (ids.count >= syncPendingLimit) { truncated = YES; break; }
+                        [ids addObject:uri];
+                    }
                 }
                 [f refreshObject:note mergeChanges:NO];
             }
@@ -1067,6 +1083,8 @@ static NSDictionary *actionTableGet(NSDictionary *args) {
         return @{ @"id" : nn(noteURI(note)), @"tables" : tables };
     });
 }
+
+static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m);
 
 /// The audio model of an attachment, through its `audioModel` or a fresh `ICAttachmentAudioModel`, or nil.
 static id audioModelForAttachment(id attachment) {
@@ -1170,8 +1188,9 @@ static NSDictionary *actionTranscriptGet(NSDictionary *args) {
 static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m);
 
 /// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci:
-/// the PencilKit stroke encoding in notesctl-pencilkit.m and the Paper bundle
-/// decode order in notesctl-paperkit-decode.swift. See THIRD-PARTY-NOTICES.md.
+/// the PencilKit stroke encoding in notesctl-pencilkit.m, the Paper bundle
+/// decode order in notesctl-paperkit-decode.swift, and the legacy bundle
+/// Reference scan in notesctl-paper.m. See THIRD-PARTY-NOTICES.md.
 
 /// One PKDrawing as the engine's stroke JSON: ink type, sRGB color (0 to 255,
 /// alpha 0 to 1), the point path with the stroke transform applied, and the
@@ -1246,11 +1265,159 @@ static NSDictionary *drawingFromMergeableData(id att, NSString **errorOut) {
     return json;
 }
 
+/// Legacy Paper bundle recovery, ported from notesctl-paper.m (MIT,
+/// Federico Viticci): scan the bundle's `Database/data.sqlite3` Reference
+/// rows, largest first, for a blob PencilKit can read as a PKDrawing with
+/// strokes. Caps are the engine's: a 16 MiB row, 32 MiB scanned in total,
+/// and 4096*4+3 rows (four CRDT rows per authored stroke, plus three
+/// document rows). The recovered drawing goes through the same
+/// `drawingStrokesJSON` as the primary paths, so a recovered entry carries
+/// the identical stroke shape; Paper shapes are not recovered, so it says
+/// strokes-only with `decodePath` @"legacy-pkdrawing-reference" and
+/// `bestEffort` YES, as the engine's legacy payload does.
+///
+/// Only a bundle Notes itself named (`paperBundleURL`) and a database that
+/// is a real file inside that bundle are read, as paper.py's
+/// `confined_bundle_database_path` requires: the bundle and the database
+/// must not be symlinks, and the resolved database must stay under the
+/// resolved bundle. Returns nil when no scan was attempted (no bundle, an
+/// unconfined database, or the sqlite3 open failed); a scan that ran and
+/// found nothing returns the engine's failure shape (empty strokes,
+/// raster-fallback, and bundle metadata), and a recovered drawing past the
+/// stroke/point caps likewise yields no strokes rather than partial ones.
+#define IMCP_PAPER_MAX_REFERENCE_BYTES (16 * 1024 * 1024)
+#define IMCP_PAPER_MAX_REFERENCE_TOTAL_BYTES (32 * 1024 * 1024)
+#define IMCP_PAPER_MAX_REFERENCE_ROWS ((4096 * 4) + 3)
+
+static NSString *paperLegacyDatabasePath(NSString *bundlePath) {
+    if (!bundlePath.length) return nil;
+    struct stat st;
+    if (lstat(bundlePath.UTF8String, &st) != 0 || !S_ISDIR(st.st_mode)) return nil;
+    NSString *dbPath = [bundlePath stringByAppendingPathComponent:@"Database/data.sqlite3"];
+    if (lstat(dbPath.UTF8String, &st) != 0 || !S_ISREG(st.st_mode)) return nil;
+    NSString *bundleRoot = [bundlePath stringByResolvingSymlinksInPath];
+    NSString *resolvedDB = [dbPath stringByResolvingSymlinksInPath];
+    NSString *prefix = [bundleRoot hasSuffix:@"/"] ? bundleRoot : [bundleRoot stringByAppendingString:@"/"];
+    if (![resolvedDB hasPrefix:prefix]) return nil;
+    return dbPath;
+}
+
+/// The engine's `BundleMeta`: row counts and the largest Reference row,
+/// reading only each row's length and four-byte signature. Only the
+/// metadata query runs here; no blob is materialized.
+static NSDictionary *paperBundleMeta(NSString *bundlePath, NSString *dbPath) {
+    NSMutableDictionary *meta = [@{
+        @"bundlePath" : bundlePath ?: @"",
+        @"databasePath" : dbPath ?: @"",
+        @"databaseExists" : @([[NSFileManager defaultManager] fileExistsAtPath:dbPath]),
+        @"referenceCount" : @0,
+        @"crdtReferenceCount" : @0,
+        @"largestReferenceBytes" : @0,
+    } mutableCopy];
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) return meta;
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT length(Data), substr(Data, 1, 4) FROM Reference LIMIT ?";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int(stmt, 1, IMCP_PAPER_MAX_REFERENCE_ROWS);
+        NSUInteger refs = 0, crdt = 0, largest = 0;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            refs++;
+            sqlite3_int64 dataLength = sqlite3_column_int64(stmt, 0);
+            if (dataLength > (sqlite3_int64)largest) largest = (NSUInteger)dataLength;
+            const void *bytes = sqlite3_column_blob(stmt, 1);
+            int prefixLength = sqlite3_column_bytes(stmt, 1);
+            if (bytes && prefixLength >= 4 && memcmp(bytes, "crdt", 4) == 0) crdt++;
+        }
+        meta[@"referenceCount"] = @(refs);
+        meta[@"crdtReferenceCount"] = @(crdt);
+        meta[@"largestReferenceBytes"] = @(largest);
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    return meta;
+}
+
+static NSDictionary *paperLegacyStrokesJSON(NSString *bundlePath) {
+    NSString *dbPath = paperLegacyDatabasePath(bundlePath);
+    if (!dbPath) return nil;
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) return nil;
+    PKDrawing *recoveredDrawing = nil;
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT Data FROM Reference WHERE length(Data) <= ? ORDER BY length(Data) DESC LIMIT ?";
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, IMCP_PAPER_MAX_REFERENCE_BYTES);
+        sqlite3_bind_int(stmt, 2, IMCP_PAPER_MAX_REFERENCE_ROWS);
+        NSUInteger totalReferenceBytes = 0;
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            if (sqlite3_column_type(stmt, 0) != SQLITE_BLOB) continue;
+            const void *bytes = sqlite3_column_blob(stmt, 0);
+            int len = sqlite3_column_bytes(stmt, 0);
+            if (!bytes || len <= 0) continue;
+            if ((NSUInteger)len > IMCP_PAPER_MAX_REFERENCE_TOTAL_BYTES - totalReferenceBytes) break;
+            totalReferenceBytes += (NSUInteger)len;
+            NSData *blob = [NSData dataWithBytes:bytes length:len];
+            NSError *err = nil;
+            PKDrawing *drawing = [[PKDrawing alloc] initWithData:blob error:&err];
+            if (drawing && drawing.strokes.count > 0) {
+                recoveredDrawing = drawing;
+                break;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(db);
+    if (recoveredDrawing) {
+        NSUInteger totalPoints = 0;
+        NSDictionary *json = drawingStrokesJSON(recoveredDrawing, &totalPoints);
+        if (!json) {
+            // Past the stroke/point caps, as the engine fails this decode:
+            // no strokes are fabricated or partially returned.
+            return @{ @"strokeCount" : @0, @"strokes" : @[], @"vectorDecode" : @"raster-fallback",
+                      @"decodePath" : @"legacy-pkdrawing-reference", @"bestEffort" : @YES };
+        }
+        return @{ @"strokeCount" : json[@"strokeCount"], @"strokes" : json[@"strokes"],
+                  @"vectorDecode" : recoveredDrawing.strokes.count ? @"strokes-only" : @"raster-fallback",
+                  @"decodePath" : @"legacy-pkdrawing-reference", @"bestEffort" : @YES };
+    }
+    return @{ @"strokeCount" : @0, @"strokes" : @[], @"vectorDecode" : @"raster-fallback",
+              @"decodePath" : @"legacy-pkdrawing-reference", @"bestEffort" : @YES,
+              @"bundle" : paperBundleMeta(bundlePath, dbPath) };
+}
+
+/// NotesShared's fallback PDF for a Paper attachment, when it can be asked
+/// for and read. The engine's macOS 27 decoder calls
+/// `+[ICAttachmentPaperBundleModel generateFallbackPDFDataForAttachment:]`
+/// with the attachment model and finds it empty for `com.apple.paper`
+/// (it works for `com.apple.paper.doc.pdf`, which `drawing.get` does not
+/// read), so this is expected to return nil here. It is wired gated
+/// anyway: the class and selector must both resolve, the result must be
+/// NSData of at most the engine's 16 MiB fallback cap, and it must carry
+/// a `%PDF-` header before any of it is surfaced. The engine's second
+/// route (`ICSystemPaperDocument` `initWithPaperAttachment:` /
+/// `toFallbackPDFData`) is not ported.
+static NSData *paperFallbackPDFData(id att) {
+    Class cls = NSClassFromString(@"ICAttachmentPaperBundleModel");
+    if (!cls || ![cls respondsToSelector:SEL_(generateFallbackPDFDataForAttachment:)]) return nil;
+    id got = nil;
+    @try { got = ((F1)objc_msgSend)(cls, SEL_(generateFallbackPDFDataForAttachment:), att); } @catch (__unused NSException *exception) { return nil; }
+    if (![got isKindOfClass:[NSData class]]) return nil;
+    NSData *data = (NSData *)got;
+    if (data.length < 5 || data.length > 16 * 1024 * 1024) return nil;
+    if (memcmp(data.bytes, "%PDF-", 5) != 0) return nil;
+    return data;
+}
+
 /// One drawing or Paper attachment read as strokes. Paper attachments are
 /// asked of NotesShared's drawings helper first, as the engine's macOS 27
 /// decoder asks it; its strokes carry no Paper shapes, so the entry says
-/// strokes-only. A Paper attachment the helper cannot read falls back to its
-/// stored blob. Nothing here returns a preview image as if it were vector.
+/// strokes-only. When the helper yields no strokes, the attachment's
+/// stored blob is tried, then the legacy bundle Reference recovery above.
+/// A Paper attachment none of those can read is raster-fallback: its
+/// fallback PDF, when NotesShared generates one, rides along base64
+/// (never rendered as SVG), and otherwise the entry keeps its error.
+/// Nothing here returns a preview image as if it were vector.
 static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
     BOOL isPaper = [uti isEqualToString:@"com.apple.paper"];
     NSMutableDictionary *e = [@{
@@ -1274,10 +1441,14 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
         }
         return e;
     }
+    NSString *paperBundlePath = nil;
     if ([att respondsToSelector:SEL_(paperBundleURL)]) {
         @try {
             id url = send0(att, SEL_(paperBundleURL));
-            if ([url isKindOfClass:[NSURL class]]) e[@"bundlePath"] = nn([(NSURL *)url path]);
+            if ([url isKindOfClass:[NSURL class]]) {
+                paperBundlePath = [(NSURL *)url path];
+                e[@"bundlePath"] = nn(paperBundlePath);
+            }
         } @catch (__unused NSException *exception) {
         }
     }
@@ -1322,7 +1493,27 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
         e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
         return e;
     }
+    NSDictionary *legacy = paperLegacyStrokesJSON(paperBundlePath);
+    if (legacy) {
+        e[@"decodePath"] = nn(legacy[@"decodePath"]);
+        e[@"bestEffort"] = @YES;
+        if (legacy[@"bundle"]) e[@"bundle"] = legacy[@"bundle"];
+        if ([legacy[@"strokes"] count]) {
+            e[@"strokes"] = legacy[@"strokes"];
+            e[@"strokeCount"] = legacy[@"strokeCount"];
+            e[@"vectorDecode"] = @"strokes-only";
+            e[@"message"] = @"Paper shapes are not read on this Mac; the strokes carry ink, color, and width.";
+            return e;
+        }
+    }
     e[@"vectorDecode"] = @"raster-fallback";
+    NSData *pdf = paperFallbackPDFData(att);
+    if (pdf) {
+        e[@"pdfBase64"] = [pdf base64EncodedStringWithOptions:0];
+        e[@"decodePath"] = @"ICAttachmentPaperBundleModel.generateFallbackPDFDataForAttachment";
+        e[@"message"] = @"No vector strokes could be read for this Paper drawing; its fallback PDF is included instead of SVG.";
+        return e;
+    }
     e[@"error"] = @"No vector strokes could be read for this Paper drawing, and its fallback image is not returned as SVG.";
     return e;
 }
@@ -3486,11 +3677,13 @@ static NSString *displayedParagraphTextForMatch(id note, NSAttributedString *bod
     return normalizedParagraphTextForMatch(text);
 }
 
-/// Puts `insertion` right after the one paragraph that `match` names by its visible text, taking
-/// that paragraph's style, as the engine's after-match link does. No match, or several, refuses.
-static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion, NSString *match) {
+/// The range of the one paragraph `match` names by its visible text, as
+/// `insertAfterMatchingParagraph` finds it: normalized whole-paragraph equality, or the
+/// displayed text of a paragraph holding an attachment glyph. No match, or several, refuses.
+/// Shared by the writing call and the dry run, so a preview resolves exactly as an apply does.
+static NSRange resolveAfterMatchingParagraph(id note, NSString *match) {
     NSAttributedString *body = bodyOf(note);
-    if (!body.length || !insertion.length || !match.length) fail(@"invalid_request", @"note, insertion, and afterMatch are required");
+    if (!body.length || !match.length) fail(@"invalid_request", @"note and afterMatch are required");
     NSManagedObjectContext *moc = [(NSManagedObject *)note managedObjectContext];
     NSString *s = body.string;
     NSString *wanted = normalizedParagraphTextForMatch(match);
@@ -3512,6 +3705,15 @@ static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion,
     }
     if (matches == 0) fail(@"paragraph_not_found", @"No visible paragraph exactly matches afterMatch");
     if (matches > 1) fail(@"ambiguous_paragraph", @"More than one visible paragraph exactly matches afterMatch");
+    return found;
+}
+
+/// Puts `insertion` right after the one paragraph that `match` names by its visible text, taking
+/// that paragraph's style, as the engine's after-match link does. No match, or several, refuses.
+static void insertAfterMatchingParagraph(id note, NSAttributedString *insertion, NSString *match) {
+    NSAttributedString *body = bodyOf(note);
+    if (!body.length || !insertion.length || !match.length) fail(@"invalid_request", @"note, insertion, and afterMatch are required");
+    NSRange found = resolveAfterMatchingParagraph(note, match);
     NSMutableAttributedString *styled = [insertion mutableCopy];
     if (found.length && found.location < body.length) {
         id style = [body attribute:paragraphStyleKey() atIndex:found.location effectiveRange:nil];
@@ -3530,6 +3732,13 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         requireFolder(note, args[@"folderIdentifier"]);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
         if ([note objectID] == [target objectID] || [noteURI(note) isEqualToString:noteURI(target)]) fail(@"invalid_target", @"A note cannot link to itself.");
+        if ([args[@"dryRun"] boolValue]) {
+            // A preview: the checks above and the after-match resolution, without creating
+            // the link attachment or writing anything.
+            NSString *dryAfterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
+            if (dryAfterMatch.length) (void)resolveAfterMatchingParagraph(note, dryAfterMatch);
+            return @{ @"id" : nn(noteURI(note)), @"targetUrl" : nn(deepLink(target)), @"placement" : dryAfterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : dryAfterMatch.length ? dryAfterMatch : (id)[NSNull null], @"dryRun" : @YES };
+        }
         Class ia = cls(@"ICInlineAttachment");
         id inlineAtt = nil;
         SEL s3 = SEL_(newLinkAttachmentToNote:fromNote:parentAttachment:);
@@ -3598,6 +3807,12 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         NSData *metadata = dataFromBase64(args[@"cardMetadata"]);
         BOOL card = [args[@"card"] boolValue] && metadata.length > 0;
         NSString *afterMatch = [args[@"afterMatch"] isKindOfClass:[NSString class]] ? args[@"afterMatch"] : nil;
+        if ([args[@"dryRun"] boolValue]) {
+            // A preview: the checks above and the after-match resolution, without creating
+            // the link (or its card attachment) or writing anything.
+            if (afterMatch.length) (void)resolveAfterMatchingParagraph(note, afterMatch);
+            return @{ @"id" : nn(noteURI(note)), @"url" : nn(url.absoluteString), @"kind" : [args[@"card"] boolValue] ? @"card" : @"link", @"placement" : afterMatch.length ? @"afterMatch" : @"end", @"afterMatch" : afterMatch.length ? afterMatch : (id)[NSNull null], @"dryRun" : @YES };
+        }
         NSMutableAttributedString *add = [NSMutableAttributedString new];
         if (!afterMatch.length) {
             NSAttributedString *sep = separatorFor(bodyOf(note));

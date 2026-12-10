@@ -1,14 +1,14 @@
 # Fork notes
 
 This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/iMCP).
-`origin` is `oliverames/imcp_plus` (formerly `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
+`origin` is `oliverames/iMCP-plus` (formerly `oliverames/imcp_plus`, then `oliverames/iMCP`); `upstream` is `mattt/iMCP`.
 
 ## Where things live
 
 | Folder (beside this checkout) | What it is | Public |
 |---|---|---|
 | `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
-| `../engines` | Assembles the Notes and Mail engines that iMCP Helper runs; builds read `../engines/dist` | no |
+| `../engines` | Used to assemble the Notes and Mail engines iMCP Helper ran; the current assembly carries none (builds still read `../engines/dist`) | no |
 | `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
 | `../research` | Dated research notes and finished plans | no |
 | `../iMCP-worktrees`, `../engines-worktrees` | Worktrees for branches | - |
@@ -18,7 +18,7 @@ This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/i
 | `../iMCP-assets`, `../iMCP-screenshots` | Icon sources and screenshots | - |
 
 Session notes go in this repository's `WORKLOG.md`, newest first.
-Open work is in GitHub issues: `oliverames/iMCP` for the app, `oliverames/imcp-engines` for the engines.
+Open work is in GitHub issues: `oliverames/iMCP-plus` for the app, `oliverames/imcp-engines` for the engines.
 
 ## Private APIs stay on the fork
 
@@ -26,11 +26,16 @@ Apple's private frameworks and private API use belong to this fork only:
 
 - **NotesShared** ("NotesKit"): `notes_structure`, `notes_native_tags`, `notes_pin`,
   `notes_checklist`, `notes_table`, `notes_link`, `notes_append_rich`,
-  `notes_edit`, `notes_create_markdown`, and the home-relative-path entitlement that goes with them.
+  `notes_edit`, `notes_create_markdown`, `notes_recover`, `notes_status`,
+  `notes_stored_transcript`, `notes_list_drawings`, `notes_sync_nudge`,
+  `notes_sync_push`, `notes_create_smart_folder`, `notes_delete_smart_folder`,
+  `notes_paragraph_link`, `notes_paragraph_links`, `notes_paragraph_link_status`,
+  and the home-relative-path entitlement that goes with them.
 - **ReminderKit**: `reminders_tags`, `reminders_add_link`, `reminders_flag`,
   `reminders_get_private`, `reminders_sections`, `reminders_subtasks`,
   `reminders_list_appearance`, `reminders_groups`, `reminders_smart_lists`,
-  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_recently_deleted`,
+  `reminders_templates`, `reminders_restore`, `reminders_list_sharing`, `reminders_list_pin`,
+  `reminders_sharees`, `reminders_recently_deleted`,
   `reminders_flagged`, `reminders_urgent`, `reminders_assign`, `reminders_early_reminder`,
   `reminders_messaging_contact`, `reminders_attachments`, `reminders_attachment_add`, `reminders_move`,
   `reminders_smart_list_items`, `reminders_smart_filter_preview`, `reminders_export`, `reminders_import`,
@@ -42,12 +47,16 @@ AppleScript, and the rest). When a branch has a private commit, that commit stay
 
 ## One privileged helper
 
-One privileged iMCP helper holds every permission iMCP needs, Home included, bundled
-inside `iMCP.app`. New protected work goes into that helper.
+One privileged iMCP helper holds the permissions iMCP needs outside the sandbox,
+bundled inside `iMCP.app`. New protected work goes into that helper. A build signed
+with a team that has the HomeKit capability carries Home in it; the public download's
+helper has no HomeKit entitlement, and its Home tools explain that and change nothing.
 
-Full Notes and Mail control comes from engines that the helper runs
-as child processes. They are assembled outside the repository, in `../engines`.
-Reminders has no engine since M8: the app does that work itself, in the sandbox.
+Notes and Mail control is native in the app. The engines that used to be assembled
+outside the repository in `../engines` are retired: every tool they offered is covered by
+a native tool, and a call to an old name is refused with its replacements. No build
+bundles engines now. Reminders has no engine since M8: the app does that work itself,
+in the sandbox.
 
 ## Invariants
 
@@ -59,7 +68,7 @@ Reminders has no engine since M8: the app does that work itself, in the sandbox.
 - Upstream's Photos service is off by default, and the dev bootstrap leaves it off.
 - Upstream work goes through PRs from `oliverames` branches to `mattt/iMCP`.
 - Coordination: `mattt/iMCP#364` (upstream review order and findings) and
-  `oliverames/iMCP#12` (fork tracking).
+  `oliverames/iMCP-plus#12` (fork tracking).
 - `TopoText` is pinned to Mattt's 0.4.1 upstream release.
 - Approvals are Mattt's per-service **Allow tools that make changes** plus the single
   **Approve automatically** switch (`Unattended`). There are no global approval modes.
@@ -86,8 +95,8 @@ The fork carries work that is not going upstream:
 - **Notes editing through scripting**: `NotesWriting`, `NotesWriteTools`,
   `NotesOrganize`, `NotesOrganizeTools`, `NotesExport`, `NotesWrite`. Mattt
   declined the edit layer and is building a TopoText edit engine instead.
-- **Safari**: `Safari`, `SafariBookmarksFile`, `SafariScripting`. Mattt has his
-  own Safari service in progress.
+- **Safari**: `Safari`, `SafariBookmarksFile`, `SafariLibrary`, `SafariScripting`,
+  `SafariTabs`. Mattt has his own Safari service in progress.
 - **Music playlist writes**: `MusicPlaylistWrites`. Mattt gave another
   contributor the first shot at the write side. The tools follow the Music
   service's "Allow tools that make changes" switch, with no setting of their own.
@@ -96,12 +105,12 @@ The fork carries work that is not going upstream:
   `oliverames/libtailscale` pin), OAuth 2.1 (`OAuthAuthority`, `OAuthEndpoints`,
   `OAuthGrant`, `ClientMetadataFetcher`, `AccessToken`), and Tailscale remote
   access (`TailscalePolicyAccess`, the HTTP transport, `RemoteAccessChecklist`).
-- **iOS**: the whole app (`iOS/`, `iOSWidgets/`), mobile sync and Approve on
-  iPhone (`Mobile`, `MobileCache`, `MobileApprovals`, `RemoteApprovals`,
-  `MobileActivity`), and the dev bootstrap (`DevBootstrap`,
+- **iOS**: the whole app (`iOS/`, `iOSWidgets/`), mobile sync (Health, Alarms, and
+  Device) and Approve on iPhone (`Mobile`, `MobileCache`, `MobileApprovals`,
+  `RemoteApprovals`, `MobileActivity`), and the dev bootstrap (`DevBootstrap`,
   `GeneratedBootstrapSecrets`).
 - **Menu bar**: the custom status item and panel (`MenuStructure`,
-  `MenuBarPanel`, `MenuBarView`, `MenuBarController`). Mattt declined it in
+  `MenuBarController`, whose `MenuPanel` is the panel). Mattt declined it in
   #382 because it collides with #316.
 - **DEV app icon**: `App/AppIconDev.icon`, the blueprint version. The release icon,
   `App/AppIcon.icon`, is offered upstream in #407 and replaces upstream's
@@ -112,7 +121,7 @@ The fork carries work that is not going upstream:
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
-  the engine tools appended to Notes and Mail, and `Scripts/embed-engines.sh`.
+  the retired Notes and Mail engine maps, and `Scripts/embed-engines.sh`.
 - **Terminal tools**: `Shared/Terminal/`, `Terminal`, `TerminalCommand` and
   `TerminalSettingsView`. They run in the unsandboxed helper and use a private
   call to keep iMCP's permissions away from a program.
@@ -148,8 +157,10 @@ The fork carries work that is not going upstream:
   read (display names, Settings, alerts, permission prompts, About, README) and its icons use its own glyph, an upright M drawn
   as one continuous line in glass (`m.svg` in each `.icon`, the menu bar icons, `App/PublicIcons`, and the hub's
   `public/` favicons). The Dev icon has a blueprint background with no badge. Its source is
-  `../iMCP-assets/iMCP+ M.icon`. Identifiers stay `iMCP`: bundle IDs, `iMCP.app` and
-  `iMCP Helper.app`, the `iMCP` key in client settings, the MCP server name, and the `iMCP on <Mac>` Bonjour name
+  `../iMCP-assets/iMCP+ M.icon`. Bundle IDs are `com.amesconsulting.imcp.*` (the Mac app is
+  `com.amesconsulting.imcp.mac`, the helper `com.amesconsulting.imcp.mac.helper`, iOS
+  `com.amesconsulting.imcp`). File names stay `iMCP`: `iMCP.app` and `iMCP Helper.app`, the
+  `iMCP` key in client settings, the MCP server name, and the `iMCP on <Mac>` Bonjour name
   the iPhone looks for. On merge, keep iMCP+ in UI text over upstream's iMCP.
 - **Plain wording in the Mac app**: "AI Apps" for the Clients tab, "Let AI Apps Connect"
   for the server switch, "Turn On/Off" for iMCP Helper, and "Replace" for re-rolling a token. On merge,
@@ -175,9 +186,11 @@ Replaced by Mattt's version when upstream ships it:
 - Music playlist writes: until #327 merges.
 - Tailnet HTTP: adopt #308 once it merges. Funnel, Cloudflare Tunnel and OAuth
   stay fork-only until Mattt decides how OAuth is hosted.
-- Notes edits through scripting: `notes_append` and `notes_update` refuse
-  notes with checklists, tags or tables; switch to TopoText's edit engine
-  once it writes.
+- Notes edits through scripting: with Private Notes features off, `notes_append` and
+  `notes_update` refuse notes with links, checklists, tags, tables or attachments; with
+  it on, they go through `notes_edit`'s native path (TopoText's `NoteEditor` plans the
+  edit and Notes' own editor applies it). Switch to TopoText's edit engine itself if it
+  ever writes.
 
 The Approve automatically switch (`Unattended`) stays fork-only and defaults to off for new installs.
 
@@ -185,8 +198,10 @@ The Mac hub stays fork-only, like Cloudflare Tunnel. A Cloudflare Worker at the 
 address routes each request to whichever Mac answers, and the Macs share heartbeats, settings and OAuth grants
 through it (`MacHub.swift`, `PublicSite.swift`). The Worker and its deploy setup are Oliver's personal
 configuration: they live in `../imcp-hub` (a local git repository), and
-the hub's domain and key reach a Mac only through the dev bootstrap. The hub is always on, with no setup
-in Settings; an account flow for other people may come later (oliverames/iMCP#43). Settings → Remote Access shows the hub
+the hub's domain and key reach a Mac through the dev bootstrap or a join code copied from a
+joined Mac. The hub is always on; a bootstrap Mac needs no setup in Settings, and a second
+Mac can join with that join code in Settings > Remote Access. An account flow for other
+people may come later (oliverames/iMCP-plus#43). Settings > Remote Access shows the hub
 on a Mac that joined one. Everywhere else Tailscale is the default: a sign-in sheet turns on
 Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 
@@ -205,14 +220,14 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev
-  bootstrap and with no engines (Reminders is native since M8; the Helper joins public builds with #54), and
+  bootstrap and with no engines (Reminders is native since M8; the Helper ships in public builds), and
   refuses an app that carries the bootstrap or any engine: every archive sets the developer's secrets file aside, builds with the empty one, and puts it
   back, even after a failure. It notarizes (keychain profile, or the Ames Consulting
   App Store Connect key in 1Password), pushes the version commit and tag, signs the appcast with "imcp_plus Sparkle EdDSA"
-  from 1Password, and leaves a draft release on `oliverames/imcp_plus`. Publish it with `VERSION=<x.y.z>
+  from 1Password, and leaves a draft release on `oliverames/iMCP-plus`. Publish it with `VERSION=<x.y.z>
   Scripts/release.sh publish` only after Oliver says so. Apps check
   `https://github.com/oliverames/imcp_plus/releases/latest/download/appcast.xml`; Debug builds and builds with the dev
-  bootstrap (Oliver's Macs, which keep the Notes and Mail engines) never check.
+  bootstrap (Oliver's Macs) never check.
 - An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
   Before pushing, this prints nothing:
   `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP+|Assets/m\.svg|blueprint-grid'`

@@ -142,6 +142,19 @@ final class AccessTokenTests: XCTestCase {
         }
     }
 
+    func testAReadingCopyOfAWriteToolReadsForSiriButCaptureStillDoesNot() {
+        // A call the arguments make a read (a dry run) is asked about as its reading copy.
+        let send = tool("messages_send", readOnly: false)
+        let reading = ToolCallApproval.reading(send)
+        XCTAssertEqual(reading.name, send.name)
+        XCTAssertTrue(reading.annotations.readOnlyHint == true)
+        XCTAssertFalse(SiriToolPolicy.allows(send))
+        XCTAssertTrue(SiriToolPolicy.allows(reading))
+        XCTAssertFalse(
+            SiriToolPolicy.allows(ToolCallApproval.reading(tool("capture_take_picture", readOnly: false)))
+        )
+    }
+
     func testCaptureAndShortcutRunsAreChangesThatAReadOnlyTokenCannotMake() async throws {
         for name in CaptureConfirmation.toolNames.sorted() {
             let capture = Tool(
@@ -630,7 +643,6 @@ final class RemoteAccessBindingTests: XCTestCase {
         }
         let started = await server.respond(to: request(secret: secret), from: first)
         let idleID = try XCTUnwrap(started.headers[HTTPHeaderName.sessionID])
-        // The initialize reply is a stream, and a session with an open stream is never idle.
         await server.streamEnded(sessionID: idleID)
         try await Task.sleep(for: .milliseconds(200))
 
@@ -642,6 +654,61 @@ final class RemoteAccessBindingTests: XCTestCase {
         XCTAssertEqual(gone.statusCode, 404)
         let kept = await server.respond(to: request(secret: secret, sessionID: secondID), from: first)
         XCTAssertEqual(kept.statusCode, 200)
+        await server.closeSessions(forToken: token.id)
+    }
+
+    func testIdleSweepClosesSessionWhoseStreamNeverEnded() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let server = RemoteAccessServer.forTesting(tokenStore: store, idleSessionTimeout: 0.05) { _ in
+            MCP.Server(name: "test", version: "1")
+        }
+        let started = await server.respond(to: request(secret: secret), from: first)
+        let staleID = try XCTUnwrap(started.headers[HTTPHeaderName.sessionID])
+        // The initialize reply is a stream that stays open: the client went away without
+        // ending it (a dead relay eats the keep-alive writes). No requests follow.
+        try await Task.sleep(for: .milliseconds(200))
+
+        let second = await server.respond(to: request(secret: secret), from: first)
+        let secondID = try XCTUnwrap(second.headers[HTTPHeaderName.sessionID])
+        XCTAssertEqual(second.statusCode, 200)
+        let gone = await server.respond(to: request(secret: secret, sessionID: staleID), from: first)
+        XCTAssertEqual(gone.statusCode, 404)
+        let kept = await server.respond(to: request(secret: secret, sessionID: secondID), from: first)
+        XCTAssertEqual(kept.statusCode, 200)
+        await server.closeSessions(forToken: token.id)
+    }
+
+    func testCapacityEvictsTheStalestOpenStreamSessionInsteadOfRefusing() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let server = RemoteAccessServer.forTesting(tokenStore: store) { _ in
+            MCP.Server(name: "test", version: "1")
+        }
+        var sessionIDs: [String] = []
+        for _ in 0 ..< RemoteAccessServer.maximumSessions {
+            let started = await server.respond(to: request(secret: secret), from: first)
+            XCTAssertEqual(started.statusCode, 200)
+            sessionIDs.append(try XCTUnwrap(started.headers[HTTPHeaderName.sessionID]))
+            // Keep the starts ordered in lastActivity even on a fast machine.
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Every established session still reports an open stream, so none is idle-sweepable
+        // by stream state; the next start must evict the stalest instead of refusing.
+        let overflow = await server.respond(to: request(secret: secret), from: first)
+        XCTAssertEqual(overflow.statusCode, 200)
+        let evicted = await server.respond(
+            to: request(secret: secret, sessionID: sessionIDs[0]),
+            from: first
+        )
+        XCTAssertEqual(evicted.statusCode, 404)
+        let second = await server.respond(
+            to: request(secret: secret, sessionID: sessionIDs[1]),
+            from: first
+        )
+        XCTAssertEqual(second.statusCode, 200)
         await server.closeSessions(forToken: token.id)
     }
 

@@ -253,8 +253,8 @@ final class MailIndexTests: XCTestCase {
     func testMailboxesListReadsTheIndexAndAccountMap() async throws {
         let result = try await call("mail_mailboxes_list")
         let mailboxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
-        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["@id"]?.stringValue }, ["V10:2", "V10:1"])
-        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["name"]?.stringValue }, ["Archive", "INBOX"])
+        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["@id"]?.stringValue }, ["V10:1", "V10:2"])
+        XCTAssertEqual(mailboxes.compactMap { $0.objectValue?["name"]?.stringValue }, ["INBOX", "Archive"])
         let account = try XCTUnwrap(mailboxes.first?.objectValue?["account"]?.objectValue)
         XCTAssertEqual(account["@id"], .string(MailFixture.accountID))
         XCTAssertEqual(account["email"], "alice@example.com")
@@ -515,8 +515,8 @@ final class MailIndexTests: XCTestCase {
     func testMailboxListGuessesRoles() async throws {
         let result = try await call("mail_mailboxes_list")
         let mailboxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
-        XCTAssertEqual(mailboxes[0].objectValue?["role"], .string("archive"))
-        XCTAssertEqual(mailboxes[1].objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes[0].objectValue?["role"], .string("inbox"))
+        XCTAssertEqual(mailboxes[1].objectValue?["role"], .string("archive"))
     }
 
     func testSearchViews() async throws {
@@ -1698,6 +1698,41 @@ final class MailTierDTests: XCTestCase {
         XCTAssertFalse(MailMailboxPath.isGmailEmail("me@example.com"))
     }
 
+    func testMailboxURLPathAndAccountDerivation() {
+        // Account URLs keep the engine's host-plus-segments derivation.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "imap://ACCT/INBOX"), "INBOX")
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "imap://ACCT/%5BGmail%5D/All%20Mail"), "[Gmail]/All Mail")
+        XCTAssertEqual(MailAccountsDirectory.accountID(ofURL: "imap://ACCT/INBOX"), "ACCT")
+        // A file URL names the account folder after the version folder and
+        // the mailbox folders after it, with `.mbox` stripped.
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Drafts.mbox"),
+            "Drafts"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.accountID(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Drafts.mbox"),
+            "LOCAL"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Receipts/2026.mbox"),
+            "Receipts/2026"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/Sent%20Messages.mbox"),
+            "Sent Messages"
+        )
+        XCTAssertEqual(
+            MailAccountsDirectory.path(ofURL: "file:///Users/x/Library/Mail/V10/LOCAL/%5BGmail%5D/All%20Mail.mbox"),
+            "[Gmail]/All Mail"
+        )
+        // A file URL with a host names that host as the account.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: "file://ACCT/Drafts.mbox"), "Drafts")
+        XCTAssertEqual(MailAccountsDirectory.accountID(ofURL: "file://ACCT/Drafts.mbox"), "ACCT")
+        // No URL, no derivation.
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: nil), "")
+        XCTAssertNil(MailAccountsDirectory.accountID(ofURL: nil))
+    }
+
     func testAddressing() {
         XCTAssertEqual(MailAddressing.extract("Sender <sender@example.com>"), "sender@example.com")
         XCTAssertEqual(MailAddressing.extract("sender@example.com"), "sender@example.com")
@@ -2456,11 +2491,14 @@ final class MailTierDTests: XCTestCase {
             "mail_messages_archive", "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read",
             "mail_mailboxes_create", "mail_draft_create", "mail_reply_draft", "mail_forward_draft",
             "mail_rule_set_enabled", "mail_template_save", "mail_templates_list",
+            "mail_template_delete", "mail_messages_open",
         ] {
             XCTAssertTrue(names.contains(expected), "missing \(expected)")
         }
         let writeNames = service.writeToolNames
         XCTAssertTrue(writeNames.contains("mail_messages_flag"))
+        XCTAssertTrue(writeNames.contains("mail_template_delete"))
+        XCTAssertTrue(writeNames.contains("mail_messages_open"))
         XCTAssertFalse(writeNames.contains("mail_templates_list"))
         XCTAssertFalse(writeNames.contains("mail_messages_search"))
 
@@ -2486,6 +2524,96 @@ final class MailTierDTests: XCTestCase {
             XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
         }
         XCTAssertTrue(runner.calls.isEmpty)
+    }
+
+    // MARK: template delete and message open (Tier E)
+
+    func testTemplateStoreDelete() throws {
+        let store = MailTemplateStore(directory: tempDirectory().appendingPathComponent("templates"))
+        _ = try store.save(name: "To Go", fields: MailTemplateFields(subject: "Hi"), replace: false)
+        XCTAssertEqual(store.list().count, 1)
+
+        try store.delete("To Go")
+        XCTAssertEqual(store.list().count, 0)
+        XCTAssertThrowsError(try store.load("To Go")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("template_not_found"))
+        }
+        XCTAssertThrowsError(try store.delete("To Go")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("template_not_found"))
+        }
+        XCTAssertThrowsError(try store.delete("has/slash")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("not a template name"))
+        }
+    }
+
+    private func openPayload(runner: FakeMailRunner) async throws -> Value {
+        try await MailMessageWrites.open(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows(), versionURL: nil)
+        )
+    }
+
+    private func openRunner(openFields: [String]) -> FakeMailRunner {
+        let runner = FakeMailRunner()
+        runner.responses = [
+            "listAccounts": [accountsFields()],
+            "messageRows": [candidateFields()],
+            "messageSource": [["Message-ID: <abc123@example.com>\r\n\r\nbody"]],
+            "openMessage": [openFields],
+        ]
+        return runner
+    }
+
+    func testOpenResolvesVerifiesAndOpens() async throws {
+        let runner = openRunner(openFields: ["ok", "Hello", "sender@example.com"])
+        let payload = try await openPayload(runner: runner)
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(payload.objectValue?["opened"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(payload.objectValue?["id"], .string("V10:12:101"))
+        XCTAssertEqual(payload.objectValue?["rowID"], .int(101))
+        XCTAssertEqual(payload.objectValue?["deepLink"], .string("message://abc123@example.com"))
+        XCTAssertEqual(payload.objectValue?["account"], .string("iCloud"))
+        XCTAssertEqual(payload.objectValue?["mailbox"], .string("INBOX"))
+        // Resolve in Mail first, then the opening script re-verifies inside Mail.
+        XCTAssertEqual(runner.handlers, ["listAccounts", "messageRows", "messageSource", "openMessage"])
+        let openCall = runner.calls.last
+        XCTAssertEqual(openCall?.parameters.count, 12)
+        XCTAssertTrue(openCall?.parameters.contains(.string("iCloud")) ?? false)
+        XCTAssertTrue(openCall?.parameters.contains(.string("INBOX")) ?? false)
+        XCTAssertTrue(openCall?.parameters.contains(.string("101")) ?? false)
+    }
+
+    func testOpenRefusesMismatchAndMissing() async throws {
+        let mismatch = openRunner(openFields: ["mismatch", "Other subject", "other@example.com"])
+        do {
+            _ = try await openPayload(runner: mismatch)
+            XCTFail("expected expectation failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("no longer matches"))
+            XCTAssertTrue(error.localizedDescription.contains("nothing was opened"))
+        }
+        XCTAssertEqual(mismatch.handlers.last, "openMessage")
+
+        let missing = openRunner(openFields: ["notfound", "", ""])
+        do {
+            _ = try await openPayload(runner: missing)
+            XCTFail("expected not found")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("nothing was opened"))
+        }
+
+        do {
+            _ = try await MailMessageWrites.open(
+                runner: openRunner(openFields: ["ok", "", ""]),
+                writesEnabled: false,
+                context: MailWriteContext(snapshots: [snapshot()], mailboxes: mailboxRows(), versionURL: nil)
+            )
+            XCTFail("expected writes disabled")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("Allow tools that make changes"))
+        }
     }
 }
 /// Pure Tier B decoding, query-building, and shaping tests.
@@ -3479,5 +3607,2482 @@ private final class MailTierBFixture {
         guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
             throw Failure(message: String(cString: sqlite3_errmsg(writer)))
         }
+    }
+}
+
+// MARK: - mail_run reads (Tier E, engines#10)
+
+/// Extra index tables and rows the Tier B fixture does not carry, added
+/// through a second connection to the same synthetic index.
+extension MailTierBFixture {
+    /// Runs SQL against the fixture index on its own connection.
+    func executeOnIndex(_ sql: String) throws {
+        var connection: OpaquePointer?
+        guard sqlite3_open(version.appendingPathComponent("MailData/Envelope Index").path, &connection) == SQLITE_OK
+        else {
+            throw Failure(message: "The fixture index could not be reopened.")
+        }
+        defer { sqlite3_close(connection) }
+        guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+        }
+    }
+
+    /// The businesses and senders tables (the Tier B fixture carries neither).
+    func createBusinessesAndSendersTables() throws {
+        try executeOnIndex(
+            """
+            CREATE TABLE businesses (address_comment TEXT, domain TEXT, localized_brand_name TEXT, name TEXT);
+            INSERT INTO businesses VALUES ('Acme HQ', 'acme.test', 'Acme', 'Acme Corp'), \
+            ('Globex', 'globex.test', 'Globex', 'Globex Inc'), ('Initech', 'initech.test', 'Initech', 'Initech LLC');
+            CREATE TABLE senders (bucket INTEGER, user_initiated INTEGER, contact_identifier TEXT);
+            INSERT INTO senders VALUES (1, 1, 'contact-one'), (2, 0, 'contact-two');
+            CREATE TABLE sender_addresses (sender INTEGER, address INTEGER);
+            INSERT INTO sender_addresses VALUES (1, 1);
+            """
+        )
+    }
+
+    /// The events table, with one extracted invitation for message 1.
+    func createEventsTable(populated: Bool = true) throws {
+        var sql =
+            "CREATE TABLE events (message_id INTEGER, start_date INTEGER, end_date INTEGER, location TEXT, is_all_day INTEGER, ical_uid TEXT, is_response_requested INTEGER);"
+        if populated {
+            let start = Int(MailFixture.date("2026-03-01T10:00:00Z").timeIntervalSince1970)
+            let end = Int(MailFixture.date("2026-03-01T11:00:00Z").timeIntervalSince1970)
+            sql += " INSERT INTO events VALUES (1, \(start), \(end), 'Corner office', 0, 'evt-1', 1);"
+        }
+        try executeOnIndex(sql)
+    }
+
+    /// Schedules one message with Send Later by its global row.
+    func setSendLaterDate(globalRowID: Int64, date: Date) throws {
+        try executeOnIndex(
+            "UPDATE message_global_data SET send_later_date = \(Int(date.timeIntervalSince1970)) WHERE ROWID = \(globalRowID);"
+        )
+    }
+}
+
+/// The native reads behind the mail_run audit (engines#10 Tier E): the
+/// run-only commands businesses, senders, events, flags, vips,
+/// high-impact, send-later and schema, plus one mailbox's messages.
+final class MailRunReadsTests: XCTestCase {
+    private var fixture: MailTierBFixture!
+    private var service: MailService!
+
+    override func setUpWithError() throws {
+        fixture = try MailTierBFixture()
+        service = MailService(mailDirectoryURL: fixture.root)
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    func testHighImpactList() async throws {
+        let result = try await call("mail_messages_high_impact")
+        XCTAssertEqual(rowIDs(result), [6])
+        XCTAssertEqual(result.objectValue?["count"], .int(1))
+        let row = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["highImpact"], .bool(true))
+    }
+
+    func testSchemaRefusalsOnMinimalFixture() async throws {
+        let minimal = try MailFixture()
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        for (tool, needle) in [
+            ("mail_messages_high_impact", "model_high_impact"),
+            ("mail_messages_send_later", "send_later_date"),
+        ] {
+            do {
+                _ = try await minimalService.call(tool: tool, with: [:])
+                XCTFail("\(tool) must refuse on a schema without the column.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(tool): \(error)")
+            }
+        }
+        withExtendedLifetime(minimal) {}
+    }
+
+    func testSendLaterListByDateAndScope() async throws {
+        let scheduled = MailFixture.date("2026-02-05T09:00:00Z")
+        try fixture.setSendLaterDate(globalRowID: 1005, date: scheduled)
+
+        let result = try await call("mail_messages_send_later")
+        XCTAssertEqual(rowIDs(result), [5])
+        // The engine's send-later list reports the message row itself; the
+        // scheduled date is not one of its row fields, so it is not added here.
+        let row = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["subject"], "Follow up later")
+
+        // The scheduled message is in INBOX, so the Archive scope keeps none.
+        let scoped = try await call("mail_messages_send_later", ["mailbox": "Archive"])
+        XCTAssertEqual(scoped.objectValue?["count"], .int(0))
+    }
+
+    func testSendLaterClauseShapes() throws {
+        let schema = MailIndexSchema(tables: [
+            "messages": ["global_message_id", "mailbox"],
+            "message_global_data": ["send_later_date"],
+            "mailboxes": ["url"],
+        ])
+        let byMailbox = try MailIndexQuery.sendLaterClause(schema: schema, sendLaterMailboxIDs: [7, 9])
+        XCTAssertTrue(byMailbox.sql.contains("mgd.send_later_date IS NOT NULL"))
+        XCTAssertTrue(byMailbox.sql.contains("m.mailbox IN (?, ?)"))
+        XCTAssertEqual(byMailbox.bindings, [.integer(7), .integer(9)])
+
+        let byURL = try MailIndexQuery.sendLaterClause(schema: schema, sendLaterMailboxIDs: [])
+        XCTAssertTrue(byURL.sql.contains("b.url LIKE '%SendLater%'"))
+        XCTAssertEqual(byURL.bindings, [])
+
+        let bare = MailIndexSchema(tables: ["messages": ["global_message_id"]])
+        XCTAssertThrowsError(try MailIndexQuery.sendLaterClause(schema: bare, sendLaterMailboxIDs: [])) { error in
+            XCTAssertTrue(String(describing: error).contains("send_later_date"))
+        }
+    }
+
+    func testEventsTableAndCalendarPart() async throws {
+        try fixture.createEventsTable()
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: multipart/mixed; boundary=b
+
+                --b
+                Content-Type: text/plain; charset=utf-8
+
+                See the attached invitation.
+                --b
+                Content-Type: text/calendar; charset=utf-8
+
+                BEGIN:VCALENDAR
+                BEGIN:VEVENT
+                UID:ics-9
+                SUMMARY:Planning ses
+                 sion
+                DTSTART:20260302T090000Z
+                DTEND:20260302T100000Z
+                LOCATION:Room 2
+                END:VEVENT
+                END:VCALENDAR
+                --b--
+                """
+        )
+
+        let result = try await call("mail_messages_events", ["id": "V10:1:1"])
+        let events = try XCTUnwrap(result.objectValue?["events"]?.arrayValue)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].objectValue?["source"], "table")
+        XCTAssertEqual(events[0].objectValue?["uid"], "evt-1")
+        XCTAssertEqual(events[0].objectValue?["location"], "Corner office")
+        XCTAssertEqual(events[0].objectValue?["start"], "2026-03-01T10:00:00Z")
+        XCTAssertEqual(events[0].objectValue?["responseRequested"], .bool(true))
+        XCTAssertEqual(events[1].objectValue?["source"], "text/calendar")
+        XCTAssertEqual(events[1].objectValue?["uid"], "ics-9")
+        XCTAssertEqual(events[1].objectValue?["summary"], "Planning session")
+        XCTAssertEqual(events[1].objectValue?["location"], "Room 2")
+        XCTAssertEqual(events[1].objectValue?["start"], "20260302T090000Z")
+
+        // A message with no file and no events is partial, never an ok empty list.
+        let missing = try await call("mail_messages_events", ["id": "V10:1:2"])
+        XCTAssertEqual(missing.objectValue?["events"], .array([]))
+        XCTAssertEqual(missing.objectValue?["status"], "partial")
+        XCTAssertEqual(missing.objectValue?["bodyAvailability"], "not_downloaded")
+    }
+
+    func testCalendarVEventParametersAndMissingFields() {
+        let events = MailCalendar.events(
+            inICS: """
+                BEGIN:VCALENDAR
+                BEGIN:VEVENT
+                UID:plain-1
+                DTSTART;TZID=Europe/Rome:20260302T090000
+                END:VEVENT
+                END:VCALENDAR
+                """
+        )
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.objectValue?["uid"], "plain-1")
+        XCTAssertEqual(events.first?.objectValue?["start"], "20260302T090000")
+        XCTAssertEqual(events.first?.objectValue?["summary"], .null)
+        XCTAssertEqual(events.first?.objectValue?["description"], .null)
+        XCTAssertTrue(MailCalendar.events(inICS: "BEGIN:VCALENDAR\nEND:VCALENDAR").isEmpty)
+    }
+
+    func testBusinessesListAndSearch() async throws {
+        // Like the engine, a store whose index has no businesses table refuses
+        // the read by naming the table instead of inventing an empty list.
+        do {
+            _ = try await call("mail_businesses_list")
+            XCTFail("A store without a businesses table must refuse.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("businesses table"), "\(error)")
+        }
+
+        try fixture.createBusinessesAndSendersTables()
+
+        let all = try await call("mail_businesses_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(3))
+        let items = try XCTUnwrap(all.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2, 3])
+        XCTAssertEqual(items.first?.objectValue?["name"], "Acme Corp")
+        XCTAssertEqual(items.first?.objectValue?["domain"], "acme.test")
+
+        let searched = try await call("mail_businesses_list", ["search": "globex"])
+        XCTAssertEqual(searched.objectValue?["count"], .int(1))
+        XCTAssertEqual(searched.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["name"], "Globex Inc")
+
+        let page = try await call("mail_businesses_list", ["limit": 2, "offset": 2])
+        XCTAssertEqual(
+            page.objectValue?["itemListElement"]?.arrayValue?.compactMap { $0.objectValue?["id"]?.intValue },
+            [3]
+        )
+
+        do {
+            _ = try await call("mail_businesses_list", ["limit": 0])
+            XCTFail("A limit of 0 must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("limit must be"))
+        }
+    }
+
+    func testSendersListAndJoinSearch() async throws {
+        try fixture.createBusinessesAndSendersTables()
+
+        let all = try await call("mail_senders_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(2))
+        let items = try XCTUnwrap(all.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(items.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2])
+        XCTAssertEqual(items.first?.objectValue?["bucket"], .int(1))
+        XCTAssertEqual(items.first?.objectValue?["userInitiated"], .int(1))
+        XCTAssertEqual(items.last?.objectValue?["userInitiated"], .int(0))
+
+        // Alice matches only through the sender_addresses join (address row 1).
+        let byAddress = try await call("mail_senders_list", ["search": "alice@example.com"])
+        XCTAssertEqual(byAddress.objectValue?["count"], .int(1))
+        XCTAssertEqual(byAddress.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["id"], .int(1))
+
+        let byContact = try await call("mail_senders_list", ["search": "contact-two"])
+        XCTAssertEqual(byContact.objectValue?["count"], .int(1))
+        XCTAssertEqual(byContact.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue?["id"], .int(2))
+    }
+
+    func testStoreSchemaCensus() async throws {
+        let result = try await call("mail_index_schema")
+        XCTAssertEqual(result.objectValue?["status"], "ok")
+        let store = try XCTUnwrap(result.objectValue?["store"]?.objectValue)
+        XCTAssertEqual(store["version"], .string("V10"))
+        XCTAssertEqual(store["schema"], .string("4"))
+        XCTAssertEqual(store["uuid"], .string(MailTierBFixture.storeUUID))
+        XCTAssertEqual(store["writeGeneration"], .null)
+
+        let properties = try XCTUnwrap(result.objectValue?["properties"]?.objectValue)
+        XCTAssertEqual(properties["UUID"], .string(MailTierBFixture.storeUUID))
+
+        let tables = try XCTUnwrap(result.objectValue?["tables"]?.objectValue)
+        XCTAssertEqual(tables["messages"]?.objectValue?["count"], .int(6))
+        XCTAssertTrue(
+            tables["message_global_data"]?.objectValue?["columns"]?.arrayValue?
+                .contains(.string("model_high_impact")) ?? false
+        )
+        XCTAssertNil(tables["businesses"])
+
+        let optional = try XCTUnwrap(result.objectValue?["optionalColumns"]?.objectValue)
+        XCTAssertEqual(optional["messages.is_urgent"], .bool(true))
+        XCTAssertEqual(optional["message_global_data.send_later_date"], .bool(true))
+        XCTAssertEqual(optional["events.message_id"], .bool(false))
+
+        let features = try XCTUnwrap(result.objectValue?["features"]?.objectValue)
+        XCTAssertEqual(features["highImpact"], .bool(true))
+        XCTAssertEqual(features["events"], .bool(false))
+        XCTAssertEqual(features["bodyIndex"], .bool(false))
+        XCTAssertEqual(features["biome"], "absent")
+        XCTAssertEqual(result.objectValue?["warnings"], .array([]))
+
+        // An empty events table reports present-but-empty, as the engine does.
+        try fixture.createEventsTable(populated: false)
+        let withEvents = try await call("mail_index_schema")
+        XCTAssertEqual(withEvents.objectValue?["features"]?.objectValue?["events"], "table_present_empty")
+        XCTAssertEqual(withEvents.objectValue?["tables"]?.objectValue?["events"]?.objectValue?["count"], .int(0))
+    }
+
+    func testVipsAndFlagsLists() async throws {
+        try fixture.writePlist(
+            MailPlists.vipsName,
+            [
+                "data": [
+                    "alice@example.com": ["value": ["name": "Alice A"]],
+                    "bob@example.com": [
+                        "value": ["email": "bob@example.com", "name": "Bob B", "tier": NSNumber(value: 2)]
+                    ],
+                ]
+            ]
+        )
+        try fixture.writePlist(
+            MailPlists.vipMailboxesName,
+            ["data": ["vip-box": ["value": ["MailboxUnreadCount": NSNumber(value: 3)]]]]
+        )
+
+        let vips = try await call("mail_vips_list")
+        XCTAssertEqual(vips.objectValue?["count"], .int(2))
+        let entries = try XCTUnwrap(vips.objectValue?["vips"]?.arrayValue)
+        let alice = try XCTUnwrap(
+            entries.first { $0.objectValue?["email"] == .string("alice@example.com") }?.objectValue
+        )
+        XCTAssertEqual(alice["name"], "Alice A")
+        let bob = try XCTUnwrap(entries.first { $0.objectValue?["email"] == .string("bob@example.com") }?.objectValue)
+        XCTAssertEqual(bob["raw"]?.objectValue?["tier"], .int(2))
+        let boxes = try XCTUnwrap(vips.objectValue?["vipMailboxes"]?.arrayValue)
+        XCTAssertEqual(boxes.first?.objectValue?["mailbox"], "vip-box")
+        XCTAssertEqual(boxes.first?.objectValue?["unreadCount"], .int(3))
+
+        try fixture.writePlist(
+            MailPlists.flagMailboxesName,
+            [
+                "data": [
+                    "flag-2": ["value": ["MailboxUnreadCount": NSNumber(value: 5)]],
+                    "flag-1": ["value": ["MailboxUnreadCount": NSNumber(value: 2)]],
+                ]
+            ]
+        )
+        let flags = try await call("mail_flags_list")
+        let flagItems = try XCTUnwrap(flags.objectValue?["flags"]?.arrayValue)
+        XCTAssertEqual(flagItems.compactMap { $0.objectValue?["id"]?.intValue }, [1, 2])
+        XCTAssertEqual(flagItems.map { $0.objectValue?["unreadCount"] }, [.int(2), .int(5)])
+        XCTAssertEqual(flagItems.first?.objectValue?["key"], "flag-1")
+    }
+
+    func testPlistDecodersForVipsAndFlags() {
+        let listed = MailPlists.vips(
+            in: [
+                ["email": "a@x.test", "name": "A"],
+                "b@x.test",
+            ] as [Any]
+        )
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertEqual(listed.first?.objectValue?["email"], "a@x.test")
+        XCTAssertEqual(listed.last?.objectValue?["email"], "b@x.test")
+
+        let boxes = MailPlists.vipMailboxes(in: ["box": NSNumber(value: 4)])
+        XCTAssertEqual(boxes.first?.objectValue?["unreadCount"], .int(4))
+
+        let flags = MailPlists.flagMailboxes(in: [
+            "mailboxes": [
+                "flag-2": ["MailboxUnreadCount": NSNumber(value: 5)],
+                "other": NSNumber(value: 1),
+            ]
+        ])
+        XCTAssertEqual(flags.map { $0.objectValue?["id"] }, [.int(2), .null])
+
+        let named = MailPlists.applyFlagNames(
+            flags: flags,
+            prefs: ["FlagNames": ["2": "Blue", "other": "Custom"]]
+        )
+        XCTAssertEqual(named.first?.objectValue?["name"], "Blue")
+        XCTAssertEqual(named.first?.objectValue?["nameSource"], "prefs")
+        XCTAssertEqual(named.last?.objectValue?["name"], "Custom")
+        XCTAssertEqual(
+            MailPlists.applyFlagNames(flags: flags, prefs: nil),
+            flags
+        )
+    }
+
+    func testInMailboxList() async throws {
+        let inbox = try await call("mail_messages_in_mailbox", ["mailbox": "INBOX"])
+        // Newest first; the deleted message 3 is not listed. Message 4 sits
+        // in Archive but carries an INBOX label, so the mailbox scope keeps
+        // it, as the engine's label membership does.
+        XCTAssertEqual(rowIDs(inbox), [6, 2, 1, 5, 4])
+
+        let threads = try await call(
+            "mail_messages_in_mailbox",
+            ["mailbox": "INBOX", "threads": true, "limit": 1]
+        )
+        XCTAssertEqual(threads.objectValue?["count"], .int(3))
+        let firstThread = try XCTUnwrap(threads.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(firstThread["conversationId"], .int(300))
+
+        do {
+            _ = try await call("mail_messages_in_mailbox", [:])
+            XCTFail("A missing mailbox must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("mailbox is required"))
+        }
+        do {
+            _ = try await call("mail_messages_in_mailbox", ["mailbox": "No Such Mailbox"])
+            XCTFail("An unknown mailbox must fail.")
+        } catch {
+            XCTAssertFalse(String(describing: error).isEmpty)
+        }
+    }
+
+    private func call(_ tool: String, _ arguments: [String: Value] = [:]) async throws -> Value {
+        let result = try await service.call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func rowIDs(_ result: Value) -> [Int64] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
+        }
+    }
+}
+
+// MARK: - Tier E: folder grant, rule writes, status permissions (engines#10)
+
+/// The read-write Mail folder grant and what it unlocks, over temporary
+/// folders and throwaway defaults suites only — no real Mail data is touched.
+/// The seam mirrors the Notes Downloads grant tests: a grant injected with
+/// its own defaults and expected folder.
+final class MailTierEGrantTests: XCTestCase {
+    private func tempFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailTierEGrant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    private func grant(at folder: URL) throws -> MailDirectoryGrant {
+        let suite = "imcp-mail-grant-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        return MailDirectoryGrant(defaults: defaults, expectedFolder: folder)
+    }
+
+    private func canonicalPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    func testGrantLevelsResolutionAndRegrant() throws {
+        let folder = try tempFolder()
+        let grant = try self.grant(at: folder)
+
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertNil(grant.accessLevel)
+        XCTAssertThrowsError(try grant.resolvedURL()) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .notGranted)
+        }
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .notGranted)
+        }
+
+        // A fresh grant is read-write; it resolves and opens its scope.
+        try grant.storeGrant(for: folder, accessLevel: .readWrite)
+        XCTAssertTrue(grant.hasGrant)
+        XCTAssertEqual(grant.accessLevel, .readWrite)
+        XCTAssertTrue(grant.ruleWritesAllowed)
+        let (resolved, _) = try grant.resolvedURL()
+        XCTAssertEqual(canonicalPath(resolved), canonicalPath(folder))
+        XCTAssertEqual(canonicalPath(try grant.withAccess { $0 }), canonicalPath(folder))
+
+        // Re-granting read-only records the lower level and blocks rule writes.
+        try grant.storeGrant(for: folder, accessLevel: .readOnly)
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertFalse(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+
+        grant.removeGrant()
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertNil(grant.accessLevel)
+    }
+
+    func testLegacyReadOnlyBookmarkWithoutCompanionKey() throws {
+        let folder = try tempFolder()
+        let suite = "imcp-mail-grant-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        // The pre-read-write grant: read-only bookmark data, no companion key.
+        let data = try folder.bookmarkData(
+            options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        defaults.set(data, forKey: MailDirectoryGrant.defaultsKey)
+        let grant = MailDirectoryGrant(defaults: defaults, expectedFolder: folder)
+
+        // Reads keep working; only rule writes see the read-only level.
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertFalse(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+
+        // Renewal preserves the legacy level instead of upgrading silently.
+        let (url, _) = try grant.resolvedURL()
+        grant.renewIfStale(url, isStale: true)
+        XCTAssertEqual(grant.accessLevel, .readOnly)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+    }
+
+    func testGrantRefusesWrongFolderAndRenewalPreservesReadWrite() throws {
+        let folder = try tempFolder()
+        let elsewhere = try tempFolder()
+        let grant = try self.grant(at: folder)
+
+        XCTAssertThrowsError(try grant.storeGrant(for: elsewhere, accessLevel: .readWrite)) {
+            XCTAssertEqual($0 as? MailDirectoryGrant.Failure, .wrongFolder)
+        }
+        XCTAssertFalse(grant.hasGrant)
+
+        try grant.storeGrant(for: folder, accessLevel: .readWrite)
+        let (url, _) = try grant.resolvedURL()
+        grant.renewIfStale(url, isStale: true)
+        XCTAssertEqual(grant.accessLevel, .readWrite)
+        XCTAssertTrue(grant.ruleWritesAllowed)
+        XCTAssertEqual(canonicalPath(try grant.resolvedURL().url), canonicalPath(folder))
+    }
+
+    // MARK: rule writes through the grant seam
+
+    /// A synthetic Mail folder: `<root>/V10/MailData` with rules and an
+    /// active-state plist holding rule r1 off, with a sibling key to preserve.
+    private func ruleFolder(rules: [[String: Any]]) throws -> URL {
+        let root = try tempFolder()
+        let mailData = root.appendingPathComponent("V10/MailData")
+        try FileManager.default.createDirectory(at: mailData, withIntermediateDirectories: true)
+        func write(_ name: String, _ object: Any) throws {
+            try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
+                .write(to: mailData.appendingPathComponent(name))
+        }
+        try write(MailPlists.syncedRulesName, rules)
+        try write(MailPlists.unsyncedRulesName, [] as [Any])
+        try write(MailPlists.rulesActiveStateName, ["data": ["r1": ["value": false, "other": 7] as [String: Any]]])
+        return root
+    }
+
+    private func activeValue(in root: URL) throws -> NSNumber? {
+        let url = root.appendingPathComponent("V10/MailData").appendingPathComponent(MailPlists.rulesActiveStateName)
+        let data = try Data(contentsOf: url)
+        let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        let entry = (plist?["data"] as? [String: Any])?["r1"] as? [String: Any]
+        return entry?["value"] as? NSNumber
+    }
+
+    func testRuleWriteRefusesReadOnlyGrantAndWritesWithReadWriteGrant() throws {
+        let root = try ruleFolder(rules: [
+            ["RuleName": "Receipts", "RuleId": "r1", "Enabled": false] as [String: Any]
+        ])
+        let grant = try self.grant(at: root)
+        try grant.storeGrant(for: root, accessLevel: .readOnly)
+        let service = MailService(mailDirectoryURL: root, directoryGrant: grant)
+
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Receipts", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_not_writable"))
+            XCTAssertTrue(error.localizedDescription.contains("read-only"))
+            XCTAssertTrue(error.localizedDescription.contains("Settings"))
+            XCTAssertTrue(error.localizedDescription.contains("read-write"))
+        }
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, false)
+
+        // The same service, re-granted read-write in Settings, writes and verifies.
+        try grant.storeGrant(for: root, accessLevel: .readWrite)
+        let result = try service.setRuleEnabled(name: "Receipts", enabled: true)
+        XCTAssertEqual(result.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(result.objectValue?["enabled"], .bool(true))
+        XCTAssertEqual(result.objectValue?["verified"], .bool(true))
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, true)
+        // The entry's sibling key survived the atomic replace.
+        let activeURL = root.appendingPathComponent("V10/MailData")
+            .appendingPathComponent(MailPlists.rulesActiveStateName)
+        let plist =
+            try PropertyListSerialization.propertyList(from: Data(contentsOf: activeURL), options: [], format: nil)
+            as? [String: Any]
+        let entry = (plist?["data"] as? [String: Any])?["r1"] as? [String: Any]
+        XCTAssertEqual((entry?["other"] as? NSNumber)?.intValue, 7)
+    }
+
+    func testRuleWriteRefusesMissingAndDuplicateNames() throws {
+        let root = try ruleFolder(rules: [
+            ["RuleName": "Receipts", "RuleId": "r1", "Enabled": false] as [String: Any],
+            ["RuleName": "Receipts", "RuleId": "r2", "Enabled": false] as [String: Any],
+        ])
+        let grant = try self.grant(at: root)
+        try grant.storeGrant(for: root, accessLevel: .readWrite)
+        let service = MailService(mailDirectoryURL: root, directoryGrant: grant)
+
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Receipts", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_ambiguous"))
+        }
+        XCTAssertThrowsError(try service.setRuleEnabled(name: "Missing", enabled: true)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("rule_not_found"))
+        }
+        XCTAssertEqual(try activeValue(in: root)?.boolValue, false)
+    }
+
+    func testRuleToggleDefaultRefusalNamesRegrant() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MailTierEGrant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("RulesActiveState.plist")
+        let stored: [String: Any] = ["data": ["rule-1": ["value": true] as [String: Any]]]
+        try PropertyListSerialization.data(fromPropertyList: stored, format: .xml, options: 0).write(to: url)
+
+        XCTAssertThrowsError(
+            try MailRuleToggle.apply(
+                activePlist: stored,
+                activeURL: url,
+                ruleID: "rule-1",
+                enabled: false,
+                isWritable: false
+            )
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("read-only"))
+            XCTAssertTrue(error.localizedDescription.contains("Settings"))
+            XCTAssertTrue(error.localizedDescription.contains("read-write"))
+        }
+    }
+
+    // MARK: status shaping
+
+    func testMailStatusPermissionsAccessLevelAndIndexVerdict() {
+        let report = MailStatus.report(
+            readable: true,
+            indexPresent: true,
+            storeName: "V10",
+            mailboxCount: 3,
+            permissions: MailPermissions(fullDiskAccess: "authorized", automation: "denied"),
+            accessLevel: "read-write"
+        )
+        XCTAssertEqual(report.objectValue?["accessLevel"], .string("read-write"))
+        let permissions = report.objectValue?["permissions"]?.objectValue
+        XCTAssertEqual(permissions?["fullDiskAccess"], .string("authorized"))
+        XCTAssertEqual(permissions?["automation"], .string("denied"))
+        let features = report.objectValue?["features"]?.objectValue
+        XCTAssertEqual(features?["ruleToggle"]?.objectValue?["available"], .bool(true))
+        let bodyIndexReason = features?["bodyIndex"]?.objectValue?["reason"]?.stringValue ?? ""
+        XCTAssertTrue(bodyIndexReason.contains("on demand"))
+        XCTAssertTrue(bodyIndexReason.contains("index build/update/drop"))
+        let checks = report.objectValue?["checks"]?.arrayValue ?? []
+        let automation = checks.first { $0.objectValue?["name"] == .string("Automation (Mail)") }
+        XCTAssertEqual(automation?.objectValue?["status"], .string("failed"))
+        XCTAssertTrue(automation?.objectValue?["fix"]?.stringValue?.contains("Automation") ?? false)
+
+        // Defaults: nothing checked, grant read-only — rule writes say why not.
+        let bare = MailStatus.report(readable: true, indexPresent: true, storeName: "V10", mailboxCount: 3)
+        XCTAssertEqual(bare.objectValue?["accessLevel"], .string("read"))
+        XCTAssertEqual(bare.objectValue?["permissions"]?.objectValue?["automation"], .string("unknown"))
+        let bareFeatures = bare.objectValue?["features"]?.objectValue
+        XCTAssertEqual(bareFeatures?["ruleToggle"]?.objectValue?["available"], .bool(false))
+        XCTAssertTrue(
+            bareFeatures?["ruleToggle"]?.objectValue?["reason"]?.stringValue?.contains("read-write") ?? false
+        )
+    }
+}
+// MARK: - Read-parity slice (engines#10 Mail remainders)
+
+/// Pure query-language tests, ported from the engine's `test_query.py`
+/// (Federico Viticci, MIT licensed) onto the native compiler.
+final class MailQueryPureTests: XCTestCase {
+    private func context(schema: MailIndexSchema) -> MailQueryContext {
+        MailQueryContext(
+            schema: schema,
+            resolveMailbox: { token in token.lowercased() == "inbox" || token == "2" ? [2] : [5] },
+            resolveAccount: { _ in [2, 5] },
+            resolveLabel: { _ in [5] },
+            vipAddresses: ["vip@example.test"],
+            junkMailboxIDs: [6],
+            draftMailboxIDs: [3],
+            now: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+    }
+
+    private func fullSchema() -> MailIndexSchema {
+        MailIndexSchema(tables: [
+            "messages": [
+                "flags", "read", "flagged", "deleted", "size", "date_received", "mailbox", "sender", "subject",
+                "unsubscribe_type", "is_urgent", "global_message_id", "summary",
+            ],
+            "subjects": ["subject"],
+            "addresses": ["address", "comment"],
+            "recipients": ["message", "address", "type"],
+            "attachments": ["message", "name"],
+            "message_global_data": [
+                "model_category", "model_subcategory", "model_high_impact", "category_is_temporary",
+                "generated_summary",
+            ],
+            "labels": ["message_id", "mailbox_id"],
+            "events": ["message_id"],
+            "message_rich_links": ["global_message_id"],
+            "server_messages": ["junk_level", "message"],
+        ])
+    }
+
+    func testTokenizeNegationAndQuoting() throws {
+        let tokens = try MailQuery.tokenize("-from:alice subject:\"foo bar\" -\"exact phrase\" leftover")
+        let kinds = tokens.map { "\($0.kind)|\(($0.kind.filterLabel))|\($0.value)|\($0.negated)" }
+        XCTAssertTrue(kinds.contains("filter(\"from\")|from|alice|true"))
+        XCTAssertTrue(kinds.contains("filter(\"subject\")|subject|foo bar|false"))
+        XCTAssertTrue(kinds.contains("text||exact phrase|true"))
+        XCTAssertTrue(kinds.contains("text||leftover|false"))
+    }
+
+    func testUnknownTokenIsInvalidQuery() {
+        XCTAssertThrowsError(try MailQuery.tokenize("from:a foo:bar")) { error in
+            XCTAssertTrue(String(describing: error).contains("invalid_query"))
+            XCTAssertTrue(String(describing: error).contains("unknown token: foo"))
+        }
+        for query in [
+            "is:nope", "has:banana", "category:blue", "subcategory:sparkle", "larger:lots", "before:2026-13-40",
+            "newer-than:soon", "-", "\"unterminated", "from:",
+        ] {
+            XCTAssertThrowsError(try MailQuery.compile(query, context: context(schema: fullSchema())), query) { error in
+                XCTAssertTrue(
+                    String(describing: error).contains("invalid_query"),
+                    "\(query): \(error)"
+                )
+            }
+        }
+    }
+
+    func testEveryTokenCompilesParameterized() throws {
+        let query =
+            "from:sender@example.test sender:x to:widget cc:copy subject:\"Hello Widget\" "
+            + "category:primary subcategory:personal mailbox:inbox in:2 label:all "
+            + "account:widget is:unread is:read is:flagged is:vip is:urgent is:time-sensitive "
+            + "is:high-impact is:temporary is:uncategorized is:draft is:answered is:forwarded is:junk "
+            + "has:attachment has:link has:summary has:ics has:unsubscribe "
+            + "filename:photo larger:1k smaller:5mb before:2026-09-01 after:2026-09-01 on:2026-09-01 "
+            + "newer-than:7d older-than:2w -is:read \"quoted phrase\" invoice"
+        let compiled = try MailQuery.compile(query, context: context(schema: fullSchema()))
+        let sql = compiled.clause
+        XCTAssertTrue(sql.contains("?"))
+        XCTAssertFalse(sql.contains("sender@example.test"))
+        XCTAssertFalse(sql.contains("Hello Widget"))
+        XCTAssertFalse(sql.contains("invoice"))
+        XCTAssertEqual(compiled.bindings.count, sql.filter { $0 == "?" }.count)
+        XCTAssertTrue(compiled.freeText.contains("quoted phrase"))
+        XCTAssertTrue(compiled.freeText.contains("invoice"))
+    }
+
+    func testDateBoundariesUseParams() throws {
+        let compiled = try MailQuery.compile("on:2026-09-01", context: context(schema: fullSchema()))
+        XCTAssertTrue(compiled.clause.contains("date_received >="))
+        XCTAssertEqual(compiled.bindings.count, 2)
+        guard case .integer(let start) = compiled.bindings[0], case .integer(let end) = compiled.bindings[1] else {
+            return XCTFail("date bounds must bind as integers")
+        }
+        let bounds = try MailQuery.localDayBounds("2026-09-01")
+        XCTAssertEqual(start, bounds.start)
+        XCTAssertEqual(end, bounds.end)
+        XCTAssertEqual(end - start, 86_400)
+        let before = try MailQuery.compile("before:2026-09-01", context: context(schema: fullSchema()))
+        XCTAssertEqual(before.bindings, [.integer(start)])
+    }
+
+    func testSizeSuffixesAndAges() throws {
+        XCTAssertEqual(try MailQuery.parseSize("10k"), 10_000)
+        XCTAssertEqual(try MailQuery.parseSize("1mb"), 1_000_000)
+        XCTAssertEqual(try MailQuery.parseSize("1KiB"), 1_024)
+        XCTAssertEqual(try MailQuery.parseSize("500"), 500)
+        XCTAssertEqual(try MailQuery.parseAge("7d"), 7 * 86_400)
+        XCTAssertEqual(try MailQuery.parseAge("2w"), 14 * 86_400)
+        XCTAssertEqual(try MailQuery.parseAge("1m"), 30 * 86_400)
+        let larger = try MailQuery.compile("larger:10k", context: context(schema: fullSchema()))
+        XCTAssertEqual(larger.bindings, [.integer(10_000)])
+        let newer = try MailQuery.compile(
+            "newer-than:7d",
+            context: context(schema: fullSchema())
+        )
+        XCTAssertEqual(newer.bindings, [.integer(1_800_000_000 - 7 * 86_400)])
+    }
+
+    func testMissingOptionalColumnDisablesPredicate() throws {
+        var tables = fullSchema().tables
+        tables["message_global_data"] = ["message_id_header"]
+        tables["messages"] = (tables["messages"] ?? []).filter { $0 != "is_urgent" }
+        let schema = MailIndexSchema(tables: tables)
+        let compiled = try MailQuery.compile(
+            "is:high-impact category:primary is:urgent",
+            context: context(schema: schema)
+        )
+        XCTAssertTrue(compiled.warnings.contains("predicate_disabled:is:high-impact"))
+        XCTAssertTrue(compiled.warnings.contains("predicate_disabled:category"))
+        XCTAssertTrue(compiled.warnings.contains("predicate_disabled:is:urgent"))
+        XCTAssertTrue(compiled.clauses.isEmpty)
+    }
+
+    func testFreeTextIsSubjectLike() throws {
+        let compiled = try MailQuery.compile("Widget", context: context(schema: fullSchema()))
+        XCTAssertTrue(compiled.clause.contains("subjects"))
+        XCTAssertEqual(compiled.bindings, [.text("%Widget%")])
+        XCTAssertFalse(compiled.clause.contains("Widget"))
+    }
+
+    func testBodyModeSendsWordsToTextLists() throws {
+        let compiled = try MailQuery.compile(
+            "invoice -spam is:unread",
+            context: context(schema: fullSchema()),
+            body: true
+        )
+        XCTAssertEqual(compiled.freeText, ["invoice"])
+        XCTAssertEqual(compiled.excludedText, ["spam"])
+        XCTAssertEqual(compiled.clauses.count, 1)
+    }
+
+    func testHTMLTextAndSnippet() {
+        let html = "<p>Hello <b>World</b></p><script>evil()</script><a href=\"https://x.test/a\">link</a> &amp; more"
+        XCTAssertEqual(MailHTMLText.text(in: html), "Hello World\nlink & more")
+        XCTAssertEqual(MailHTMLText.hrefs(in: html), ["https://x.test/a"])
+        let snippet = MailSnippet.make(text: "aaaa bbbb SECRET cccc", terms: ["secret"])
+        XCTAssertTrue(snippet.contains("SECRET"))
+    }
+}
+
+private extension MailQuery.Token.Kind {
+    var filterLabel: String {
+        if case .filter(let key) = self { return key }
+        return ""
+    }
+}
+
+/// Tool tests for the read-parity slice over a synthetic full-schema
+/// store with recipients, rich links, events, server state, labels and
+/// generated summaries, plus a synthetic Accounts4.sqlite behind a
+/// temporary Accounts grant. No live Mail data is touched.
+final class MailReadsTests: XCTestCase {
+    private var fixture: MailReadsFixture!
+    private var service: MailService!
+
+    override func setUpWithError() throws {
+        fixture = try MailReadsFixture()
+        service = MailService(
+            mailDirectoryURL: fixture.root,
+            accountsGrant: try ungrantedAccounts(at: fixture.accountsFolder)
+        )
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    // MARK: helpers
+
+    private func call(
+        _ tool: String,
+        _ arguments: [String: Value] = [:],
+        service: MailService? = nil
+    ) async throws -> Value {
+        let result = try await (service ?? self.service).call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func rowIDs(_ result: Value) -> [Int64] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
+        }
+    }
+
+    private func ungrantedAccounts(at folder: URL) throws -> MailAccountsGrant {
+        let suite = "imcp-mail-accounts-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        return MailAccountsGrant(defaults: defaults, expectedFolder: folder)
+    }
+
+    private func grantedAccounts(at folder: URL) throws -> MailAccountsGrant {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let grant = try ungrantedAccounts(at: folder)
+        try grant.storeGrant(for: folder)
+        return grant
+    }
+
+    private func grantedService() throws -> MailService {
+        try fixture.writeAccountsDB(at: fixture.accountsFolder)
+        return MailService(
+            mailDirectoryURL: fixture.root,
+            accountsGrant: try grantedAccounts(at: fixture.accountsFolder)
+        )
+    }
+
+    /// A multipart message for row 1: plain, HTML with a link, and an
+    /// attachment part, plus a folded header.
+    private func rowOneMIME() -> String {
+        [
+            "Message-ID: <message-1@a.test>",
+            "From: Alice A <alice@a.test>",
+            "To: bob@b.test",
+            "Cc: carol@a.test",
+            "Subject: Quarterly invoice",
+            "X-Custom: one",
+            "\ttwo",
+            "MIME-Version: 1.0",
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain; charset=utf-8",
+            "",
+            "Plain invoice body https://example.test/plain here.",
+            "--b",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            "<p>Html invoice <a href=\"https://example.test/pay\">Pay</a> now.</p>",
+            "--b",
+            "Content-Type: application/octet-stream; name=\"report.txt\"",
+            "Content-Disposition: attachment; filename=\"report.txt\"",
+            "Content-Transfer-Encoding: base64",
+            "",
+            "aGVsbG8=",
+            "--b--",
+            "",
+        ].joined(separator: "\n")
+    }
+
+    // MARK: query search
+
+    func testSearchQueryFilters() async throws {
+        var result = try await call("mail_messages_search", ["query": "from:alice@a.test is:unread"])
+        XCTAssertEqual(rowIDs(result), [6, 1])
+        XCTAssertEqual(result.objectValue?["query"], .string("from:alice@a.test is:unread"))
+
+        result = try await call("mail_messages_search", ["query": "subject:invoice"])
+        XCTAssertEqual(rowIDs(result), [1])
+
+        result = try await call("mail_messages_search", ["query": "promo"])
+        XCTAssertEqual(rowIDs(result), [3])
+
+        result = try await call("mail_messages_search", ["query": "category:updates"])
+        XCTAssertEqual(rowIDs(result), [7])
+
+        result = try await call("mail_messages_search", ["query": "category:uncategorized"])
+        XCTAssertEqual(rowIDs(result), [5, 4])
+
+        result = try await call("mail_messages_search", ["query": "is:draft"])
+        XCTAssertEqual(rowIDs(result), [6, 5])
+
+        result = try await call("mail_messages_search", ["query": "larger:10k"])
+        XCTAssertEqual(rowIDs(result), [3])
+
+        result = try await call("mail_messages_search", ["query": "smaller:2k"])
+        XCTAssertEqual(rowIDs(result), [6, 5])
+
+        result = try await call("mail_messages_search", ["query": "before:2026-01-01"])
+        XCTAssertEqual(rowIDs(result), [4])
+
+        result = try await call("mail_messages_search", ["query": "after:2026-01-21"])
+        XCTAssertEqual(rowIDs(result), [])
+
+        result = try await call("mail_messages_search", ["query": "-is:read from:alice@a.test"])
+        XCTAssertEqual(rowIDs(result), [6, 1])
+
+        result = try await call("mail_messages_search", ["query": "has:attachment"])
+        XCTAssertEqual(rowIDs(result), [1])
+
+        result = try await call("mail_messages_search", ["query": "filename:report"])
+        XCTAssertEqual(rowIDs(result), [1])
+
+        result = try await call("mail_messages_search", ["query": "in:inbox"])
+        XCTAssertEqual(rowIDs(result), [8, 7, 6, 3, 2, 1, 4])
+
+        result = try await call("mail_messages_search", ["query": "account:alice@a.test"])
+        XCTAssertEqual(rowIDs(result), [8, 7, 6, 5, 3, 1, 4])
+
+        result = try await call("mail_messages_search", ["query": "to:bob@b.test"])
+        XCTAssertEqual(rowIDs(result), [1])
+
+        result = try await call("mail_messages_search", ["query": "is:flagged", "sort": "sent"])
+        XCTAssertEqual(rowIDs(result), [2, 1])
+
+        // Threads grouping rides the index conversation paging.
+        let threads = try await call(
+            "mail_messages_search",
+            ["query": "from:alice@a.test", "threads": true]
+        )
+        XCTAssertEqual(threads.objectValue?["count"], .int(2))
+        let threadRows = try XCTUnwrap(threads.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(threadRows.first?.objectValue?["conversationId"], .int(300))
+        XCTAssertEqual(threadRows.first?.objectValue?["count"], .int(2))
+
+        do {
+            _ = try await call("mail_messages_search", ["query": "foo:bar"])
+            XCTFail("An unknown query token must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("invalid_query"))
+        }
+        do {
+            _ = try await call("mail_messages_search", ["query": "is:unread", "sender": "alice"])
+            XCTFail("query beside sender must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("cannot be combined with query"))
+        }
+        do {
+            _ = try await call("mail_messages_search", ["query": "is:unread", "cursor": "x"])
+            XCTFail("query beside cursor must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("cursor"))
+        }
+    }
+
+    func testSearchBodyScan() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@a.test>
+                From: alice@a.test
+                Subject: Quarterly invoice
+                MIME-Version: 1.0
+                Content-Type: text/plain; charset=utf-8
+
+                Invoice total is forty-two dollars.
+                """
+        )
+        try fixture.writeMessage(
+            rowID: 3,
+            mime: """
+                Message-ID: <message-3@a.test>
+                From: carol@a.test
+                Subject: Old promo
+                MIME-Version: 1.0
+                Content-Type: text/plain; charset=utf-8
+
+                Your promo code SECRETWORD inside.
+                """
+        )
+
+        let subjectOnly = try await call("mail_messages_search", ["query": "SECRETWORD"])
+        XCTAssertEqual(rowIDs(subjectOnly), [])
+
+        let scanned = try await call(
+            "mail_messages_search",
+            ["query": "SECRETWORD", "body": true]
+        )
+        XCTAssertEqual(rowIDs(scanned), [3])
+        XCTAssertEqual(scanned.objectValue?["bodySearch"]?.objectValue?["scanned"], .int(8))
+        XCTAssertEqual(scanned.objectValue?["bodySearch"]?.objectValue?["truncated"], .bool(false))
+        let row = try XCTUnwrap(scanned.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertTrue(row["snippet"]?.stringValue?.contains("SECRETWORD") ?? false)
+
+        let filtered = try await call(
+            "mail_messages_search",
+            ["query": "from:carol@a.test SECRETWORD", "body": true]
+        )
+        XCTAssertEqual(rowIDs(filtered), [3])
+
+        let excluded = try await call(
+            "mail_messages_search",
+            ["query": "-SECRETWORD forty-two", "body": true]
+        )
+        XCTAssertEqual(rowIDs(excluded), [1])
+    }
+
+    func testSearchQueryDisabledPredicateOnMinimalStore() async throws {
+        let minimal = try MailFixture()
+        let minimalService = MailService(
+            mailDirectoryURL: minimal.root,
+            accountsGrant: try ungrantedAccounts(at: fixture.accountsFolder)
+        )
+        let result = try await call(
+            "mail_messages_search",
+            ["query": "is:urgent"],
+            service: minimalService
+        )
+        XCTAssertEqual(rowIDs(result), [3, 2, 1, 4])
+        let warnings = result.objectValue?["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertTrue(warnings.contains("predicate_disabled:is:urgent"))
+        XCTAssertNotNil(result.objectValue?["unavailable"]?.objectValue?["is:urgent"])
+    }
+
+    // MARK: inbox and drafts
+
+    func testInboxCategories() async throws {
+        let all = try await call("mail_inbox")
+        XCTAssertEqual(rowIDs(all), [8, 7, 6, 3, 2, 1, 4])
+        XCTAssertEqual(all.objectValue?["count"], .int(7))
+
+        let primary = try await call("mail_inbox", ["category": "primary"])
+        XCTAssertEqual(rowIDs(primary), [8, 6, 2, 1])
+        let primaryRow = try XCTUnwrap(primary.objectValue?["itemListElement"]?.arrayValue?.last?.objectValue)
+        XCTAssertEqual(primaryRow["primaryReason"], .string("category"))
+
+        let transactions = try await call("mail_inbox", ["category": "transactions"])
+        XCTAssertEqual(rowIDs(transactions), [2])
+
+        let promotions = try await call("mail_inbox", ["category": "promotions"])
+        XCTAssertEqual(rowIDs(promotions), [3])
+
+        let updates = try await call("mail_inbox", ["category": "updates"])
+        XCTAssertEqual(rowIDs(updates), [7])
+
+        let uncategorized = try await call("mail_inbox", ["category": "uncategorized"])
+        XCTAssertEqual(rowIDs(uncategorized), [4])
+
+        let widened = try await call(
+            "mail_inbox",
+            ["category": "uncategorized", "all_mailboxes": true]
+        )
+        XCTAssertEqual(rowIDs(widened), [5, 4])
+
+        let accountScoped = try await call(
+            "mail_inbox",
+            ["account": "bob@b.test"]
+        )
+        XCTAssertEqual(rowIDs(accountScoped), [2])
+
+        let unread = try await call("mail_inbox", ["unread": true])
+        XCTAssertEqual(rowIDs(unread), [7, 6, 3, 1])
+
+        do {
+            _ = try await call("mail_inbox", ["category": "sparkle"])
+            XCTFail("An unknown category must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("category must be"))
+        }
+
+        // A store with no category column refuses the named categories.
+        let minimal = try MailFixture()
+        let minimalService = MailService(
+            mailDirectoryURL: minimal.root,
+            accountsGrant: try ungrantedAccounts(at: fixture.accountsFolder)
+        )
+        do {
+            _ = try await call("mail_inbox", ["category": "primary"], service: minimalService)
+            XCTFail("primary on a store without model_category must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("model_category"))
+        }
+    }
+
+    func testDraftsList() async throws {
+        let drafts = try await call("mail_drafts")
+        XCTAssertEqual(rowIDs(drafts), [6, 5])
+        XCTAssertEqual(drafts.objectValue?["count"], .int(2))
+
+        let unread = try await call("mail_drafts", ["unread": true])
+        XCTAssertEqual(rowIDs(unread), [6])
+
+        let threads = try await call("mail_drafts", ["threads": true])
+        XCTAssertEqual(threads.objectValue?["count"], .int(1))
+        let threadRows = try XCTUnwrap(threads.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(threadRows.first?.objectValue?["conversationId"], .int(300))
+        XCTAssertEqual(threadRows.first?.objectValue?["count"], .int(2))
+
+        // No flags column and no drafts mailbox: empty, and the gap named.
+        let minimal = try MailFixture()
+        let minimalService = MailService(
+            mailDirectoryURL: minimal.root,
+            accountsGrant: try ungrantedAccounts(at: fixture.accountsFolder)
+        )
+        let minimalDrafts = try await call("mail_drafts", service: minimalService)
+        XCTAssertEqual(minimalDrafts.objectValue?["count"], .int(0))
+        XCTAssertTrue(
+            minimalDrafts.objectValue?["unavailable"]?.objectValue?["draftFlag"]?.stringValue?
+                .contains("flags") ?? false
+        )
+    }
+
+    // MARK: show and info
+
+    func testShowFullRowAndBody() async throws {
+        try fixture.writeMessage(rowID: 1, mime: rowOneMIME())
+
+        let shown = try await call("mail_show", ["id": "V10:1:1"])
+        XCTAssertEqual(shown.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(shown.objectValue?["subject"], .string("Quarterly invoice"))
+        XCTAssertEqual(shown.objectValue?["flagged"], .bool(true))
+        XCTAssertEqual(shown.objectValue?["category"]?.objectValue?["type"], .string("primary"))
+        XCTAssertEqual(shown.objectValue?["bodyAvailability"], .string("available"))
+        XCTAssertTrue(shown.objectValue?["body"]?.stringValue?.contains("Plain invoice body") ?? false)
+        XCTAssertEqual(shown.objectValue?["bodyFormat"], .string("text"))
+        XCTAssertEqual(shown.objectValue?["emlx"]?.objectValue?["kind"], .string("emlx"))
+        XCTAssertTrue(
+            shown.objectValue?["emlx"]?.objectValue?["path"]?.stringValue?.contains("1.emlx") ?? false
+        )
+        let recipients = try XCTUnwrap(shown.objectValue?["recipients"]?.arrayValue)
+        XCTAssertEqual(recipients.count, 2)
+        XCTAssertEqual(recipients.first?.objectValue?["address"], .string("bob@b.test"))
+        XCTAssertEqual(recipients.first?.objectValue?["type"]?.objectValue?["name"], .string("to"))
+        let attachments = try XCTUnwrap(shown.objectValue?["attachments"]?.arrayValue)
+        XCTAssertTrue(
+            attachments.contains {
+                $0.objectValue?["partId"] == .string("3") && $0.objectValue?["name"] == .string("report.txt")
+            }
+        )
+
+        let html = try await call("mail_show", ["id": "V10:1:1", "html": true])
+        XCTAssertTrue(html.objectValue?["body"]?.stringValue?.contains("<a href=") ?? false)
+        XCTAssertEqual(html.objectValue?["bodyFormat"], .string("html"))
+
+        let byMid = try await call("mail_show", ["id": "mid:<message-1@a.test>"])
+        XCTAssertEqual(byMid.objectValue?["@id"], .string("V10:1:1"))
+        XCTAssertEqual(byMid.objectValue?["matches"], .int(1))
+
+        let cut = try await call("mail_show", ["id": "V10:1:1", "maxChars": 5])
+        XCTAssertEqual(cut.objectValue?["body"]?.stringValue?.count, 5)
+        XCTAssertEqual(cut.objectValue?["truncated"], .bool(true))
+
+        // No local file: partial, never an empty body claimed as ok.
+        let missing = try await call("mail_show", ["id": "V10:1:7"])
+        XCTAssertEqual(missing.objectValue?["status"], .string("partial"))
+        XCTAssertEqual(missing.objectValue?["bodyAvailability"], .string("not_downloaded"))
+        XCTAssertNotNil(missing.objectValue?["unavailable"]?.objectValue?["body"])
+
+        do {
+            _ = try await call("mail_show", ["id": "V10:1:99"])
+            XCTFail("An unknown message must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("no longer in the local Mail index"))
+        }
+    }
+
+    func testInfoFullRecord() async throws {
+        try fixture.writeMessage(rowID: 1, mime: rowOneMIME())
+
+        let info = try await call("mail_info", ["id": "V10:1:1"])
+        XCTAssertEqual(info.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(info.objectValue?["server"]?.objectValue?["junkLevel"]?.objectValue?["name"], .string("junk"))
+        XCTAssertEqual(info.objectValue?["server"]?.objectValue?["forwarded"], .bool(true))
+        XCTAssertEqual(info.objectValue?["server"]?.objectValue?["remoteId"], .string("srv-1"))
+        let rich = try XCTUnwrap(info.objectValue?["richLinks"]?.arrayValue)
+        XCTAssertEqual(rich.first?.objectValue?["title"], .string("Tickets"))
+        let events = try XCTUnwrap(info.objectValue?["events"]?.arrayValue)
+        XCTAssertEqual(events.first?.objectValue?["uid"], .string("uid-1"))
+        XCTAssertEqual(events.first?.objectValue?["location"], .string("Office"))
+        XCTAssertEqual(info.objectValue?["generatedSummary"]?.objectValue?["topLine"], .string("Top line"))
+        XCTAssertEqual(info.objectValue?["headers"]?.objectValue?["Subject"], .string("Quarterly invoice"))
+        XCTAssertEqual(
+            info.objectValue?["emlx"]?.objectValue?["trailer"]?.objectValue?["TrailerKey"],
+            .string("trailer-value")
+        )
+        let recipients = try XCTUnwrap(info.objectValue?["recipients"]?.arrayValue)
+        XCTAssertEqual(recipients.count, 2)
+
+        // Garbage summary blob: present, undecodable, said so.
+        let mystery = try await call("mail_info", ["id": "V10:1:8"])
+        XCTAssertEqual(mystery.objectValue?["generatedSummary"]?.objectValue?["present"], .bool(true))
+        XCTAssertEqual(mystery.objectValue?["status"], .string("partial"))
+
+        // --all lists every row the reference names, where it is filed.
+        let all = try await call("mail_info", ["id": "mid:<message-2@a.test>", "all": true])
+        XCTAssertEqual(all.objectValue?["matches"], .int(1))
+        let rows = try XCTUnwrap(all.objectValue?["rows"]?.arrayValue)
+        XCTAssertEqual(rows.first?.objectValue?["@id"], .string("V10:5:2"))
+        XCTAssertEqual(rows.first?.objectValue?["mailbox"]?.objectValue?["@id"], .string("V10:5"))
+
+        // Minimal store: the tables it lacks are named, not estimated.
+        let minimal = try MailFixture()
+        let minimalService = MailService(
+            mailDirectoryURL: minimal.root,
+            accountsGrant: try ungrantedAccounts(at: fixture.accountsFolder)
+        )
+        let minimalInfo = try await call("mail_info", ["id": "V10:1:1"], service: minimalService)
+        let unavailable = minimalInfo.objectValue?["unavailable"]?.objectValue
+        XCTAssertNotNil(unavailable?["serverMessages"])
+        XCTAssertNotNil(unavailable?["richLinks"])
+        XCTAssertNotNil(unavailable?["events"])
+        XCTAssertNotNil(unavailable?["generatedSummary"])
+        // The minimal fixture does record a labels table, so labels answer
+        // (empty) instead of being named unavailable.
+        XCTAssertNil(unavailable?["labels"])
+        XCTAssertEqual(minimalInfo.objectValue?["labels"]?.arrayValue?.count, 0)
+
+        // No recipients table in the minimal fixture: recipients come
+        // from the To/Cc headers, and the fallback is named.
+        try minimal.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@example.com>
+                From: alice@example.com
+                To: Bob <bob@example.com>
+                Cc: carol@example.com
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: text/plain; charset=utf-8
+
+                Body.
+                """
+        )
+        let headerInfo = try await call("mail_info", ["id": "V10:1:1"], service: minimalService)
+        let headerRecipients = try XCTUnwrap(headerInfo.objectValue?["recipients"]?.arrayValue)
+        XCTAssertEqual(
+            headerRecipients.compactMap { $0.objectValue?["address"]?.stringValue },
+            ["bob@example.com", "carol@example.com"]
+        )
+        XCTAssertEqual(headerRecipients.first?.objectValue?["name"], .string("Bob"))
+        XCTAssertTrue(
+            headerInfo.objectValue?["unavailable"]?.objectValue?["recipients"]?.stringValue?
+                .contains("headers") ?? false
+        )
+    }
+
+    // MARK: body modes, raw headers, links
+
+    func testBodyHTMLRawAndParts() async throws {
+        try fixture.writeMessage(rowID: 1, mime: rowOneMIME())
+
+        let plain = try await call("mail_messages_body", ["id": "V10:1:1"])
+        XCTAssertTrue(plain.objectValue?["text"]?.stringValue?.contains("Plain invoice") ?? false)
+        XCTAssertEqual(plain.objectValue?["encodingFormat"], .string("text/plain"))
+
+        let html = try await call("mail_messages_body", ["id": "V10:1:1", "html": true])
+        XCTAssertTrue(html.objectValue?["text"]?.stringValue?.contains("<a href=") ?? false)
+        XCTAssertEqual(html.objectValue?["encodingFormat"], .string("text/html"))
+        XCTAssertEqual(html.objectValue?["bodyFormat"], .string("html"))
+
+        let raw = try await call("mail_messages_body", ["id": "V10:1:1", "raw": true])
+        XCTAssertEqual(raw.objectValue?["encoding"], .string("base64"))
+        let rfc822 = Data(base64Encoded: try XCTUnwrap(raw.objectValue?["rfc822"]?.stringValue)) ?? Data()
+        XCTAssertTrue(String(decoding: rfc822, as: UTF8.self).contains("Subject: Quarterly invoice"))
+        XCTAssertEqual(raw.objectValue?["size"], .int(rfc822.count))
+        let emlx = Data(base64Encoded: try XCTUnwrap(raw.objectValue?["emlxBase64"]?.stringValue)) ?? Data()
+        XCTAssertTrue(String(decoding: emlx, as: UTF8.self).contains("TrailerKey"))
+        XCTAssertGreaterThan(emlx.count, rfc822.count)
+
+        let textPart = try await call("mail_messages_body", ["id": "V10:1:1", "part": "1"])
+        XCTAssertTrue(textPart.objectValue?["body"]?.stringValue?.contains("Plain invoice") ?? false)
+        XCTAssertEqual(textPart.objectValue?["bodyFormat"], .string("text"))
+
+        let htmlPart = try await call("mail_messages_body", ["id": "V10:1:1", "part": "2"])
+        XCTAssertEqual(htmlPart.objectValue?["bodyFormat"], .string("html"))
+
+        let attachment = try await call("mail_messages_body", ["id": "V10:1:1", "part": "3"])
+        XCTAssertEqual(attachment.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(attachment.objectValue?["bytes"], .string("aGVsbG8="))
+
+        let missingPart = try await call("mail_messages_body", ["id": "V10:1:1", "part": "9"])
+        XCTAssertEqual(missingPart.objectValue?["status"], .string("partial"))
+        XCTAssertEqual(missingPart.objectValue?["bodyAvailability"], .string("not_found"))
+
+        let noFile = try await call("mail_messages_body", ["id": "V10:1:7"])
+        XCTAssertEqual(noFile.objectValue?["status"], .string("partial"))
+        XCTAssertEqual(noFile.objectValue?["bodyAvailability"], .string("not_downloaded"))
+
+        let headers = try await call("mail_messages_headers", ["id": "V10:1:1", "raw": true])
+        XCTAssertTrue(headers.objectValue?["raw"]?.stringValue?.contains("X-Custom: one\n\ttwo") ?? false)
+    }
+
+    func testLinksRichHTMLAndBody() async throws {
+        try fixture.writeMessage(rowID: 1, mime: rowOneMIME())
+        let result = try await call("mail_messages_links", ["id": "V10:1:1"])
+        let links = try XCTUnwrap(result.objectValue?["links"]?.arrayValue)
+        XCTAssertEqual(links.compactMap { $0.objectValue?["source"]?.stringValue }, ["rich_links", "html", "body"])
+        XCTAssertEqual(links.first?.objectValue?["title"], .string("Tickets"))
+        XCTAssertEqual(
+            links.compactMap { $0.objectValue?["url"]?.stringValue },
+            ["https://example.test/tickets", "https://example.test/pay", "https://example.test/plain"]
+        )
+        XCTAssertNil(result.objectValue?["unavailable"])
+    }
+
+    // MARK: mailboxes and accounts
+
+    func testMailboxesRolesWithoutGrant() async throws {
+        let result = try await call("mail_mailboxes_list")
+        let boxes = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        let byID = Dictionary(
+            boxes.compactMap { box in box.objectValue?["@id"]?.stringValue.map { ($0, box.objectValue ?? [:]) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        XCTAssertEqual(byID["V10:6"]?["role"], .string("all-mail"))
+        XCTAssertEqual(byID["V10:6"]?["roleSource"], .string("heuristic"))
+        XCTAssertEqual(byID["V10:1"]?["counts"]?.objectValue?["total"], .int(5))
+        XCTAssertTrue(
+            result.objectValue?["unavailable"]?.objectValue?["accountsDatabase"]?.stringValue?
+                .contains("Grant Accounts Access") ?? false
+        )
+    }
+
+    func testMailboxesTreeAndAccountFilterWithGrant() async throws {
+        try fixture.writeInfoPlist()
+        let granted = try grantedService()
+
+        let filtered = try await call(
+            "mail_mailboxes_list",
+            ["account": "Widget IMAP"],
+            service: granted
+        )
+        let boxes = try XCTUnwrap(filtered.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertEqual(boxes.count, 7)
+        XCTAssertNil(filtered.objectValue?["unavailable"])
+
+        do {
+            _ = try await call("mail_mailboxes_list", ["account": "No Such Account"], service: granted)
+            XCTFail("An unknown account must fail.")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("unknown account"))
+        }
+
+        let tree = try await call("mail_mailboxes_list", ["tree": true], service: granted)
+        XCTAssertEqual(tree.objectValue?["count"], .int(8))
+        let roots = try XCTUnwrap(tree.objectValue?["tree"]?.arrayValue)
+        XCTAssertEqual(roots.count, 2)
+        let acctA = try XCTUnwrap(
+            roots.first { $0.objectValue?["account"] == .string(MailReadsFixture.accountA) }?.objectValue
+        )
+        let children = try XCTUnwrap(acctA["children"]?.arrayValue)
+        let paths = children.compactMap { $0.objectValue?["path"]?.stringValue }
+        XCTAssertTrue(paths.contains("INBOX"))
+        XCTAssertTrue(paths.contains("[Gmail]"))
+        let gmailChildren = try XCTUnwrap(
+            children.first { $0.objectValue?["path"] == .string("[Gmail]") }?.objectValue?["children"]?
+                .arrayValue
+        )
+        XCTAssertEqual(gmailChildren.first?.objectValue?["path"], .string("[Gmail]/All Mail"))
+        let receipts = try XCTUnwrap(
+            children.first { $0.objectValue?["path"] == .string("Receipts") }?.objectValue
+        )
+        let receiptsChildren = try XCTUnwrap(receipts["children"]?.arrayValue)
+        XCTAssertEqual(receiptsChildren.first?.objectValue?["path"], .string("Receipts/2026"))
+        XCTAssertEqual(
+            receipts["mailbox"]?.objectValue?["info"]?.objectValue?["MailboxName"],
+            .string("Receipts")
+        )
+        // Account-corrected role: Drafts comes from the account settings.
+        let drafts = try XCTUnwrap(
+            children.first { $0.objectValue?["path"] == .string("Drafts") }?.objectValue
+        )
+        XCTAssertEqual(drafts["mailbox"]?.objectValue?["role"], .string("drafts"))
+        XCTAssertEqual(drafts["mailbox"]?.objectValue?["roleSource"], .string("accounts"))
+    }
+
+    func testAccountsListWithAndWithoutGrant() async throws {
+        let granted = try grantedService()
+        let result = try await call("mail_accounts_list", service: granted)
+        let accounts = try XCTUnwrap(result.objectValue?["itemListElement"]?.arrayValue)
+        let byID = Dictionary(
+            accounts.compactMap { account in
+                account.objectValue?["@id"]?.stringValue.map { ($0, account.objectValue ?? [:]) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let widget = try XCTUnwrap(byID[MailReadsFixture.accountA])
+        XCTAssertEqual(widget["name"], .string("Widget IMAP"))
+        XCTAssertEqual(widget["type"], .string("com.apple.account.IMAP"))
+        XCTAssertEqual(widget["gmailLabelStores"], .bool(true))
+        XCTAssertEqual(widget["roleSource"], .string("accounts"))
+        XCTAssertEqual(widget["specialMailboxes"]?.objectValue?["drafts"], .string("Drafts"))
+        XCTAssertEqual(widget["email"], .string("sender@a.test"))
+        XCTAssertEqual(widget["mailboxCount"], .int(7))
+        let addresses = widget["addresses"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertTrue(addresses.contains("sender@a.test"))
+        XCTAssertTrue(addresses.contains("alias@a.test"))
+
+        let local = try XCTUnwrap(byID[MailReadsFixture.accountB])
+        XCTAssertEqual(local["name"], .string("On My Mac"))
+        XCTAssertEqual(local["type"], .string("com.apple.account.OnMyDevice"))
+        // On My Mac names only its outbox in the dataclass settings, so
+        // the recorded roles answer and no heuristic fill runs.
+        XCTAssertEqual(local["specialMailboxes"]?.objectValue?["outbox"], .string("Outbox"))
+        XCTAssertEqual(local["roleSource"], .string("accounts"))
+
+        // Without the grant: Envelope-derived list, gap named precisely.
+        let plain = try await call("mail_accounts_list")
+        XCTAssertTrue(
+            plain.objectValue?["unavailable"]?.objectValue?["accountsDatabase"]?.stringValue?
+                .contains("Grant Accounts Access") ?? false
+        )
+        let plainAccounts = try XCTUnwrap(plain.objectValue?["itemListElement"]?.arrayValue)
+        XCTAssertTrue(
+            plainAccounts.contains { $0.objectValue?["@id"] == .string(MailReadsFixture.accountA) }
+        )
+
+        // Grant over an empty folder: stubs named, database named unreadable.
+        let emptyFolder = fixture.root.appendingPathComponent("EmptyAccounts")
+        try FileManager.default.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
+        let emptyService = MailService(
+            mailDirectoryURL: fixture.root,
+            accountsGrant: try grantedAccounts(at: emptyFolder)
+        )
+        let stubbed = try await call("mail_accounts_list", service: emptyService)
+        XCTAssertTrue(
+            stubbed.objectValue?["unavailable"]?.objectValue?["accountsDatabase"]?.stringValue?
+                .contains("could not be read") ?? false
+        )
+        let stubAccounts = try XCTUnwrap(stubbed.objectValue?["itemListElement"]?.arrayValue)
+        let stub = stubAccounts.first { $0.objectValue?["@id"] == .string(MailReadsFixture.accountA) }
+        XCTAssertEqual(stub?.objectValue?["type"], .string("unknown"))
+    }
+
+    func testAccountsLoaderInheritanceAndMatching() throws {
+        try fixture.writeAccountsDB(at: fixture.accountsFolder)
+        let dbURL = fixture.accountsFolder.appendingPathComponent("Accounts4.sqlite")
+        let (accounts, warnings) = MailAccountsDirectory.loadAccountsDB(
+            dbURL: dbURL,
+            wantedIDs: [MailReadsFixture.childID]
+        )
+        XCTAssertFalse(warnings.contains("accounts_unreadable"))
+        XCTAssertEqual(accounts.count, 1)
+        let child = try XCTUnwrap(accounts.first)
+        XCTAssertEqual(child.name, "iCloud")
+        XCTAssertEqual(child.type, "com.apple.account.IMAP")
+        XCTAssertTrue(child.addresses.contains("federico@icloud.test"))
+        XCTAssertTrue(child.addresses.contains("fed@icloud.test"))
+        XCTAssertEqual(child.parentID, MailReadsFixture.parentID)
+        XCTAssertEqual(child.parentName, "iCloud")
+        XCTAssertEqual(child.parentType, "com.apple.account.AppleAccount")
+
+        let directory = MailAccountDirectory(accounts: accounts, warnings: warnings)
+        XCTAssertEqual(directory.firstMatch(token: "icloud")?.id, MailReadsFixture.childID)
+        XCTAssertEqual(directory.firstMatch(token: "fed@icloud.test")?.id, MailReadsFixture.childID)
+
+        let missing = MailAccountsDirectory.loadAccountsDB(
+            dbURL: fixture.accountsFolder.appendingPathComponent("missing.sqlite")
+        )
+        XCTAssertTrue(missing.accounts.isEmpty)
+        XCTAssertEqual(missing.warnings, ["accounts_unreadable"])
+    }
+
+    func testAccountsGrantRefusals() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let elsewhere = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: elsewhere)
+        }
+        let suite = "imcp-mail-accounts-tests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        let grant = MailAccountsGrant(defaults: defaults, expectedFolder: directory)
+
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? MailAccountsGrant.Failure, .notGranted)
+        }
+        XCTAssertThrowsError(try grant.storeGrant(for: elsewhere)) {
+            XCTAssertEqual($0 as? MailAccountsGrant.Failure, .wrongFolder)
+        }
+        XCTAssertFalse(grant.hasGrant)
+
+        try grant.storeGrant(for: directory)
+        XCTAssertTrue(grant.hasGrant)
+        let resolved = try grant.withAccess { $0 }
+        XCTAssertEqual(
+            resolved.resolvingSymlinksInPath().path,
+            directory.resolvingSymlinksInPath().path
+        )
+
+        // A bookmark that resolves to the wrong folder grants nothing.
+        let bogus = MailAccountsGrant(defaults: defaults, expectedFolder: elsewhere)
+        XCTAssertThrowsError(try bogus.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? MailAccountsGrant.Failure, .unusable)
+        }
+
+        grant.removeGrant()
+        XCTAssertFalse(grant.hasGrant)
+        XCTAssertThrowsError(try grant.withAccess { _ in () }) {
+            XCTAssertEqual($0 as? MailAccountsGrant.Failure, .notGranted)
+        }
+    }
+}
+
+/// A synthetic full-schema Mail folder for the read-parity slice, plus
+/// a synthetic Accounts4.sqlite builder.
+private final class MailReadsFixture {
+    struct Failure: Error {
+        let message: String
+    }
+
+    static let accountA = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"
+    static let accountB = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB"
+    static let parentID = "EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE"
+    static let childID = "FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF"
+    static let storeUUID = "11111111-2222-4333-8444-555555555555"
+
+    let root: URL
+    /// The (separate) Accounts folder the grant points at.
+    let accountsFolder: URL
+    private var writer: OpaquePointer?
+
+    var version: URL { root.appendingPathComponent("V10") }
+
+    /// Mailbox rowID to its on-disk folder under the version directory.
+    private let mailboxFolders: [Int64: (account: String, box: String)] = [
+        1: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "INBOX"),
+        2: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "Archive"),
+        3: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "Drafts"),
+        4: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "Sent Messages"),
+        5: ("BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB", "INBOX"),
+        6: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "[Gmail]"),
+        7: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "Receipts"),
+        8: ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "Receipts"),
+    ]
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        accountsFolder = root.appendingPathComponent("Accounts")
+        let mailData = version.appendingPathComponent("MailData")
+        try FileManager.default.createDirectory(
+            at: mailData.appendingPathComponent("Signatures"),
+            withIntermediateDirectories: true
+        )
+        for folder in mailboxFolders.values {
+            try FileManager.default.createDirectory(
+                at: mbox(folder.box).appendingPathComponent("Data/Messages"),
+                withIntermediateDirectories: true
+            )
+            try FileManager.default.createDirectory(
+                at: mbox(folder.box).appendingPathComponent("\(Self.storeUUID)/Data/Messages"),
+                withIntermediateDirectories: true
+            )
+        }
+        let accountsMap: [String: Any] = [
+            Self.accountA: ["AccountURL": "imap://alice%40a.test@imap.a.test"],
+            Self.accountB: ["AccountURL": "imap://bob%40b.test@imap.b.test"],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: accountsMap, format: .xml, options: 0)
+            .write(to: mailData.appendingPathComponent("Signatures/AccountsMap.plist"))
+
+        guard sqlite3_open(mailData.appendingPathComponent("Envelope Index").path, &writer) == SQLITE_OK else {
+            throw Failure(message: "The index could not be created.")
+        }
+        func epoch(_ iso: String) -> Int {
+            Int(MailFixture.date(iso).timeIntervalSince1970)
+        }
+        try execute(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE properties (key TEXT, value TEXT);
+            INSERT INTO properties VALUES ('UUID', '\(Self.storeUUID)'), ('version', '4');
+            CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER, unread_count INTEGER, deleted_count INTEGER, unseen_count INTEGER);
+            CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT, comment TEXT);
+            CREATE TABLE summaries (ROWID INTEGER PRIMARY KEY, summary TEXT);
+            CREATE TABLE labels (message_id INTEGER, mailbox_id INTEGER);
+            CREATE TABLE generated_summaries (ROWID INTEGER PRIMARY KEY, summary BLOB);
+            CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, attachment_id TEXT, name TEXT, message INTEGER);
+            CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER, type INTEGER, position INTEGER, address INTEGER);
+            CREATE TABLE rich_links (ROWID INTEGER PRIMARY KEY, title TEXT, url TEXT);
+            CREATE TABLE message_rich_links (global_message_id INTEGER, rich_link INTEGER);
+            CREATE TABLE events (message_id INTEGER, start_date INTEGER, end_date INTEGER, location TEXT, is_all_day INTEGER, ical_uid TEXT, is_response_requested INTEGER);
+            CREATE TABLE server_messages (message INTEGER, junk_level INTEGER, draft INTEGER, forwarded INTEGER, redirected INTEGER, remote_id TEXT);
+            CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, mailbox INTEGER, subject INTEGER, sender INTEGER, \
+            date_received INTEGER, date_sent INTEGER, display_date INTEGER, read INTEGER, flagged INTEGER, flag_color INTEGER, \
+            flags INTEGER, is_urgent INTEGER, deleted INTEGER, conversation_id INTEGER, global_message_id INTEGER, \
+            message_id TEXT, unsubscribe_type INTEGER, size INTEGER, type INTEGER, summary INTEGER, remote_id TEXT, \
+            document_id BLOB, subject_prefix TEXT);
+            CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT, model_category INTEGER, \
+            model_subcategory INTEGER, category_is_temporary INTEGER, category_model_version INTEGER, model_high_impact INTEGER, \
+            generated_summary INTEGER, follow_up_start_date INTEGER, follow_up_end_date INTEGER, read_later_date INTEGER, send_later_date INTEGER);
+            INSERT INTO mailboxes VALUES \
+            (1, 'imap://\(Self.accountA)/INBOX', 5, 2, 1, 2), \
+            (2, 'imap://\(Self.accountA)/Archive', 1, 0, 0, 0), \
+            (3, 'imap://\(Self.accountA)/Drafts', 1, 0, 0, 0), \
+            (4, 'imap://\(Self.accountA)/Sent%20Messages', 0, 0, 0, 0), \
+            (5, 'imap://\(Self.accountB)/INBOX', 1, 0, 0, 0), \
+            (6, 'imap://\(Self.accountA)/%5BGmail%5D/All%20Mail', 0, 0, 0, 0), \
+            (7, 'imap://\(Self.accountA)/Receipts', 0, 0, 0, 0), \
+            (8, 'imap://\(Self.accountA)/Receipts/2026', 0, 0, 0, 0);
+            INSERT INTO summaries VALUES (501, 'Preview one');
+            INSERT INTO labels VALUES (4, 1);
+            INSERT INTO rich_links VALUES (1, 'Tickets', 'https://example.test/tickets');
+            INSERT INTO message_rich_links VALUES (1001, 1);
+            INSERT INTO attachments VALUES (1, '3', 'report.pdf', 1);
+            INSERT INTO addresses VALUES (1, 'alice@a.test', 'Alice A'), (2, 'bob@b.test', NULL), \
+            (3, 'carol@a.test', NULL), (4, 'dave@a.test', NULL), (5, 'news@a.test', NULL), (6, 'sender@a.test', NULL);
+            INSERT INTO recipients VALUES (1, 1, 0, 0, 2), (2, 1, 1, 1, 3), (3, 2, 0, 0, 1);
+            INSERT INTO subjects VALUES (1, 'Quarterly invoice'), (2, 'Lunch plans'), (3, 'Old promo'), \
+            (4, 'Budget archive'), (5, 'Draft report'), (6, 'Secret draft elsewhere'), \
+            (7, 'Newsletter'), (8, 'Mystery summary');
+            INSERT INTO server_messages VALUES (1, 2, 0, 1, 0, 'srv-1'), (2, 0, 0, 0, 0, NULL);
+            """
+        )
+        try execute(
+            """
+            INSERT INTO events VALUES (1, \(epoch("2026-03-01T10:00:00Z")), \(epoch("2026-03-01T11:00:00Z")), 'Office', 0, 'uid-1', 1);
+            INSERT INTO messages (ROWID, mailbox, subject, sender, date_received, date_sent, display_date, read, flagged, \
+            flag_color, flags, is_urgent, deleted, conversation_id, global_message_id, message_id, unsubscribe_type, size, \
+            type, summary, remote_id, document_id, subject_prefix) VALUES \
+            (1, 1, 1, 1, \(epoch("2026-01-15T09:00:00Z")), \(epoch("2026-01-15T08:00:00Z")), \(epoch("2026-01-15T09:00:00Z")), 0, 1, 1, 1040, 0, 0, 100, 1001, 'message-1@a.test', 7, 5000, 0, 501, 'srv-1', X'0123456789ABCDEF0123456789ABCDEF', 'Re:'), \
+            (2, 5, 2, 2, \(epoch("2026-01-15T12:00:00Z")), \(epoch("2026-01-15T11:00:00Z")), \(epoch("2026-01-15T12:00:00Z")), 1, 1, 5, 17, 1, 0, 100, 1002, 'message-2@a.test', NULL, 2000, 0, NULL, NULL, NULL, NULL), \
+            (3, 1, 3, 3, \(epoch("2026-01-16T09:00:00Z")), NULL, NULL, 0, 0, 0, 0, 0, 0, 200, 1003, 'message-3@a.test', NULL, 90000, 0, NULL, NULL, NULL, NULL), \
+            (4, 2, 4, 4, \(epoch("2025-12-01T00:00:00Z")), NULL, NULL, 1, 0, 0, 1, 0, 0, 200, 1004, 'message-4@a.test', NULL, 4000, 0, NULL, NULL, NULL, NULL), \
+            (5, 3, 5, 1, \(epoch("2026-01-17T09:00:00Z")), NULL, NULL, 1, 0, 0, 65, 0, 0, 300, 1005, 'message-5@a.test', NULL, 1000, 0, NULL, NULL, NULL, NULL), \
+            (6, 1, 6, 1, \(epoch("2026-01-18T09:00:00Z")), NULL, NULL, 0, 0, 0, 64, 0, 0, 300, 1006, 'message-6@a.test', NULL, 1000, 0, NULL, NULL, NULL, NULL), \
+            (7, 1, 7, 5, \(epoch("2026-01-19T09:00:00Z")), NULL, NULL, 0, 0, 0, 0, 0, 0, 400, 1007, 'message-7@a.test', NULL, 3000, 0, NULL, NULL, NULL, NULL), \
+            (8, 1, 8, 2, \(epoch("2026-01-20T09:00:00Z")), NULL, NULL, 1, 0, 0, 1, 0, 0, 400, 1008, 'message-8@a.test', NULL, 3000, 0, NULL, NULL, NULL, NULL);
+            INSERT INTO message_global_data VALUES \
+            (1001, '<message-1@a.test>', 0, 1, 0, 3, 0, 42, NULL, NULL, NULL, NULL), \
+            (1002, '<message-2@a.test>', 1, 4, 0, 3, 0, NULL, \(epoch("2026-02-01T09:00:00Z")), \(epoch("2026-02-03T09:00:00Z")), NULL, NULL), \
+            (1003, '<message-3@a.test>', 3, 2, 1, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1004, '<message-4@a.test>', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+            (1005, '<message-5@a.test>', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+            (1006, '<message-6@a.test>', 0, 0, 0, 3, 1, NULL, NULL, NULL, NULL, NULL), \
+            (1007, '<message-7@a.test>', 2, 5, 0, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1008, '<message-8@a.test>', 0, 1, 0, 3, 0, 43, NULL, NULL, NULL, NULL);
+            """
+        )
+        let blob = try NSKeyedArchiver.archivedData(
+            withRootObject: NSDictionary(dictionary: [
+                "generatedSummary.topLine": "Top line",
+                "generatedSummary.synopsis": "Synopsis text",
+            ]),
+            requiringSecureCoding: false
+        )
+        try insertBlob(id: 42, data: blob)
+        try insertBlob(id: 43, data: Data([0x01, 0x02, 0x03]))
+    }
+
+    deinit {
+        sqlite3_close(writer)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func mbox(_ box: String) -> URL {
+        // The account segment is the first folder under the version
+        // directory that owns this box name in the fixture's flat layout:
+        // boxes are created under ACCTA except the second INBOX (ACCTB),
+        // which the message writer resolves by row.
+        version.appendingPathComponent("\(Self.accountA)/\(box).mbox")
+    }
+
+    /// The mailbox each message row sits in.
+    private let messageMailbox: [Int64: Int64] = [
+        1: 1, 2: 5, 3: 1, 4: 2, 5: 3, 6: 1, 7: 1, 8: 1,
+    ]
+
+    private func mbox(rowID: Int64) -> URL {
+        guard let mailboxID = messageMailbox[rowID], let folder = mailboxFolders[mailboxID] else {
+            return mbox("INBOX")
+        }
+        return version.appendingPathComponent("\(folder.account)/\(folder.box).mbox")
+    }
+
+    /// Writes a message file at the one path both readers look in: under
+    /// the store UUID folder, where Mail keeps it. (A second copy beside
+    /// it would make Envelope's locator ambiguous and refuse the read.)
+    func writeMessage(rowID: Int64, mime: String) throws {
+        let payload = Data(mime.utf8)
+        let trailer = "<plist version=\"1.0\"><dict><key>TrailerKey</key><string>trailer-value</string></dict></plist>"
+        let data = Data("\(payload.count)\n".utf8) + payload + Data("\n\(trailer)\n".utf8)
+        try data.write(
+            to: mbox(rowID: rowID).appendingPathComponent("\(Self.storeUUID)/Data/Messages/\(rowID).emlx")
+        )
+    }
+
+    /// Writes the Receipts mailbox's Info.plist, as Mail leaves one.
+    func writeInfoPlist() throws {
+        let url = mbox("Receipts").appendingPathComponent("Info.plist")
+        let info: [String: Any] = ["MailboxID": NSNumber(value: 7), "MailboxName": "Receipts"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: url)
+    }
+
+    /// Builds a synthetic Accounts4.sqlite in the folder: a Gmail-labels
+    /// IMAP account, an On My Mac account, and a parent/child pair whose
+    /// child inherits name and addresses from its parent.
+    func writeAccountsDB(at folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dbURL = folder.appendingPathComponent("Accounts4.sqlite")
+        var connection: OpaquePointer?
+        guard sqlite3_open(dbURL.path, &connection) == SQLITE_OK else {
+            throw Failure(message: "Accounts4 could not be created.")
+        }
+        defer { sqlite3_close(connection) }
+        func exec(_ sql: String) throws {
+            guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        try exec(
+            """
+            CREATE TABLE ZACCOUNTTYPE (Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER VARCHAR);
+            INSERT INTO ZACCOUNTTYPE VALUES (1, 'com.apple.account.IMAP'), (2, 'com.apple.account.OnMyDevice'), \
+            (3, 'com.apple.account.AppleAccount'), (4, 'com.apple.account.Google');
+            CREATE TABLE ZACCOUNT (Z_PK INTEGER PRIMARY KEY, ZACCOUNTTYPE INTEGER, ZPARENTACCOUNT INTEGER, \
+            ZACCOUNTDESCRIPTION VARCHAR, ZIDENTIFIER VARCHAR, ZUSERNAME VARCHAR, ZDATACLASSPROPERTIES BLOB);
+            CREATE TABLE ZACCOUNTPROPERTY (Z_PK INTEGER PRIMARY KEY, ZOWNER INTEGER, ZKEY VARCHAR, ZVALUE BLOB);
+            INSERT INTO ZACCOUNT (Z_PK, ZACCOUNTTYPE, ZIDENTIFIER, ZACCOUNTDESCRIPTION, ZUSERNAME) \
+            VALUES (1, 1, '\(Self.accountA)', 'Widget IMAP', 'sender@a.test'), \
+            (2, 2, '\(Self.accountB)', 'On My Mac', NULL), \
+            (3, 3, '\(Self.parentID)', 'iCloud', 'federico@icloud.test'), \
+            (4, 1, '\(Self.childID)', NULL, NULL);
+            UPDATE ZACCOUNT SET ZPARENTACCOUNT = 3 WHERE Z_PK = 4;
+            """
+        )
+        func bindBlob(_ sql: String, _ blob: Data) throws {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            _ = blob.withUnsafeBytes { buffer in
+                sqlite3_bind_blob(statement, 1, buffer.baseAddress, Int32(blob.count), transient)
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        func archive(_ object: Any) throws -> Data {
+            try NSKeyedArchiver.archivedData(withRootObject: object, requiringSecureCoding: false)
+        }
+        let mailDict: NSDictionary = [
+            "ShouldUseGmailLabelStores": NSNumber(value: true),
+            "HasServerDefinedAllMailMailbox": NSNumber(value: true),
+            "DraftsMailboxName": "Drafts",
+            "SentMessagesMailboxName": "Sent Messages",
+            "JunkMailboxName": "Junk",
+            "TrashMailboxName": "Deleted Messages",
+            "ArchiveMailboxName": "Archive",
+        ]
+        let mailProps: NSDictionary = ["com.apple.Dataclass.Mail": mailDict]
+        try bindBlob(
+            "UPDATE ZACCOUNT SET ZDATACLASSPROPERTIES = ? WHERE Z_PK = 1",
+            archive(mailProps)
+        )
+        let localMailDict: NSDictionary = ["OutboxMailboxName": "Outbox"]
+        let localProps: NSDictionary = ["com.apple.Dataclass.Mail": localMailDict]
+        try bindBlob(
+            "UPDATE ZACCOUNT SET ZDATACLASSPROPERTIES = ? WHERE Z_PK = 2",
+            archive(localProps)
+        )
+        func insertProp(owner: Int64, key: String, value: Any) throws {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard
+                sqlite3_prepare_v2(
+                    connection,
+                    "INSERT INTO ZACCOUNTPROPERTY (ZOWNER, ZKEY, ZVALUE) VALUES (?, ?, ?)",
+                    -1,
+                    &statement,
+                    nil
+                ) == SQLITE_OK
+            else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+            sqlite3_bind_int64(statement, 1, owner)
+            sqlite3_bind_text(
+                statement,
+                2,
+                key,
+                -1,
+                unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            )
+            let blob = try archive(value)
+            _ = blob.withUnsafeBytes { buffer in
+                sqlite3_bind_blob(
+                    statement,
+                    3,
+                    buffer.baseAddress,
+                    Int32(blob.count),
+                    unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+                )
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw Failure(message: String(cString: sqlite3_errmsg(connection)))
+            }
+        }
+        try insertProp(owner: 1, key: "IdentityEmailAddress", value: "sender@a.test")
+        try insertProp(owner: 1, key: "EmailAliases", value: ["alias@a.test"] as NSArray)
+        try insertProp(owner: 1, key: "Hostname", value: "imap.example.test")
+        try insertProp(owner: 3, key: "ACPropertyFullName", value: "Federico Viticci")
+        try insertProp(owner: 3, key: "primaryEmail", value: "federico@icloud.test")
+        try insertProp(owner: 3, key: "appleIDAliases", value: ["fed@icloud.test"] as NSArray)
+    }
+
+    private func insertBlob(id: Int64, data: Data) throws {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard
+            sqlite3_prepare_v2(writer, "INSERT INTO generated_summaries VALUES (?, ?)", -1, &statement, nil)
+                == SQLITE_OK
+        else {
+            throw Failure(message: "The summary blob could not be prepared.")
+        }
+        sqlite3_bind_int64(statement, 1, id)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        _ = data.withUnsafeBytes { buffer in
+            sqlite3_bind_blob(statement, 2, buffer.baseAddress, Int32(data.count), transient)
+        }
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw Failure(message: String(cString: sqlite3_errmsg(writer)))
+        }
+    }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Failure(message: String(cString: sqlite3_errmsg(writer)))
+        }
+    }
+}
+
+// MARK: - Run-command reads (engines#10, mail-misc)
+
+/// A synthetic Mail folder for the run-command reads: businesses and
+/// senders tables, an events table, a high-impact row, a scheduled
+/// (send-later date) row and a Send Later mailbox row, plus minimal
+/// variants whose index lacks the intelligence columns and tables.
+/// No live Mail data is touched.
+private final class MailMiscFixture {
+    struct Failure: Error {
+        let message: String
+    }
+
+    static let accountID = "2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E"
+    static let storeUUID = "8E7D6C5B-4A3B-42C1-0D9E-8F7A6B5C4D3E"
+
+    let root: URL
+    private var writer: OpaquePointer?
+
+    var version: URL { root.appendingPathComponent("V10") }
+    var inbox: URL { version.appendingPathComponent("\(Self.accountID)/INBOX.mbox") }
+
+    init(intelColumns: Bool = true, sendLaterMailbox: Bool = true, intelTables: Bool = true) throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let mailData = version.appendingPathComponent("MailData")
+        try FileManager.default.createDirectory(
+            at: mailData.appendingPathComponent("Signatures"),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: inbox.appendingPathComponent("Data/Messages"),
+            withIntermediateDirectories: true
+        )
+        let accounts = [Self.accountID: ["AccountURL": "imap://alice%40a.test@imap.a.test"]]
+        try PropertyListSerialization.data(fromPropertyList: accounts, format: .xml, options: 0)
+            .write(to: mailData.appendingPathComponent("Signatures/AccountsMap.plist"))
+
+        guard sqlite3_open(mailData.appendingPathComponent("Envelope Index").path, &writer) == SQLITE_OK else {
+            throw Failure(message: "The index could not be created.")
+        }
+        func epoch(_ iso: String) -> Int {
+            Int(MailFixture.date(iso).timeIntervalSince1970)
+        }
+        let sendLaterBox = sendLaterMailbox ? 3 : 2
+        let properties =
+            intelColumns
+            ? "INSERT INTO properties VALUES ('UUID', '\(Self.storeUUID)'), ('version', '4'), ('minor_version', '2'), ('WriteTransactionGeneration', '77'), ('CategorizationVersion', '5'), ('feature2026_version', '2026'), ('last_write_framework_version', 'V10-framework');"
+            : "INSERT INTO properties VALUES ('UUID', '\(Self.storeUUID)');"
+        let globalColumns =
+            intelColumns
+            ? "model_high_impact INTEGER, generated_summary INTEGER, follow_up_start_date INTEGER, follow_up_end_date INTEGER, read_later_date INTEGER, send_later_date INTEGER"
+            : "generated_summary INTEGER, follow_up_start_date INTEGER, follow_up_end_date INTEGER, read_later_date INTEGER"
+        let globalRows =
+            intelColumns
+            ? """
+            (1001, '<message-1@a.test>', 2, 5, 0, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1002, '<message-2@a.test>', 0, 1, 0, 3, 1, NULL, NULL, NULL, NULL, NULL), \
+            (1003, '<message-3@a.test>', 1, 4, 0, 3, 0, NULL, NULL, NULL, NULL, \(epoch("2026-01-20T09:00:00Z"))), \
+            (1004, '<message-4@a.test>', 3, 2, 0, 3, 0, NULL, NULL, NULL, NULL, NULL), \
+            (1005, '<message-5@a.test>', 3, 2, 1, 3, 1, NULL, NULL, NULL, NULL, NULL), \
+            (1006, '<message-6@a.test>', NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL);
+            """
+            : """
+            (1001, '<message-1@a.test>', 2, 5, 0, 3, NULL, NULL, NULL, NULL), \
+            (1002, '<message-2@a.test>', 0, 1, 0, 3, NULL, NULL, NULL, NULL), \
+            (1003, '<message-3@a.test>', 1, 4, 0, 3, NULL, NULL, NULL, NULL), \
+            (1004, '<message-4@a.test>', 3, 2, 0, 3, NULL, NULL, NULL, NULL), \
+            (1005, '<message-5@a.test>', 3, 2, 1, 3, NULL, NULL, NULL, NULL), \
+            (1006, '<message-6@a.test>', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+            """
+        try execute(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE properties (key TEXT, value TEXT);
+            \(properties)
+            CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER, unread_count INTEGER, deleted_count INTEGER, unseen_count INTEGER);
+            CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT, comment TEXT);
+            CREATE TABLE summaries (ROWID INTEGER PRIMARY KEY, summary TEXT);
+            CREATE TABLE labels (message_id INTEGER, mailbox_id INTEGER);
+            CREATE TABLE generated_summaries (ROWID INTEGER PRIMARY KEY, summary BLOB);
+            CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, attachment_id TEXT, name TEXT, message INTEGER);
+            CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, mailbox INTEGER, subject INTEGER, sender INTEGER, \
+            date_received INTEGER, date_sent INTEGER, display_date INTEGER, read INTEGER, flagged INTEGER, flag_color INTEGER, \
+            flags INTEGER, is_urgent INTEGER, deleted INTEGER, conversation_id INTEGER, global_message_id INTEGER, \
+            message_id TEXT, unsubscribe_type INTEGER, size INTEGER, type INTEGER, summary INTEGER);
+            CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id_header TEXT, model_category INTEGER, \
+            model_subcategory INTEGER, category_is_temporary INTEGER, category_model_version INTEGER, \(globalColumns));
+            INSERT INTO mailboxes VALUES (1, 'imap://\(Self.accountID)/INBOX', 5, 1, 1, 1), (2, 'imap://\(Self.accountID)/Archive', 0, 0, 0, 0);
+            INSERT INTO subjects VALUES (1, 'Quarterly budget'), (2, 'Important invoice'), (3, 'Scheduled note'), \
+            (4, 'Queued message'), (5, 'Deleted urgent'), (6, 'Plain note');
+            INSERT INTO addresses VALUES (1, 'alice@a.test', 'Alice A'), (2, 'bob@a.test', NULL), (3, 'alice2@a.test', 'Alice Two');
+            INSERT INTO message_global_data VALUES \(globalRows)
+            """
+        )
+        if sendLaterMailbox {
+            try execute(
+                "INSERT INTO mailboxes VALUES (3, 'imap://\(Self.accountID)/SendLater', 1, 0, 0, 0);"
+            )
+        }
+        if intelTables {
+            try execute(
+                """
+                CREATE TABLE businesses (ROWID INTEGER PRIMARY KEY, address_comment TEXT, domain TEXT, localized_brand_name TEXT, name TEXT, extra TEXT);
+                INSERT INTO businesses VALUES (1, 'Acme Inc', 'acme.example', 'Acme', 'Acme Corporation', 'keep-me'), \
+                (2, NULL, 'globex.example', NULL, 'Globex', NULL);
+                CREATE TABLE senders (ROWID INTEGER PRIMARY KEY, bucket INTEGER, user_initiated INTEGER, contact_identifier TEXT);
+                INSERT INTO senders VALUES (1, 2, 1, 'VIP-1'), (2, 0, 0, NULL);
+                CREATE TABLE sender_addresses (sender INTEGER, address INTEGER);
+                INSERT INTO sender_addresses VALUES (1, 1), (1, 3), (2, 2);
+                CREATE TABLE events (message_id INTEGER, start_date INTEGER, end_date INTEGER, location TEXT, is_all_day INTEGER, ical_uid TEXT, is_response_requested INTEGER);
+                INSERT INTO events VALUES (1, \(epoch("2026-03-01T10:00:00Z")), \(epoch("2026-03-01T11:00:00Z")), 'Office', 0, 'uid-1', 1);
+                """
+            )
+        }
+        try execute(
+            """
+            INSERT INTO messages (ROWID, mailbox, subject, sender, date_received, date_sent, display_date, read, flagged, \
+            flag_color, flags, is_urgent, deleted, conversation_id, global_message_id, message_id, unsubscribe_type, size, type, summary) VALUES \
+            (1, 1, 1, 1, \(epoch("2026-01-15T09:00:00Z")), \(epoch("2026-01-15T08:00:00Z")), \(epoch("2026-01-15T09:00:00Z")), 0, 0, NULL, 0, 0, 0, 100, 1001, 'message-1@a.test', NULL, 1000, 0, NULL), \
+            (2, 1, 2, 2, \(epoch("2026-01-16T09:00:00Z")), NULL, NULL, 0, 0, NULL, 0, 0, 0, 200, 1002, 'message-2@a.test', NULL, 2000, 0, NULL), \
+            (3, 1, 3, 1, \(epoch("2026-01-17T09:00:00Z")), NULL, NULL, 0, 0, NULL, 0, 0, 0, 300, 1003, 'message-3@a.test', NULL, 3000, 0, NULL), \
+            (4, \(sendLaterBox), 4, 2, \(epoch("2026-01-18T09:00:00Z")), NULL, NULL, 0, 0, NULL, 0, 0, 0, 300, 1004, 'message-4@a.test', NULL, 4000, 0, NULL), \
+            (5, 1, 5, 3, \(epoch("2026-01-19T09:00:00Z")), NULL, NULL, 0, 0, NULL, 0, 0, 1, 400, 1005, 'message-5@a.test', NULL, 5000, 0, NULL), \
+            (6, 1, 6, 3, \(epoch("2026-01-14T09:00:00Z")), NULL, NULL, 1, 0, NULL, 0, 0, 0, 500, 1006, 'message-6@a.test', NULL, 6000, 0, NULL);
+            """
+        )
+    }
+
+    deinit {
+        sqlite3_close(writer)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Writes the `.emlx` file of an inbox message: a byte count, the MIME message, and a trailer plist.
+    func writeMessage(rowID: Int64, mime: String) throws {
+        let payload = Data(mime.utf8)
+        let data = Data("\(payload.count)\n".utf8) + payload + Data("\n<plist version=\"1.0\"><dict/></plist>\n".utf8)
+        try data.write(to: inbox.appendingPathComponent("Data/Messages/\(rowID).emlx"))
+    }
+
+    /// Writes a MailData property list.
+    func writePlist(_ name: String, _ object: Any) throws {
+        let url = version.appendingPathComponent("MailData/\(name)")
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0).write(to: url)
+    }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(writer, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Failure(message: String(cString: sqlite3_errmsg(writer)))
+        }
+    }
+}
+
+/// Tests for the remaining Mail run-command reads (engines#10 mail-misc):
+/// high-impact and send-later lists, businesses, senders, VIPs, flags,
+/// the schema census, per-message events, and the body-scan path.
+final class MailMiscTests: XCTestCase {
+    private var fixture: MailMiscFixture!
+    private var service: MailService!
+
+    override func setUpWithError() throws {
+        fixture = try MailMiscFixture()
+        service = MailService(mailDirectoryURL: fixture.root)
+    }
+
+    override func tearDown() {
+        service = nil
+        fixture = nil
+    }
+
+    // MARK: helpers
+
+    private func call(
+        _ tool: String,
+        _ arguments: [String: Value] = [:],
+        service: MailService? = nil
+    ) async throws -> Value {
+        let result = try await (service ?? self.service).call(tool: tool, with: arguments)
+        return try XCTUnwrap(result, "No tool is named \(tool).")
+    }
+
+    private func rowIDs(_ result: Value) -> [Int64] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap {
+            $0.objectValue?["@id"]?.stringValue.flatMap(Envelope.Message.Identifier.init)?.rowID
+        }
+    }
+
+    private func items(_ result: Value) -> [[String: Value]] {
+        (result.objectValue?["itemListElement"]?.arrayValue ?? []).compactMap(\.objectValue)
+    }
+
+    // MARK: high-impact and send-later
+
+    func testHighImpactList() async throws {
+        let result = try await call("mail_messages_high_impact")
+        // Message 5 is high-impact but deleted, so it is not listed.
+        XCTAssertEqual(rowIDs(result), [2])
+        XCTAssertEqual(result.objectValue?["count"], .int(1))
+        let row = try XCTUnwrap(items(result).first)
+        XCTAssertEqual(row["highImpact"], .bool(true))
+        XCTAssertEqual(row["primaryReason"], "category")
+        XCTAssertEqual(row["category"]?.objectValue?["type"], .string("primary"))
+
+        let threads = try await call("mail_messages_high_impact", ["threads": true])
+        let thread = try XCTUnwrap(threads.objectValue?["itemListElement"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(thread["conversationId"], .int(200))
+    }
+
+    func testSendLaterListJoinsDateAndMailboxRows() async throws {
+        let result = try await call("mail_messages_send_later")
+        // Newest first: the Send Later mailbox row, then the dated row.
+        XCTAssertEqual(rowIDs(result), [4, 3])
+        XCTAssertEqual(result.objectValue?["count"], .int(2))
+        XCTAssertNil(result.objectValue?["unavailable"])
+    }
+
+    func testSendLaterWithoutDateColumnListsMailboxRowsOnly() async throws {
+        let noColumn = try MailMiscFixture(intelColumns: false, sendLaterMailbox: true, intelTables: false)
+        let noColumnService = MailService(mailDirectoryURL: noColumn.root)
+        let result = try await call("mail_messages_send_later", service: noColumnService)
+        XCTAssertEqual(rowIDs(result), [4])
+        let note = result.objectValue?["unavailable"]?.objectValue?["sendLaterDate"]?.stringValue
+        XCTAssertTrue(note?.contains("send_later_date") ?? false, "note: \(String(describing: note))")
+        withExtendedLifetime(noColumn) {}
+    }
+
+    func testHighImpactAndSendLaterRefuseOnMinimalStore() async throws {
+        let minimal = try MailMiscFixture(intelColumns: false, sendLaterMailbox: false, intelTables: false)
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        for (tool, needle) in [
+            ("mail_messages_high_impact", "model_high_impact"),
+            ("mail_messages_send_later", "send_later_date"),
+        ] {
+            do {
+                _ = try await call(tool, service: minimalService)
+                XCTFail("\(tool) must refuse on a schema without the column.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(tool): \(error)")
+            }
+        }
+        withExtendedLifetime(minimal) {}
+    }
+
+    // MARK: businesses and senders
+
+    func testBusinessesListSearchAndPaging() async throws {
+        let all = try await call("mail_businesses_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(2))
+        XCTAssertEqual(items(all).compactMap { $0["id"] }, [.int(1), .int(2)])
+        let first = try XCTUnwrap(items(all).first)
+        XCTAssertEqual(first["domain"], "acme.example")
+        XCTAssertEqual(first["name"], "Acme Corporation")
+        XCTAssertEqual(first["localized_brand_name"], "Acme")
+        XCTAssertEqual(first["extra"], "keep-me")
+        let second = try XCTUnwrap(items(all).last)
+        XCTAssertEqual(second["address_comment"], .null)
+        XCTAssertEqual(second["localized_brand_name"], .null)
+
+        let byDomain = try await call("mail_businesses_list", ["search": "ACME"])
+        XCTAssertEqual(items(byDomain).compactMap { $0["id"] }, [.int(1)])
+        let byRowID = try await call("mail_businesses_list", ["search": "2"])
+        XCTAssertEqual(items(byRowID).compactMap { $0["id"] }, [.int(2)])
+        let page = try await call("mail_businesses_list", ["limit": 1, "offset": 1])
+        XCTAssertEqual(items(page).compactMap { $0["id"] }, [.int(2)])
+        XCTAssertEqual(page.objectValue?["count"], .int(2))
+    }
+
+    func testSendersListSearchAndShape() async throws {
+        let all = try await call("mail_senders_list")
+        XCTAssertEqual(all.objectValue?["count"], .int(2))
+        let first = try XCTUnwrap(items(all).first)
+        XCTAssertEqual(first["id"], .int(1))
+        XCTAssertEqual(first["bucket"], .int(2))
+        XCTAssertEqual(first["userInitiated"], .int(1))
+        XCTAssertEqual(first["contact_identifier"], "VIP-1")
+        let second = try XCTUnwrap(items(all).last)
+        XCTAssertEqual(second["bucket"], .int(0))
+        XCTAssertEqual(second["userInitiated"], .int(0))
+        XCTAssertEqual(second["contact_identifier"], .null)
+
+        // Sender 1 matches through two addresses and a comment, once.
+        let byAddress = try await call("mail_senders_list", ["search": "alice"])
+        XCTAssertEqual(items(byAddress).compactMap { $0["id"] }, [.int(1)])
+        XCTAssertEqual(byAddress.objectValue?["count"], .int(1))
+        let byComment = try await call("mail_senders_list", ["search": "Alice Two"])
+        XCTAssertEqual(items(byComment).compactMap { $0["id"] }, [.int(1)])
+        let byOther = try await call("mail_senders_list", ["search": "bob@a.test"])
+        XCTAssertEqual(items(byOther).compactMap { $0["id"] }, [.int(2)])
+        let byContact = try await call("mail_senders_list", ["search": "VIP-1"])
+        XCTAssertEqual(items(byContact).compactMap { $0["id"] }, [.int(1)])
+    }
+
+    func testBusinessesAndSendersRefuseWithoutTables() async throws {
+        let minimal = try MailMiscFixture(intelColumns: false, sendLaterMailbox: false, intelTables: false)
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        for (tool, needle) in [
+            ("mail_businesses_list", "businesses"),
+            ("mail_senders_list", "senders"),
+        ] {
+            do {
+                _ = try await call(tool, service: minimalService)
+                XCTFail("\(tool) must refuse without its table.")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains(needle), "\(tool): \(error)")
+            }
+        }
+        withExtendedLifetime(minimal) {}
+    }
+
+    // MARK: VIPs and flags plists
+
+    func testVipsListTool() async throws {
+        let vips: [String: Any] = [
+            "data": [
+                "alice@a.test": ["value": ["name": "Alice A", "tier": NSNumber(value: 2)]],
+                "bob@a.test": ["value": "Bob B"],
+            ]
+        ]
+        try fixture.writePlist(MailPlists.vipsName, vips)
+        let mailboxes: [String: Any] = [
+            "data": ["vipbox-1": ["value": ["MailboxUnreadCount": NSNumber(value: 4)]]]
+        ]
+        try fixture.writePlist(MailPlists.vipMailboxesName, mailboxes)
+
+        let result = try await call("mail_vips_list")
+        XCTAssertEqual(result.objectValue?["count"], .int(2))
+        let entries = result.objectValue?["vips"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(entries.count, 2)
+        let alice = try XCTUnwrap(entries.first { $0["email"] == .string("alice@a.test") })
+        XCTAssertEqual(alice["key"], "alice@a.test")
+        XCTAssertEqual(alice["name"], "Alice A")
+        XCTAssertEqual(alice["raw"]?.objectValue?["tier"], .int(2))
+        let bob = try XCTUnwrap(entries.first { $0["email"] == .string("bob@a.test") })
+        XCTAssertEqual(bob["name"], "Bob B")
+        let boxes = result.objectValue?["vipMailboxes"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(boxes.count, 1)
+        XCTAssertEqual(boxes.first?["mailbox"], "vipbox-1")
+        XCTAssertEqual(boxes.first?["unreadCount"], .int(4))
+    }
+
+    func testVipsAndFlagsPlistDecoders() {
+        // List form: a mapping entry and a bare address string.
+        let listed = MailPlists.vips(
+            in: [
+                ["email": "a@x.test", "name": "A"],
+                "b@x.test",
+            ] as [Any]
+        )
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertEqual(listed[0].objectValue?["email"], .string("a@x.test"))
+        XCTAssertEqual(listed[0].objectValue?["name"], .string("A"))
+        XCTAssertEqual(listed[1].objectValue?["email"], .string("b@x.test"))
+        XCTAssertEqual(listed[1].objectValue?["name"], .null)
+
+        // Scalar VIP mailbox counts pass through as the unread count.
+        let boxes = MailPlists.vipMailboxes(in: ["box": NSNumber(value: 3)])
+        XCTAssertEqual(boxes.first?.objectValue?["unreadCount"], .int(3))
+
+        // Flag mailboxes sort by numeric id, then key; scalars count.
+        let flags = MailPlists.flagMailboxes(in: [
+            "flag-2": ["MailboxUnreadCount": NSNumber(value: 5)],
+            "flag-1": NSNumber(value: 3),
+            "other": NSNumber(value: 7),
+        ])
+        XCTAssertEqual(flags.count, 3)
+        XCTAssertEqual(flags[0].objectValue?["id"], .int(1))
+        XCTAssertEqual(flags[0].objectValue?["unreadCount"], .int(3))
+        XCTAssertEqual(flags[1].objectValue?["id"], .int(2))
+        XCTAssertEqual(flags[2].objectValue?["id"], .null)
+        XCTAssertEqual(flags[2].objectValue?["key"], "other")
+
+        // Names attach from prefs only, by id; unnamed rows stay bare.
+        let prefs: [String: Any] = ["FlagNames": ["1": "Important"]]
+        let named = MailPlists.applyingFlagNames(flags, prefs: prefs)
+        XCTAssertEqual(named[0].objectValue?["name"], "Important")
+        XCTAssertEqual(named[0].objectValue?["nameSource"], "prefs")
+        XCTAssertNil(named[2].objectValue?["name"])
+        XCTAssertEqual(MailPlists.applyingFlagNames(flags, prefs: nil), flags)
+    }
+
+    func testFlagsListTool() async throws {
+        let flags: [String: Any] = [
+            "flag-2": ["MailboxUnreadCount": NSNumber(value: 5)],
+            "flag-1": NSNumber(value: 3),
+        ]
+        try fixture.writePlist(MailPlists.flagMailboxesName, flags)
+        let result = try await call("mail_flags_list")
+        XCTAssertEqual(result.objectValue?["count"], .int(2))
+        let rows = result.objectValue?["flags"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(rows.first?["id"], .int(1))
+        XCTAssertEqual(rows.first?["unreadCount"], .int(3))
+        XCTAssertEqual(rows.last?["id"], .int(2))
+        XCTAssertEqual(rows.last?["unreadCount"], .int(5))
+    }
+
+    // MARK: schema census
+
+    func testIndexSchemaCensus() async throws {
+        let result = try await call("mail_index_schema")
+        XCTAssertEqual(result.objectValue?["status"], "ok")
+        let store = result.objectValue?["store"]?.objectValue
+        XCTAssertEqual(store?["version"], "V10")
+        XCTAssertEqual(store?["schema"], "4.2")
+        XCTAssertEqual(store?["uuid"], .string(MailMiscFixture.storeUUID))
+        XCTAssertEqual(store?["writeGeneration"], .int(77))
+        XCTAssertEqual(store?["categorizationVersion"], .int(5))
+        let tables = result.objectValue?["tables"]?.objectValue
+        XCTAssertEqual(tables?["businesses"]?.objectValue?["count"], .int(2))
+        XCTAssertEqual(tables?["messages"]?.objectValue?["count"], .int(6))
+        XCTAssertEqual(tables?["events"]?.objectValue?["count"], .int(1))
+        XCTAssertTrue(
+            tables?["businesses"]?.objectValue?["columns"]?.arrayValue?.contains(.string("domain")) ?? false
+        )
+        XCTAssertNil(tables?["emails"]?.objectValue?["count"])
+        let optional = result.objectValue?["optionalColumns"]?.objectValue
+        XCTAssertEqual(optional?["message_global_data.model_high_impact"], .bool(true))
+        XCTAssertEqual(optional?["message_global_data.send_later_date"], .bool(true))
+        XCTAssertEqual(optional?["messages.is_urgent"], .bool(true))
+        let features = result.objectValue?["features"]?.objectValue
+        XCTAssertEqual(features?["highImpact"], .bool(true))
+        XCTAssertEqual(features?["sendLater"], .bool(true))
+        XCTAssertEqual(features?["events"], .bool(true))
+        XCTAssertEqual(features?["bodyIndex"], .bool(false))
+        XCTAssertEqual(features?["biome"], "absent")
+        XCTAssertEqual(result.objectValue?["warnings"]?.arrayValue, [])
+
+        let minimal = try MailMiscFixture(intelColumns: false, sendLaterMailbox: false, intelTables: false)
+        let minimalService = MailService(mailDirectoryURL: minimal.root)
+        let minimalResult = try await call("mail_index_schema", service: minimalService)
+        XCTAssertEqual(minimalResult.objectValue?["store"]?.objectValue?["schema"], "unknown")
+        XCTAssertEqual(
+            minimalResult.objectValue?["optionalColumns"]?.objectValue?["message_global_data.model_high_impact"],
+            .bool(false)
+        )
+        XCTAssertEqual(
+            minimalResult.objectValue?["features"]?.objectValue?["highImpact"],
+            .bool(false)
+        )
+        XCTAssertNil(minimalResult.objectValue?["tables"]?.objectValue?["businesses"])
+        let warnings = minimalResult.objectValue?["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertTrue(warnings.contains("schema_version_unknown"), "warnings: \(warnings)")
+        withExtendedLifetime(minimal) {}
+    }
+
+    // MARK: events
+
+    func testMessagesEventsToolJoinsTableAndCalendarParts() async throws {
+        let ics = [
+            "BEGIN:VCALENDAR",
+            "BEGIN:VEVENT",
+            "UID:evt-9",
+            "SUMMARY:Planning meeting ",
+            " continued",
+            "DTSTART;TZID=America/New_York:20260302T100000",
+            "DTEND:20260302T110000",
+            "LOCATION:Room 4",
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ].joined(separator: "\r\n")
+        let mime = [
+            "Message-ID: <message-1@a.test>",
+            "From: alice@a.test",
+            "To: bob@a.test",
+            "Subject: Quarterly budget",
+            "MIME-Version: 1.0",
+            "Content-Type: multipart/mixed; boundary=b",
+            "",
+            "--b",
+            "Content-Type: text/plain; charset=utf-8",
+            "",
+            "Hello there.",
+            "--b",
+            "Content-Type: text/calendar; charset=utf-8",
+            "",
+            ics,
+            "--b--",
+            "",
+        ].joined(separator: "\r\n")
+        try fixture.writeMessage(rowID: 1, mime: mime)
+
+        let result = try await call("mail_messages_events", ["id": "1"])
+        XCTAssertEqual(result.objectValue?["id"], .int(1))
+        let events = result.objectValue?["events"]?.arrayValue?.compactMap(\.objectValue) ?? []
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events.first?["source"], "table")
+        XCTAssertEqual(events.first?["uid"], "uid-1")
+        XCTAssertEqual(events.first?["location"], "Office")
+        XCTAssertEqual(events.first?["start"], "2026-03-01T10:00:00Z")
+        XCTAssertEqual(events.last?["source"], "text/calendar")
+        XCTAssertEqual(events.last?["uid"], "evt-9")
+        XCTAssertEqual(events.last?["summary"], "Planning meeting continued")
+        XCTAssertEqual(events.last?["start"], "20260302T100000")
+        XCTAssertEqual(events.last?["end"], "20260302T110000")
+        XCTAssertEqual(events.last?["location"], "Room 4")
+        XCTAssertNil(result.objectValue?["status"])
+    }
+
+    func testMessagesEventsWithoutLocalFileIsPartial() async throws {
+        let result = try await call("mail_messages_events", ["id": "6"])
+        XCTAssertEqual(result.objectValue?["events"]?.arrayValue, [])
+        XCTAssertEqual(result.objectValue?["status"], "partial")
+        XCTAssertEqual(result.objectValue?["bodyAvailability"], "not_downloaded")
+        let warnings = result.objectValue?["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        XCTAssertTrue(warnings.contains("emlx_missing"), "warnings: \(warnings)")
+    }
+
+    func testCalendarPayloadsAndVEventParsing() {
+        let ics =
+            "BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:One \r\n two\r\nDTSTART;TZID=X:20260101T000000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nEND:VEVENT"
+        let parts = [
+            MailMimePart(
+                partID: "1",
+                contentType: "text/plain",
+                filename: nil,
+                size: 5,
+                downloaded: true,
+                isStub: false,
+                payload: Data("hello".utf8),
+                isAttachment: false,
+                charset: "utf-8"
+            ),
+            MailMimePart(
+                partID: "2",
+                contentType: "application/octet-stream",
+                filename: "invite.ICS",
+                size: ics.count,
+                downloaded: true,
+                isStub: false,
+                payload: Data(ics.utf8),
+                isAttachment: true,
+                charset: nil
+            ),
+            MailMimePart(
+                partID: "3",
+                contentType: "application/ics",
+                filename: nil,
+                size: ics.count,
+                downloaded: true,
+                isStub: false,
+                payload: Data(ics.utf8),
+                isAttachment: false,
+                charset: nil
+            ),
+        ]
+        XCTAssertEqual(MailCalendarEvents.payloads(in: parts), [ics, ics])
+
+        let events = MailCalendarEvents.parseVEvents(ics)
+        XCTAssertEqual(events.count, 1)
+        let event = events.first?.objectValue
+        XCTAssertEqual(event?["source"], "text/calendar")
+        XCTAssertEqual(event?["uid"], "u1")
+        XCTAssertEqual(event?["summary"], "One two")
+        XCTAssertEqual(event?["start"], "20260101T000000")
+        XCTAssertEqual(event?["end"], .null)
+        XCTAssertEqual(event?["description"], .null)
+    }
+
+    // MARK: body search scan path
+
+    func testSearchBodyScanReportsScanPath() async throws {
+        try fixture.writeMessage(
+            rowID: 1,
+            mime: """
+                Message-ID: <message-1@a.test>
+                From: alice@a.test
+                Subject: Quarterly budget
+                MIME-Version: 1.0
+                Content-Type: text/plain; charset=utf-8
+
+                The invoice total is SECRETWORD.
+                """
+        )
+        let result = try await call("mail_messages_search", ["query": "SECRETWORD", "body": true])
+        XCTAssertEqual(rowIDs(result), [1])
+        let bodySearch = result.objectValue?["bodySearch"]?.objectValue
+        XCTAssertEqual(bodySearch?["index"], "scan")
+        // Six rows minus deleted message 5 are candidates.
+        XCTAssertEqual(bodySearch?["scanned"], .int(5))
+        XCTAssertEqual(bodySearch?["truncated"], .bool(false))
+        let row = try XCTUnwrap(items(result).first)
+        XCTAssertTrue(row["snippet"]?.stringValue?.contains("SECRETWORD") ?? false)
     }
 }

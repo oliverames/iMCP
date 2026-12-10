@@ -76,7 +76,15 @@ final class ServiceWritesTests: XCTestCase {
             MusicService.shared.writeToolNames,
             MusicPlaylistWrites.toolNames.union(["music_control"])
         )
-        XCTAssertEqual(MailService.shared.writeToolNames, ["mail_compose"])
+        XCTAssertEqual(
+            MailService.shared.writeToolNames,
+            [
+                "mail_compose", "mail_draft_create", "mail_forward_draft", "mail_reply_draft",
+                "mail_messages_archive", "mail_messages_move", "mail_messages_flag",
+                "mail_messages_mark_read", "mail_messages_open", "mail_mailboxes_create",
+                "mail_rule_set_enabled", "mail_template_save", "mail_template_delete",
+            ]
+        )
     }
 
     // MARK: - Defaults
@@ -446,6 +454,107 @@ final class ResultCardsTests: XCTestCase {
         XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
     }
 
+    func testNativeMailAndNotesSpellingsGetTheirCards() {
+        let expected: [String: String?] = [
+            "mail_messages_flagged": "mail-list",
+            "mail_messages_urgent": "mail-list",
+            "mail_messages_follow_up": "mail-list",
+            "mail_messages_headers": "mail-message",
+            "mail_messages_body": "mail-message",
+            "mail_messages_links": "mail-message",
+            "mail_messages_attachments": "mail-message",
+            "mail_messages_unsubscribe_info": "mail-message",
+            "mail_messages_archive": "mail-change",
+            "mail_messages_move": "mail-change",
+            "mail_messages_flag": "mail-change",
+            "mail_messages_mark_read": "mail-change",
+            "mail_accounts_list": "mail-accounts",
+            "mail_store_stats": "mail-stats",
+            "mail_mailboxes_create": "done:Mailbox Created",
+            "mail_rules_list": "collection:Rules",
+            "mail_signatures_list": "collection:Signatures",
+            "mail_smart_mailboxes_list": "collection:Smart Mailboxes",
+            "mail_templates_list": "collection:Templates",
+            "mail_status": "mail-checks",
+            "notes_query_workspace": "notes-list",
+            "notes_mutate_workspace": "done:Change Applied",
+            "notes_list_saved_searches": "collection:Saved Searches",
+            "notes_save_saved_search": "done:Search Saved",
+            "notes_delete_saved_search": "done:Saved Search Deleted",
+            "notes_list_templates": "collection:Templates",
+            "notes_template": "collection:Template",
+            "notes_save_template": "done:Template Saved",
+            "notes_delete_template": "done:Template Deleted",
+            "notes_create_smart_folder": "done:Smart Folder Created",
+            "notes_delete_smart_folder": "done:Smart Folder Deleted",
+            "notes_sync_nudge": "done:Sync Started",
+            "notes_sync_push": "done:Notes Relaunched",
+            "notes_attachment_image": nil,
+        ]
+        for (name, kind) in expected {
+            XCTAssertEqual(AppWidget.kind(forTool: name), kind, name)
+        }
+    }
+
+    func testPhoneResultTextFallsBackToStructuredContent() throws {
+        let long = String(repeating: "QUJD", count: 300)
+        let result = MCP.CallTool.Result(
+            content: [],
+            structuredContent: .object(["count": .int(2), "data": .string(long)])
+        )
+        let value = ToolResultText.value(from: result)
+        XCTAssertEqual(value.objectValue?["count"], .int(2))
+        let data = try XCTUnwrap(value.objectValue?["data"]?.stringValue)
+        XCTAssertTrue(data.contains("truncated"), data)
+        XCTAssertLessThan(data.count, long.count)
+    }
+
+    func testPhoneResultTextReportsMediaInsteadOfDroppingIt() throws {
+        let imageOnly = MCP.CallTool.Result(
+            content: [
+                .image(
+                    data: String(repeating: "QQ==", count: 40),
+                    mimeType: "image/png",
+                    annotations: nil,
+                    _meta: nil
+                )
+            ]
+        )
+        let imageValue = ToolResultText.value(from: imageOnly)
+        XCTAssertTrue(imageValue.stringValue?.contains("image/png") == true, "\(imageValue)")
+        XCTAssertTrue(imageValue.stringValue?.contains("base64") == true, "\(imageValue)")
+
+        let mixed = MCP.CallTool.Result(
+            content: [
+                .text(text: "{\"ok\":true}", annotations: nil, _meta: nil),
+                .audio(
+                    data: String(repeating: "QQ==", count: 10),
+                    mimeType: "audio/mpeg",
+                    annotations: nil,
+                    _meta: nil
+                ),
+            ]
+        )
+        let mixedValue = ToolResultText.value(from: mixed)
+        let items = try XCTUnwrap(mixedValue.arrayValue)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first?.objectValue?["ok"], .bool(true))
+        XCTAssertTrue(items.last?.stringValue?.contains("audio/mpeg") == true, "\(mixedValue)")
+    }
+
+    func testPhoneResultTextLeavesLongProseAndEmptyResultsAlone() throws {
+        let prose = String(repeating: "The quick brown fox jumps over the lazy dog. ", count: 40)
+        let structured = MCP.CallTool.Result(
+            content: [],
+            structuredContent: .object(["content": .string(prose)])
+        )
+        XCTAssertEqual(
+            ToolResultText.value(from: structured).objectValue?["content"],
+            .string(prose)
+        )
+        XCTAssertEqual(ToolResultText.value(from: MCP.CallTool.Result(content: [])), .array([]))
+    }
+
     func testTheNoteCardLeavesOutATitleLineThatRepeatsTheTitle() {
         let html = "<div><h1>Plan</h1></div><div>First line</div>"
         let page = NoteCard.page(title: "Plan", html: html, folder: nil, account: nil)
@@ -492,4 +601,261 @@ final class ResultCardsTests: XCTestCase {
 private actor ReadLog {
     var entries: [(String, Bool)] = []
     func add(_ id: String, _ fromDatabase: Bool) { entries.append((id, fromDatabase)) }
+}
+
+/// The tools a client is offered in each access shape, pinned by name.
+///
+/// The helpers mirror the ListTools handler in ServerNetworkManager
+/// (`App/Controllers/ServerController.swift`): every service on, `listedTools`,
+/// an empty disabled set, covered and withheld filtering, then
+/// `AppWidget.listing`. Services not compiled into this target (Capture,
+/// Location, Maps, Utilities, VoiceMemos, Voicemail, and Weather without
+/// WEATHERKIT_AVAILABLE) are absent from the replica, so the pinned sets
+/// cover the services this target builds. A tool added, removed, or renamed
+/// in those services fails here until the pin is updated on purpose.
+final class ListedToolsShapeTests: XCTestCase {
+    private var suiteName = ""
+    private var writesOn: UserDefaults!
+    private var writesOff: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "ListedToolsShapeTests.\(UUID().uuidString)"
+        writesOn = TestDefaults.suite(named: suiteName + ".on")
+        writesOff = TestDefaults.suite(named: suiteName + ".off")
+        for service in servicesUnderTest {
+            let id = String(describing: type(of: service))
+            writesOn.set(true, forKey: ServiceWrites.settingKey(forService: id))
+            writesOff.set(false, forKey: ServiceWrites.settingKey(forService: id))
+        }
+    }
+
+    override func tearDown() {
+        writesOn.removePersistentDomain(forName: suiteName + ".on")
+        writesOff.removePersistentDomain(forName: suiteName + ".off")
+        super.tearDown()
+    }
+
+    /// `ServiceRegistry.services` without the services this target does not build.
+    private var servicesUnderTest: [any Service] {
+        var services: [any Service] = [
+            AlarmsService.shared,
+            CalendarService.shared,
+            ContactsService.shared,
+            DeviceService.shared,
+            FilesService.shared,
+            HealthService.shared,
+            HomeService.shared,
+            MailService.shared,
+            MessageService.shared,
+            MusicService.shared,
+            NotesService.shared,
+            PhoneService.shared,
+            PhotosService.shared,
+            RemindersService.shared,
+            SafariService.shared,
+            ShortcutsService.shared,
+            TerminalService.shared,
+        ]
+        #if WEATHERKIT_AVAILABLE
+            services.append(WeatherService.shared)
+        #endif
+        return services
+    }
+
+    private func engineOf(_ service: any Service) -> String? {
+        switch service {
+        case is NotesService: return EngineCatalog.notesEngine
+        case is MailService: return EngineCatalog.mailEngine
+        default: return nil
+        }
+    }
+
+    private func offered(
+        writesDefaults: UserDefaults,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async -> [(engine: String?, tool: Tool)] {
+        var offered: [(engine: String?, tool: Tool)] = []
+        var names = Set<String>()
+        for service in servicesUnderTest {
+            let engine = engineOf(service)
+            let engineNames = engine.map { EngineCatalog.shared.toolNames(for: $0) } ?? []
+            for tool in service.listedTools(defaults: writesDefaults) {
+                guard names.insert(tool.name).inserted else { continue }
+                if let isToolAllowed, await !isToolAllowed(tool) { continue }
+                offered.append((engineNames.contains(tool.name) ? engine : nil, tool))
+            }
+        }
+        return offered
+    }
+
+    private func listed(
+        writesDefaults: UserDefaults,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async throws -> [MCP.Tool] {
+        let offered = await offered(writesDefaults: writesDefaults, isToolAllowed: isToolAllowed)
+        let covering = RemindersPrivate.coveringTools(
+            among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
+        )
+        let hidden = EngineCatalog.shared.coveredTools(by: covering)
+            .union(
+                EngineCatalog.shared.withheldTools(
+                    listsHidden: false,
+                    switchedOff: RemindersPrivate.coveringTools(among: [])
+                )
+            )
+        return try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
+            try AppWidget.listing(of: $0)
+        }
+    }
+
+    private static let localWritesOnNames: [String] = [
+        "accessories_assign_room", "accessories_get", "accessories_identify", "accessories_list",
+        "accessories_remove", "accessories_rename", "alarms_cancel", "alarms_create", "alarms_list",
+        "automations_create", "automations_list", "automations_remove", "automations_update",
+        "calendars_list", "characteristics_read", "characteristics_write", "clinical_records_fetch",
+        "contacts_create", "contacts_list", "contacts_me", "contacts_search", "contacts_update",
+        "device_location", "device_motion_activity", "device_status", "events_create",
+        "events_delete", "events_fetch", "events_update", "files_append", "files_copy",
+        "files_list", "files_mkdir", "files_move", "files_read", "files_roots", "files_search",
+        "files_stat", "files_trash", "files_write", "health_fetch", "health_statistics",
+        "home_export", "homes_list", "mail_accounts_list", "mail_attachment_fetch",
+        "mail_businesses_list", "mail_categories", "mail_compose", "mail_draft_create",
+        "mail_drafts", "mail_flags_list", "mail_forward_draft", "mail_inbox", "mail_index_schema",
+        "mail_info", "mail_mailboxes_create", "mail_mailboxes_list", "mail_messages_archive",
+        "mail_messages_attachments", "mail_messages_body", "mail_messages_events",
+        "mail_messages_flag", "mail_messages_flagged", "mail_messages_follow_up",
+        "mail_messages_headers", "mail_messages_high_impact", "mail_messages_in_mailbox",
+        "mail_messages_links", "mail_messages_mark_read", "mail_messages_move",
+        "mail_messages_open", "mail_messages_read", "mail_messages_search",
+        "mail_messages_send_later", "mail_messages_unsubscribe_info", "mail_messages_urgent",
+        "mail_remind_me_list", "mail_reply_draft", "mail_rule_set_enabled", "mail_rules_list",
+        "mail_senders_list", "mail_show", "mail_signatures_list", "mail_smart_mailboxes_list",
+        "mail_status", "mail_store_stats", "mail_summaries", "mail_template_delete",
+        "mail_template_save", "mail_templates_list", "mail_thread", "mail_vips_list",
+        "messages_attachment_read", "messages_attachments", "messages_chats", "messages_export",
+        "messages_fetch", "messages_send", "messages_send_attachment", "messages_tapback_types",
+        "mobile_status", "music_catalog_search", "music_control", "music_now_playing",
+        "music_playlist_add_tracks", "music_playlist_create", "music_playlist_remove_tracks",
+        "music_playlist_tracks", "music_playlists_list", "notes_accounts", "notes_add_attachment",
+        "notes_append", "notes_append_rich", "notes_attachment_bytes", "notes_attachment_image",
+        "notes_attachments", "notes_batch_delete", "notes_batch_move", "notes_checklist",
+        "notes_create", "notes_create_folder", "notes_create_markdown", "notes_create_smart_folder",
+        "notes_deep_link", "notes_default_location", "notes_delete", "notes_delete_folder",
+        "notes_delete_saved_search", "notes_delete_smart_folder", "notes_delete_template",
+        "notes_edit", "notes_export", "notes_export_to_downloads", "notes_fetch",
+        "notes_folder_tree", "notes_folders", "notes_get", "notes_link", "notes_list_attachments",
+        "notes_list_drawings", "notes_list_links", "notes_list_recent", "notes_list_saved_searches",
+        "notes_list_tables", "notes_list_templates", "notes_markdown", "notes_move",
+        "notes_mutate_workspace", "notes_native_tags", "notes_paragraph_link",
+        "notes_paragraph_link_status", "notes_paragraph_links", "notes_pin",
+        "notes_query_workspace", "notes_read", "notes_recent_changes", "notes_recover",
+        "notes_rename_folder", "notes_save_attachment", "notes_save_saved_search",
+        "notes_save_template", "notes_selected", "notes_show", "notes_show_account",
+        "notes_show_attachment", "notes_show_folder", "notes_smart_folders", "notes_stats",
+        "notes_status", "notes_stored_transcript", "notes_structure", "notes_sync_nudge",
+        "notes_sync_push", "notes_table", "notes_tags", "notes_template", "notes_transcribe_audio",
+        "notes_update", "notes_validate_template", "phone_call", "phone_calls_fetch",
+        "photo_image_fetch", "photos_albums_list", "photos_contact_sheet", "photos_fetch",
+        "photos_pick", "reminders_add_link", "reminders_assign", "reminders_attachment_add",
+        "reminders_attachments", "reminders_complete", "reminders_create", "reminders_delete",
+        "reminders_delete_batch", "reminders_early_reminder", "reminders_export", "reminders_fetch",
+        "reminders_flag", "reminders_flagged", "reminders_get", "reminders_get_private",
+        "reminders_groups", "reminders_import", "reminders_list_appearance", "reminders_list_icons",
+        "reminders_list_pin", "reminders_list_sharing", "reminders_lists", "reminders_lists_create",
+        "reminders_lists_delete", "reminders_lists_get", "reminders_lists_rename",
+        "reminders_lists_update", "reminders_messaging_contact", "reminders_move",
+        "reminders_overdue", "reminders_recently_deleted", "reminders_resolve_location",
+        "reminders_restore", "reminders_search", "reminders_sections", "reminders_sharees",
+        "reminders_show", "reminders_smart_filter_preview", "reminders_smart_list_items",
+        "reminders_smart_lists", "reminders_stats", "reminders_status", "reminders_subtasks",
+        "reminders_tags", "reminders_templates", "reminders_today", "reminders_upcoming",
+        "reminders_update", "reminders_urgent", "rooms_create", "rooms_list", "rooms_remove",
+        "rooms_rename", "safari_bookmark_folders", "safari_bookmarks_search", "safari_close_tab",
+        "safari_cloud_tabs", "safari_cloud_tabs_open", "safari_history_search", "safari_open_url",
+        "safari_reading_list", "safari_reading_list_add", "safari_tabs_list", "scenes_create",
+        "scenes_execute", "scenes_list", "scenes_remove", "scenes_update", "services_rename",
+        "shortcuts_create", "shortcuts_folders", "shortcuts_list", "shortcuts_run",
+        "shortcuts_view", "terminal_add_tool", "terminal_discover", "timers_create",
+        "workouts_fetch", "zones_create", "zones_list", "zones_remove", "zones_update",
+    ]
+
+    private static let readOnlyNames: [String] = [
+        "accessories_get", "accessories_list", "alarms_list", "automations_list", "calendars_list",
+        "characteristics_read", "clinical_records_fetch", "contacts_list", "contacts_me",
+        "contacts_search", "device_location", "device_motion_activity", "device_status",
+        "events_fetch", "files_list", "files_read", "files_roots", "files_search", "files_stat",
+        "health_fetch", "health_statistics", "home_export", "homes_list", "mail_accounts_list",
+        "mail_attachment_fetch", "mail_businesses_list", "mail_categories", "mail_drafts",
+        "mail_flags_list", "mail_inbox", "mail_index_schema", "mail_info", "mail_mailboxes_list",
+        "mail_messages_attachments", "mail_messages_body", "mail_messages_events",
+        "mail_messages_flagged", "mail_messages_follow_up", "mail_messages_headers",
+        "mail_messages_high_impact", "mail_messages_in_mailbox", "mail_messages_links",
+        "mail_messages_read", "mail_messages_search", "mail_messages_send_later",
+        "mail_messages_unsubscribe_info", "mail_messages_urgent", "mail_remind_me_list",
+        "mail_rules_list", "mail_senders_list", "mail_show", "mail_signatures_list",
+        "mail_smart_mailboxes_list", "mail_status", "mail_store_stats", "mail_summaries",
+        "mail_templates_list", "mail_thread", "mail_vips_list", "messages_attachment_read",
+        "messages_attachments", "messages_chats", "messages_export", "messages_fetch",
+        "messages_tapback_types", "mobile_status", "music_catalog_search", "music_now_playing",
+        "music_playlist_tracks", "music_playlists_list", "notes_accounts", "notes_attachment_bytes",
+        "notes_attachment_image", "notes_attachments", "notes_checklist", "notes_deep_link",
+        "notes_default_location", "notes_edit", "notes_export", "notes_fetch", "notes_folder_tree",
+        "notes_folders", "notes_get", "notes_link", "notes_list_attachments", "notes_list_drawings",
+        "notes_list_links", "notes_list_recent", "notes_list_saved_searches", "notes_list_tables",
+        "notes_list_templates", "notes_markdown", "notes_native_tags",
+        "notes_paragraph_link_status", "notes_paragraph_links", "notes_query_workspace",
+        "notes_read", "notes_recent_changes", "notes_selected", "notes_smart_folders",
+        "notes_stats", "notes_status", "notes_stored_transcript", "notes_structure", "notes_table",
+        "notes_tags", "notes_template", "notes_transcribe_audio", "notes_validate_template",
+        "phone_calls_fetch", "photo_image_fetch", "photos_albums_list", "photos_contact_sheet",
+        "photos_fetch", "photos_pick", "reminders_attachments", "reminders_export",
+        "reminders_fetch", "reminders_flagged", "reminders_get", "reminders_get_private",
+        "reminders_list_icons", "reminders_lists", "reminders_lists_get", "reminders_overdue",
+        "reminders_recently_deleted", "reminders_resolve_location", "reminders_search",
+        "reminders_sharees", "reminders_show", "reminders_smart_filter_preview",
+        "reminders_smart_list_items", "reminders_stats", "reminders_status", "reminders_today",
+        "reminders_upcoming", "reminders_urgent", "rooms_list", "safari_bookmark_folders",
+        "safari_bookmarks_search", "safari_cloud_tabs", "safari_history_search",
+        "safari_reading_list", "safari_tabs_list", "scenes_list", "shortcuts_folders",
+        "shortcuts_list", "shortcuts_view", "terminal_discover", "workouts_fetch", "zones_list",
+    ]
+
+    func testLocalClientWithWritesOn() async throws {
+        let tools = try await listed(writesDefaults: writesOn, isToolAllowed: nil)
+        XCTAssertEqual(tools.map(\.name).sorted(), Self.localWritesOnNames)
+    }
+
+    func testReadOnlyTokenClient() async throws {
+        let tokenStore = AccessTokenStore(
+            storage: InMemoryAccessTokenStorage(),
+            defaults: TestDefaults.suite(named: suiteName + ".tokens")!
+        )
+        let (token, _) = AccessToken.make(name: "Shape", permissions: .readOnly)
+        try tokenStore.add(token)
+        let tools = try await listed(writesDefaults: writesOn) { tool in
+            tokenStore.token(id: token.id)?.permissions.allows(tool) ?? false
+        }
+        XCTAssertEqual(tools.map(\.name).sorted(), Self.readOnlyNames)
+    }
+
+    func testWritesOffClientGetsTheReadOnlyTools() async throws {
+        let tools = try await listed(writesDefaults: writesOff, isToolAllowed: nil)
+        XCTAssertEqual(tools.map(\.name).sorted(), Self.readOnlyNames)
+    }
+
+    /// Listing a tool carries the widget address the process loaded once:
+    /// every listed tool that gets the default view meta names the same address.
+    func testListedToolsCarryTheOneWidgetAddress() async throws {
+        let tools = try await listed(writesDefaults: writesOn, isToolAllowed: nil)
+        let widgets = tools.filter {
+            ($0._meta?.fields["ui/resourceUri"]?.stringValue ?? "").hasPrefix("ui://imcp/imcp-view-")
+        }
+        XCTAssertFalse(widgets.isEmpty)
+        for tool in widgets {
+            XCTAssertEqual(tool._meta?.fields["ui/resourceUri"], .string(AppWidget.view.uri), tool.name)
+            XCTAssertEqual(tool._meta?.fields["openai/outputTemplate"], .string(AppWidget.view.uri), tool.name)
+        }
+        XCTAssertEqual(AppWidget.view.toolMeta(kind: "note"), AppWidget.view.toolMeta(kind: "note"))
+    }
 }

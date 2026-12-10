@@ -54,7 +54,9 @@
 	<key>NSHomeKitUsageDescription</key>
 	<string>iMCP+ uses HomeKit to inspect and organize your homes, accessories, scenes, and automations.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>iMCP+ needs access to provide location information to the MCP server.</string>
+	<string>iMCP+ reads this device's location while it's open and sends fixes to iMCP+ on your Mac for the AI apps you approve there.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>iMCP+ reads motion activity from this device and sends it to iMCP+ on your Mac for the AI apps you approve there.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>iMCP+ needs access to provide reminders information to the MCP server.</string>
 	<key>NSSupportsLiveActivities</key>

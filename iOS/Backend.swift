@@ -27,6 +27,7 @@ extension MobileDomain {
         switch self {
         case .health: return "Health"
         case .alarms: return "Alarms"
+        case .device: return "Device"
         case .contacts: return "Contacts"
         case .location: return "Location"
         case .calendar: return "Calendar"
@@ -44,6 +45,9 @@ extension MobileDomain {
         case .alarms:
             return
                 "Lets AI apps that you approve in iMCP+ set alarms and timers on this device. They sound even in silent mode and Focus, and you can cancel them here."
+        case .device:
+            return
+                "Sends this device's battery level, Focus status, motion activity, and location fixes to iMCP+ on your Mac, for the AI apps you approve there. Location asks for When In Use permission and is only read while iMCP+ is open here."
         case .contacts:
             return
                 "Sends calls about this device's contacts to iMCP+ on your Mac. Any AI app that you approve in iMCP+ can search, create, and update contacts while Contacts is on in iMCP+."
@@ -91,6 +95,7 @@ actor PhoneBackend: MobileBackend {
     nonisolated let services: [MobileDomain: any PhoneService] = [
         .health: HealthPhoneService(),
         .alarms: AlarmsPhoneService(),
+        .device: DevicePhoneService(),
         .contacts: ContactsPhoneService(),
         .location: LocationPhoneService(),
         .calendar: CalendarPhoneService(),
@@ -294,6 +299,9 @@ actor PhoneBackend: MobileBackend {
         switch domain {
         case .health:
             return details["requested_groups"]?.arrayValue?.isEmpty == false
+        case .device:
+            // Battery and Focus need no permission, and Motion asks when it first reads.
+            return true
         case .alarms, .home:
             return details["authorization"] == .string("authorized")
         case .contacts:

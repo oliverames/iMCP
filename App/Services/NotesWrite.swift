@@ -39,6 +39,7 @@ extension NotesService {
                 traitLookup: { try await NotesService.shared.traits(ofScriptedNote: $0) },
                 linkCardLookup: { try await NotesService.shared.linkCards(ofScriptedNote: $0) },
                 exportAssetLookup: { try await NotesService.shared.exportAssets(ofScriptedNote: $0) },
+                templateRecordLookup: { try await NotesService.shared.templateRecord(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
                 rich: .live,
@@ -61,9 +62,11 @@ extension NotesService {
             else { return nil }
             return NoteCard.page(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
         }
+        // Final step (engines#10): no Notes engine tools are appended any more. The companions
+        // ride along as before — `notes_attach_clipboard` is iMCP's own tool, not the engine's.
         return own.map { NoteCard.readingBack($0, read: read) }
             + [workspaceQueryTool, mutateTool]
-            + EngineCatalog.shared.tools(for: EngineCatalog.notesEngine)
+            + EngineCatalog.shared.companionTools(for: EngineCatalog.notesEngine)
     }
 
     var writesEnabledByDefault: Bool { false }

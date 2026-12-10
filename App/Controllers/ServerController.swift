@@ -67,6 +67,7 @@ enum ServiceRegistry {
             CalendarService.shared,
             CaptureService.shared,
             ContactsService.shared,
+            DeviceService.shared,
             FilesService.shared,
             HealthService.shared,
             HomeService.shared,
@@ -99,6 +100,7 @@ enum ServiceRegistry {
         calendarEnabled: Binding<Bool>,
         captureEnabled: Binding<Bool>,
         contactsEnabled: Binding<Bool>,
+        deviceEnabled: Binding<Bool>,
         filesEnabled: Binding<Bool>,
         healthEnabled: Binding<Bool>,
         homeEnabled: Binding<Bool>,
@@ -151,6 +153,14 @@ enum ServiceRegistry {
                 color: .brown,
                 service: ContactsService.shared,
                 binding: contactsEnabled
+            ),
+            ServiceConfig(
+                name: "Device",
+                summary: "Read battery, Focus, motion activity, and location from your iPhone or iPad.",
+                iconName: "iphone",
+                color: .yellow,
+                service: DeviceService.shared,
+                binding: deviceEnabled
             ),
             ServiceConfig(
                 name: "Files",
@@ -317,6 +327,7 @@ enum ServiceRegistry {
         case is CalendarService: return "Calendar"
         case is CaptureService: return "Capture"
         case is ContactsService: return "Contacts"
+        case is DeviceService: return "Device"
         case is FilesService: return "Files"
         case is HealthService: return "Health"
         case is HomeService: return "Home"
@@ -364,6 +375,7 @@ final class ServerController: ObservableObject {
     @AppStorage("calendarEnabled") private var calendarEnabled = false
     @AppStorage("captureEnabled") private var captureEnabled = false
     @AppStorage("contactsEnabled") private var contactsEnabled = false
+    @AppStorage("deviceEnabled") private var deviceEnabled = false
     @AppStorage("filesEnabled") private var filesEnabled = false
     @AppStorage("healthEnabled") private var healthEnabled = false
     @AppStorage("homeEnabled") private var homeEnabled = false
@@ -423,6 +435,7 @@ final class ServerController: ObservableObject {
             calendarEnabled: $calendarEnabled,
             captureEnabled: $captureEnabled,
             contactsEnabled: $contactsEnabled,
+            deviceEnabled: $deviceEnabled,
             filesEnabled: $filesEnabled,
             healthEnabled: $healthEnabled,
             homeEnabled: $homeEnabled,
@@ -1362,7 +1375,8 @@ final class ServerController: ObservableObject {
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if !Self.isCapturingSettings,
-                self.alarmsEnabled || self.healthEnabled || MobileService.shared.hasPairedDevice
+                self.alarmsEnabled || self.deviceEnabled || self.healthEnabled
+                    || MobileService.shared.hasPairedDevice
             {
                 try? await MobileService.shared.start()
             }
@@ -2495,6 +2509,20 @@ actor ServerNetworkManager {
             let matchedTool = matchedService?.tools.first { $0.name == params.name }
             let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
             let defaultIsWrite = matchedTool?.isWrite ?? false
+            // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
+            // even though the tool can change things, so it needs no Siri-writes allowance and
+            // no signed confirmation: the client's policy is asked about it as a reader.
+            let effectiveIsWrite =
+                matchedTool.map { workspaceCallIsWrite($0, arguments: params.arguments ?? [:]) } ?? false
+            let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
+            if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
+                effectiveAllowed = { tool in
+                    if await allowed(tool) { return true }
+                    return await allowed(ToolCallApproval.reading(tool))
+                }
+            } else {
+                effectiveAllowed = isToolAllowed
+            }
 
             func record(
                 _ outcome: MobileActivityEvent.Outcome,
@@ -2618,9 +2646,9 @@ actor ServerNetworkManager {
                 )
             }
 
-            if let isToolAllowed {
+            if let effectiveAllowed {
                 let tool = services.lazy.flatMap(\.tools).first { $0.name == params.name }
-                guard let tool, await isToolAllowed(tool) else {
+                guard let tool, await effectiveAllowed(tool) else {
                     log.notice("Tool call rejected: \(params.name) isn't allowed for this client")
                     await record(
                         .denied,
@@ -2643,7 +2671,7 @@ actor ServerNetworkManager {
             // A change from a paired phone's Siri runs only with the person's signed confirmation
             // for exactly this call, which also stands in for the Mac's own confirmation window.
             var siriConfirmed = false
-            if let confirmWrite, let tool = matchedTool, tool.isWrite {
+            if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
                 guard await confirmWrite(tool, params.arguments ?? [:], params._meta) else {
                     log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
                     await record(.denied, detail: "No confirmation from the iPhone")
@@ -2681,6 +2709,26 @@ actor ServerNetworkManager {
                 )
             }
 
+            // The workspace dispatcher runs its native tool directly, bypassing this gate, so it
+            // is told the tools this client is offered (asked about as reads, so a preview change
+            // is not refused for the write annotation of its inner tool) and gates on them itself.
+            let dispatcherOffered: Set<String>?
+            if params.name == NotesWorkspaceMutateTools.toolName {
+                let policy = isToolAllowed
+                let offered = await self.offeredTools { tool in
+                    guard let policy else { return true }
+                    return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
+                }
+                dispatcherOffered = Set(offered.map(\.tool.name)).subtracting(
+                    EngineCatalog.shared.withheldTools(
+                        listsHidden: Self.reminderListsHidden,
+                        switchedOff: await self.switchedOffReplacements()
+                    )
+                )
+            } else {
+                dispatcherOffered = nil
+            }
+
             for service in services {
                 let serviceId = String(describing: type(of: service))
                 let serviceName = Self.serviceDisplayName(service)
@@ -2710,13 +2758,15 @@ actor ServerNetworkManager {
                                     ),
                                     siriConfirmed: siriConfirmed,
                                     operation: {
-                                        try await ToolCallApproval.execute(
-                                            tool: effectiveTool,
-                                            in: service,
-                                            arguments: params.arguments ?? [:],
-                                            clientName: resolvedClient,
-                                            isToolAllowed: isToolAllowed
-                                        )
+                                        try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
+                                            try await ToolCallApproval.execute(
+                                                tool: effectiveTool,
+                                                in: service,
+                                                arguments: params.arguments ?? [:],
+                                                clientName: resolvedClient,
+                                                isToolAllowed: effectiveAllowed
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -2951,6 +3001,7 @@ actor ServerNetworkManager {
         case is CalendarService: return "Calendar"
         case is CaptureService: return "Capture"
         case is ContactsService: return "Contacts"
+        case is DeviceService: return "Device"
         case is FilesService: return "Files"
         case is HealthService: return "Health"
         case is HomeService: return "Home"

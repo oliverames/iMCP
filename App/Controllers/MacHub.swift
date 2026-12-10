@@ -445,7 +445,8 @@ enum SyncedSettings {
     static let serverOrderKey = "serverSourceOrder"
 
     static let serviceKeys: [String] = [
-        "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "filesEnabled", "healthEnabled",
+        "alarmsEnabled", "calendarEnabled", "captureEnabled", "contactsEnabled", "deviceEnabled", "filesEnabled",
+        "healthEnabled",
         "homeEnabled", "locationEnabled", "mapsEnabled", "mailEnabled", "messagesEnabled", "musicEnabled",
         "notesEnabled", "phoneEnabled", "photosEnabled", "remindersEnabled", "safariEnabled", "shortcutsEnabled",
         "utilitiesEnabled", "voiceMemosEnabled", "voicemailEnabled", "weatherEnabled",
@@ -723,6 +724,10 @@ struct HubMacs: Codable, Equatable, Sendable {
     /// When the signing Mac stamped the arrangement, in whole milliseconds since 1970.
     var updatedAt: Int64? = nil
 
+    enum CodingKeys: String, CodingKey {
+        case order, sources, paused, nicknames, signer, sig, updatedAt
+    }
+
     static let maximumNicknameLength = 60
 
     /// The name to show for `node`: its nickname, or the node name.
@@ -743,6 +748,19 @@ struct HubMacs: Codable, Equatable, Sendable {
         var kept = String.UnicodeScalarView()
         kept.append(contentsOf: text.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
         return String(String(kept).trimmingCharacters(in: .whitespaces).prefix(maximumNicknameLength))
+    }
+}
+
+extension HubMacs {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        order = try container.decodeIfPresent([String].self, forKey: .order) ?? []
+        sources = try container.decodeIfPresent([String].self, forKey: .sources) ?? []
+        paused = try container.decodeIfPresent([String].self, forKey: .paused) ?? []
+        nicknames = try container.decodeIfPresent([String: String].self, forKey: .nicknames) ?? [:]
+        signer = try container.decodeIfPresent(String.self, forKey: .signer)
+        sig = try container.decodeIfPresent(String.self, forKey: .sig)
+        updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
     }
 }
 

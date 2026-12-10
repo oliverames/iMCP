@@ -33,6 +33,18 @@ struct UncheckedServiceBox: @unchecked Sendable {
 final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     static let shared = NotesService()
 
+    /// The Notes folder to read when one is given, instead of the bookmarked or default folder.
+    ///
+    /// Only tests pass one, pointing the service at a synthetic store, as
+    /// `MailService(mailDirectoryURL:)` does for Mail. The live service passes
+    /// nothing and keeps the bookmark-then-default resolution below.
+    private let notesDirectoryOverride: URL?
+
+    init(notesDirectoryOverride: URL? = nil) {
+        self.notesDirectoryOverride = notesDirectoryOverride
+        super.init()
+    }
+
     func activate() async throws {
         log.debug("Starting notes service activation")
         try await requestDatabaseAccess()
@@ -101,7 +113,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_fetch",
             description:
-                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+                "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, account, edit or creation dates, tags, pinned, locked, shared, or Quick Note state, word counts, and what a note contains (checklists, tables, links, attachments). With a query, each note has matchedIn: the parts of the note that contain the query, from title, text (the body, including tags, tables, and link cards), imageText (text Notes recognized in images or scans), and handwriting (text Notes recognized in handwriting in drawings). It is empty when none of them contains the query alone, for instance when only the preview or text spanning two parts matched; it is omitted for a note whose contents could not be read unless its title matched. With structuredQuery instead of query, a Boolean query in the Notes engine's syntax selects the notes: title:, body:, text:, folder:, account:, tag:, has: facets, checklist:done/open, pinned/locked/shared/quicknote, words: comparisons, and created:/modified: date comparisons, combined with AND, OR, NOT, -, parentheses, and quoted phrases; the other filters cannot be combined with it, and folder and account still scope it. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. To list every note locked with a password, including locked notes in Recently Deleted, pass locked: true with includeRecentlyDeleted: true; locked notes with no folder (abandoned drafts) are listed from the database too, with no isPartOf, when no folder or account scopes the fetch. An unscoped fetch with includeRecentlyDeleted also lists, after the page, the tombstoned notes marked for deletion and pending permanent deletion (marked tombstoned), as the Notes engine's trash --all listed them. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
             inputSchema: .object(
                 properties: [
                     "query": .string(
@@ -324,21 +336,51 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             }
 
             log.debug("Successfully fetched \(result.notes.count) notes")
+            // A locked-only fetch with no folder/account scope also lists the locked notes
+            // that have no folder (abandoned drafts), from the database's rows: no listing
+            // reaches them, and finding them is the point of asking what is locked. A
+            // database that can't supply them still gives the page without them.
+            var folderlessRows: [[String: Value]] = []
+            if filter.isLocked == true, folderArgument == nil, accountArgument == nil, request.query == nil {
+                let known = Set(page.notes.map { $0.id.description.uppercased() })
+                let folderless = (try? await self.lockedFolderlessNotes()) ?? []
+                folderlessRows =
+                    folderless
+                    .filter { !known.contains($0.identifier.uppercased()) }
+                    .map(Self.folderlessLockedProperties)
+            }
+            // An unscoped fetch that includes Recently Deleted also lists the tombstoned
+            // notes (marked for deletion, hidden in Notes.app), from the database's rows:
+            // the engine's `trash --all` and `notes --include-deleted` list them, and no
+            // listing reaches them. A locked-only fetch lists only the locked ones.
+            var tombstonedRows: [[String: Value]] = []
+            if request.includesRecentlyDeleted, folderArgument == nil, accountArgument == nil,
+                request.query == nil, filter.isEmpty || filter.isLocked == true
+            {
+                let known = Set(page.notes.map { $0.id.description.uppercased() })
+                    .union(folderlessRows.compactMap { $0["@id"]?.stringValue?.uppercased() })
+                let tombstoned = (try? await self.tombstonedNotes()) ?? []
+                tombstonedRows =
+                    tombstoned
+                    .filter { !known.contains($0.identifier.uppercased()) }
+                    .filter { filter.isLocked != true || $0.isLocked }
+                    .map(Self.tombstonedProperties)
+            }
+            let elements: [Value] =
+                page.notes.map { note in
+                    var object = note.properties(in: folders, tags: tags, links: links)
+                    object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
+                    if let fields = matches.fields[note.id] {
+                        object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
+                    }
+                    return Value.object(object)
+                } + folderlessRows.map { Value.object($0) } + tombstonedRows.map { Value.object($0) }
             var list: [String: Value] = [
                 "@context": "https://schema.org",
                 "@type": "ItemList",
                 "name": "Notes",
-                "numberOfItems": .int(result.notes.count),
-                "itemListElement": .array(
-                    page.notes.map { note in
-                        var object = note.properties(in: folders, tags: tags, links: links)
-                        object.merge(page.traits[note.id]?.properties ?? [:]) { current, _ in current }
-                        if let fields = matches.fields[note.id] {
-                            object["matchedIn"] = .array(fields.map { .string($0.rawValue) })
-                        }
-                        return .object(object)
-                    }
-                ),
+                "numberOfItems": .int(elements.count),
+                "itemListElement": .array(elements),
             ]
             if let nextCursor = result.nextCursor {
                 list["nextCursor"] = .string(nextCursor.description)
@@ -369,6 +411,16 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                         "The search scanned \(Self.metadataScanLimit) notes without filling the page, so more notes can match. Pass nextCursor as cursor to continue."
                     )
                 }
+            }
+            if !folderlessRows.isEmpty {
+                caveats.append(
+                    "\(folderlessRows.count) locked notes with no folder were listed from the database after the page; they have no folder to open."
+                )
+            }
+            if !tombstonedRows.isEmpty {
+                caveats.append(
+                    "\(tombstonedRows.count) tombstoned notes (marked for deletion, pending permanent deletion) were listed from the database after the page, marked tombstoned."
+                )
             }
             if !caveats.isEmpty {
                 list["description"] = .string(caveats.joined(separator: " "))
@@ -548,6 +600,8 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
         linksTool
 
+        transcribeAudioTool
+
         fetchImageTool
 
         attachmentBytesTool
@@ -615,7 +669,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_stats",
             description:
-                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
+                "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick. With sync: true it also adds syncStatus: per account, how many notes wait to upload to iCloud (uploadPending, from the note's own change or an attachment) as Notes holds it on this Mac, read only and never forcing a sync, with the engine sync-status fields (state, pendingUpload, unclassifiedCloudStates, secondsSinceLocalChange, recentLocalActivity, warnings) over the same totals. That part needs Private Notes features and reads every note, so it is slower; without them syncStatus says it is unavailable.",
             inputSchema: .object(
                 properties: [
                     "sync": .boolean(
@@ -723,6 +777,119 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             )
         ) { arguments in
             try await self.linkListResult(arguments)
+        }
+    }
+
+    /// The `notes_transcribe_audio` tool, kept out of the `readTools` builder above.
+    ///
+    /// A separate tool from `notes_stored_transcript`, not a mode of it: the stored read goes through the
+    /// NotesShared bridge and runs no recognition, while this one needs each recording's file (TopoText)
+    /// and the Speech Recognition grant, and refuses precisely — without prompting — when that grant is
+    /// missing. This is iMCP+'s own answer to the live form of the Notes engine's notes_transcribe tool,
+    /// which it replaces; the stored form it replaces is `notes_stored_transcript`.
+    private var transcribeAudioTool: Tool {
+        Tool(
+            name: "notes_transcribe_audio",
+            description:
+                "Transcribe a note's audio attachments (voice recordings and audio files) with speech recognition on this Mac, one result per recording in body order: transcript, locale, and duration in seconds when known. Pass attachmentIdentifier to transcribe one recording only. locale is a language tag such as en-US (default) or it-IT. Recognition runs offline with SpeechAnalyzer on macOS 26 or later (SFSpeechRecognizer before it), and may download that locale's speech model once. It needs the Speech Recognition grant for iMCP+: when it has not been granted, the call refuses with where to grant it and never prompts during the call. For the transcript Notes already stored for a recording, which needs no grant and runs no recognition, use notes_stored_transcript. A recording whose file is not on this Mac, or that cannot be transcribed, is reported per recording (status error with a code) beside the ones that succeed. Locked notes can't be read.",
+            inputSchema: .object(
+                properties: [
+                    "id": .string(
+                        description:
+                            "The note @id (UUID) as returned by notes_fetch, or its x-coredata:// scriptIdentifier"
+                    ),
+                    "note_id": .string(
+                        description:
+                            "The note's id, under the spelling the Notes engine's notes_transcribe took; the same values id takes"
+                    ),
+                    "attachmentIdentifier": .string(
+                        description:
+                            "The identifier of one audio attachment to transcribe, as notes_attachments lists it; left out, every audio attachment in the note is transcribed"
+                    ),
+                    "locale": .string(
+                        description: "Language to transcribe in, as a language tag such as en-US (default) or it-IT",
+                        default: .string(NotesTranscription.defaultLocale)
+                    ),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(
+                title: "Transcribe Note Audio",
+                readOnlyHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            let id = try await self.noteID(from: arguments)
+            let localeArgument = try self.argument("locale", in: arguments, as: \.stringValue)
+            let locale: String
+            do {
+                locale = try NotesTranscription.validatedLocale(localeArgument)
+            } catch let failure as NotesTranscription.Failure {
+                throw ArgumentError.invalid(failure.message)
+            }
+            let attachmentText = try self.argument("attachmentIdentifier", in: arguments, as: \.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let wanted: String?
+            if let attachmentText, !attachmentText.isEmpty {
+                if let parsed = NotesScriptID(attachmentText), parsed.kind == .attachment,
+                    let uuid = try await self.idMapper.uuids(forScriptIDs: [attachmentText])[attachmentText]
+                {
+                    wanted = uuid
+                } else {
+                    wanted = attachmentText
+                }
+            } else {
+                wanted = nil
+            }
+            // The grant is read, never asked for: a tool call must not prompt modally.
+            if let refusal = NotesTranscription.authorizationFailure(NotesTranscription.liveAuthorization()) {
+                throw ArgumentError.invalid(refusal.message)
+            }
+            try self.checkDatabaseAccess()
+            // The snapshot closes before any recognition runs: files are gathered here, and transcribed
+            // afterwards, so no read transaction is held open for the length of a recording.
+            let inputs = try await self.withStore { store in
+                try await store.withSnapshot { snapshot -> [NotesTranscription.AttachmentInput] in
+                    let content = try snapshot.content(for: id)
+                    var seen: Set<TopoText.Note.Attachment.ID> = []
+                    var found: [NotesTranscription.AttachmentInput] = []
+                    for paragraph in content.paragraphs {
+                        for attachment in paragraph.runs.compactMap(\.attachment)
+                        where attachment.kind == .audio && seen.insert(attachment.id).inserted {
+                            if let wanted,
+                                attachment.id.description.caseInsensitiveCompare(wanted) != .orderedSame
+                            {
+                                continue
+                            }
+                            found.append(
+                                NotesTranscription.AttachmentInput(
+                                    identifier: attachment.id.description,
+                                    fileURL: try? snapshot.fileURL(for: attachment.id)
+                                )
+                            )
+                        }
+                    }
+                    return found
+                }
+            }
+            if inputs.isEmpty {
+                throw ArgumentError.invalid(
+                    wanted == nil
+                        ? "No voice recordings found in this note."
+                        : "No audio attachment has the id \(attachmentText ?? ""); use notes_attachments to list them"
+                )
+            }
+            let results = await NotesTranscription.transcribeAll(
+                inputs,
+                locale: locale,
+                transcriber: LiveNotesTranscriber()
+            )
+            return Value.object([
+                "identifier": .string(id.description),
+                "status": .string(NotesTranscription.overallStatus(results)),
+                "locale": .string(locale),
+                "transcripts": .array(results.map(\.value)),
+            ])
         }
     }
 
@@ -1018,6 +1185,117 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The engine-shaped record a templated export renders for a note named by its scripting id,
+    /// built from one database snapshot: the note's contents as blocks, its snapshot tags, and each
+    /// attachment's file as TopoText finds it. Tables carry the rows TopoText decoded (none when it
+    /// could not, and the renderer warns `table_decode_failed`); drawings carry SVG decoded through
+    /// the NotesShared bridge (`drawing.get`, as `notes_list_drawings` reads it, then
+    /// `NotesDrawingSVG`), and a drawing with no strokes decoded — Private Notes features off, the
+    /// bridge missing or refusing, or a Paper fallback image — carries none, so the renderer warns
+    /// `drawing_decode_failed` instead of fabricating an asset. Nil when the note has no database
+    /// record or is locked; the caller then falls back to the note's scripting body.
+    func templateRecord(ofScriptedNote scriptingID: String) async throws -> [String: Any]? {
+        guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
+            let id = TopoText.Note.ID(uuid)
+        else { return nil }
+        try checkDatabaseAccess()
+        let gathered = try await withStore { store in
+            try await store.withSnapshot {
+                snapshot
+                    -> (
+                        note: TopoText.Note, content: TopoText.Note.Content, folders: [TopoText.Folder],
+                        tags: [TopoText.Note.Tag], fileURLs: [String: URL], attachmentIDs: [String]
+                    )?
+                in
+                let note = try snapshot.note(for: id)
+                guard !note.isLocked else { return nil }
+                let content = try snapshot.content(for: id)
+                let folders = try snapshot.folders()
+                // A database that can't supply tags still gives the record without them;
+                // the caller's tag fallback below reads the body's own hashtags.
+                let tags = try readIfSupported { try snapshot.tags(for: [id]) }?[id] ?? []
+                var fileURLs: [String: URL] = [:]
+                var attachmentIDs: [String] = []
+                var seen: Set<TopoText.Note.Attachment.ID> = []
+                for paragraph in content.paragraphs {
+                    for attachment in paragraph.runs.compactMap(\.attachment)
+                    where !attachment.kind.isInline && seen.insert(attachment.id).inserted {
+                        attachmentIDs.append(attachment.id.description.uppercased())
+                        // A missing file is normal: Notes keeps some attachments only in iCloud.
+                        if let url = try? snapshot.fileURL(for: attachment.id) {
+                            fileURLs[attachment.id.description.uppercased()] = url
+                        }
+                    }
+                }
+                return (note, content, folders, tags, fileURLs, attachmentIDs)
+            }
+        }
+        guard let gathered else { return nil }
+        let (note, content, folders, tags, fileURLs, attachmentIDs) = gathered
+
+        // Drawing SVG, decoded by the bridge the way notes_list_drawings decodes it. Only a note
+        // with a drawing asks the bridge, and any failure leaves the drawing without SVG (the
+        // renderer warns and omits it), never a fabricated asset.
+        var drawingSVG: [String: String] = [:]
+        let hasDrawing = content.paragraphs.contains { paragraph in
+            paragraph.runs.contains { $0.attachment?.kind == .drawing }
+        }
+        if hasDrawing, NotesPrivate.isEnabled(),
+            let result = try? await NotesPrivate.perform(
+                NotesPrivate.Request(action: "drawing.get", args: ["id": scriptingID])
+            )
+        {
+            for entry in NotesPrivate.drawingsWithSVG(result)["drawings"] as? [[String: Any]] ?? [] {
+                guard let identifier = entry["attachmentIdentifier"] as? String,
+                    let svg = entry["svg"] as? String, !svg.isEmpty
+                else { continue }
+                drawingSVG[identifier.uppercased()] = svg
+            }
+        }
+
+        // The numeric ids the renderer orders an export's attachments by (creation order), from
+        // the scripting ids the mapper already knows; a note or attachment the mapper can't name
+        // keeps the record's body order instead.
+        var attachmentNumericIDs: [String: Int64] = [:]
+        if !attachmentIDs.isEmpty,
+            let scripts = try? await idMapper.scriptIDs(forUUIDs: attachmentIDs, kind: .attachment)
+        {
+            for (uuid, scriptID) in scripts {
+                if let parsed = NotesScriptID(scriptID) {
+                    attachmentNumericIDs[uuid.uppercased()] = parsed.primaryKey
+                }
+            }
+        }
+        var numericID: Int64?
+        if let scripts = try? await idMapper.scriptIDs(forUUIDs: [id.description], kind: .note),
+            let scriptID = scripts[id.description.uppercased()], let parsed = NotesScriptID(scriptID)
+        {
+            numericID = parsed.primaryKey
+        }
+
+        let folder = note.folderID.flatMap { folderID in folders.first { $0.id == folderID } }
+        // Snapshot tag records first; a database that supplied none still has the body's hashtags.
+        let tagNames =
+            tags.isEmpty
+            ? NoteTraits(content: content).tags.map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }
+            : tags.map(\.name)
+        return NotesTemplateExporter.topoRecord(
+            identifier: id.description,
+            numericID: numericID,
+            title: note.title,
+            folder: folder?.name ?? "",
+            account: folder?.account?.name ?? "iCloud",
+            created: note.creationDate,
+            modified: note.modificationDate,
+            tags: tagNames,
+            folderIdentifier: note.folderID?.description,
+            content: content,
+            fileURLs: fileURLs,
+            attachmentNumericIDs: attachmentNumericIDs,
+            drawingSVG: drawingSVG
+        )
+    }
+
     func traits(ofScriptedNote scriptingID: String) async throws -> NoteTraits {
         guard let uuid = try await idMapper.uuids(forScriptIDs: [scriptingID])[scriptingID],
             let id = TopoText.Note.ID(uuid)
@@ -1109,6 +1387,82 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
+    /// The locked notes with no folder, read from the database's own rows: no listing
+    /// reaches a folderless note, and the engine's `locked` command lists these rows
+    /// precisely because a missing folder is one reason to surface them.
+    func lockedFolderlessNotes() async throws -> [NotesLockedFolderlessNote] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.lockedFolderlessNotes(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// The tombstoned notes, read from the database's own rows: no listing reaches a note
+    /// marked for deletion, and the engine's `trash --all` lists these rows precisely
+    /// because they are pending permanent deletion.
+    func tombstonedNotes() async throws -> [NotesTombstonedNote] {
+        try await withNotesFolder { folder in
+            try NotesIDTable.tombstonedNotes(
+                databaseAt: folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            )
+        }
+    }
+
+    /// One tombstoned note as a fetch row, in the shape `notes_fetch` rows take, marked
+    /// `tombstoned` so a client can tell it from a note still in Recently Deleted.
+    /// Internal so tests can check the shape.
+    static func tombstonedProperties(_ note: NotesTombstonedNote) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(note.identifier),
+            "name": .string(note.title.isEmpty ? "New Note" : note.title),
+            "tombstoned": .bool(true),
+            "deleted": .bool(true),
+        ]
+        if let id = TopoText.Note.ID(note.identifier) {
+            object["url"] = .string(noteURL(for: id))
+        }
+        if let snippet = note.snippet {
+            object["abstract"] = .string(snippet)
+        }
+        if let created = note.created {
+            object["dateCreated"] = .string(created.formatted(.iso8601))
+        }
+        if let modified = note.modified {
+            object["dateModified"] = .string(modified.formatted(.iso8601))
+        }
+        if let folderTitle = note.folderTitle {
+            object["folder"] = .string(folderTitle)
+        }
+        return object
+    }
+
+    /// One folderless locked note as a fetch row, in the shape `notes_fetch` rows take
+    /// (no folder, so no `isPartOf`). Internal so tests can check the shape.
+    static func folderlessLockedProperties(_ note: NotesLockedFolderlessNote) -> [String: Value] {
+        var object: [String: Value] = [
+            "@id": .string(note.identifier),
+            "name": .string(note.title.isEmpty ? "New Note" : note.title),
+            "isLocked": .bool(true),
+        ]
+        if let id = TopoText.Note.ID(note.identifier) {
+            object["url"] = .string(noteURL(for: id))
+        }
+        if let snippet = note.snippet {
+            object["abstract"] = .string(snippet)
+        }
+        if let created = note.created {
+            object["dateCreated"] = .string(created.formatted(.iso8601))
+        }
+        if let modified = note.modified {
+            object["dateModified"] = .string(modified.formatted(.iso8601))
+        }
+        if let passwordHint = note.passwordHint {
+            object["passwordHint"] = .string(passwordHint)
+        }
+        return object
+    }
+
     // MARK: - Database Access
 
     /// Ensures the Notes database is readable, asking the user to grant access if needed.
@@ -1154,6 +1508,12 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     /// and concurrent calls must not stack them.
     /// The error tells the client how to grant access from the iMCP menu instead.
     func checkDatabaseAccess() throws {
+        if notesDirectoryOverride != nil {
+            guard canAccessDatabaseAtDefaultPath else {
+                throw DatabaseAccessError.accessNotGranted
+            }
+            return
+        }
         if canAccessDatabaseAtDefaultPath {
             return
         }
@@ -1186,6 +1546,39 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
                 try box.service.checkDatabaseAccess()
                 return try read(folder)
             }
+        }
+    }
+
+    /// The live ordinary folders of the Notes database as plain records, for the sync push's
+    /// folder verification before Notes is quit. Recently deleted folders are left out, as the
+    /// Notes engine's store read leaves them out; smart folders are a separate listing.
+    func syncVerifyFolderRecords() async throws -> [NotesSyncPush.FolderRecord] {
+        try checkDatabaseAccess()
+        let snapshot = try await self.withStore { store in
+            try await store.withSnapshot { (try $0.folders(), try $0.accounts()) }
+        }
+        let accountNames = Dictionary(
+            snapshot.1.map { ($0.id.description.lowercased(), $0.name ?? "Unnamed Account") },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let live = snapshot.0.filter { !$0.isRecentlyDeleted }
+        let byID = Dictionary(
+            live.map { ($0.id.description.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return live.map { folder in
+            let account =
+                folder.account?.name
+                ?? folder.account.flatMap { accountNames[$0.id.description.lowercased()] }
+                ?? "Unnamed Account"
+            let parent = folder.parentID.flatMap { byID[$0.description.lowercased()] }
+            return NotesSyncPush.FolderRecord(
+                identifier: folder.id.description,
+                name: folder.name,
+                account: account,
+                parent: parent?.name,
+                parentIdentifier: folder.parentID?.description ?? ""
+            )
         }
     }
 
@@ -2200,15 +2593,91 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// The upload summary of `notes_stats`, or the reason it is unavailable. It never fails the statistics.
+    /// Alongside the per-account counts it carries the Notes engine `sync-status` fields
+    /// (`state`, `pendingUpload`, `unclassifiedCloudStates`, `recentLocalActivity`,
+    /// `secondsSinceLocalChange`, `warnings`), derived from the same totals and the
+    /// database files' modification times, so a client that read those fields from the
+    /// engine reads them here. `unclassifiedCloudStates` counts the notes whose upload
+    /// state could not be read, which is what the bridge's `unknown` counts.
     private func syncStatusValue() async -> Value {
         do {
-            return try NotesPrivateArguments.value(try await NotesPrivate.syncStatus())
+            let status = try await NotesPrivate.syncStatus()
+            var value = try NotesPrivateArguments.value(status)
+            guard case .object(var object) = value else { return value }
+            let total = status["total"] as? [String: Int]
+            let seconds = try? await databaseActivitySeconds()
+            object.merge(Self.alignedSyncFields(total: total, secondsSinceLocalChange: seconds)) { current, _ in
+                current
+            }
+            value = .object(object)
+            return value
         } catch {
             return .object([
                 "available": false,
                 "reason": .string(error.localizedDescription),
             ])
         }
+    }
+
+    /// Seconds since the Notes database (or its WAL) last changed, or nil when it can't be read.
+    private func databaseActivitySeconds() async throws -> Double {
+        try await withNotesFolder { folder in
+            let database = folder.appendingPathComponent(NotesIDTable.databaseFileName)
+            let wal = URL(fileURLWithPath: database.path + "-wal")
+            let modified = [database, wal].compactMap {
+                (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }
+            guard let latest = modified.max() else { throw ArgumentError.invalid("unreadable database dates") }
+            return max(0, Date().timeIntervalSince(latest))
+        }
+    }
+
+    /// The engine `sync-status` fields over a `syncStatus()` total. Pure, so tests can
+    /// check the alignment without a database or the bridge.
+    static func alignedSyncFields(total: [String: Int]?, secondsSinceLocalChange: Double?) -> [String: Value] {
+        let pending = total?["uploadPending"] ?? 0
+        let unclassified = total?["unknown"] ?? 0
+        let recent = secondsSinceLocalChange.map { $0 < 5 }
+        let state: String
+        if pending > 0 {
+            state = "pending"
+        } else if unclassified > 0 {
+            state = "unknown"
+        } else if recent == true {
+            state = "local_activity"
+        } else if recent == false {
+            state = "no_pending_observed"
+        } else {
+            state = "unknown"
+        }
+        var warnings: [Value] = []
+        if pending > 0 {
+            warnings.append(.string("\(pending) notes have changes pending upload."))
+        }
+        if unclassified > 0 {
+            warnings.append(.string("\(unclassified) notes' upload state could not be read."))
+        }
+        if secondsSinceLocalChange == nil {
+            warnings.append(.string("Local database activity could not be inspected."))
+        }
+        var fields: [String: Value] = [
+            "available": .bool(true),
+            "status": .string("ok"),
+            "state": .string(state),
+            "pendingUpload": .int(pending),
+            "unclassifiedCloudStates": .int(unclassified),
+            "uploadVerified": .bool(false),
+            "downloadVerified": .bool(false),
+            "warnings": .array(warnings),
+        ]
+        if let secondsSinceLocalChange {
+            fields["secondsSinceLocalChange"] = .double((secondsSinceLocalChange * 1000).rounded() / 1000)
+            fields["recentLocalActivity"] = .bool(secondsSinceLocalChange < 5)
+        } else {
+            fields["secondsSinceLocalChange"] = .null
+            fields["recentLocalActivity"] = .null
+        }
+        return fields
     }
 
     // MARK: - Arguments and Search
@@ -2295,6 +2764,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     private var canAccessDatabaseAtDefaultPath: Bool {
+        if let notesDirectoryOverride {
+            return FileManager.default.isReadableFile(
+                atPath: notesDirectoryOverride.appendingPathComponent(notesDatabaseName).path
+            )
+        }
         return FileManager.default.isReadableFile(atPath: notesDatabasePath)
     }
 
@@ -2373,6 +2847,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
 
     /// Runs an operation on the Notes folder inside the grant for it, described at `withStore`.
     func withNotesFolder<T>(_ operation: (URL) async throws -> T) async throws -> T {
+        if let notesDirectoryOverride {
+            return try await operation(notesDirectoryOverride)
+        }
         guard UserDefaults.standard.data(forKey: notesContainerBookmarkKey) != nil else {
             return try await operation(notesContainerURL)
         }

@@ -17,6 +17,7 @@ final class MobileToolsTests: XCTestCase {
             [
                 "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch",
                 "alarms_list", "alarms_create", "timers_create", "alarms_cancel",
+                "device_status", "device_motion_activity", "device_location",
                 "contacts_search", "contacts_list", "contacts_update", "contacts_create",
                 "location_current", "location_geocode", "location_reverse-geocode",
                 "calendars_list", "events_fetch", "events_create", "events_delete", "events_update",
@@ -36,7 +37,7 @@ final class MobileToolsTests: XCTestCase {
                 "mobile_status",
             ]
         )
-        XCTAssertEqual(calls.count, 68)
+        XCTAssertEqual(calls.count, 71)
     }
 
     func testEachServiceHasItsToolsAndTheStatusTool() {
@@ -54,6 +55,10 @@ final class MobileToolsTests: XCTestCase {
         XCTAssertEqual(
             names(.contacts),
             ["contacts_search", "contacts_list", "contacts_update", "contacts_create", "mobile_status"]
+        )
+        XCTAssertEqual(
+            names(.device),
+            ["device_status", "device_motion_activity", "device_location", "mobile_status"]
         )
         XCTAssertEqual(
             names(.location),
@@ -87,6 +92,7 @@ final class MobileToolsTests: XCTestCase {
             ]
         )
         XCTAssertEqual(MobileTools.domain(of: "timers_create"), .alarms)
+        XCTAssertEqual(MobileTools.domain(of: "device_status"), .device)
         XCTAssertNil(MobileTools.domain(of: "mobile_status"))
     }
 
@@ -94,6 +100,7 @@ final class MobileToolsTests: XCTestCase {
         let reads: Set<String> = [
             "health_fetch", "health_statistics", "workouts_fetch", "clinical_records_fetch",
             "alarms_list",
+            "device_status", "device_motion_activity", "device_location",
             "contacts_search", "contacts_list",
             "location_current", "location_geocode", "location_reverse-geocode",
             "calendars_list", "events_fetch",
@@ -154,6 +161,8 @@ final class MobileToolsTests: XCTestCase {
         XCTAssertTrue(try description("alarms_list").contains("Clock"))
         XCTAssertTrue(try description("health_fetch").contains("denied"))
         XCTAssertTrue(try description("health_fetch").contains("synced_at"))
+        XCTAssertTrue(try description("device_motion_activity").contains("seven days"))
+        XCTAssertTrue(try description("device_status").contains("Focus Status entitlement"))
     }
 
     /// MCP requires `"type": "object"`, and strict clients drop every tool if one schema lacks it.
@@ -176,6 +185,10 @@ final class MobileToolsTests: XCTestCase {
         XCTAssertThrowsError(try validate("timers_create", ["title": "Tea", "duration_seconds": 0]))
         XCTAssertThrowsError(try validate("timers_create", ["title": "Tea", "duration_seconds": 1.5]))
         XCTAssertThrowsError(try validate("mobile_status", ["verbose": true]))
+        XCTAssertThrowsError(try validate("device_status", ["verbose": true]))
+        XCTAssertThrowsError(try validate("device_location", ["accuracy": "best"]))
+        XCTAssertThrowsError(try validate("device_motion_activity", ["limit": 0]))
+        XCTAssertThrowsError(try validate("device_motion_activity", ["start": 5]))
     }
 
     func testAlarmSchedulesCannotBeMixed() throws {
