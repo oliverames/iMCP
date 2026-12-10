@@ -291,7 +291,7 @@ NSDictionary *rkActionRecords(NSDictionary *args) {
         if (![raw isKindOfClass:[NSString class]]) continue;
         id reminder = nil;
         @try { reminder = rkFetchReminder(raw); } @catch (NSException *ex) {
-            if (![ex.name isEqualToString:rkFailName]) @throw;
+            if (![ex.name isEqualToString:rkFailName] || ![ex.userInfo[@"code"] isEqualToString:@"not_found"]) @throw;
         }
         if (!reminder) { [records addObject:@{ @"id" : raw, @"found" : @NO }]; continue; }
         NSMutableDictionary *d = [@{ @"id" : rkIdOf(reminder), @"found" : @YES } mutableCopy];

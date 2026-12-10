@@ -565,9 +565,9 @@ final class RemindersSmartFilterTests: XCTestCase {
         XCTAssertTrue(matches(["operation": "and", "flagged": true, "priorities": ["high"]], flaggedHigh))
         XCTAssertTrue(matches(["operation": "or", "flagged": true, "priorities": ["low"]], flaggedHigh))
         XCTAssertFalse(matches(["operation": "or", "flagged": true, "priorities": ["low"]], record()))
-        // RemCTL's summarizer maps only "or" to any; "any" itself falls back to all, as stored filters
-        // (which its builder writes as "or") never carry the word.
-        XCTAssertFalse(matches(["operation": "any", "flagged": true, "priorities": ["low"]], flaggedHigh))
+        // Both "or" and "any" match when any condition holds, agreeing with validate().
+        XCTAssertTrue(matches(["operation": "any", "flagged": true, "priorities": ["low"]], flaggedHigh))
+        XCTAssertFalse(matches(["operation": "any", "flagged": true, "priorities": ["low"]], record()))
         // An undecodable condition refuses the whole filter rather than being skipped.
         XCTAssertFalse(matches(["flagged": true, "bogus": true], record { $0.flagged = true }))
         XCTAssertFalse(matches(["operation": "or", "flagged": true, "priorities": ["urgent"]], flaggedHigh))

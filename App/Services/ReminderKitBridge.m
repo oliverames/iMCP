@@ -99,6 +99,23 @@
     return nil;
 }
 
+static NSLock *bridgeLock(void) {
+    static NSLock *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSLock new]; });
+    return lock;
+}
+
+void rkBridgeWithoutLock(void (^block)(void)) {
+    NSLock *lock = bridgeLock();
+    [lock unlock];
+    @try {
+        block();
+    } @finally {
+        [lock lock];
+    }
+}
+
 + (NSString *)perform:(NSString *)requestJSON {
     NSDictionary *out;
     @autoreleasepool {
@@ -107,8 +124,12 @@
             NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             if (![req isKindOfClass:[NSDictionary class]] || ![req[@"action"] isKindOfClass:[NSString class]]) rkFail(@"invalid_request", @"The request must be a JSON object with an action.");
             NSDictionary *args = [req[@"args"] isKindOfClass:[NSDictionary class]] ? req[@"args"] : @{};
-            @synchronized(self) {
+            NSLock *lock = bridgeLock();
+            [lock lock];
+            @try {
                 out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
+            } @finally {
+                [lock unlock];
             }
         } @catch (NSException *ex) {
             if ([ex.name isEqualToString:rkFailName]) {

@@ -122,10 +122,27 @@ static NSArray *smartListSections(id smartList) {
     return @[];
 }
 
+static NSArray *smartListManualOrder(id smartList) {
+    @try {
+        id storage = [smartList respondsToSelector:@selector(storage)] ? [smartList storage] : nil;
+        id ordering = [storage respondsToSelector:@selector(manualOrdering)] ? [storage manualOrdering] : nil;
+        if (!ordering || ![ordering respondsToSelector:@selector(topLevelElementIDs)]) return @[];
+        NSMutableArray *out = [NSMutableArray array];
+        for (id oid in [ordering topLevelElementIDs] ?: @[]) {
+            NSString *uuid = nil;
+            if ([oid isKindOfClass:[NSString class]]) uuid = oid;
+            else if ([oid respondsToSelector:@selector(uuid)]) uuid = rkUuidString(oid);
+            if (uuid.length) [out addObject:uuid];
+        }
+        return out;
+    } @catch (NSException *ex) { /* manual order is best-effort */ }
+    return @[];
+}
+
 /// The one custom smart list named by smart_list_id (case-insensitive) or, failing
-/// that, by a unique smart_list name. Ambiguous names fail here; no match returns
-/// nil and the caller fails with its own not_found wording. This is the matching
-/// delete has always used, shared by get, edit, delete, and smart_sections.list.
+/// that, by a unique smart_list name (case-insensitive). Ambiguous names fail here;
+/// no match returns nil and the caller fails with its own not_found wording. This is
+/// the matching delete has always used, shared by get, edit, delete, and smart_sections.list.
 static id resolveCustomSmartList(NSDictionary *args) {
     NSString *wantID = [args[@"smart_list_id"] isKindOfClass:[NSString class]] ? args[@"smart_list_id"] : nil;
     NSString *wantName = [args[@"smart_list"] isKindOfClass:[NSString class]] ? args[@"smart_list"] : nil;
@@ -134,7 +151,7 @@ static id resolveCustomSmartList(NSDictionary *args) {
     NSMutableArray *matches = [NSMutableArray array];
     for (id s in rkCustomSmartLists()) {
         if (wantID) { if ([rkIdOf(s) caseInsensitiveCompare:wantID] == NSOrderedSame) target = s; }
-        else if ([rkNameOf(s) isEqualToString:wantName]) [matches addObject:s];
+        else if ([rkNameOf(s) caseInsensitiveCompare:wantName] == NSOrderedSame) [matches addObject:s];
     }
     if (!target && matches.count == 1) target = matches[0];
     if (matches.count > 1) rkFail(@"ambiguous", @"More than one smart list has that name. Pass smart_list_id.");
@@ -193,7 +210,11 @@ NSDictionary *rkActionSmartLists(NSDictionary *args) {
     if ([mode isEqualToString:@"get"]) {
         id target = resolveCustomSmartList(args);
         if (!target) rkFail(@"not_found", @"No custom smart list matches.");
-        return @{ @"smartList" : smartSummaryWithKind(target, @"custom"), @"sections" : smartListSections(target) };
+        return @{
+            @"smartList" : smartSummaryWithKind(target, @"custom"),
+            @"sections" : smartListSections(target),
+            @"manualOrder" : smartListManualOrder(target),
+        };
     }
     if ([mode isEqualToString:@"edit"]) {
         id target = resolveCustomSmartList(args);

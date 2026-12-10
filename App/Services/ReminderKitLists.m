@@ -158,7 +158,8 @@ NSDictionary *rkActionListConfigure(NSDictionary *args) {
         }
     }
     if (wantsGroup || ungroup) {
-        id ac = [save updateAccount:rkPrimaryAccount()];
+        id listAccount = ([list respondsToSelector:@selector(account)] ? [list account] : nil) ?: rkPrimaryAccount();
+        id ac = [save updateAccount:listAccount];
         if (group) rkQueueMoveIntoGroup(save, ac, lc, group);
         else rkQueueMoveToTopLevel(ac, lc);
     }
@@ -443,7 +444,12 @@ static void saveShare(id share, id list) {
                 failure = [error isKindOfClass:[NSError class]] ? error : nil;
                 dispatch_semaphore_signal(done);
             }];
-    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC))) != 0) {
+    __block long timedOut = 0;
+    // Release the bridge lock during the 60s CloudKit wait; no shared mutable state is held across it.
+    rkBridgeWithoutLock(^{
+        timedOut = dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)));
+    });
+    if (timedOut != 0) {
         rkFail(@"share_timeout", @"Reminders didn't answer within a minute. The change may still be saved: read the list's sharees before trying again.");
     }
     if (failure) rkFail(@"save_failed", [@"Reminders refused the change to the list's sharing: " stringByAppendingString:rkErrText(failure)]);

@@ -49,8 +49,8 @@ NSDictionary *rkActionGroups(NSDictionary *args) {
         id g = rkFindContainer(args, @"group_id", @"group", YES, @"group");
         return @{ @"group" : @{ @"id" : rkIdOf(g), @"name" : rkNameOf(g), @"lists" : rkChildListsDetailed(g, YES) } };
     }
-    id account = rkPrimaryAccount();
     if ([mode isEqualToString:@"create"]) {
+        id account = rkPrimaryAccount();
         NSString *name = args[@"name"];
         for (id l in rkAllListsAndGroups()) if (rkIsGroup(l) && [rkNameOf(l) caseInsensitiveCompare:name] == NSOrderedSame) rkFail(@"duplicate", [NSString stringWithFormat:@"A group named '%@' already exists.", name]);
         NSMutableArray *members = [NSMutableArray array];
@@ -77,6 +77,7 @@ NSDictionary *rkActionGroups(NSDictionary *args) {
         return @{ @"group" : rkGroupSummary(after), @"verified" : @(verified) };
     }
     id group = rkFindContainer(args, @"group_id", @"group", YES, @"group");
+    id account = ([group respondsToSelector:@selector(account)] ? [group account] : nil) ?: rkPrimaryAccount();
     if ([mode isEqualToString:@"rename"]) {
         NSString *name = args[@"name"];
         id save = rkNewSave();

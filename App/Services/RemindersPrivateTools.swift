@@ -38,6 +38,12 @@ enum RemindersPrivateTools {
             description +=
                 " \"Allow tools that make changes\" is off, so only \(reads.joined(separator: " and ")) can be used now."
         }
+        if !(readOnly || readsOnly), properties["operation_id"] == nil {
+            properties["operation_id"] = .string(
+                description:
+                    "A unique ID for this write (12 to 128 letters, digits, hyphens, or underscores). Repeating the same call returns the first result instead of changing Reminders again."
+            )
+        }
         let settings = Settings(defaults: defaults)
         return Tool(
             name: name,

@@ -266,6 +266,38 @@ enum RemindersRecord {
         viewOrder((lhs.due, lhs.id), (rhs.due, rhs.id), calendar: calendar)
     }
 
+    /// Orders smart-list items by their persisted `REMManualOrdering` first, falling back to
+    /// `viewOrder` for any items without a persisted manual position.
+    static func smartListOrder<T>(
+        _ items: [T],
+        manualOrder: [String],
+        id: (T) -> String,
+        due: (T) -> DateComponents?,
+        calendar: Calendar
+    ) -> [T] {
+        var rank: [String: Int] = [:]
+        rank.reserveCapacity(manualOrder.count)
+        for (index, raw) in manualOrder.enumerated() {
+            let key = raw.lowercased()
+            if rank[key] == nil { rank[key] = index }
+        }
+        return items.sorted { lhs, rhs in
+            let leftRank = rank[id(lhs).lowercased()]
+            let rightRank = rank[id(rhs).lowercased()]
+            switch (leftRank, rightRank) {
+            case let (l?, r?):
+                if l != r { return l < r }
+                return viewOrder((due(lhs), id(lhs)), (due(rhs), id(rhs)), calendar: calendar)
+            case (.some, nil):
+                return true
+            case (nil, .some):
+                return false
+            case (nil, nil):
+                return viewOrder((due(lhs), id(lhs)), (due(rhs), id(rhs)), calendar: calendar)
+            }
+        }
+    }
+
     // MARK: - Tags and links
 
     /// The tags in use across the lists in a `tags.all` reply, with how many reminders carry each and in how many lists.

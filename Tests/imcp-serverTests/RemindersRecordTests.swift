@@ -566,4 +566,36 @@ final class RemindersRecordTests: XCTestCase {
         ])
         XCTAssertNil(noAssignee?.assignment)
     }
+
+    func testSmartListOrderPrefersManualOrderingThenFallsBackToViewOrder() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let earlier = DateComponents(year: 2026, month: 5, day: 1)
+        let later = DateComponents(year: 2026, month: 5, day: 10)
+        let items: [(id: String, due: DateComponents?)] = [
+            ("A", earlier),
+            ("B", later),
+            ("C", nil),
+            ("D", earlier),
+        ]
+        // Manual order puts C first, then B (case-insensitively); A and D are unordered so fall back to viewOrder.
+        let ordered = RemindersRecord.smartListOrder(
+            items,
+            manualOrder: ["c", "B"],
+            id: \.id,
+            due: \.due,
+            calendar: calendar
+        )
+        XCTAssertEqual(ordered.map(\.id), ["C", "B", "A", "D"])
+
+        // Without manual order, everything falls back to viewOrder (due date, then id).
+        let fallback = RemindersRecord.smartListOrder(
+            items,
+            manualOrder: [],
+            id: \.id,
+            due: \.due,
+            calendar: calendar
+        )
+        XCTAssertEqual(fallback.map(\.id), ["A", "D", "B", "C"])
+    }
 }

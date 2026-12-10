@@ -102,6 +102,7 @@
 - (void)removeAllAssignments;
 - (id)addAssignmentWithAssigneeID:(id)a originatorID:(id)o status:(NSInteger)s;
 - (id)addDueDateDeltaAlertWithDueDateDelta:(id)d;
+- (void)removeDueDateDeltaAlertsWithIdentifiers:(NSArray *)identifiers;
 - (void)removeAllFetchedDueDateDeltaAlerts;
 - (instancetype)initWithUnit:(NSInteger)u count:(NSInteger)c;
 - (instancetype)initWithPhones:(NSArray *)p emails:(NSArray *)e;
@@ -213,6 +214,7 @@ NSDictionary *rkListCounts(id list);
 id rkWaitForList(NSDictionary *args);
 void rkQueueMoveIntoGroup(id save, id accountChange, id listChange, id group);
 void rkQueueMoveToTopLevel(id accountChange, id listChange);
+void rkBridgeWithoutLock(void (^block)(void));
 Class rkCls(NSString *name);
 void rkCommit(id save);
 NSArray *rkCustomSmartLists(void);

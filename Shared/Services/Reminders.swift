@@ -42,6 +42,10 @@ private let reminderProperties: OrderedDictionary<String, JSONSchema> = [
         description:
             "Reminder list name, or the identifier of one of several lists sharing a name"
     ),
+    "list_id": .string(
+        description:
+            "Reminder list identifier, as returned by reminders_lists. Pass list or list_id, not both."
+    ),
     "start": .anyOf([
         .string(
             description:
@@ -706,10 +710,17 @@ final class RemindersService: Service {
             // Set calendar (list), defaulting to the default list when the
             // provided name does not match an existing list.
             var calendar = self.eventStore.defaultCalendarForNewReminders()
-            switch arguments["list"] {
-            case nil: break
-            case .string(let listName):
+            switch (arguments["list"], arguments["list_id"]) {
+            case (nil, nil): break
+            case (.some, .some):
+                throw RemindersInputError(
+                    code: "list_conflict",
+                    message: "Pass list or list_id, not both."
+                )
+            case (.some(.string(let listName)), nil):
                 calendar = try self.listIfPresent(named: listName) ?? calendar
+            case (nil, .some(.string(let listID))):
+                calendar = try self.list(["identifier": .string(listID)])
             default:
                 throw NSError(
                     domain: "RemindersError",
@@ -935,10 +946,17 @@ final class RemindersService: Service {
             // The move happens after apply: EventKit retains unsaved
             // mutations, so a validation error must not leave it behind.
             let targetList: EKCalendar?
-            switch arguments["list"] {
-            case nil: targetList = nil
-            case .string(let listName):
+            switch (arguments["list"], arguments["list_id"]) {
+            case (nil, nil): targetList = nil
+            case (.some, .some):
+                throw RemindersInputError(
+                    code: "list_conflict",
+                    message: "Pass list or list_id, not both."
+                )
+            case (.some(.string(let listName)), nil):
                 targetList = try self.list(named: listName)
+            case (nil, .some(.string(let listID))):
+                targetList = try self.list(["identifier": .string(listID)])
             default:
                 throw NSError(
                     domain: "RemindersError",
@@ -1034,9 +1052,19 @@ final class RemindersService: Service {
                     arguments: ["id": identifier, "list_id": targetList!.calendarIdentifier],
                     listGate: .open
                 )
-                guard let newID = cloned["newId"] as? String,
-                    let copy = self.eventStore.calendarItem(withIdentifier: newID) as? EKReminder
-                else {
+                var copy: EKReminder?
+                if let newID = cloned["newId"] as? String {
+                    for attempt in 0 ..< 10 {
+                        if let found = self.eventStore.calendarItem(withIdentifier: newID) as? EKReminder {
+                            copy = found
+                            break
+                        }
+                        if attempt < 9 {
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                    }
+                }
+                guard let newID = cloned["newId"] as? String, let copy else {
                     throw RemindersInputError(
                         code: "list_move_copy_unverified",
                         message:
@@ -1650,7 +1678,7 @@ final class RemindersService: Service {
         Tool(
             name: "reminders_lists_get",
             description:
-                "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. With Private Reminders features on it also carries the list's icon or emoji, group, Groceries setting, pin, and sharing state. Either identifier or name is required.",
+                "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. With Private Reminders features on it also carries the list's icon or emoji, group, Groceries setting, pin, sections, sharees, and sharing state. Either identifier or name is required.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(
@@ -1684,7 +1712,11 @@ final class RemindersService: Service {
                 "overdueCount": .int(
                     active.filter {
                         RemindersQuery.Views.isOverdue(
-                            $0.dueDateComponents,
+                            RemindersRecord.shown(
+                                due: $0.dueDateComponents,
+                                absoluteAlarms: Self.absoluteAlarms($0),
+                                calendar: calendar
+                            ),
                             now: now,
                             calendar: calendar
                         )
@@ -1693,6 +1725,24 @@ final class RemindersService: Service {
             ]
             #if os(macOS)
                 fields["color"] = .string(list.color.accessibilityName)
+                if RemindersPrivate.isEnabled() {
+                    if let reply = try? await RemindersPrivate.perform(
+                        RemindersPrivate.Request(
+                            action: "sections",
+                            args: ["mode": "list", "list_id": list.calendarIdentifier]
+                        )
+                    ), let sections = reply["sections"] as? [[String: Any]] {
+                        fields["sections"] = RemindersLists.value(sections)
+                    }
+                    if let reply = try? await RemindersPrivate.perform(
+                        RemindersPrivate.Request(
+                            action: "sharees",
+                            args: ["list_id": list.calendarIdentifier]
+                        )
+                    ), let sharees = reply["sharees"] as? [[String: Any]] {
+                        fields["sharees"] = RemindersLists.value(sharees)
+                    }
+                }
             #endif
             return RemindersLists.merge(
                 fields,
@@ -3200,7 +3250,7 @@ final class RemindersService: Service {
             }
         }
         if case .object(let fields) = detail(for: reminder) {
-            for key in ["title", "notes", "due", "displayDate", "priority", "completedAt", "completed"] {
+            for key in ["title", "notes", "dueDate", "displayDate", "priority", "completedAt", "completed"] {
                 lines.append("\(key)=\(text(fields[key]))")
             }
         }
@@ -3751,8 +3801,7 @@ final class RemindersService: Service {
         if let identifier { getArgs["smart_list_id"] = identifier }
         let detail = try await RemindersPrivate.run(
             tool: "reminders_smart_lists",
-            arguments: getArgs,
-            listGate: .open
+            arguments: getArgs
         )
         let smartList = (detail["smartList"] as? [String: Any]) ?? [:]
         guard let filter = smartList["filter"] as? [String: Any] else {
@@ -3778,16 +3827,17 @@ final class RemindersService: Service {
             rows.map { ($0.reminder.calendarItemIdentifier, $0.reminder) },
             uniquingKeysWith: { first, _ in first }
         )
-        let ordered =
-            matched
-            .compactMap { byID[$0.id] }
-            .sorted {
-                RemindersRecord.viewOrder(
-                    ($0.dueDateComponents, $0.calendarItemIdentifier),
-                    ($1.dueDateComponents, $1.calendarItemIdentifier),
-                    calendar: calendar
-                )
-            }
+        let manualOrder =
+            (detail["manualOrder"] as? [String])
+            ?? (smartList["manualOrder"] as? [String])
+            ?? []
+        let ordered = RemindersRecord.smartListOrder(
+            matched.compactMap { byID[$0.id] },
+            manualOrder: manualOrder,
+            id: \.calendarItemIdentifier,
+            due: \.dueDateComponents,
+            calendar: calendar
+        )
         let page = RemindersQuery.page(ordered, limit: limit, offset: offset)
         let records = try await completeRecords(page.items, limit: page.items.count)
         return Self.withNote(
@@ -3865,16 +3915,17 @@ final class RemindersService: Service {
             rows.map { ($0.reminder.calendarItemIdentifier, $0.reminder) },
             uniquingKeysWith: { first, _ in first }
         )
-        let ordered =
-            matched
-            .compactMap { byID[$0.id] }
-            .sorted {
-                RemindersRecord.viewOrder(
-                    ($0.dueDateComponents, $0.calendarItemIdentifier),
-                    ($1.dueDateComponents, $1.calendarItemIdentifier),
-                    calendar: calendar
-                )
-            }
+        let manualOrder =
+            (detail["manualOrder"] as? [String])
+            ?? (smartList["manualOrder"] as? [String])
+            ?? []
+        let ordered = RemindersRecord.smartListOrder(
+            matched.compactMap { byID[$0.id] },
+            manualOrder: manualOrder,
+            id: \.calendarItemIdentifier,
+            due: \.dueDateComponents,
+            calendar: calendar
+        )
         let records = try await completeRecords(Array(ordered.prefix(limit)), limit: limit)
         return Self.withNote(
             Value.object([
@@ -4165,6 +4216,12 @@ final class RemindersService: Service {
     /// Imports reminders from an array of objects (or a `reminders` envelope), validating the
     /// whole document before creating anything. With dry_run, nothing is created.
     private func importReminders(_ arguments: [String: Value]) async throws -> Value {
+        guard !RemindersQuery.isToolDisabled("reminders_create") else {
+            throw RemindersInputError(
+                code: "tool_disabled",
+                message: "reminders_import is unavailable while reminders_create is disabled."
+            )
+        }
         try Self.rejectUnknownKeys(arguments, allowed: ["reminders", "dry_run", "operation_id"])
         guard case .array(let rawItems) = arguments["reminders"] else {
             throw RemindersInputError(
@@ -4179,6 +4236,8 @@ final class RemindersService: Service {
             )
         }
         let dryRun = try Self.fieldBool(arguments["dry_run"], name: "dry_run") ?? false
+        let journal = dryRun ? JournalContext() : try journalContext(tool: "reminders_import", arguments: arguments)
+        if let replay = journal.replay { return replay }
         try await requireAccess()
 
         // Validate every item first: a bad item anywhere creates nothing.
@@ -4214,8 +4273,6 @@ final class RemindersService: Service {
             ])
         }
 
-        let journal = try journalContext(tool: "reminders_import", arguments: arguments)
-        if let replay = journal.replay { return replay }
         try reserveJournal(journal)
 
         var createdIds: [String] = []
@@ -4263,7 +4320,15 @@ final class RemindersService: Service {
         let calendar = Calendar.current
         let active = reminders.filter { !$0.isCompleted }
         let overdue = active.filter {
-            RemindersQuery.Views.isOverdue($0.dueDateComponents, now: now, calendar: calendar)
+            RemindersQuery.Views.isOverdue(
+                RemindersRecord.shown(
+                    due: $0.dueDateComponents,
+                    absoluteAlarms: Self.absoluteAlarms($0),
+                    calendar: calendar
+                ),
+                now: now,
+                calendar: calendar
+            )
         }.count
         var flagged = 0
         var urgent = 0

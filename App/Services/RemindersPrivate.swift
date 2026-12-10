@@ -202,8 +202,8 @@ enum RemindersPrivate {
                 args,
                 allowed: [
                     "id", "tagsSet", "linksSet", "linksAdd", "flagged", "urgent", "sectionMode", "sectionName",
-                    "sectionID", "newSectionName", "smartListID", "assign", "unassign", "early", "earlyClear",
-                    "messaging",
+                    "sectionID", "newSectionName", "smartListID", "existingSectionIDs", "assign", "unassign", "early",
+                    "earlyClear", "messaging",
                 ]
             )
             _ = try identifier(args, "id")
@@ -284,10 +284,66 @@ enum RemindersPrivate {
         "telnet", "vbscript", "vnc", "ws", "wss",
     ]
 
+    private static func isPrivateIPv4(_ addr: in_addr) -> Bool {
+        let ip = UInt32(bigEndian: addr.s_addr)
+        let a = Int((ip >> 24) & 0xFF)
+        let b = Int((ip >> 16) & 0xFF)
+        if a == 0 || a == 10 || a == 127 || a >= 224 { return true }
+        if a == 169 && b == 254 { return true }
+        if a == 172 && (16 ... 31).contains(b) { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 100 && (64 ... 127).contains(b) { return true }
+        if a == 198 && (b == 18 || b == 19) { return true }
+        return false
+    }
+
+    private static func isPrivateIPv6(_ addr: in6_addr) -> Bool {
+        let bytes = withUnsafeBytes(of: addr) { Array($0) }
+        guard bytes.count == 16 else { return true }
+        // Unspecified (::), loopback (::1), and deprecated IPv4-compatible (::a.b.c.d).
+        if bytes[0 ..< 12].allSatisfy({ $0 == 0 }) { return true }
+        // IPv4-mapped IPv6 (::ffff:0:0/96).
+        if bytes[0 ..< 10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
+            return true
+        }
+        // NAT64 well-known prefix (64:ff9b::/96) embedding a private IPv4 address.
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b
+            && bytes[4 ..< 12].allSatisfy({ $0 == 0 })
+        {
+            var mapped = in_addr()
+            mapped.s_addr =
+                (UInt32(bytes[12]) << 24 | UInt32(bytes[13]) << 16 | UInt32(bytes[14]) << 8 | UInt32(bytes[15]))
+                .bigEndian
+            if isPrivateIPv4(mapped) { return true }
+        }
+        // Link-local (fe80::/10) and deprecated site-local (fec0::/10).
+        if bytes[0] == 0xfe && (bytes[1] & 0x80) == 0x80 { return true }
+        // Unique local addresses (fc00::/7).
+        if (bytes[0] & 0xfe) == 0xfc { return true }
+        // Multicast (ff00::/8).
+        if bytes[0] == 0xff { return true }
+        return false
+    }
+
+    private static func isCanonicalIPAddress(_ host: String) -> Bool {
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 { return true }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 { return true }
+        return false
+    }
+
     /// Whether a host name or literal is one that must not become a rich link:
     /// loopback, `.local`, or a private or reserved address literal.
     static func isPrivateHost(_ host: String) -> Bool {
         var h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        // An IPv6 zone identifier (such as fe80::1%en0) only applies to scoped local addresses.
+        if let percent = h.firstIndex(of: "%") {
+            let prefix = String(h[..<percent])
+            var addr6 = in6_addr()
+            if inet_pton(AF_INET6, prefix, &addr6) == 1 { return true }
+            h = prefix
+        }
         // "localhost." is the same host.
         while h.hasSuffix(".") { h.removeLast() }
         if h.isEmpty || h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local")
@@ -295,24 +351,23 @@ enum RemindersPrivate {
         {
             return true
         }
-        let parts = h.split(separator: ".", omittingEmptySubsequences: false).compactMap { Int($0) }
-        if parts.count == 4, parts.allSatisfy({ (0 ... 255).contains($0) }) {
-            let (a, b) = (parts[0], parts[1])
-            if a == 0 || a == 10 || a == 127 || a >= 224 { return true }
-            if a == 169 && b == 254 { return true }
-            if a == 172 && (16 ... 31).contains(b) { return true }
-            if a == 192 && b == 168 { return true }
-            if a == 100 && (64 ... 127).contains(b) { return true }
-            if a == 198 && (b == 18 || b == 19) { return true }
-            return false
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, h, &addr4) == 1 {
+            return isPrivateIPv4(addr4)
+        }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, h, &addr6) == 1 {
+            return isPrivateIPv6(addr6)
+        }
+        // Any non-canonical numeric IPv4 literal (shorthand 127.1, octal 0177.0.0.1, hex 0x7f000001,
+        // or bare integer 2130706433) accepted by inet_aton is an address in disguise.
+        var atonAddr = in_addr()
+        if inet_aton(h, &atonAddr) == 1 {
+            return true
         }
         if h.contains(":") {
-            // IPv6 literals: only a plain global unicast address is allowed.
-            return h == "::1" || h == "::" || h.hasPrefix("fe80") || h.hasPrefix("fc") || h.hasPrefix("fd")
-                || h.hasPrefix("::ffff")
+            return true
         }
-        // A bare numeric host such as 2130706433 or 0x7f000001 is an address in disguise.
-        if Int(h) != nil || h.hasPrefix("0x") { return true }
         return false
     }
 
@@ -392,7 +447,15 @@ enum RemindersPrivate {
             scheme == "http" || scheme == "https", let host = components.host
         else { return }
         let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if bare.contains(":") || bare.allSatisfy({ $0.isNumber || $0 == "." }) { return }
+        if isCanonicalIPAddress(bare) {
+            if isPrivateHost(bare) {
+                throw fail(
+                    "invalid_url",
+                    "Web links must point at a public host. \(host) is local, private, or reserved."
+                )
+            }
+            return
+        }
         guard let addresses = await resolver(bare), !addresses.isEmpty else {
             throw fail("invalid_url", "Web links must point at a public host. \(host) does not resolve.")
         }
@@ -1418,6 +1481,16 @@ enum RemindersPrivate {
             let reply: String = try await withCheckedThrowingContinuation { continuation in
                 let box = BridgeResumeBox(continuation)
                 holder.store(box)
+                let watchdog = Task {
+                    try? await Task.sleep(for: .seconds(120))
+                    box.resume(
+                        throwing: fail(
+                            "bridge_timeout",
+                            "ReminderKit did not answer within 120 seconds. iMCP+ may have wedged against Reminders; restart iMCP+ and Reminders, then try again."
+                        )
+                    )
+                }
+                box.setWatchdog(watchdog)
                 queue.async {
                     let unmanaged = bridge.perform(Selector(("perform:")), with: json)
                     // perform: returns an alloc-init string which the Swift
@@ -1433,15 +1506,6 @@ enum RemindersPrivate {
                         .map { String(cString: $0) } ?? ""
                     box.resume(returning: reply)
                 }
-                Task {
-                    try? await Task.sleep(for: .seconds(120))
-                    box.resume(
-                        throwing: fail(
-                            "bridge_timeout",
-                            "ReminderKit did not answer within 120 seconds. iMCP+ may have wedged against Reminders; restart iMCP+ and Reminders, then try again."
-                        )
-                    )
-                }
             }
             return try parse(response: reply)
         } onCancel: {
@@ -1454,9 +1518,18 @@ enum RemindersPrivate {
     private final class BridgeResumeBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<String, Error>?
+        private var watchdog: Task<Void, Never>?
 
         init(_ continuation: CheckedContinuation<String, Error>) {
             self.continuation = continuation
+        }
+
+        func setWatchdog(_ task: Task<Void, Never>) {
+            lock.lock()
+            let alreadyResumed = continuation == nil
+            if !alreadyResumed { watchdog = task }
+            lock.unlock()
+            if alreadyResumed { task.cancel() }
         }
 
         func resume(returning value: String) { take()?.resume(returning: value) }
@@ -1465,9 +1538,12 @@ enum RemindersPrivate {
 
         private func take() -> CheckedContinuation<String, Error>? {
             lock.lock()
-            defer { lock.unlock() }
             let taken = continuation
             continuation = nil
+            let task = watchdog
+            watchdog = nil
+            lock.unlock()
+            task?.cancel()
             return taken
         }
     }
@@ -1535,7 +1611,7 @@ enum RemindersPrivate {
             }
         case "reminders_smart_lists", "reminders_templates":
             switch action {
-            case "list": return nil
+            case "list", "get": return nil
             case "delete": return "reminders_lists_delete"
             default: return "reminders_lists_create"
             }
@@ -1586,6 +1662,8 @@ enum RemindersPrivate {
             }
             journalArgs.removeValue(forKey: "operation_id")
         }
+        // Check the setting and per-tool switch before any Contacts or ReminderKit lookup.
+        try checkEnabledAndSwitch(tool: tool, arguments: journalArgs, defaults: defaults)
         // Names in a messaging contact are resolved to phone numbers and email addresses first.
         var arguments =
             tool == "reminders_messaging_contact"
@@ -1600,9 +1678,25 @@ enum RemindersPrivate {
         // The reminder lists that the person chose not to share stay out of reach here too.
         let gate = listGate ?? .live(defaults: defaults)
         try await gate.check(request, performer: performer)
-        // The journal entry is written before the change runs, so a crash mid-write replays as uncertain.
+        // The journal entry is reserved atomically before the change runs, so a concurrent caller
+        // with the same operation_id cannot slip through and a crash mid-write replays as uncertain.
         if let journal {
-            try RemindersJournal.reserve(operationID: journal.operationID, digest: journal.digest)
+            switch try RemindersJournal.reserveIfAbsent(operationID: journal.operationID, digest: journal.digest) {
+            case .miss:
+                break
+            case .replay(let result):
+                return result
+            case .uncertain:
+                throw fail(
+                    "operation_uncertain",
+                    "This change was already started with the same operation_id. Read the result back, for example with reminders_get, before making another change."
+                )
+            case .conflict:
+                throw fail(
+                    "operation_conflict",
+                    "operation_id has already been used for a different change. Use a new operation_id."
+                )
+            }
         }
         // Inviting someone reaches another person, so it waits for the person at the Mac, every time.
         let reply: [String: Any]
@@ -1630,6 +1724,19 @@ enum RemindersPrivate {
             try? RemindersJournal.store(operationID: journal.operationID, result: shaped)
         }
         return shaped
+    }
+
+    private static func checkEnabledAndSwitch(
+        tool: String,
+        arguments: [String: Any],
+        defaults: UserDefaults
+    ) throws {
+        guard isEnabled(defaults: defaults) else { throw fail("private_disabled", disabledMessage) }
+        if let gate = governingSwitch(tool: tool, arguments: arguments),
+            RemindersQuery.isToolDisabled(gate, defaults: defaults)
+        {
+            throw fail("tool_disabled", "\(tool) is unavailable while \(gate) is disabled.")
+        }
     }
 
     /// What a call needs before it may reach ReminderKit: the setting, valid arguments, and the per-tool switch.
@@ -1711,7 +1818,7 @@ struct ReminderListGate {
         }
         let args = request.args
         let all = lists()
-        for key in ["id", "parent_id"] {
+        for key in ["id", "parent_id", "target_id"] {
             guard let id = args[key] as? String else { continue }
             if let list = listOfReminder(id) {
                 try selection.require(list)

@@ -454,8 +454,8 @@ enum RemindersSmartFilter {
     }
 
     /// RemCTL's summarizer, reduced to what evaluation needs. Nil means a condition is unsupported or
-    /// malformed, which RemCTL refuses rather than partially evaluates. Only `"or"` means any: RemCTL's
-    /// summarizer maps `"and"` to all and lets everything else, `"any"` included, fall back to all.
+    /// malformed, which RemCTL refuses rather than partially evaluates. `"or"` and `"any"` both mean
+    /// match-any (matching `validate`, which accepts `"all"`, `"any"`, `"and"`, and `"or"`).
     private static func parse(_ filter: [String: Any]) -> ParsedFilter? {
         var families: [Family] = []
         for (key, value) in filter where key != "operation" {
@@ -463,7 +463,8 @@ enum RemindersSmartFilter {
             families.append(family)
         }
         guard !families.isEmpty else { return nil }
-        return ParsedFilter(matchAny: (filter["operation"] as? String) == "or", families: families)
+        let matchAny = (filter["operation"] as? String).map { ["any", "or"].contains($0) } ?? false
+        return ParsedFilter(matchAny: matchAny, families: families)
     }
 
     private static func parseFamily(_ key: String, _ value: Any) -> Family? {

@@ -440,6 +440,31 @@ NSDictionary *rkActionReminderFields(NSDictionary *args) {
 
 #pragma mark - Subtasks, many at once
 
+/// The last existing subtask of `parent` in Reminders display order, or nil if none exists.
+static id lastExistingSubtaskOf(id parent) {
+    if (![parent respondsToSelector:@selector(subtaskContext)]) return nil;
+    id subCtx = [parent subtaskContext];
+    if (![subCtx respondsToSelector:@selector(fetchRemindersWithError:)]) return nil;
+    NSArray *existing = [subCtx fetchRemindersWithError:nil];
+    if (![existing isKindOfClass:[NSArray class]] || existing.count == 0) return nil;
+    NSMutableDictionary<NSString *, id> *byUUID = [NSMutableDictionary dictionaryWithCapacity:existing.count];
+    for (id sub in existing) {
+        NSString *uuid = [rkIdOf(sub) uppercaseString];
+        if (uuid.length) byUUID[uuid] = sub;
+    }
+    if (byUUID.count == 0) return nil;
+    id list = [parent respondsToSelector:@selector(list)] ? [parent list] : nil;
+    if ([list respondsToSelector:@selector(reminderIDsOrdering)]) {
+        id ordering = [list reminderIDsOrdering];
+        NSArray *ordered = [ordering respondsToSelector:@selector(array)] ? [ordering array] : nil;
+        for (id candidateOID in [ordered reverseObjectEnumerator]) {
+            NSString *uuid = [rkUuidString(candidateOID) uppercaseString];
+            if (uuid.length && byUUID[uuid]) return byUUID[uuid];
+        }
+    }
+    return existing.lastObject;
+}
+
 NSDictionary *rkActionSubtasksCreateMany(NSDictionary *args) {
     id parent = rkFetchReminder(args[@"parent_id"]);
     if (rkParentIDOf(parent)) rkFail(@"invalid_target", @"The parent is itself a subtask. Reminders allows one level of subtasks.");
@@ -451,10 +476,14 @@ NSDictionary *rkActionSubtasksCreateMany(NSDictionary *args) {
     id ctx = [pc subtaskContext];
     NEED(ctx, addReminderChangeItem:);
     NEED(save, addReminderWithTitle:toReminderSubtaskContextChangeItem:);
-    // New subtasks land first, so chain each after the previous one to keep the caller's order.
+    // New subtasks land first, so chain after the last existing subtask (if any) to append in the caller's order.
     BOOL canOrder = [ctx respondsToSelector:@selector(insertReminderChangeItem:afterReminderChangeItem:)];
     NSMutableArray *out = [NSMutableArray array];
     id previous = nil;
+    if (canOrder) {
+        id lastExisting = lastExistingSubtaskOf(parent);
+        if (lastExisting) previous = [save updateReminder:lastExisting];
+    }
     for (NSString *title in titles) {
         id sub = [save addReminderWithTitle:title toReminderSubtaskContextChangeItem:ctx];
         if (!sub) rkFail(@"reminderkit_changed", @"addReminderWithTitle returned nil");

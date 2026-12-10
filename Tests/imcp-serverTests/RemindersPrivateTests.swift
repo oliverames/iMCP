@@ -1804,6 +1804,172 @@ final class RemindersPrivateTests: XCTestCase {
             code: "lists_unchecked"
         )
     }
+
+    // MARK: - Review regressions
+
+    func testFieldsToolAcceptsExistingSectionIDs() throws {
+        let req = try request(
+            RemindersPrivate.fieldsTool,
+            [
+                "id": id1,
+                "sectionMode": "create",
+                "newSectionName": "Later",
+                "smartListID": id2,
+                "existingSectionIDs": [id1],
+            ]
+        )
+        XCTAssertEqual(req.action, "reminder.fields")
+        XCTAssertEqual(req.args["existingSectionIDs"] as? [String], [id1])
+    }
+
+    func testGoverningSwitchAllowsReadOnlyGetOnSmartListsAndTemplates() {
+        XCTAssertNil(RemindersPrivate.governingSwitch(tool: "reminders_smart_lists", arguments: ["action": "get"]))
+        XCTAssertNil(RemindersPrivate.governingSwitch(tool: "reminders_templates", arguments: ["action": "get"]))
+        XCTAssertEqual(
+            RemindersPrivate.governingSwitch(tool: "reminders_smart_lists", arguments: ["action": "create"]),
+            "reminders_lists_create"
+        )
+        XCTAssertEqual(
+            RemindersPrivate.governingSwitch(tool: "reminders_templates", arguments: ["action": "delete"]),
+            "reminders_lists_delete"
+        )
+    }
+
+    func testSSRFHardeningCatchesNonCanonicalIPv4AndIPv6Literals() async {
+        for privateHost in [
+            "127.1",
+            "0177.0.0.1",
+            "0x7f000001",
+            "0x7f.0.0.1",
+            "2130706433",
+            "0:0:0:0:0:0:0:1",
+            "fe80::1",
+            "febf::1",
+            "fe80::1%en0",
+            "ff02::1",
+            "fc00::1",
+            "fd12::1",
+            "::ffff:127.0.0.1",
+            "0:0:0:0:0:ffff:127.0.0.1",
+            "::ffff:7f00:1",
+        ] {
+            XCTAssertTrue(RemindersPrivate.isPrivateHost(privateHost), privateHost)
+        }
+        for publicHost in ["8.8.8.8", "172.32.0.1", "2606:4700::1111", "example.com"] {
+            XCTAssertFalse(RemindersPrivate.isPrivateHost(publicHost), publicHost)
+        }
+
+        // verifyResolution must not skip non-canonical numeric literals and must refuse private canonical literals.
+        for link in ["http://127.1/", "http://0177.0.0.1/", "http://[0:0:0:0:0:0:0:1]/", "http://[::ffff:127.0.0.1]/"] {
+            do {
+                try await RemindersPrivate.verifyResolution(of: link) { _ in nil }
+                XCTFail("Expected \(link) to be rejected")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "invalid_url", link)
+            }
+        }
+    }
+
+    func testDisabledPrivateOrSwitchStopsBeforeMessagingAndMoveLookups() async {
+        let disabledPrivate = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        disabledPrivate.set(false, forKey: RemindersPrivate.settingKey)
+        var contactedContacts = false
+        var calledBridge = false
+        do {
+            _ = try await RemindersPrivate.run(
+                tool: "reminders_messaging_contact",
+                arguments: ["action": "set", "id": id1, "messaging_contact": ["Alex"]],
+                defaults: disabledPrivate,
+                performer: { _ in
+                    calledBridge = true
+                    return [:]
+                },
+                messagingLookup: { _ in
+                    contactedContacts = true
+                    return (["+15551234567"], [])
+                }
+            )
+            XCTFail("Expected private_disabled")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "private_disabled")
+        }
+        XCTAssertFalse(contactedContacts)
+        XCTAssertFalse(calledBridge)
+
+        let disabledUpdate = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        disabledUpdate.set(true, forKey: RemindersPrivate.settingKey)
+        disabledUpdate.set(try? JSONEncoder().encode(Set(["reminders_update"])), forKey: "disabledTools")
+        do {
+            _ = try await RemindersPrivate.run(
+                tool: "reminders_move",
+                arguments: ["action": "before", "id": id1, "target_id": id2, "smart_list": "Focus"],
+                defaults: disabledUpdate,
+                performer: { _ in
+                    calledBridge = true
+                    return [:]
+                }
+            )
+            XCTFail("Expected tool_disabled")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "tool_disabled")
+        }
+        XCTAssertFalse(calledBridge)
+    }
+
+    func testReminderListGateChecksTargetIDOnMove() async {
+        await assertRefused(
+            "reminders_move",
+            ["action": "before", "id": rShared, "target_id": rHidden],
+            gate: gate(),
+            code: "not_shared"
+        )
+    }
+
+    func testPrivateWriteToolSchemasAdvertiseOperationID() throws {
+        let defaults = TestDefaults.suite(named: "RemindersPrivateTests.\(UUID().uuidString)")!
+        ServiceWrites.setEnabled(true, serviceID: "RemindersService", defaults: defaults)
+
+        func properties(of tool: Tool) throws -> [String: Any] {
+            let data = try JSONEncoder().encode(tool.inputSchema)
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return json?["properties"] as? [String: Any] ?? [:]
+        }
+
+        for writeTool in [
+            RemindersPrivateTools.flag,
+            RemindersPrivateTools.addLink,
+            RemindersPrivateTools.move,
+            RemindersPrivateTools.assign,
+            RemindersPrivateTools.earlyReminder,
+            RemindersPrivateTools.messagingContact,
+            RemindersPrivateTools.attachmentAdd,
+            RemindersPrivateTools.restore,
+            RemindersPrivateTools.listAppearance,
+            RemindersPrivateTools.listPin,
+            RemindersPrivateTools.listSharing,
+            RemindersPrivateTools.tagsTool(defaults: defaults),
+            RemindersPrivateTools.sectionsTool(defaults: defaults),
+            RemindersPrivateTools.subtasksTool(defaults: defaults),
+            RemindersPrivateTools.groupsTool(defaults: defaults),
+            RemindersPrivateTools.smartListsTool(defaults: defaults),
+            RemindersPrivateTools.templatesTool(defaults: defaults),
+        ] {
+            XCTAssertNotNil(try properties(of: writeTool)["operation_id"], writeTool.name)
+        }
+
+        for readTool in [
+            RemindersPrivateTools.getPrivate,
+            RemindersPrivateTools.sharees,
+            RemindersPrivateTools.recentlyDeleted,
+            RemindersPrivateTools.attachments,
+        ] {
+            XCTAssertNil(try properties(of: readTool)["operation_id"], readTool.name)
+        }
+
+        // Dual-mode tools omit operation_id when writes are disabled.
+        ServiceWrites.setEnabled(false, serviceID: "RemindersService", defaults: defaults)
+        XCTAssertNil(try properties(of: RemindersPrivateTools.tagsTool(defaults: defaults))["operation_id"])
+    }
 }
 
 /// Answers every confirmation the same way and keeps what it was asked.

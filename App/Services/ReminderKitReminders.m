@@ -6,6 +6,7 @@
 // (the account, 30 days, no prefetch, completed reminders counted) and the shape of its answer.
 #import "ReminderKitBridgeInternal.h"
 #import <AppKit/AppKit.h>
+#import <ImageIO/ImageIO.h>
 
 #pragma mark - Reminder metadata actions
 
@@ -260,6 +261,30 @@ void rkApplyEarlyAlert(id change, id reminder, BOOL isSet, NSInteger unit, NSInt
         if (!due) rkFail(@"early_reminder_requires_due_date", @"An early reminder needs a due date.");
     }
     id ctx = [change dueDateDeltaAlertContext];
+    // Explicitly remove existing alert UUIDs before removeAllFetchedDueDateDeltaAlerts,
+    // matching remctl-private.m:2677-2690.
+    if ([ctx respondsToSelector:@selector(removeDueDateDeltaAlertsWithIdentifiers:)]) {
+        id rCtx = [reminder respondsToSelector:@selector(dueDateDeltaAlertContext)] ? [reminder dueDateDeltaAlertContext] : nil;
+        id raw = rCtx ? (rkSafeValue(rCtx, @"dueDateDeltaAlerts") ?: rkSafeValue(rCtx, @"fetchedDueDateDeltaAlerts") ?: rkSafeValue(rCtx, @"alerts")) : nil;
+        NSArray *alerts = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : @[]);
+        NSMutableArray *uuids = [NSMutableArray array];
+        for (id item in alerts) {
+            id rawID = rkSafeValue(item, @"identifier") ?: rkSafeValue(item, @"uuid");
+            if (!rawID && [item respondsToSelector:@selector(remObjectID)]) {
+                id oid = [item remObjectID];
+                if ([oid respondsToSelector:@selector(uuid)]) rawID = [oid uuid];
+            }
+            if ([rawID isKindOfClass:[NSUUID class]]) {
+                [uuids addObject:rawID];
+            } else if ([rawID isKindOfClass:[NSString class]]) {
+                NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:(NSString *)rawID];
+                if (uuid) [uuids addObject:uuid];
+            }
+        }
+        if (uuids.count) {
+            [ctx removeDueDateDeltaAlertsWithIdentifiers:uuids];
+        }
+    }
     NEED(ctx, removeAllFetchedDueDateDeltaAlerts);
     [ctx removeAllFetchedDueDateDeltaAlerts];
     if (isSet) {
@@ -366,15 +391,53 @@ NSDictionary *rkActionAttachmentAdd(NSDictionary *args) {
         NSString *candidate = [[filename substringFromIndex:dot.location + 1] lowercaseString];
         if ([allowedExts containsObject:candidate]) ext = candidate;
     }
-    NSString *tempName = [[NSUUID UUID] UUIDString];
-    if (ext.length) tempName = [tempName stringByAppendingFormat:@".%@", ext];
-    NSString *tempPath = [NSTemporaryDirectory() stringByAppendingPathComponent:tempName];
-    if (![data writeToFile:tempPath atomically:YES]) rkFail(@"attachment_failed", @"That image could not be written to a temporary file.");
+    NSString *tempDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:tempDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        rkFail(@"attachment_failed", @"That image could not be written to a temporary file.");
+    }
+    NSString *tempName = ext.length ? [@"image." stringByAppendingString:ext] : @"image";
+    NSString *tempPath = [tempDir stringByAppendingPathComponent:tempName];
     NSInteger beforeCount = rkAttachmentsOf(reminder).count;
     @try {
+        if (![data writeToFile:tempPath atomically:YES]) rkFail(@"attachment_failed", @"That image could not be written to a temporary file.");
         NSURL *url = [NSURL fileURLWithPath:tempPath];
-        NSImage *image = [[NSImage alloc] initWithContentsOfURL:url];
-        if (!image || image.size.width <= 0 || image.size.height <= 0) {
+        NSUInteger pixelWidth = 0;
+        NSUInteger pixelHeight = 0;
+        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (source) {
+            CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+            if (props) {
+                NSNumber *w = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+                NSNumber *h = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+                NSNumber *orientation = CFDictionaryGetValue(props, kCGImagePropertyOrientation);
+                if ([w isKindOfClass:[NSNumber class]] && [h isKindOfClass:[NSNumber class]]) {
+                    pixelWidth = (NSUInteger)w.unsignedLongLongValue;
+                    pixelHeight = (NSUInteger)h.unsignedLongLongValue;
+                    if ([orientation isKindOfClass:[NSNumber class]] && orientation.integerValue >= 5 && orientation.integerValue <= 8) {
+                        NSUInteger tmp = pixelWidth;
+                        pixelWidth = pixelHeight;
+                        pixelHeight = tmp;
+                    }
+                }
+                CFRelease(props);
+            }
+            CFRelease(source);
+        }
+        if (pixelWidth == 0 || pixelHeight == 0) {
+            NSImage *image = [[NSImage alloc] initWithContentsOfURL:url];
+            for (NSImageRep *rep in image.representations) {
+                if (rep.pixelsWide > 0 && rep.pixelsHigh > 0) {
+                    pixelWidth = (NSUInteger)rep.pixelsWide;
+                    pixelHeight = (NSUInteger)rep.pixelsHigh;
+                    break;
+                }
+            }
+            if ((pixelWidth == 0 || pixelHeight == 0) && image && image.size.width > 0 && image.size.height > 0) {
+                pixelWidth = (NSUInteger)lrint(image.size.width);
+                pixelHeight = (NSUInteger)lrint(image.size.height);
+            }
+        }
+        if (pixelWidth == 0 || pixelHeight == 0) {
             rkFail(@"invalid_image", @"That data is not a readable image.");
         }
         id save = rkNewSave();
@@ -382,13 +445,13 @@ NSDictionary *rkActionAttachmentAdd(NSDictionary *args) {
         id ctx = [change attachmentContext];
         NEED(ctx, addImageAttachmentWithURL:width:height:error:);
         NSError *e = nil;
-        id attachment = [ctx addImageAttachmentWithURL:url width:(NSUInteger)lrint(image.size.width) height:(NSUInteger)lrint(image.size.height) error:&e];
+        id attachment = [ctx addImageAttachmentWithURL:url width:pixelWidth height:pixelHeight error:&e];
         if (!attachment || e) {
             rkFail(@"attachment_failed", [NSString stringWithFormat:@"That image could not be attached: %@", rkErrText(e)]);
         }
         rkCommit(save);
     } @finally {
-        [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
     }
     NSArray *attachments = rkAttachmentsOf(rkFetchReminder(args[@"id"]));
     // ReminderKit may store the image under the temporary file's name, so a new attachment is the proof.
@@ -426,8 +489,15 @@ NSDictionary *rkActionAttachmentData(NSDictionary *args) {
 static BOOL hasSubtasks(id reminder) {
     id store = rkTheStore();
     if (![store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) return NO;
-    id r = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
-    return [r respondsToSelector:@selector(count)] && [r count] > 0;
+    id subs = [store fetchRemindersWithParentReminderIDs:@[ [reminder remObjectID] ] error:nil];
+    for (id s in ([subs isKindOfClass:[NSDictionary class]] ? [subs allValues] : subs) ?: @[]) {
+        if ([s isKindOfClass:[NSArray class]]) {
+            if ([s count] > 0) return YES;
+        } else if (s) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 NSDictionary *rkActionSubtasks(NSDictionary *args) {
@@ -590,12 +660,40 @@ static void walkDeleted(IMCPDeletedWalk *walk, NSArray *level, NSString *parentI
 /// -[REMStore resultFromPerformingSwiftInvocation:parametersData:storages:error:]), which answers with object ids
 /// and the subtask tree, then reads each reminder with fetchReminderIncludingMarkedForDeleteWithObjectID:.
 /// The query's parameters (account, 30 days, no prefetch, completed counted) follow RemCTL's.
+static NSArray *recentlyDeletedItemsForAccount(id store, id account) {
+    NEED(store, resultFromPerformingSwiftInvocation:parametersData:storages:error:);
+    Class invocationClass = rkCls(@"REMRemindersListDataView_RecentlyDeletedInvocation");
+    id oid = [account remObjectID];
+    NEED(oid, entityName);
+    NSDictionary *params = @{
+        @"accountID" : @{ @"uuid" : [[oid uuid] UUIDString], @"entityName" : [oid entityName] },
+        @"deletedAfterDate" : [NSDate dateWithTimeIntervalSinceNow:-30 * 24 * 60 * 60],
+        @"remindersPrefetch" : @{ @"base" : @"none" },
+        @"countCompleted" : @YES,
+    };
+    NSError *e = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:params format:NSPropertyListBinaryFormat_v1_0 options:0 error:&e];
+    if (!data) rkFail(@"read_failed", [@"The Recently Deleted query could not be built: " stringByAppendingString:rkErrText(e)]);
+    id invocation = [invocationClass alloc];
+    NEED(invocation, initWithFetchResultTokenToDiffAgainst:);
+    invocation = [invocation initWithFetchResultTokenToDiffAgainst:nil];
+    e = nil;
+    id result = [store resultFromPerformingSwiftInvocation:invocation parametersData:data storages:nil error:&e];
+    if (!result) rkFail(@"read_failed", [@"Reminders didn't answer the Recently Deleted query: " stringByAppendingString:rkErrText(e)]);
+    id resultData = rkSafeValue(result, @"resultData");
+    id plist = [resultData isKindOfClass:[NSData class]] ? [NSPropertyListSerialization propertyListWithData:resultData options:0 format:NULL error:nil] : nil;
+    id model = [plist isKindOfClass:[NSDictionary class]] ? plist[@"model"] : nil;
+    id items = [model isKindOfClass:[NSDictionary class]] ? model[@"reminders"] : nil;
+    if (![items isKindOfClass:[NSArray class]]) {
+        rkFail(@"reminderkit_changed", @"Recently Deleted came back in a shape iMCP doesn't know. Apple may have changed the private API.");
+    }
+    return items;
+}
+
 NSDictionary *rkActionRecentlyDeleted(NSDictionary *args) {
     (void)args;
     id store = rkTheStore();
-    NEED(store, resultFromPerformingSwiftInvocation:parametersData:storages:error:);
     NEED(store, fetchReminderIncludingMarkedForDeleteWithObjectID:error:);
-    Class invocationClass = rkCls(@"REMRemindersListDataView_RecentlyDeletedInvocation");
     IMCPDeletedWalk *walk = [IMCPDeletedWalk new];
     walk.rows = [NSMutableArray array];
     walk.listNames = [NSMutableDictionary dictionary];
@@ -607,30 +705,7 @@ NSDictionary *rkActionRecentlyDeleted(NSDictionary *args) {
         id caps = [account respondsToSelector:@selector(capabilities)] ? [account capabilities] : nil;
         id supports = rkSafeValue(caps, @"supportsRecentlyDeletedList");
         if (![supports respondsToSelector:@selector(boolValue)] || ![supports boolValue]) continue;
-        id oid = [account remObjectID];
-        NEED(oid, entityName);
-        NSDictionary *params = @{
-            @"accountID" : @{ @"uuid" : [[oid uuid] UUIDString], @"entityName" : [oid entityName] },
-            @"deletedAfterDate" : [NSDate dateWithTimeIntervalSinceNow:-30 * 24 * 60 * 60],
-            @"remindersPrefetch" : @{ @"base" : @"none" },
-            @"countCompleted" : @YES,
-        };
-        NSError *e = nil;
-        NSData *data = [NSPropertyListSerialization dataWithPropertyList:params format:NSPropertyListBinaryFormat_v1_0 options:0 error:&e];
-        if (!data) rkFail(@"read_failed", [@"The Recently Deleted query could not be built: " stringByAppendingString:rkErrText(e)]);
-        id invocation = [invocationClass alloc];
-        NEED(invocation, initWithFetchResultTokenToDiffAgainst:);
-        invocation = [invocation initWithFetchResultTokenToDiffAgainst:nil];
-        e = nil;
-        id result = [store resultFromPerformingSwiftInvocation:invocation parametersData:data storages:nil error:&e];
-        if (!result) rkFail(@"read_failed", [@"Reminders didn't answer the Recently Deleted query: " stringByAppendingString:rkErrText(e)]);
-        id resultData = rkSafeValue(result, @"resultData");
-        id plist = [resultData isKindOfClass:[NSData class]] ? [NSPropertyListSerialization propertyListWithData:resultData options:0 format:NULL error:nil] : nil;
-        id model = [plist isKindOfClass:[NSDictionary class]] ? plist[@"model"] : nil;
-        id items = [model isKindOfClass:[NSDictionary class]] ? model[@"reminders"] : nil;
-        if (![items isKindOfClass:[NSArray class]]) {
-            rkFail(@"reminderkit_changed", @"Recently Deleted came back in a shape iMCP doesn't know. Apple may have changed the private API.");
-        }
+        NSArray *items = recentlyDeletedItemsForAccount(store, account);
         accountsRead++;
         walkDeleted(walk, items, nil, nil, 0);
     }
@@ -677,23 +752,59 @@ NSDictionary *rkActionRestore(NSDictionary *args) {
         if (!list) rkFail(@"list_required", @"The list that reminder came from was deleted too. Pass list or list_id to say where to restore it.");
     }
     if (!list) rkFail(@"not_found", @"The list to restore into could not be fetched.");
+    // Verify the target is a top-level deleted reminder in the destination list's account,
+    // matching remctl-private.m:1000-1031.
+    id account = [list respondsToSelector:@selector(account)] ? [list account] : nil;
+    id caps = [account respondsToSelector:@selector(capabilities)] ? [account capabilities] : nil;
+    id supports = rkSafeValue(caps, @"supportsRecentlyDeletedList");
+    if (![supports respondsToSelector:@selector(boolValue)] || ![supports boolValue]) {
+        rkFail(@"unsupported", @"This account does not support Recently Deleted.");
+    }
+    NSDictionary *deletedRoot = nil;
+    for (NSDictionary *item in recentlyDeletedItemsForAccount(store, account)) {
+        id itemOID = [item isKindOfClass:[NSDictionary class]] ? item[@"objectID"] : nil;
+        NSString *uuid = [itemOID isKindOfClass:[NSDictionary class]] ? itemOID[@"uuid"] : nil;
+        if ([uuid isKindOfClass:[NSString class]] && [uuid caseInsensitiveCompare:args[@"id"]] == NSOrderedSame) {
+            deletedRoot = item;
+            break;
+        }
+    }
+    if (!deletedRoot) {
+        rkFail(@"not_found", @"Reminder is not a recoverable top-level item in the destination account; restore its parent if it is a subtask.");
+    }
     id save = rkNewSave();
     id lc = [save updateList:list];
     NEED(lc, undeleteReminderWithID:usingUndo:);
     [lc undeleteReminderWithID:oid usingUndo:nil];
     // RemCTL undeletes only the root in this save; the subtask subtree comes back with it.
-    // Its children can still point at the old list, including a deleted one, so each one that
-    // does is reparented to the destination list in the same save (its setListID: call).
-    NSMutableArray *descendants = [NSMutableArray array];
-    collectDescendantReminders(r, descendants, [NSMutableSet set]);
-    if (descendants.count) {
-        NSString *targetListID = rkIdOf(list);
-        for (id child in descendants) {
-            NSString *childListID = rkListIDOfReminder(child);
-            if (childListID && targetListID && [childListID caseInsensitiveCompare:targetListID] == NSOrderedSame) continue;
-            id childChange = [save updateReminder:child];
-            NEED(childChange, setListID:);
-            [childChange setListID:[list remObjectID]];
+    // Walk deleted subtasks from the Recently Deleted tree via fetchReminderIncludingMarkedForDeleteWithObjectID:
+    // and reparent each one to the destination list in the same save.
+    NSMutableArray *pending = [NSMutableArray array];
+    if ([deletedRoot[@"subtasks"] isKindOfClass:[NSArray class]]) {
+        [pending addObjectsFromArray:deletedRoot[@"subtasks"]];
+    }
+    NSMutableSet *seen = [NSMutableSet set];
+    while (pending.count) {
+        NSDictionary *child = pending.lastObject;
+        [pending removeLastObject];
+        if (![child isKindOfClass:[NSDictionary class]]) continue;
+        id childOIDDict = [child[@"objectID"] isKindOfClass:[NSDictionary class]] ? child[@"objectID"] : nil;
+        NSString *childUUID = [childOIDDict[@"uuid"] isKindOfClass:[NSString class]] ? childOIDDict[@"uuid"] : nil;
+        if (!childUUID.length) continue;
+        NSString *norm = [childUUID lowercaseString];
+        if ([seen containsObject:norm]) continue;
+        [seen addObject:norm];
+        id childOID = rkObjectIDFor(@"REMReminder", childUUID);
+        NSError *ce = nil;
+        id childReminder = [store fetchReminderIncludingMarkedForDeleteWithObjectID:childOID error:&ce];
+        if (!childReminder) {
+            rkFail(@"not_found", [NSString stringWithFormat:@"Deleted subtask %@ is no longer available.", childUUID]);
+        }
+        id childChange = [save updateReminder:childReminder];
+        NEED(childChange, setListID:);
+        [childChange setListID:[list remObjectID]];
+        if ([child[@"subtasks"] isKindOfClass:[NSArray class]]) {
+            [pending addObjectsFromArray:child[@"subtasks"]];
         }
     }
     rkCommit(save);
