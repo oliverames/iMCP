@@ -559,6 +559,19 @@ final class ServerIdentityTests: XCTestCase {
         XCTAssertNil(info["websiteUrl"])
     }
 
+    func testFallbackDataURIServesIconWithoutAHost() throws {
+        let result = Data(#"{"id":1,"result":{"serverInfo":{"name":"iMCP","version":"1"}}}"#.utf8)
+        let dataURI = "data:image/png;base64,iVBORw0KGgo="
+        let info = try serverInfo(ServerIdentity.decorate(result, origin: nil, fallbackIconDataURI: dataURI))
+        XCTAssertEqual(info["title"] as? String, "iMCP+")
+        XCTAssertNil(info["websiteUrl"])
+        let icons = try XCTUnwrap(info["icons"] as? [[String: Any]])
+        XCTAssertEqual(icons.count, 1)
+        XCTAssertEqual(icons[0]["src"] as? String, dataURI)
+        XCTAssertEqual(icons[0]["mimeType"] as? String, "image/png")
+        XCTAssertEqual(icons[0]["sizes"] as? [String], ["192x192"])
+    }
+
     func testOtherMessagesPassThroughUnchanged() {
         let messages = [
             #"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,

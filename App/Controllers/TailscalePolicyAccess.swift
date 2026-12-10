@@ -7,22 +7,21 @@ import Security
 /// The one change that iMCP makes to a Tailscale policy file: a `nodeAttrs` entry that gives this Mac
 /// the `funnel` attribute, which is what allows a public address.
 ///
-/// The policy is edited only when it is plain JSON. Tailscale also accepts HuJSON, which has comments
-/// and trailing commas. Writing a HuJSON file back as JSON would delete the owner's comments,
-/// so iMCP refuses and the person uses Tailscale's own page instead.
+/// Works on both plain JSON and Tailscale's HuJSON (comments and trailing commas),
+/// inserting the entry surgically so existing comments and formatting stay intact.
 enum TailscalePolicyEdit {
     static let attribute = "funnel"
 
     enum Failure: Error, Equatable, LocalizedError {
-        /// The policy has comments or trailing commas, or is not an object.
+        /// The policy is not a valid JSON or HuJSON object.
         case notPlainJSON
-        /// `nodeAttrs` exists but is not a list.
+        /// `nodeAttrs` exists but is not a list, or could not be edited safely.
         case unexpectedShape
 
         var errorDescription: String? {
             switch self {
             case .notPlainJSON:
-                "Your Tailscale policy has comments or other extras, so iMCP+ will not rewrite it. Use the Tailscale page instead."
+                "iMCP+ couldn't read your Tailscale policy. Use the Tailscale page instead."
             case .unexpectedShape:
                 "Your Tailscale policy has a nodeAttrs section that iMCP+ does not understand. Use the Tailscale page instead."
             }
@@ -53,7 +52,7 @@ enum TailscalePolicyEdit {
 
     /// Whether the policy already gives `target` the `funnel` attribute, by its address, `*`, or every member.
     static func allows(policy: Data, target: String) -> Bool {
-        guard let root = (try? JSONSerialization.jsonObject(with: policy)) as? [String: Any],
+        guard let root = parsePolicyObject(policy),
             let entries = root["nodeAttrs"] as? [[String: Any]]
         else { return false }
         let wide: Set<String> = [target, "*", "autogroup:member"]
@@ -64,24 +63,306 @@ enum TailscalePolicyEdit {
         }
     }
 
-    /// Adds the entry once. Everything else in the policy keeps its value.
+    /// Adds the entry once. Everything else in the policy, including HuJSON comments, keeps its value.
     static func apply(to policy: Data, target: String) throws -> Outcome {
-        guard let root = (try? JSONSerialization.jsonObject(with: policy)) as? [String: Any] else {
+        guard let text = String(data: policy, encoding: .utf8),
+            let root = parsePolicyObject(policy)
+        else {
             throw Failure.notPlainJSON
         }
         if allows(policy: policy, target: target) { return .alreadyAllowed }
 
-        var updated = root
+        let hasNodeAttrs: Bool
         switch root["nodeAttrs"] {
-        case nil: updated["nodeAttrs"] = [entry(target: target)]
-        case let list as [Any]: updated["nodeAttrs"] = list + [entry(target: target)]
+        case nil: hasNodeAttrs = false
+        case is [Any]: hasNodeAttrs = true
         default: throw Failure.unexpectedShape
         }
-        let data = try JSONSerialization.data(
-            withJSONObject: updated,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
-        return .updated(data)
+
+        let updatedText: String
+        if hasNodeAttrs {
+            guard let patched = insertIntoNodeAttrs(in: text, target: target) else {
+                throw Failure.unexpectedShape
+            }
+            updatedText = patched
+        } else {
+            guard let patched = insertNewNodeAttrs(in: text, target: target) else {
+                throw Failure.unexpectedShape
+            }
+            updatedText = patched
+        }
+
+        let updatedData = Data(updatedText.utf8)
+        guard parsePolicyObject(updatedData) != nil, allows(policy: updatedData, target: target) else {
+            throw Failure.unexpectedShape
+        }
+        return .updated(updatedData)
+    }
+
+    // MARK: - HuJSON parsing & surgical edits
+
+    /// Parses JSON or HuJSON (// comments, /* */ comments, trailing commas) into a top-level dictionary.
+    static func parsePolicyObject(_ data: Data) -> [String: Any]? {
+        if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return object
+        }
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let stripped = stripHuJSON(text)
+        return (try? JSONSerialization.jsonObject(with: Data(stripped.utf8))) as? [String: Any]
+    }
+
+    /// Strips HuJSON comments and trailing commas outside string literals so `JSONSerialization` can parse it.
+    static func stripHuJSON(_ text: String) -> String {
+        let chars = Array(text)
+        var withoutComments: [Character] = []
+        withoutComments.reserveCapacity(chars.count)
+
+        var index = 0
+        var inString = false
+        var escaped = false
+
+        while index < chars.count {
+            let char = chars[index]
+            if inString {
+                withoutComments.append(char)
+                if escaped {
+                    escaped = false
+                } else if char == "\\" {
+                    escaped = true
+                } else if char == "\"" {
+                    inString = false
+                }
+                index += 1
+                continue
+            }
+
+            if char == "\"" {
+                inString = true
+                withoutComments.append(char)
+                index += 1
+            } else if char == "/", index + 1 < chars.count, chars[index + 1] == "/" {
+                index += 2
+                while index < chars.count, chars[index] != "\n" {
+                    index += 1
+                }
+            } else if char == "/", index + 1 < chars.count, chars[index + 1] == "*" {
+                index += 2
+                while index + 1 < chars.count, !(chars[index] == "*" && chars[index + 1] == "/") {
+                    index += 1
+                }
+                index = min(index + 2, chars.count)
+            } else {
+                withoutComments.append(char)
+                index += 1
+            }
+        }
+
+        // Remove trailing commas before `]` or `}` outside strings.
+        var output: [Character] = []
+        output.reserveCapacity(withoutComments.count)
+        index = 0
+        inString = false
+        escaped = false
+
+        while index < withoutComments.count {
+            let char = withoutComments[index]
+            if inString {
+                output.append(char)
+                if escaped {
+                    escaped = false
+                } else if char == "\\" {
+                    escaped = true
+                } else if char == "\"" {
+                    inString = false
+                }
+                index += 1
+                continue
+            }
+            if char == "\"" {
+                inString = true
+                output.append(char)
+                index += 1
+                continue
+            }
+            if char == "," {
+                var lookahead = index + 1
+                while lookahead < withoutComments.count, withoutComments[lookahead].isWhitespace {
+                    lookahead += 1
+                }
+                if lookahead < withoutComments.count,
+                    withoutComments[lookahead] == "]" || withoutComments[lookahead] == "}"
+                {
+                    index += 1
+                    continue
+                }
+            }
+            output.append(char)
+            index += 1
+        }
+        return String(output)
+    }
+
+    private struct Token {
+        enum Kind {
+            case leftBrace, rightBrace, leftBracket, rightBracket, colon, comma, string(String), other
+        }
+        let kind: Kind
+        let start: Int
+        let end: Int  // exclusive index in `chars`
+    }
+
+    /// Tokenizes HuJSON, skipping whitespace and comments.
+    private static func tokenize(_ chars: [Character]) -> [Token] {
+        var tokens: [Token] = []
+        var index = 0
+        while index < chars.count {
+            let char = chars[index]
+            if char.isWhitespace {
+                index += 1
+            } else if char == "/", index + 1 < chars.count, chars[index + 1] == "/" {
+                index += 2
+                while index < chars.count, chars[index] != "\n" { index += 1 }
+            } else if char == "/", index + 1 < chars.count, chars[index + 1] == "*" {
+                index += 2
+                while index + 1 < chars.count, !(chars[index] == "*" && chars[index + 1] == "/") { index += 1 }
+                index = min(index + 2, chars.count)
+            } else if char == "\"" {
+                let start = index
+                index += 1
+                var value = ""
+                var escaped = false
+                while index < chars.count {
+                    let current = chars[index]
+                    index += 1
+                    if escaped {
+                        value.append(current)
+                        escaped = false
+                    } else if current == "\\" {
+                        escaped = true
+                    } else if current == "\"" {
+                        break
+                    } else {
+                        value.append(current)
+                    }
+                }
+                tokens.append(Token(kind: .string(value), start: start, end: index))
+            } else if char == "{" {
+                tokens.append(Token(kind: .leftBrace, start: index, end: index + 1))
+                index += 1
+            } else if char == "}" {
+                tokens.append(Token(kind: .rightBrace, start: index, end: index + 1))
+                index += 1
+            } else if char == "[" {
+                tokens.append(Token(kind: .leftBracket, start: index, end: index + 1))
+                index += 1
+            } else if char == "]" {
+                tokens.append(Token(kind: .rightBracket, start: index, end: index + 1))
+                index += 1
+            } else if char == ":" {
+                tokens.append(Token(kind: .colon, start: index, end: index + 1))
+                index += 1
+            } else if char == "," {
+                tokens.append(Token(kind: .comma, start: index, end: index + 1))
+                index += 1
+            } else {
+                let start = index
+                while index < chars.count,
+                    !chars[index].isWhitespace,
+                    !"{}[]:,\"/".contains(chars[index])
+                {
+                    index += 1
+                }
+                tokens.append(Token(kind: .other, start: start, end: index))
+            }
+        }
+        return tokens
+    }
+
+    private static func insertIntoNodeAttrs(in text: String, target: String) -> String? {
+        let chars = Array(text)
+        let tokens = tokenize(chars)
+        var depth = 0
+        var i = 0
+        while i < tokens.count {
+            switch tokens[i].kind {
+            case .leftBrace, .leftBracket:
+                depth += 1
+            case .rightBrace, .rightBracket:
+                depth -= 1
+            case .string("nodeAttrs") where depth == 1:
+                guard i + 2 < tokens.count,
+                    case .colon = tokens[i + 1].kind,
+                    case .leftBracket = tokens[i + 2].kind
+                else { return nil }
+                // Find the matching closing bracket for this array.
+                var arrayDepth = 0
+                var closeIdx: Int?
+                for j in (i + 2) ..< tokens.count {
+                    switch tokens[j].kind {
+                    case .leftBracket, .leftBrace: arrayDepth += 1
+                    case .rightBracket, .rightBrace:
+                        arrayDepth -= 1
+                        if arrayDepth == 0 {
+                            closeIdx = j
+                        }
+                    default: break
+                    }
+                    if closeIdx != nil { break }
+                }
+                guard let closeIdx else { return nil }
+                let closeToken = tokens[closeIdx]
+                let prevToken = tokens[closeIdx - 1]
+                let isEmpty: Bool
+                if case .leftBracket = prevToken.kind { isEmpty = true } else { isEmpty = false }
+                let needsComma: Bool
+                if isEmpty {
+                    needsComma = false
+                } else if case .comma = prevToken.kind {
+                    needsComma = false
+                } else {
+                    needsComma = true
+                }
+                let formattedEntry = "\n    {\"target\": [\"\(target)\"], \"attr\": [\"\(attribute)\"]}\n  "
+                var result = chars
+                result.insert(contentsOf: formattedEntry, at: closeToken.start)
+                if needsComma {
+                    result.insert(",", at: prevToken.end)
+                }
+                return String(result)
+            default:
+                break
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func insertNewNodeAttrs(in text: String, target: String) -> String? {
+        let chars = Array(text)
+        let tokens = tokenize(chars)
+        guard let first = tokens.first, case .leftBrace = first.kind,
+            let last = tokens.last, case .rightBrace = last.kind,
+            tokens.count >= 2
+        else { return nil }
+        let prevToken = tokens[tokens.count - 2]
+        let isEmpty: Bool
+        if case .leftBrace = prevToken.kind { isEmpty = true } else { isEmpty = false }
+        let needsComma: Bool
+        if isEmpty {
+            needsComma = false
+        } else if case .comma = prevToken.kind {
+            needsComma = false
+        } else {
+            needsComma = true
+        }
+        let section =
+            "\n  \"nodeAttrs\": [\n    {\"target\": [\"\(target)\"], \"attr\": [\"\(attribute)\"]}\n  ]\n"
+        var result = chars
+        result.insert(contentsOf: section, at: last.start)
+        if needsComma {
+            result.insert(",", at: prevToken.end)
+        }
+        return String(result)
     }
 }
 

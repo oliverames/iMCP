@@ -13,6 +13,7 @@ struct RemoteAccessSettingsView: View {
     @State private var isConfirmingCloudflareLogOut = false
     @State private var isChangingCloudflareAddress = false
     @State private var isShowingTailscaleSignIn = false
+    @StateObject private var tailscaleAccess = TailscaleAccessController()
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -41,13 +42,11 @@ struct RemoteAccessSettingsView: View {
                     Button("Use Tailscale Instead") { remote.choose(.funnel) }
                 }
                 publicAddressSection
+                advancedJoinHubSection
             } else {
                 tailscaleSection
                 publicAddressSection
                 advancedSection
-            }
-            if serverController.hub.identity == nil {
-                JoinHubSection(hub: serverController.hub)
             }
         }
         .formStyle(.grouped)
@@ -101,6 +100,12 @@ struct RemoteAccessSettingsView: View {
                 }
                 if remote.remoteSelection == .funnel, endpoint.funnelCapabilityGranted == false {
                     FunnelACLGuidanceView(ipv4Address: endpoint.ipv4Address)
+                    TailscaleAutoEnable(access: tailscaleAccess, target: endpoint.ipv4Address, compact: true)
+                        .onChange(of: tailscaleAccess.phase) {
+                            if tailscaleAccess.phase == .done {
+                                serverController.refreshRemoteMobileConfiguration()
+                            }
+                        }
                 }
                 Toggle(
                     isOn: Binding(
@@ -181,6 +186,15 @@ struct RemoteAccessSettingsView: View {
                         SettingsIcon(symbol: "cloud.fill", color: .orange)
                     }
                 }
+                JoinHubInlineControls(hub: serverController.hub)
+            }
+        }
+    }
+
+    private var advancedJoinHubSection: some View {
+        Section {
+            DisclosureGroup("Advanced") {
+                JoinHubInlineControls(hub: serverController.hub)
             }
         }
     }
@@ -649,8 +663,8 @@ private struct HubSettingsSection: View {
     }
 }
 
-/// Joining a hub with a join code copied from a Mac that is in it, below the usual Tailscale choices.
-private struct JoinHubSection: View {
+/// Joining a hub with a join code copied from a Mac that is in it, tucked inside Advanced.
+private struct JoinHubInlineControls: View {
     @ObservedObject var hub: HubController
 
     @State private var code = ""
@@ -658,40 +672,34 @@ private struct JoinHubSection: View {
     @State private var isJoining = false
 
     var body: some View {
-        Section {
-            TextField("Join code", text: $code)
-            TextField("Mac name (optional)", text: $macName)
-            LabeledContent {
-                Button("Join Hub") {
-                    isJoining = true
-                    let name = macName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Task {
-                        _ = await hub.join(code: code, name: name.isEmpty ? nil : name)
-                        isJoining = false
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isJoining || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } label: {
-                RowLabel(
-                    title: "Join this hub",
-                    subtitle: "This Mac then shares settings and app approvals with the hub's Macs"
-                ) {
-                    SettingsIcon(symbol: "link.circle.fill", color: .indigo)
+        TextField("Join code", text: $code)
+        TextField("Mac name (optional)", text: $macName)
+        LabeledContent {
+            Button("Join Hub") {
+                isJoining = true
+                let name = macName.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    _ = await hub.join(code: code, name: name.isEmpty ? nil : name)
+                    isJoining = false
                 }
             }
-            if isJoining {
-                Label("Joining…", systemImage: "hourglass")
-                    .foregroundStyle(.secondary)
+            .buttonStyle(.borderedProminent)
+            .disabled(isJoining || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } label: {
+            RowLabel(
+                title: "Join a Hub",
+                subtitle: "Copy join details from another Mac in Settings to share settings and app approvals"
+            ) {
+                SettingsIcon(symbol: "link.circle.fill", color: .indigo)
             }
-            if let error = hub.lastError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-            }
-        } header: {
-            Text("Join a Hub")
-        } footer: {
-            Text("Copy the join details from another Mac in Settings, then paste them here.")
+        }
+        if isJoining {
+            Label("Joining…", systemImage: "hourglass")
+                .foregroundStyle(.secondary)
+        }
+        if let error = hub.lastError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
         }
     }
 }
@@ -701,6 +709,16 @@ private struct TailscaleSignInSheet: View {
     @ObservedObject var remote: OnboardingModel
     @ObservedObject var serverController: ServerController
     let done: () -> Void
+    @StateObject private var tailscaleAccess = TailscaleAccessController()
+
+    private var activeFunnelURL: String? {
+        if case .running(let endpoint) = serverController.remoteAccessState,
+            case .active(let url) = endpoint.funnel
+        {
+            return url
+        }
+        return nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -717,13 +735,39 @@ private struct TailscaleSignInSheet: View {
                 openTailscalePage: remote.openTailscalePage,
                 getSignInLink: { serverController.restartRemoteAccessNode() }
             )
-            Text("No Tailscale account? Signing in creates one on the free Personal plan.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if case .running(let endpoint) = serverController.remoteAccessState,
+                endpoint.funnelCapabilityGranted != true,
+                activeFunnelURL == nil
+            {
+                TailscaleAutoEnable(access: tailscaleAccess, target: endpoint.ipv4Address, compact: true)
+                    .onChange(of: tailscaleAccess.phase) {
+                        if tailscaleAccess.phase == .done {
+                            serverController.refreshRemoteMobileConfiguration()
+                        }
+                    }
+            }
+            if let url = activeFunnelURL {
+                HStack {
+                    Label("Public address ready", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Spacer()
+                    Button("Copy Address") { copyToSettingsPasteboard(url) }
+                }
+            } else {
+                Text("No Tailscale account? Signing in creates one on the free Personal plan.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Spacer()
-                Button("Done", action: done)
-                    .keyboardShortcut(.defaultAction)
+                if activeFunnelURL != nil {
+                    Button("Done", action: done)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Done", action: done)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(20)

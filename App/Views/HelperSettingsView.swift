@@ -18,9 +18,13 @@ struct HelperSettingsView: View {
 
     init(serverController: ServerController) {
         self.serverController = serverController
-        let engines = HelperEngine.allCases.filter { EngineCatalog.shared.isBundled($0.rawValue) }
+        // Notes, Mail, Messages, Safari, and Voice Memos still rely on Full Disk Access,
+        // Automation, and Speech Recognition natively even without bundled external engines.
         _model = State(
-            initialValue: HelperAccessModel(engines: engines, client: .live(serverController: serverController))
+            initialValue: HelperAccessModel(
+                engines: HelperEngine.allCases,
+                client: .live(serverController: serverController)
+            )
         )
     }
 
@@ -301,6 +305,9 @@ struct HelperSettingsView: View {
     }
 
     private func usedBy(_ permission: EnginePermission) -> String {
+        if permission == .fullDiskAccess {
+            return "For Messages, Notes, Safari, Mail, and Voice Memos"
+        }
         let names = HelperEngine.engines(model.engines, needing: permission).map(\.serviceName)
         return "For \(ListFormatter.localizedString(byJoining: names))"
     }

@@ -32,7 +32,10 @@ final class OnboardingModel: ObservableObject {
 
     /// The person opened a Tailscale page, and iMCP is re-checking until the permission shows up.
     @Published private(set) var isWaitingForTailscale = false
+    /// Whether Turn On Recommended is stepping through service activations sequentially.
+    @Published private(set) var isActivatingRecommended = false
     private var tailscaleTask: Task<Void, Never>?
+    private var recommendedTask: Task<Void, Never>?
 
     private var pairedAtStart: Set<String> = []
     private var pollTask: Task<Void, Never>?
@@ -44,17 +47,19 @@ final class OnboardingModel: ObservableObject {
         self.serverController = serverController
         self.isEnabled = isEnabled
         self.navigator = OnboardingNavigator(mode: mode, progress: OnboardingProgress())
-        self.remoteSelection = .local
+        self.remoteSelection = .defaultOnboarding
         reset(mode: mode)
     }
 
     /// Starts over in `mode`, reading what is already set up.
     func reset(mode: OnboardingMode) {
-        remoteSelection = currentRemoteChoice
+        let current = currentRemoteChoice
+        let suggested = current == .local ? RemoteChoice.defaultOnboarding : current
+        remoteSelection = suggested
         navigator = OnboardingNavigator(
             mode: mode,
             progress: progress,
-            remoteChoice: currentRemoteChoice,
+            remoteChoice: suggested,
             usesHub: HubIdentity.joined() != nil
         )
         Task { await refreshDevices() }
@@ -74,9 +79,30 @@ final class OnboardingModel: ObservableObject {
             },
             hasConnectedApp: ClaudeDesktop.isConfigured || ClaudeCode.isConfigured
                 || !serverController.oauthConnections.grants.isEmpty,
-            hasRemoteAccess: currentRemoteChoice != .local,
+            hasRemoteAccess: isRemoteAccessReady,
             hasPairedDevice: !pairedDevices.isEmpty
         )
+    }
+
+    /// Whether the chosen remote access option is actually online and ready to use,
+    /// not merely toggled on while still waiting for sign-in or Funnel approval.
+    var isRemoteAccessReady: Bool {
+        switch currentRemoteChoice {
+        case .local:
+            return false
+        case .tailscale:
+            if case .running = serverController.remoteAccessState { return true }
+            return false
+        case .funnel:
+            if case .running(let endpoint) = serverController.remoteAccessState,
+                case .active = endpoint.funnel
+            {
+                return true
+            }
+            return false
+        case .cloudflare:
+            return serverController.cloudflareTunnel.state.activeURL != nil
+        }
     }
 
     var currentRemoteChoice: RemoteChoice {
@@ -102,6 +128,9 @@ final class OnboardingModel: ObservableObject {
     // MARK: Navigation
 
     func continueTapped() {
+        if step == .remoteAccess {
+            choose(remoteSelection)
+        }
         navigator.advance()
         updatePolling()
     }
@@ -131,9 +160,18 @@ final class OnboardingModel: ObservableObject {
     // MARK: Services
 
     func turnOnRecommended() {
+        guard !isActivatingRecommended else { return }
         isEnabled.wrappedValue = true
-        for config in recommendedConfigs where !config.binding.wrappedValue {
-            serverController.setService(config, enabled: true)
+        let toEnable = recommendedConfigs.filter { !$0.binding.wrappedValue }
+        guard !toEnable.isEmpty else { return }
+        isActivatingRecommended = true
+        recommendedTask?.cancel()
+        recommendedTask = Task { [weak self] in
+            defer { self?.isActivatingRecommended = false }
+            for config in toEnable {
+                guard let self, !Task.isCancelled else { return }
+                await self.serverController.setServiceAndWait(config, enabled: true, showsHomeSettings: false)
+            }
         }
     }
 
@@ -150,6 +188,12 @@ final class OnboardingModel: ObservableObject {
     }
 
     // MARK: Remote access
+
+    /// Updates the selection in the Setup Assistant without starting a tunnel until Continue is pressed.
+    func selectRemoteChoice(_ choice: RemoteChoice) {
+        remoteSelection = choice
+        navigator.setRemoteChoice(choice)
+    }
 
     /// Applies a choice with the app's existing remote access state.
     /// Cloudflare only becomes selected here; it needs a login and a hostname first.
@@ -267,5 +311,8 @@ final class OnboardingModel: ObservableObject {
         pollTask = nil
         tailscaleTask?.cancel()
         tailscaleTask = nil
+        recommendedTask?.cancel()
+        recommendedTask = nil
+        isActivatingRecommended = false
     }
 }

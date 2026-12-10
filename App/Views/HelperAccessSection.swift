@@ -38,6 +38,40 @@ struct PermissionRow<Actions: View>: View {
     }
 }
 
+/// Full Disk Access status and System Settings shortcut, shared between Onboarding and Settings.
+struct FullDiskAccessRow: View {
+    var hint: String?
+
+    @State private var isGranted = false
+
+    var body: some View {
+        PermissionRow(
+            name: EnginePermission.fullDiskAccess.name,
+            status: isGranted ? "Allowed" : "Not allowed",
+            kind: isGranted ? .good : .neutral,
+            isGranted: isGranted,
+            detail: isGranted ? nil : hint,
+            symbol: EnginePermission.fullDiskAccess.symbol,
+            color: EnginePermission.fullDiskAccess.color
+        ) {
+            if !isGranted {
+                Button("Open Settings") {
+                    _ = NSWorkspace.shared.open(EnginePermission.fullDiskAccess.settingsURL)
+                }
+                .accessibilityLabel("Open Settings for Full Disk Access")
+            }
+        }
+        .task { await check() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await check() }
+        }
+    }
+
+    private func check() async {
+        isGranted = await SystemPermissions.state(of: .fullDiskAccess) == .granted
+    }
+}
+
 /// Home access, which macOS asks for only when the person presses Allow here,
 /// in the Home settings or the setup window.
 struct HomeAccessRow: View {

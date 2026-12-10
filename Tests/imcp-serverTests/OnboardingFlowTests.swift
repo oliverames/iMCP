@@ -6,13 +6,14 @@
 import XCTest
 
 final class OnboardingNavigatorTests: XCTestCase {
-    func testFirstRunHasASingleWelcomeThenFiveDots() {
+    func testFirstRunHasASingleWelcomeThenSixDotsByDefault() {
         var nav = OnboardingNavigator(mode: .firstRun, progress: OnboardingProgress())
         XCTAssertEqual(nav.step, .welcome)
+        XCTAssertEqual(nav.remoteChoice, .funnel, "Tailscale with public address is the default")
         XCTAssertEqual(
             nav.pageSteps,
-            [.services, .remoteAccess, .connectApps, .iPhone, .done],
-            "Local only needs no setup screen, so it has no dot"
+            [.services, .remoteAccess, .remoteSetup, .connectApps, .iPhone, .done],
+            "Default Tailscale choice includes its setup screen"
         )
         XCTAssertNil(nav.pageIndex, "the Welcome keeps its own layout without dots")
         XCTAssertFalse(nav.canGoBack, "Welcome closes with Not Now")
@@ -25,11 +26,11 @@ final class OnboardingNavigatorTests: XCTestCase {
     func testContinueWalksTheStepsInOrder() {
         var nav = OnboardingNavigator(mode: .firstRun, progress: OnboardingProgress())
         var seen: [OnboardingStep] = [nav.step]
-        for _ in 0 ..< 5 {
+        for _ in 0 ..< 6 {
             nav.advance()
             seen.append(nav.step)
         }
-        XCTAssertEqual(seen, [.welcome, .services, .remoteAccess, .connectApps, .iPhone, .done])
+        XCTAssertEqual(seen, [.welcome, .services, .remoteAccess, .remoteSetup, .connectApps, .iPhone, .done])
         nav.advance()
         XCTAssertEqual(nav.step, .done, "Done is the end")
     }
@@ -74,7 +75,10 @@ final class OnboardingNavigatorTests: XCTestCase {
         nav.advance()
         nav.advance()
         nav.advance()
+        nav.advance()
         XCTAssertEqual(nav.step, .connectApps, "the agents come after the remote access they need")
+        nav.goBack()
+        XCTAssertEqual(nav.step, .remoteSetup)
         nav.goBack()
         XCTAssertEqual(nav.step, .remoteAccess)
         nav.goBack()
@@ -111,7 +115,7 @@ final class OnboardingNavigatorTests: XCTestCase {
     }
 
     func testSkippedStepIsNotRevisitedByGoingBack() {
-        var nav = OnboardingNavigator(mode: .firstRun, progress: OnboardingProgress())
+        var nav = OnboardingNavigator(mode: .firstRun, progress: OnboardingProgress(), remoteChoice: .local)
         nav.advance()
         nav.advance()
         XCTAssertEqual(nav.step, .remoteAccess)

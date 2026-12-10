@@ -137,13 +137,22 @@ struct ServicesScreen: View {
                 Button {
                     model.turnOnRecommended()
                 } label: {
-                    Text(model.recommendedAreOn ? "Recommended Services Are On" : "Turn On Recommended")
+                    HStack(spacing: 8) {
+                        if model.isActivatingRecommended {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(
+                            model.isActivatingRecommended
+                                ? "Turning On Services…"
+                                : (model.recommendedAreOn ? "Recommended Services Are On" : "Turn On Recommended")
+                        )
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
                 .onboardingPrimary(isDefault: false)
-                .disabled(model.recommendedAreOn)
+                .disabled(model.recommendedAreOn || model.isActivatingRecommended)
                 .accessibilityIdentifier("onboarding.turnOnRecommended")
             }
             .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 240)
@@ -161,13 +170,18 @@ struct ServicesScreen: View {
             .padding(.horizontal, OnboardingSpacing.medium)
             .frame(maxWidth: .infinity)
 
-            if isHomeHelperBundled {
-                HomeAccessRow(
-                    isHomeOn: configs.contains { $0.service is HomeService && $0.binding.wrappedValue },
-                    hint: "Optional. Only the Home service needs it."
+            VStack(spacing: OnboardingSpacing.small) {
+                FullDiskAccessRow(
+                    hint: "Recommended for Messages, Notes, Safari, Mail, and Voice Memos."
                 )
-                .padding(.horizontal, OnboardingSpacing.medium)
+                if isHomeHelperBundled {
+                    HomeAccessRow(
+                        isHomeOn: configs.contains { $0.service is HomeService && $0.binding.wrappedValue },
+                        hint: "Optional. Only the Home service needs it."
+                    )
+                }
             }
+            .padding(.horizontal, OnboardingSpacing.medium)
 
             Caption("macOS asks for permission when each service turns on. Home stays off until you turn it on.")
         }
@@ -209,25 +223,7 @@ struct ConnectAppsScreen: View {
 
     private static let logoSize: CGFloat = 32
 
-    /// The agents that connect over a public address, with how each adds a connector.
-    private static let cloudAgents: [(id: String, name: String, logo: String, steps: (String) -> String)] = [
-        (
-            "claudeWeb", "Claude Web", "ConnectorClaude",
-            { _ in "At claude.ai, open Settings, then Connectors, add a custom connector and paste the URL." }
-        ),
-        (
-            "claudeDuet", "Claude Duet", "ConnectorClaudeDuet",
-            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP+." }
-        ),
-        (
-            "muse", "Muse", "ConnectorMuse",
-            { _ in "Add an MCP server with the URL. It signs in with OAuth 2.1." }
-        ),
-        (
-            "gemini", "Gemini", "ConnectorGemini",
-            { _ in "Add a custom MCP connector, paste the URL, then approve once in iMCP+." }
-        ),
-    ]
+    private static let cloudAgents: [KnownClient] = KnownClient.all.filter { $0.kind == .cloud }
 
     var body: some View {
         // Read again after a setup panel closes.
@@ -261,13 +257,15 @@ struct ConnectAppsScreen: View {
                     buttonTitle: ClaudeCode.isConfigured ? "Set Up Again…" : "Set Up…",
                     action: model.setUpClaudeCode
                 )
-                ForEach(Self.cloudAgents, id: \.id) { agent in
+                ForEach(Self.cloudAgents) { agent in
                     Divider().padding(.horizontal, OnboardingSpacing.medium)
                     appRow(
-                        logo: agent.logo,
+                        symbol: agent.symbol,
+                        logo: agent.logoAsset,
                         name: agent.name,
-                        detail: publicURL.map(agent.steps)
-                            ?? "Needs a public address. Choose one in the previous step.",
+                        detail: publicURL != nil
+                            ? agent.steps
+                            : "Needs a public address. Choose one in the previous step.",
                         isSetUp: nil,
                         id: agent.id,
                         buttonTitle: "Copy URL",
@@ -349,6 +347,7 @@ struct RemoteAccessScreen: View {
     /// False picks the way to reach this Mac; true sets up the one that was picked.
     var isSetup = false
     @StateObject private var tailscaleAccess = TailscaleAccessController()
+    @State private var showsAdvanced = false
     var body: some View {
         if isSetup { setupBody } else { chooseBody }
     }
@@ -357,38 +356,47 @@ struct RemoteAccessScreen: View {
         VStack(spacing: OnboardingSpacing.large) {
             ScreenTitle(
                 title: "How should AI apps reach your Mac?",
-                subtitle: "Local only is the safest and needs nothing. Pick another way only if you need it."
+                subtitle:
+                    "Tailscale is the easiest way to connect cloud AI apps like Claude Web. A free account is enough."
             )
 
             VStack(spacing: 0) {
+                choiceRow(
+                    .funnel,
+                    title: "Tailscale (Recommended)",
+                    detail:
+                        "Sign in with Tailscale to get a public https address for cloud AI apps and private access for your devices."
+                )
+                Divider().padding(.horizontal, OnboardingSpacing.medium)
+                choiceRow(
+                    .tailscale,
+                    title: "Tailscale (private only)",
+                    detail: "Private access from your own devices anywhere on your tailnet. No public address."
+                )
+                Divider().padding(.horizontal, OnboardingSpacing.medium)
                 choiceRow(
                     .local,
                     title: "Local only",
                     detail: "AI apps and your iPhone reach this Mac only on your own network. Nothing is exposed."
                 )
                 Divider().padding(.horizontal, OnboardingSpacing.medium)
-                choiceRow(
-                    .tailscale,
-                    title: "Tailscale",
-                    detail: "Private access from your own devices anywhere. Needs a free Tailscale account."
-                )
-                Divider().padding(.horizontal, OnboardingSpacing.medium)
-                choiceRow(
-                    .funnel,
-                    title: "Tailscale public address",
-                    detail: "A public https address for cloud AI apps such as Claude Web, through Tailscale."
-                )
-                Divider().padding(.horizontal, OnboardingSpacing.medium)
-                choiceRow(
-                    .cloudflare,
-                    title: "Cloudflare Tunnel",
-                    detail:
-                        "A public https address on your own domain. Needs a domain that is already on your Cloudflare account."
-                )
+                DisclosureGroup("Advanced", isExpanded: $showsAdvanced) {
+                    choiceRow(
+                        .cloudflare,
+                        title: "Cloudflare Tunnel",
+                        detail:
+                            "A public https address on your own domain. Needs a domain that is already on your Cloudflare account."
+                    )
+                }
+                .padding(.horizontal, OnboardingSpacing.medium)
+                .padding(.vertical, OnboardingSpacing.small)
             }
             .frame(maxWidth: OnboardingSpacing.column)
+            .onAppear {
+                if model.remoteSelection.isAdvanced { showsAdvanced = true }
+            }
 
-            Caption("You can change this any time in Settings. Skipping keeps Local only.")
+            Caption("You can change this any time in Settings.")
         }
     }
 
@@ -427,7 +435,7 @@ struct RemoteAccessScreen: View {
     private func choiceRow(_ choice: RemoteChoice, title: String, detail: String) -> some View {
         let isSelected = model.remoteSelection == choice
         return Button {
-            model.choose(choice)
+            model.selectRemoteChoice(choice)
         } label: {
             HStack(alignment: .top, spacing: OnboardingSpacing.medium) {
                 Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
@@ -574,7 +582,7 @@ struct DoneScreen: View {
                     isDone: !model.servicesOn.isEmpty
                 )
                 summaryRow(
-                    progress.hasConnectedApp ? "Claude is set up on this Mac" : "No AI app is set up yet",
+                    connectedAppSummary(progress: progress),
                     isDone: progress.hasConnectedApp
                 )
                 summaryRow(
@@ -598,6 +606,15 @@ struct DoneScreen: View {
                 .font(.callout)
                 .accessibilityIdentifier("onboarding.restart")
         }
+    }
+
+    private func connectedAppSummary(progress: OnboardingProgress) -> String {
+        guard progress.hasConnectedApp else { return "No AI app is set up yet" }
+        let hasLocal = ClaudeDesktop.isConfigured || ClaudeCode.isConfigured
+        let hasCloud = !serverController.oauthConnections.grants.isEmpty
+        if hasLocal && hasCloud { return "Local and cloud AI apps are connected" }
+        if hasLocal { return "Claude is set up on this Mac" }
+        return "Cloud AI app connected"
     }
 
     private func summaryRow(_ text: String, isDone: Bool) -> some View {

@@ -1453,11 +1453,18 @@ actor RemoteAccessServer {
         )
         let tokenID = caller.id
         do {
-            // The request reached an active public host, so that host serves the icons.
-            let host = request.headers.first { $0.key.lowercased() == "host" }?.value
-                .split(separator: ":").first.map(String.init)
+            // Public HTTPS requests serve icons from that host; private tailnet HTTP falls back to a bundled data URI.
+            let host =
+                peer == nil
+                ? request.headers.first { $0.key.lowercased() == "host" }?.value
+                    .split(separator: ":").first.map(String.init)
+                : nil
             try await server.start(
-                transport: IdentityTransport(transport, origin: ServerIdentity.origin(forHost: host))
+                transport: IdentityTransport(
+                    transport,
+                    origin: ServerIdentity.origin(forHost: host),
+                    fallbackIconDataURI: ServerIdentity.bundledIconDataURI()
+                )
             )
         } catch {
             log.error("Couldn't start a remote session: \(error)")

@@ -49,17 +49,45 @@ final class TailscalePolicyEditTests: XCTestCase {
         XCTAssertFalse(TailscalePolicyEdit.allows(policy: Data(other.utf8), target: target))
     }
 
-    func testRefusesPolicyThatIsNotPlainJSON() {
+    func testEditsHuJSONPolicyWhilePreservingCommentsAndTrailingCommas() throws {
         let hujson = """
             {
               // keep this note
-              "acls": [],
+              "acls": [
+                {"action": "accept", "src": ["*"], "dst": ["*:*"]},
+              ],
             }
             """
-        XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data(hujson.utf8), target: target)) {
+        let data = try updated(hujson)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("// keep this note"), "comments must be preserved")
+        XCTAssertTrue(TailscalePolicyEdit.allows(policy: data, target: target))
+        XCTAssertEqual(try TailscalePolicyEdit.apply(to: data, target: target), .alreadyAllowed)
+    }
+
+    func testAppendsToHuJSONNodeAttrsWhilePreservingComments() throws {
+        let hujson = """
+            {
+              "nodeAttrs": [
+                // existing rule
+                {"target": ["*"], "attr": ["nextdns:abc"]},
+              ],
+            }
+            """
+        let data = try updated(hujson)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("// existing rule"))
+        XCTAssertTrue(text.contains("nextdns:abc"))
+        XCTAssertTrue(TailscalePolicyEdit.allows(policy: data, target: target))
+    }
+
+    func testRefusesNonObjectOrInvalidPolicy() {
+        XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data("[]".utf8), target: target)) {
             XCTAssertEqual($0 as? TailscalePolicyEdit.Failure, .notPlainJSON)
         }
-        XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data("[]".utf8), target: target))
+        XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data("not json".utf8), target: target)) {
+            XCTAssertEqual($0 as? TailscalePolicyEdit.Failure, .notPlainJSON)
+        }
     }
 
     func testRefusesOddNodeAttrs() {
@@ -163,13 +191,16 @@ final class TailscaleAccessControllerTests: XCTestCase {
         XCTAssertTrue(service.replaced.isEmpty)
     }
 
-    func testHuJSONPolicyIsRefusedWithAClearMessage() async {
-        let service = FakePolicyService(policy: "{ // note\n \"acls\": [], }")
+    func testHuJSONPolicyIsEditedAndVerified() async {
+        let service = FakePolicyService(policy: "{\n  // note\n  \"acls\": [],\n}")
         let (controller, _) = make(service)
         await controller.useCredential("tskey-api-1", target: target)
-        guard case .failed(let message) = controller.phase else { return XCTFail("expected failure") }
-        XCTAssertTrue(message.contains("will not rewrite"))
-        XCTAssertTrue(service.replaced.isEmpty)
+        guard case .review = controller.phase else { return XCTFail("expected review") }
+        await controller.confirm()
+        XCTAssertEqual(controller.phase, .done)
+        XCTAssertEqual(service.replaced.count, 1)
+        let written = String(decoding: service.replaced[0].0, as: UTF8.self)
+        XCTAssertTrue(written.contains("// note"))
     }
 
     func testConcurrentEditIsReportedAndNotOverwritten() async {

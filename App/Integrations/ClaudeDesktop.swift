@@ -19,9 +19,13 @@ enum ClaudeDesktop {
         }
     }
 
-    /// Whether the person has let iMCP edit Claude Desktop's settings file, which setup does.
+    /// Whether Claude Desktop's settings file is bookmarked and still carries the `iMCP` server entry.
     static var isConfigured: Bool {
-        UserDefaults.standard.data(forKey: configBookmarkKey) != nil
+        guard let url = try? getSecurityScopedConfigURL() else { return false }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return false }
+        return MCPClientConfig.hasServer("iMCP", in: data)
     }
 
     @MainActor

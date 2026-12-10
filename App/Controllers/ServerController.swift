@@ -556,44 +556,50 @@ final class ServerController: ObservableObject {
     /// Turns a service on or off. Home access is only asked for with Allow,
     /// so turning Home on without it opens the Home settings, unless the caller shows Allow itself.
     func setService(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) {
+        Task {
+            await setServiceAndWait(config, enabled: enabled, showsHomeSettings: showsHomeSettings)
+        }
+    }
+
+    /// Turns a service on or off and waits for activation and binding updates to finish.
+    /// Onboarding uses this to activate multiple services sequentially so macOS permission prompts don't collide.
+    func setServiceAndWait(_ config: ServiceConfig, enabled: Bool, showsHomeSettings: Bool = true) async {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
 
-        Task {
-            if enabled, await !config.isActivated {
-                do {
-                    if config.service is HomeService {
-                        if try await !HomeService.shared.activateAskingUser() {
-                            self.objectWillChange.send()
-                            config.binding.wrappedValue = false
-                        }
-                    } else {
-                        try await config.service.activate()
+        if enabled, await !config.isActivated {
+            do {
+                if config.service is HomeService {
+                    if try await !HomeService.shared.activateAskingUser() {
+                        self.objectWillChange.send()
+                        config.binding.wrappedValue = false
                     }
-                } catch {
-                    self.objectWillChange.send()
-                    config.binding.wrappedValue = false
-                    if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
-                        UserDefaults.standard.set(
-                            SettingsPane.service(config.id).rawValue,
-                            forKey: "settingsPane"
-                        )
-                        SettingsWindowController.shared.show()
-                    }
+                } else {
+                    try await config.service.activate()
                 }
-                // Settings stays behind other windows after a permission prompt closes,
-                // so bring iMCP back to the front.
-                NSApp.activate(ignoringOtherApps: true)
+            } catch {
+                self.objectWillChange.send()
+                config.binding.wrappedValue = false
+                if showsHomeSettings, (error as? HomeService.SetupError)?.needsHomeAccess == true {
+                    UserDefaults.standard.set(
+                        SettingsPane.service(config.id).rawValue,
+                        forKey: "settingsPane"
+                    )
+                    SettingsWindowController.shared.show()
+                }
             }
-            if MobileService.serves(config.service) {
-                // The Mac listens for paired devices only while a mobile service is on.
-                await MobileService.shared.servicesChanged()
-            }
-            await networkManager.updateServiceBindings(self.currentServiceBindings)
-            if enabled { self.refreshEngineTools() }
-            if enabled, config.service is TerminalService, HomeService.shared.state() != .notBundled {
-                TerminalService.shared.scanInBackground()
-            }
+            // Settings stays behind other windows after a permission prompt closes,
+            // so bring iMCP back to the front.
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if MobileService.serves(config.service) {
+            // The Mac listens for paired devices only while a mobile service is on.
+            await MobileService.shared.servicesChanged()
+        }
+        await networkManager.updateServiceBindings(self.currentServiceBindings)
+        if enabled { self.refreshEngineTools() }
+        if enabled, config.service is TerminalService, HomeService.shared.state() != .notBundled {
+            TerminalService.shared.scanInBackground()
         }
     }
 
@@ -1755,10 +1761,14 @@ actor MCPConnectionManager {
             log.notice("Starting MCP server for connection: \(self.connectionID)")
             // Register handlers only after the user approves the connection.
             // The handlers get the client from the approval, not from anything said before it.
+            let publicHost =
+                await parentManager.remoteAccess.publicHosts.sorted().first
+                ?? DevBootstrap.cloudflareHostname
             try await server.start(
                 transport: IdentityTransport(
                     transport,
-                    origin: ServerIdentity.origin(forHost: DevBootstrap.cloudflareHostname)
+                    origin: ServerIdentity.origin(forHost: publicHost),
+                    fallbackIconDataURI: ServerIdentity.bundledIconDataURI()
                 ),
                 gate: approvalGate,
                 admit: { [weak self] clientInfo -> ToolCallClient? in

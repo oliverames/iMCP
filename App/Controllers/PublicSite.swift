@@ -99,16 +99,34 @@ enum ServerIdentity {
         return "https://\(host)"
     }
 
+    /// The bundled 192px icon as a `data:image/png;base64,...` URI for clients without an HTTPS host
+    /// (such as local stdio or plain-HTTP tailnet sessions).
+    static func bundledIconDataURI(bundle: Bundle = .main) -> String? {
+        guard let url = bundle.url(forResource: "imcp-icon-192", withExtension: "png"),
+            let data = try? Data(contentsOf: url)
+        else { return nil }
+        return "data:image/png;base64,\(data.base64EncodedString())"
+    }
+
     /// The identity fields for `serverInfo`.
-    static func fields(origin: String?) -> [String: Any] {
+    static func fields(origin: String?, fallbackIconDataURI: String? = nil) -> [String: Any] {
         var fields: [String: Any] = ["title": title]
-        guard let origin else { return fields }
-        fields["websiteUrl"] = origin
-        fields["icons"] = iconPaths.map { icon -> [String: Any] in
-            [
-                "src": origin + icon.path,
-                "mimeType": "image/png",
-                "sizes": ["\(icon.size)x\(icon.size)"],
+        if let origin {
+            fields["websiteUrl"] = origin
+            fields["icons"] = iconPaths.map { icon -> [String: Any] in
+                [
+                    "src": origin + icon.path,
+                    "mimeType": "image/png",
+                    "sizes": ["\(icon.size)x\(icon.size)"],
+                ]
+            }
+        } else if let fallbackIconDataURI {
+            fields["icons"] = [
+                [
+                    "src": fallbackIconDataURI,
+                    "mimeType": "image/png",
+                    "sizes": ["192x192"],
+                ]
             ]
         }
         return fields
@@ -116,14 +134,16 @@ enum ServerIdentity {
 
     /// `data` with the identity added to `result.serverInfo` if it is a response to `initialize`,
     /// and otherwise `data` unchanged. Fields that the server already set stay.
-    static func decorate(_ data: Data, origin: String?) -> Data {
+    static func decorate(_ data: Data, origin: String?, fallbackIconDataURI: String? = nil) -> Data {
         // Every message passes through, so skip the parse for all but the initialize result.
         guard data.range(of: Data("\"serverInfo\"".utf8)) != nil,
             var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             var result = message["result"] as? [String: Any],
             var info = result["serverInfo"] as? [String: Any]
         else { return data }
-        for (key, value) in fields(origin: origin) where info[key] == nil { info[key] = value }
+        for (key, value) in fields(origin: origin, fallbackIconDataURI: fallbackIconDataURI) where info[key] == nil {
+            info[key] = value
+        }
         result["serverInfo"] = info
         message["result"] = result
         return (try? JSONSerialization.data(withJSONObject: message, options: [.withoutEscapingSlashes])) ?? data
@@ -135,10 +155,12 @@ actor IdentityTransport: Transport {
     nonisolated let logger: Logger
     private let base: any Transport
     private let origin: String?
+    private let fallbackIconDataURI: String?
 
-    init(_ base: any Transport, origin: String?) {
+    init(_ base: any Transport, origin: String?, fallbackIconDataURI: String? = nil) {
         self.base = base
         self.origin = origin
+        self.fallbackIconDataURI = fallbackIconDataURI
         self.logger = Logger(label: "me.mattt.iMCP.identity-transport")
     }
 
@@ -147,7 +169,7 @@ actor IdentityTransport: Transport {
     func disconnect() async { await base.disconnect() }
 
     func send(_ data: Data) async throws {
-        try await base.send(ServerIdentity.decorate(data, origin: origin))
+        try await base.send(ServerIdentity.decorate(data, origin: origin, fallbackIconDataURI: fallbackIconDataURI))
     }
 
     func receive() -> AsyncThrowingStream<Data, Swift.Error> {

@@ -90,7 +90,7 @@ struct OnboardingNavigator: Equatable, Sendable {
     init(
         mode: OnboardingMode,
         progress: OnboardingProgress,
-        remoteChoice: RemoteChoice = .local,
+        remoteChoice: RemoteChoice = .funnel,
         usesHub: Bool = false
     ) {
         self.mode = mode
@@ -166,17 +166,20 @@ struct OnboardingNavigator: Equatable, Sendable {
     }
 }
 
-/// How AI apps reach this Mac, from simplest to most involved. The setup
-/// window suggests them in this order, and Local only is the default.
+/// How AI apps reach this Mac. Tailscale with a public address (Funnel) is the default
+/// for new setups so cloud agents work out of the box; Cloudflare is under Advanced.
 enum RemoteChoice: Int, CaseIterable, Equatable, Sendable {
     /// Only this Mac's network. Nothing is exposed.
     case local
     /// Private access from the person's own devices through their tailnet.
     case tailscale
-    /// A public https address through Tailscale, for cloud AI apps.
+    /// A public https address through Tailscale, for cloud AI apps. Default in onboarding.
     case funnel
     /// A public https address on the person's own Cloudflare domain. Advanced.
     case cloudflare
+
+    /// The default choice suggested when nothing is configured yet.
+    static let defaultOnboarding: RemoteChoice = .funnel
 
     var isAdvanced: Bool { self == .cloudflare }
 

@@ -14,9 +14,22 @@ private let configBookmarkKey = "me.mattt.iMCP.claudeCodeConfigBookmark"
 enum ClaudeCode {
     static let serverName = "iMCP"
 
-    /// Whether the person has let iMCP edit Claude Code's settings file, which setup does.
+    /// Whether Claude Code's settings file is bookmarked and still carries the `iMCP` server entry.
     static var isConfigured: Bool {
-        UserDefaults.standard.data(forKey: configBookmarkKey) != nil
+        guard let data = UserDefaults.standard.data(forKey: configBookmarkKey) else { return false }
+        var isStale = false
+        guard
+            let url = try? URL(
+                resolvingBookmarkData: data,
+                options: .withSecurityScope,
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            )
+        else { return false }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let fileData = try? Data(contentsOf: url) else { return false }
+        return MCPClientConfig.hasServer(serverName, in: fileData)
     }
 
     enum Error: LocalizedError {

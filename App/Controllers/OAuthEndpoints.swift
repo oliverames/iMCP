@@ -181,7 +181,7 @@ final class OAuthEndpoints: @unchecked Sendable {
             "authorization_servers": ["https://\(host)"],
             "bearer_methods_supported": ["header"],
             "scopes_supported": OAuthScope.supported,
-            "resource_name": "iMCP",
+            "resource_name": "iMCP+",
         ]
     }
 
@@ -556,7 +556,8 @@ final class OAuthEndpoints: @unchecked Sendable {
                 "Referrer-Policy": "no-referrer",
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+                "Content-Security-Policy":
+                    "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
             ],
             body: Data(page.utf8)
         )
@@ -572,6 +573,9 @@ final class OAuthEndpoints: @unchecked Sendable {
             <!doctype html><html lang="en"><head><meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">\(meta)
             <title>\(escape(title))</title>
+            <link rel="icon" href="/favicon.ico" sizes="any">
+            <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+            <link rel="apple-touch-icon" href="/apple-touch-icon.png">
             <style>body{font:16px -apple-system,system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#222}
             .note{color:#666;font-size:.9rem}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}.note{color:#aaa}}</style>
             </head><body><h1>\(escape(title))</h1>\(body.hasPrefix("<") ? body : "<p>\(escape(body))</p>")</body></html>

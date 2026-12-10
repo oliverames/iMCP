@@ -25,6 +25,12 @@ enum MCPClientConfig {
         return try encoder.encode(config)
     }
 
+    /// Returns whether `mcpServers` in `data` contains an entry named `server`.
+    static func hasServer(_ server: String, in data: Data?) -> Bool {
+        guard let data, let config = try? JSONDecoder().decode([String: Value].self, from: data) else { return false }
+        return config["mcpServers"]?.objectValue?[server] != nil
+    }
+
     /// Returns the value of environment variable `name` in the `mcpServers` entry named `server`.
     static func environmentValue(_ name: String, server: String, in data: Data?) -> String? {
         guard let data, let config = try? JSONDecoder().decode([String: Value].self, from: data) else { return nil }
