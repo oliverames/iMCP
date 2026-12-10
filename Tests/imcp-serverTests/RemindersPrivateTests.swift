@@ -1886,7 +1886,7 @@ final class RemindersPrivateTests: XCTestCase {
                 },
                 messagingLookup: { _ in
                     contactedContacts = true
-                    return (["+15551234567"], [])
+                    return []
                 }
             )
             XCTFail("Expected private_disabled")
@@ -1917,11 +1917,11 @@ final class RemindersPrivateTests: XCTestCase {
     }
 
     func testReminderListGateChecksTargetIDOnMove() async {
+        // Like every other gate refusal, this is a CalendarSelectionError, not a coded input error.
         await assertRefused(
             "reminders_move",
             ["action": "before", "id": rShared, "target_id": rHidden],
-            gate: gate(),
-            code: "not_shared"
+            gate: gate()
         )
     }
 

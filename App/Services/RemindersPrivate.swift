@@ -351,6 +351,17 @@ enum RemindersPrivate {
         {
             return true
         }
+        // inet_pton reads a leading-zero octet as decimal (0177 is 177), while inet_aton
+        // readers (resolvers, browsers) read it as octal (0177 is 127). Any inet_aton form
+        // whose canonical spelling differs from the input is a disguised address: refuse it.
+        var atonAddr = in_addr()
+        if inet_aton(h, &atonAddr) == 1 {
+            var canonicalBuffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            let canonical =
+                inet_ntop(AF_INET, &atonAddr, &canonicalBuffer, socklen_t(canonicalBuffer.count))
+                .map { String(cString: $0) }
+            if canonical != h { return true }
+        }
         var addr4 = in_addr()
         if inet_pton(AF_INET, h, &addr4) == 1 {
             return isPrivateIPv4(addr4)
@@ -358,12 +369,6 @@ enum RemindersPrivate {
         var addr6 = in6_addr()
         if inet_pton(AF_INET6, h, &addr6) == 1 {
             return isPrivateIPv6(addr6)
-        }
-        // Any non-canonical numeric IPv4 literal (shorthand 127.1, octal 0177.0.0.1, hex 0x7f000001,
-        // or bare integer 2130706433) accepted by inet_aton is an address in disguise.
-        var atonAddr = in_addr()
-        if inet_aton(h, &atonAddr) == 1 {
-            return true
         }
         if h.contains(":") {
             return true

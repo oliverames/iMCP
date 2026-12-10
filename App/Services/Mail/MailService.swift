@@ -5494,19 +5494,19 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                 if let diskPath = entry.path {
                     let loaded = MailAttachments.boundedData(
                         diskPath,
-                        maxBytes: MailDraftBuilder.maximumSingleAttachmentBytes
+                        maxBytes: MailDraftBuilder.maximumFileBytes
                     )
                     if let tooLarge = loaded.tooLargeSize {
                         originalAttachmentReasons[rawName] =
-                            "This attachment is \(tooLarge) bytes, over the \(MailDraftBuilder.maximumSingleAttachmentBytes)-byte per-attachment limit."
+                            "This attachment is \(tooLarge) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
                         continue
                     }
                     bytes = loaded.data
                 } else if let part = entry.part {
                     let payload = part.payload
-                    if payload.count > MailDraftBuilder.maximumSingleAttachmentBytes {
+                    if payload.count > MailDraftBuilder.maximumFileBytes {
                         originalAttachmentReasons[rawName] =
-                            "This attachment is \(payload.count) bytes, over the \(MailDraftBuilder.maximumSingleAttachmentBytes)-byte per-attachment limit."
+                            "This attachment is \(payload.count) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
                         continue
                     }
                     bytes = payload
@@ -5523,12 +5523,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
                         "Re-attaching this file would exceed the \(MailDraftBuilder.maximumTotalBytes)-byte total attachment limit."
                     continue
                 }
-                let safeName = (try? MailDraftBuilder.safeName(rawName)) ?? "attachment-\(index + 1)"
+                let safeName = MailDraftBuilder.safeName(rawName)
                 totalBytes += data.count
                 originalAttachments.append(
                     MailDecodedAttachment(
                         name: safeName,
-                        bytes: data,
+                        data: data,
                         sha256: MailDigest.sha256Hex(data)
                     )
                 )

@@ -1907,7 +1907,7 @@ final class NotesOrganizeTests: XCTestCase {
                     noteID: "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10",
                     "x-coredata://ABC/ICFolder/p3": "9B2E6D31-7A44-4C8F-8E0D-3C5A1F7B2D90",
                 ]),
-                traitLookup: { _ in .plain }
+                traitLookup: { _ in NoteTraits(content: TopoText.Note.Content(paragraphs: [])) },
             ).map { ($0.name, $0) }
         )
 

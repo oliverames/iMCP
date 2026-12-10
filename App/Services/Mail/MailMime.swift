@@ -1095,6 +1095,7 @@ enum MailError: LocalizedError, CustomStringConvertible, Equatable {
     case accessExpired
     case folderNotReadable
     case composeFailed
+    case messageContentUnavailable
 
     var description: String { localizedDescription }
 
@@ -1109,6 +1110,9 @@ enum MailError: LocalizedError, CustomStringConvertible, Equatable {
                 "Mail folder access is unavailable. Switch Mail off and on to select ~/Library/Mail. Composition remains available."
         case .composeFailed:
             return "The default email app could not open the compose URL."
+        case .messageContentUnavailable:
+            return
+                "The message content is not available locally, so it cannot be forwarded. Open the message in Mail to download it, then try again."
         }
     }
 }

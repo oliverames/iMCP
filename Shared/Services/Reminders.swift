@@ -3834,8 +3834,8 @@ final class RemindersService: Service {
         let ordered = RemindersRecord.smartListOrder(
             matched.compactMap { byID[$0.id] },
             manualOrder: manualOrder,
-            id: \.calendarItemIdentifier,
-            due: \.dueDateComponents,
+            id: { $0.calendarItemIdentifier },
+            due: { $0.dueDateComponents },
             calendar: calendar
         )
         let page = RemindersQuery.page(ordered, limit: limit, offset: offset)
@@ -3915,17 +3915,16 @@ final class RemindersService: Service {
             rows.map { ($0.reminder.calendarItemIdentifier, $0.reminder) },
             uniquingKeysWith: { first, _ in first }
         )
-        let manualOrder =
-            (detail["manualOrder"] as? [String])
-            ?? (smartList["manualOrder"] as? [String])
-            ?? []
-        let ordered = RemindersRecord.smartListOrder(
-            matched.compactMap { byID[$0.id] },
-            manualOrder: manualOrder,
-            id: \.calendarItemIdentifier,
-            due: \.dueDateComponents,
-            calendar: calendar
-        )
+        let ordered =
+            matched
+            .compactMap { byID[$0.id] }
+            .sorted {
+                RemindersRecord.viewOrder(
+                    ($0.dueDateComponents, $0.calendarItemIdentifier),
+                    ($1.dueDateComponents, $1.calendarItemIdentifier),
+                    calendar: calendar
+                )
+            }
         let records = try await completeRecords(Array(ordered.prefix(limit)), limit: limit)
         return Self.withNote(
             Value.object([

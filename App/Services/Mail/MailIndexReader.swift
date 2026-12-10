@@ -2684,4 +2684,4 @@ final class MailIndexReader {
     }
 }
 
-private let mailIndexSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+let mailIndexSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)

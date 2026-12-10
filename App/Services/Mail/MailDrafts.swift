@@ -1331,21 +1331,21 @@ enum MailDraftWrites {
         var extraOriginalReasons = source.originalAttachmentReasons
         if setContent, !source.originalAttachments.isEmpty {
             var remainingSlots = max(0, MailDraftBuilder.maximumAttachments - decoded.count)
-            var remainingBytes = max(0, MailDraftBuilder.maximumTotalBytes - decoded.reduce(0) { $0 + $1.bytes.count })
+            var remainingBytes = max(0, MailDraftBuilder.maximumTotalBytes - decoded.reduce(0) { $0 + $1.bytes })
             for originalAttachment in source.originalAttachments {
                 if remainingSlots <= 0 {
                     extraOriginalReasons[originalAttachment.name] =
                         "Re-attaching this file would exceed the \(MailDraftBuilder.maximumAttachments)-attachment limit."
                     continue
                 }
-                if originalAttachment.bytes.count > remainingBytes {
+                if originalAttachment.bytes > remainingBytes {
                     extraOriginalReasons[originalAttachment.name] =
                         "Re-attaching this file would exceed the \(MailDraftBuilder.maximumTotalBytes)-byte total attachment limit."
                     continue
                 }
                 reattachedOriginals.append(originalAttachment)
                 remainingSlots -= 1
-                remainingBytes -= originalAttachment.bytes.count
+                remainingBytes -= originalAttachment.bytes
             }
         }
         let stagedAttachments = reattachedOriginals + decoded

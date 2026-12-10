@@ -2457,7 +2457,7 @@ final class MailReviewFixTests: XCTestCase {
             ]
         ]
         let expectedBody =
-            "FYI\n\n---------- Forwarded message ---------\nFrom: sender@example.com\nSubject: Invoice\n\nOriginal text"
+            "FYI\n\nBegin forwarded message:\n\nFrom: sender@example.com\nSubject: Invoice\n\nOriginal text"
         runner.responses["forwardDraft"] = [
             [
                 "ok", "Fwd: Invoice", expectedBody, "me@work.example",
@@ -2492,7 +2492,7 @@ final class MailReviewFixTests: XCTestCase {
         let pdfBytes = Data("%PDF-1.4\n".utf8)
         let originalAtt = MailDecodedAttachment(
             name: "invoice.pdf",
-            bytes: pdfBytes,
+            data: pdfBytes,
             sha256: MailDigest.sha256Hex(pdfBytes)
         )
         let source = MailSourceContent(
