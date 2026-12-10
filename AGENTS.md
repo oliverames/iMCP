@@ -73,6 +73,8 @@ in the sandbox.
 - Approvals are Mattt's per-service **Allow tools that make changes** plus the single
   **Approve automatically** switch (`Unattended`). There are no global approval modes.
 - `libtailscale` stays pinned to `oliverames/libtailscale` (Funnel).
+- Bridge replies (`NotesPrivate.perform`, `RemindersPrivate.perform`): the Swift `perform:` wrapper autoreleases the alloc-init NSString into the queue's pool. Borrow it and copy the bytes (`String(cString:)` on its `utf8String`) inside the queue block, before the pool drains; a bridged Swift string can share the NSString buffer, so using it after the drain is a use-after-free, and `takeRetainedValue` double-releases at drain. Caught live 2026-12-10.
+- AppleScript list returns across the subroutine boundary: append dereferenced values (`(field as text)`), never repeat-loop variables. A loop variable marshals as an `obj` object-specifier descriptor, `stringValue` reads nil, and the Swift side sees empty strings (broke every Mail write resolution; caught live 2026-12-10).
 
 ## What stays on the fork
 
