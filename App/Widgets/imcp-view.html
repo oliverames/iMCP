@@ -2312,6 +2312,30 @@ body {
     limitRows(card, nodes, 12);
     return card;
   }
+  function renderRemindersStats(data) {
+    if (!data || typeof data !== "object") return renderAuto(data);
+    const total = data.total ?? data.active ?? data.incomplete ?? data.count;
+    if (typeof total !== "number") return renderAuto(data);
+    const card = el("article", "card mac reminders mailstats");
+    card.append(header("Reminders", count(total, "reminder", "reminders")));
+    const stat = (n, label) => el("div", null, el("div", "mnum", Number(n || 0).toLocaleString(locale)), el("div", "mlab", label));
+    card.append(el("div", "mgrid",
+      stat(data.incomplete ?? data.active ?? total, "Active"),
+      stat(data.overdue ?? 0, "Overdue"),
+      stat(data.flagged ?? 0, "Flagged")
+    ));
+    const rows = el("div", "rrows");
+    const extras = [
+      ["Due Today", data.dueToday ?? data.today],
+      ["Completed", data.completed],
+      ["Lists", data.lists ?? data.listCount]
+    ];
+    for (const [label, val] of extras) {
+      if (typeof val === "number") rows.append(el("div", "rrow", el("div", "rmain", el("div", "rtitle", label)), el("div", "rcount", val.toLocaleString(locale))));
+    }
+    if (rows.childNodes.length) card.append(rows);
+    return card;
+  }
   function renderNotesStats(data) {
     if (!data || typeof data.numberOfItems !== "number") return renderAuto(data);
     const card = el("article", "card mac reminders mailstats");
@@ -2634,6 +2658,7 @@ body {
     "notes-tree": renderNotesTree,
     "notes-default": renderNotesDefault,
     "notes-attachments": renderNoteAttachments,
+    "reminders-stats": renderRemindersStats,
     "reminders-status": renderRemindersStatus,
     "notes-status": renderNotesStatus,
     "notes-structure": renderNoteStructure,

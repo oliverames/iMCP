@@ -1,3 +1,13 @@
+## 2026-12-10 - Beta 3/4 published, imcp-hub deployed, TestFlight build 40, and 7-day compliance fixes
+
+**What changed**: Merged `fix-session-leak` into `main` (`8334b51`), added native Notes/Mail offers and `MailCTL` notices (`7cd9cb8`), fixed Mail AppleScript/SQLite/idempotency bugs, Notes guards/transcription/nudge/bridge bugs, Reminders offer gating, `MacHub` arrangement verification/replay protection, `RemoteAccess` session teardown, `Mobile` cached `liveDomains`, and iOS `CoreLocationProvider` handling (`757972f`). Published `2.0.0-beta.3` (`21add68`) and `2.0.0-beta.4` (`db4bb51`, notarized `bde62859-b11c-4fb4-a52d-2c596565430a`) on GitHub Releases with zero bundled engines and embedded Helper; closed `iMCP-plus#54` and `imcp-engines#10`. Deployed `imcp-hub` Worker (`7c8899b`, version `a16d9eb0-ec6f-4c42-ba3c-a25933967f4e`) with signed arrangements, phone-only domain routing, disconnect abort, and chunked POST buffering. Removed retired adapters from `engines` (`8fa3326`). Uploaded `iMCP iOS` `2.0.0` (build 40, with dev bootstrap secrets) to TestFlight. Closed remaining 7-day compliance gaps: added `reminders-stats` renderer, excluded `notes_attachment_bytes` from widget cards, mapped 18 new Mail/Notes/Device tools in `AppWidgets.swift`, updated `iOS/Onboarding.swift` and `README.md`, and filed `#55` for macOS 27.3 Siri vending.
+
+**Verified**: `imcp-serverTests` (2,435 tests, 5 expected skips on stamp-only `engines/dist`), `iMCP` macOS Debug/Release builds, `iMCP iOS` Simulator & Archive builds, `imcp-hub` `npm test` (44/44), live `imcp.dev` smoke check, `engines/assemble.sh` and `engines/check.sh`, and `swift format lint --strict`.
+
+**Not verified**: Live Notes/Mail/Claude/Funnel/on-device checks remain tracked in `#13`, `#5`, and `engines#2`.
+
+---
+
 ## 2026-12-09 - README mirrors upstream; logo balanced in the arc
 
 **What changed**: The header is upstream's arc and Garamond name unmoved, with the gold plus and the app icon added in the hollow of the arc, and the separate icon-and-word heading underneath removed. The body follows upstream's structure and shared wording, keeping the fork's top and bottom theme and its difference information in fork sections (comparison table, private Notes and Reminders, remote access, bundled helper and engines, Terminal, iPhone app); Quick start folded into Download, and the iPhone section now covers the five new serving domains. Safari and Terminal table rows carry the Mac app's own SF Symbol icons rendered through the SF Symbols exporter. The iOS install script also verifies the HomeKit entitlement.

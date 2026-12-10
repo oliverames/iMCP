@@ -84,7 +84,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     static func kind(forTool name: String) -> String? {
         let binary = [
             "capture_", "photo", "_audio_fetch", "messages_attachment_read", "mail_attachment_fetch",
-            "notes_fetch_image", "notes_attachment_image", "maps_generate", "files_read",
+            "notes_fetch_image", "notes_attachment_image", "notes_attachment_bytes", "maps_generate", "files_read",
         ]
         if binary.contains(where: { name.hasPrefix($0) || name.hasSuffix($0) || name == $0 }) { return nil }
         switch name {
@@ -97,14 +97,16 @@ enum AppWidget: String, CaseIterable, Sendable {
             return "note"
         case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
             "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up", "mail_summaries",
-            "mail_messages_flagged", "mail_messages_urgent", "mail_messages_follow_up":
+            "mail_messages_flagged", "mail_messages_urgent", "mail_messages_follow_up",
+            "mail_messages_in_mailbox", "mail_messages_high_impact", "mail_messages_send_later",
+            "mail_messages_events", "mail_remind_me_list":
             return "mail-list"
         case "mail_messages_read", "mail_show", "mail_body", "mail_info", "mail_headers", "mail_links",
             "mail_unsubscribe_info", "mail_messages_headers", "mail_messages_body", "mail_messages_links",
             "mail_messages_attachments", "mail_messages_unsubscribe_info":
             return "mail-message"
         case "mail_draft_create", "mail_reply_draft", "mail_forward_draft": return "mail-draft"
-        case "mail_doctor", "mail_capabilities", "mail_status": return "mail-checks"
+        case "mail_doctor", "mail_capabilities", "mail_status", "mail_index_schema": return "mail-checks"
         case "mail_cli", "mail_run": return "mail-output"
         case "mail_rules", "mail_rules_list": return "collection:Rules"
         case "mail_signatures", "mail_signatures_list": return "collection:Signatures"
@@ -112,10 +114,16 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "mail_categories": return "collection:Categories"
         case "mail_smart_mailboxes", "mail_smart_mailboxes_list": return "collection:Smart Mailboxes"
         case "mail_attachments": return "collection:Attachments"
+        case "mail_vips_list": return "collection:VIPs"
+        case "mail_senders_list": return "collection:Senders"
+        case "mail_businesses_list": return "collection:Businesses"
+        case "mail_flags_list": return "collection:Flags"
         case "mail_mailbox_create", "mail_mailboxes_create": return "done:Mailbox Created"
         case "maps_search", "maps_explore", "location_geocode": return "maps-places"
         case "maps_directions", "maps_eta": return "maps-trip"
-        case "location_current": return "location"
+        case "location_current", "device_location": return "location"
+        case "device_status": return "collection:Device Status"
+        case "device_motion_activity": return "collection:Motion Activity"
         case "music_now_playing": return "music-now"
         case "music_catalog_search", "music_playlist_tracks": return "music-items"
         case "music_playlists_list": return "music-playlists"
@@ -218,7 +226,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "reminders_export": return "document-text"
         case "reminders_import": return "collection:Imported"
         case "reminders_stats": return "reminders-stats"
-        case "notes_status": return "notes-status"
+        case "notes_status", "notes_paragraph_link_status": return "notes-status"
         case "reminders_status": return "reminders-status"
         case "notes_structure": return "notes-structure"
         case "messages_export": return "document-text"
@@ -243,6 +251,10 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_show", "notes_show_account", "notes_show_folder", "notes_show_attachment":
             return "done:Opened in Notes"
         case "notes_export": return "done:Note Exported"
+        case "notes_export_to_downloads": return "done:Notes Exported"
+        case "notes_deep_link": return "collection:Note Link"
+        case "notes_list_links": return "collection:Links"
+        case "notes_list_tables": return "collection:Tables"
         case "notes_save_attachment": return "done:Attachment Saved"
         case "notes_mutate_workspace": return "done:Change Applied"
         case "notes_list_saved_searches": return "collection:Saved Searches"

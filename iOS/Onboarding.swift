@@ -182,7 +182,8 @@ private struct WelcomeStep: View {
             StepHeader(
                 symbol: "iphone.and.arrow.forward",
                 title: "iMCP+ for iPhone",
-                message: "Lets the AI apps you approve on your Mac use Health data and alarms from this iPhone."
+                message:
+                    "Lets the AI apps you approve on your Mac use Health, Alarms, Device data, and services from this iPhone."
             )
             VStack(alignment: .leading, spacing: 20) {
                 PointRow(
@@ -198,7 +199,7 @@ private struct WelcomeStep: View {
                 PointRow(
                     symbol: "switch.2",
                     title: "You choose each service",
-                    detail: "Health and Alarms start off. You turn on only what you want to share."
+                    detail: "Every service starts off. You turn on only what you want to share."
                 )
             }
         }

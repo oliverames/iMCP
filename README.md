@@ -1921,7 +1921,7 @@ which iCloud and HomeKit keep in step,
 except `location_current`, which answers with the last fix the phone sent.
 Home changes are still confirmed on the Mac first.
 
-With Health or Alarms on,
+With Health, Alarms, or Device on,
 `uv run Scripts/check-ios.py <path-to-imcp-server>`
 runs read-only checks of the tools, their schemas, and their sync status.
 CI builds the app unsigned,
