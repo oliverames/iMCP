@@ -451,23 +451,17 @@ private struct NotesDownloadsSection: View {
     }
 }
 
-/// The read-write grant of the Mail folder that reading runs under and that
-/// `mail_rule_set_enabled` writes through.
-///
-/// Grants stored before rule writes existed are read-only: they keep working
-/// for reads, and the button below is how a person upgrades one. A grant made
-/// here (or by the activation picker) is read-write, because turning a rule on
-/// or off replaces `RulesActiveState.plist` inside the folder.
+/// The read-only grant of the Mail folder (`~/Library/Mail`) that native Mail
+/// reads run under. Rule toggles and message writes go through Mail scripting,
+/// so the folder bookmark stays read-only.
 private struct MailFolderSection: View {
     @State private var hasGrant = MailDirectoryGrant().hasGrant
-    @State private var accessLevel = MailDirectoryGrant().accessLevel
     @State private var errorMessage: String?
 
     private var grant: MailDirectoryGrant { MailDirectoryGrant() }
 
     private var grantButtonTitle: String {
-        guard hasGrant else { return "Grant Mail Folder Access…" }
-        return accessLevel == .readWrite ? "Choose Mail Folder Again…" : "Grant Read-Write Mail Access…"
+        hasGrant ? "Choose Mail Folder Again…" : "Grant Mail Folder Access…"
     }
 
     var body: some View {
@@ -485,15 +479,13 @@ private struct MailFolderSection: View {
                 HStack {
                     Text("Access")
                     Spacer()
-                    Text(accessLevel == .readWrite ? "Read-write" : "Read-only")
+                    Text("Read-only")
                         .font(.caption)
-                        .foregroundStyle(accessLevel == .readWrite ? Color.secondary : Color.orange)
+                        .foregroundStyle(.secondary)
                 }
             }
             Button(grantButtonTitle, action: grantFolder)
-                .help(
-                    "Grant read-write access to ~/Library/Mail. Reading works with a read-only grant too, but turning a rule on or off with mail_rule_set_enabled writes RulesActiveState.plist, so it needs read-write access."
-                )
+                .help("Grant read-only access to ~/Library/Mail for native Mail reads.")
             if hasGrant {
                 Button("Remove Mail Access", role: .destructive) {
                     grant.removeGrant()
@@ -509,7 +501,7 @@ private struct MailFolderSection: View {
             Text("Mail Folder")
         } footer: {
             Text(
-                "Native Mail reads run under this grant of ~/Library/Mail. New grants are read-write; a grant stored read-only keeps reading and refuses rule writes until you grant again here."
+                "Native Mail reads run under this read-only grant of ~/Library/Mail. Writes and rule toggles go through Mail scripting."
             )
         }
         .task { reload() }
@@ -518,7 +510,6 @@ private struct MailFolderSection: View {
     private func reload() {
         let grant = MailDirectoryGrant()
         hasGrant = grant.hasGrant
-        accessLevel = grant.accessLevel
     }
 
     private func grantFolder() {
@@ -528,14 +519,13 @@ private struct MailFolderSection: View {
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Grant Access"
-        panel.message =
-            "Select your Mail folder (~/Library/Mail). This grant is read-write so mail_rule_set_enabled can turn rules on and off."
+        panel.message = "Select your Mail folder (~/Library/Mail) to grant read-only access for native Mail reads."
         let expected = grant.expectedFolder
         panel.directoryURL =
             FileManager.default.fileExists(atPath: expected.path) ? expected : expected.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try grant.storeGrant(for: url, accessLevel: .readWrite)
+            try grant.storeGrant(for: url, accessLevel: .readOnly)
             errorMessage = nil
         } catch let failure as MailDirectoryGrant.Failure {
             errorMessage = failure.errorDescription

@@ -2124,3 +2124,451 @@ private extension String {
         try XCTUnwrap(Data(base64Encoded: self))
     }
 }
+
+final class MailReviewFixTests: XCTestCase {
+    private final class StubMailRunner: MailScriptRunning, @unchecked Sendable {
+        var calls: [String] = []
+        var responses: [String: [[String]]] = [:]
+        var errors: [String: Error] = [:]
+
+        func run(_ source: String, calling subroutine: NSAppleScript.Subroutine) async throws -> [String] {
+            calls.append(subroutine.name)
+            if let error = errors[subroutine.name] {
+                throw error
+            }
+            if var queue = responses[subroutine.name], !queue.isEmpty {
+                let next = queue.removeFirst()
+                responses[subroutine.name] = queue
+                return next
+            }
+            return []
+        }
+    }
+
+    func testMailScriptHandlerFixes() {
+        let src = MailScript.source
+        XCTAssertTrue(src.contains("attachments of content of theMessage"))
+        XCTAssertFalse(src.contains("attachments of theMessage"))
+        XCTAssertFalse(src.contains("source of theMessage"))
+        XCTAssertTrue(src.contains("reply orig reply to all true opening window false"))
+        XCTAssertTrue(src.contains("reply orig opening window false"))
+        XCTAssertTrue(src.contains("forward orig opening window false"))
+        XCTAssertTrue(src.contains("close m saving yes"))
+        XCTAssertTrue(src.contains("close m saving no"))
+        XCTAssertTrue(src.contains("set foundMessageID to message id of theMessage"))
+        XCTAssertTrue(src.contains("set readAfter to \"\""))
+        XCTAssertTrue(src.contains("set flaggedAfter to \"\""))
+        XCTAssertTrue(src.contains("set leafAfter to \"\""))
+        XCTAssertTrue(src.contains("on setRuleEnabled(ruleName, wantedFlag)"))
+        XCTAssertTrue(src.contains("if accountName is \"On My Mac\""))
+
+        let script = NSAppleScript(source: src)
+        var compileError: NSDictionary?
+        XCTAssertTrue(
+            script?.compileAndReturnError(&compileError) ?? false,
+            "Compile failed: \(String(describing: compileError))"
+        )
+    }
+
+    func testAppleMailScriptRunnerRejectsWhenMailNotRunning() async {
+        let runner = AppleMailScriptRunner(isMailRunning: { false })
+        do {
+            _ = try await runner.run(MailScript.source, calling: MailScript.listAccounts())
+            XCTFail("expected mailNotRunning")
+        } catch let error as MailWriteError {
+            XCTAssertTrue(error.localizedDescription.contains("mail_not_running"))
+            XCTAssertTrue(error.isProvablyNothing)
+            XCTAssertTrue(error.isFatalBatchError)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    func testErrorClassificationProvablyNothingAndFatalBatch() {
+        XCTAssertTrue(MailWriteError.automationDenied("denied").isProvablyNothing)
+        XCTAssertTrue(MailWriteError.mailNotRunning("not running").isProvablyNothing)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -1743, message: "denied").isProvablyNothing)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -1744, message: "consent").isProvablyNothing)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -600, message: "not running").isProvablyNothing)
+        XCTAssertFalse(MailWriteError.scriptFailedNumber(number: -1712, message: "timeout").isProvablyNothing)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -1712, message: "timeout").isFatalBatchError)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -1744, message: "consent").isFatalBatchError)
+        XCTAssertTrue(MailWriteError.scriptFailedNumber(number: -600, message: "not running").isFatalBatchError)
+    }
+
+    func testOnMyMacAccountMatchingAndMailboxCreate() async throws {
+        let imap = MailScriptAccount(name: "Work", id: "acct-1", addresses: ["a@work.example"], accountType: "imap")
+        let matchedLocal = try MailScriptAccounts.match(indexAccountID: nil, email: nil, in: [imap])
+        XCTAssertEqual(matchedLocal.name, "On My Mac")
+        let matchedToken = try MailScriptAccounts.matchToken("on my mac", in: [imap])
+        XCTAssertEqual(matchedToken.name, "On My Mac")
+
+        let runner = StubMailRunner()
+        runner.responses["listAccounts"] = [["Work", "acct-1", "a@work.example", "imap"]]
+        runner.responses["createMailbox"] = [["created", "Receipts"]]
+        let result = try await MailMailboxWrites.create(
+            runner: runner,
+            writesEnabled: true,
+            name: "Receipts",
+            account: "On My Mac"
+        )
+        XCTAssertEqual(result.objectValue?["status"], .string("ok"))
+        XCTAssertEqual(result.objectValue?["account"], .string("On My Mac"))
+        XCTAssertEqual(result.objectValue?["created"], .bool(true))
+    }
+
+    func testApplyReadBackFailureReportsUnverified() async throws {
+        let runner = StubMailRunner()
+        runner.responses["listAccounts"] = [["Work", "acct-1", "me@work.example", "imap"]]
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        runner.responses["messageRows"] = [
+            [
+                "101", "Hello", "sender@example.com",
+                "\(comps.year!)", "\(comps.month!)", "\(comps.day!)",
+                "\(comps.hour!)", "\(comps.minute!)", "\(comps.second!)",
+                "false", "false",
+            ]
+        ]
+        runner.responses["applyToMessage"] = [["ok", "101", "Hello", "sender@example.com", "", "", ""]]
+
+        let box = MailMailboxSnapshot(
+            rowID: 1,
+            store: "V10",
+            name: "INBOX",
+            url: "imap://acct-1/INBOX",
+            role: .inbox,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let snap = MailMessageSnapshot(
+            envelopeID: "V10:1:101",
+            store: "V10",
+            rowID: 101,
+            mailboxRowID: 1,
+            mailboxURL: "imap://acct-1/INBOX",
+            subject: "Hello",
+            sender: "sender@example.com",
+            date: date,
+            isRead: false,
+            accountID: "acct-1",
+            accountEmail: "me@work.example",
+            mailboxName: "INBOX",
+            mailboxRole: .inbox,
+            mailboxPathParts: ["INBOX"]
+        )
+        let context = MailWriteContext(snapshots: [snap], mailboxes: [box], versionURL: nil)
+        let payload = try await MailMessageWrites.change(
+            runner: runner,
+            writesEnabled: true,
+            context: context,
+            action: .setFlagged(false),
+            accountToken: nil,
+            expectations: nil,
+            rereadIsRead: { _ in nil },
+            scanDestination: { _, _ in nil }
+        )
+        let row = try XCTUnwrap(payload.objectValue?["results"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(row["verified"], .bool(false))
+        XCTAssertEqual(row["flagged"], .null)
+        XCTAssertEqual(payload.objectValue?["status"], .string("partial"))
+    }
+
+    func testBatchMoveAlreadyThereAndFatalErrorStopsBatch() async throws {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let inbox = MailMailboxSnapshot(
+            rowID: 1,
+            store: "V10",
+            name: "INBOX",
+            url: "imap://acct-1/INBOX",
+            role: .inbox,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let archive = MailMailboxSnapshot(
+            rowID: 2,
+            store: "V10",
+            name: "Archive",
+            url: "imap://acct-1/Archive",
+            role: .archive,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let snap1 = MailMessageSnapshot(
+            envelopeID: "V10:1:101",
+            store: "V10",
+            rowID: 101,
+            mailboxRowID: 1,
+            mailboxURL: "imap://acct-1/INBOX",
+            subject: "One",
+            sender: "sender@example.com",
+            date: date,
+            isRead: false,
+            accountID: "acct-1",
+            accountEmail: "me@work.example",
+            mailboxName: "INBOX",
+            mailboxRole: .inbox,
+            mailboxPathParts: ["INBOX"]
+        )
+        let snap2 = MailMessageSnapshot(
+            envelopeID: "V10:1:102",
+            store: "V10",
+            rowID: 102,
+            mailboxRowID: 1,
+            mailboxURL: "imap://acct-1/INBOX",
+            subject: "Two",
+            sender: "sender@example.com",
+            date: date,
+            isRead: false,
+            accountID: "acct-1",
+            accountEmail: "me@work.example",
+            mailboxName: "INBOX",
+            mailboxRole: .inbox,
+            mailboxPathParts: ["INBOX"]
+        )
+
+        // 1. Moving to current mailbox short-circuits with already_there.
+        let alreadyRunner = StubMailRunner()
+        alreadyRunner.responses["listAccounts"] = [["Work", "acct-1", "me@work.example", "imap"]]
+        alreadyRunner.responses["messageRows"] = [
+            [
+                "101", "One", "sender@example.com",
+                "\(comps.year!)", "\(comps.month!)", "\(comps.day!)",
+                "\(comps.hour!)", "\(comps.minute!)", "\(comps.second!)",
+                "false", "false",
+            ]
+        ]
+        let alreadyPayload = try await MailMessageWrites.change(
+            runner: alreadyRunner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snap1], mailboxes: [inbox, archive], versionURL: nil),
+            action: .move(mailboxToken: "V10:1"),
+            accountToken: nil,
+            expectations: nil,
+            rereadIsRead: { _ in nil },
+            scanDestination: { _, _ in nil }
+        )
+        XCTAssertEqual(alreadyRunner.calls.filter { $0 == "applyToMessage" }.count, 0)
+        let alreadyRow = try XCTUnwrap(alreadyPayload.objectValue?["results"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(alreadyRow["code"], .string("already_there"))
+        XCTAssertEqual(alreadyRow["changed"], .bool(false))
+        XCTAssertEqual(alreadyPayload.objectValue?["status"], .string("ok"))
+
+        // 2. Fatal timeout on first message aborts remaining messages immediately.
+        let fatalRunner = StubMailRunner()
+        fatalRunner.responses["listAccounts"] = [["Work", "acct-1", "me@work.example", "imap"]]
+        fatalRunner.responses["messageRows"] = [
+            [
+                "101", "One", "sender@example.com",
+                "\(comps.year!)", "\(comps.month!)", "\(comps.day!)",
+                "\(comps.hour!)", "\(comps.minute!)", "\(comps.second!)",
+                "false", "false",
+            ],
+            [
+                "102", "Two", "sender@example.com",
+                "\(comps.year!)", "\(comps.month!)", "\(comps.day!)",
+                "\(comps.hour!)", "\(comps.minute!)", "\(comps.second!)",
+                "false", "false",
+            ],
+        ]
+        fatalRunner.errors["applyToMessage"] = MailWriteError.scriptFailedNumber(number: -1712, message: "timed out")
+        let fatalPayload = try await MailMessageWrites.change(
+            runner: fatalRunner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snap1, snap2], mailboxes: [inbox, archive], versionURL: nil),
+            action: .setFlagged(true),
+            accountToken: nil,
+            expectations: nil,
+            rereadIsRead: { _ in nil },
+            scanDestination: { _, _ in nil }
+        )
+        XCTAssertEqual(fatalRunner.calls.filter { $0 == "applyToMessage" }.count, 1)
+        let fatalRows = try XCTUnwrap(fatalPayload.objectValue?["results"]?.arrayValue)
+        XCTAssertEqual(fatalRows.count, 2)
+        XCTAssertEqual(fatalRows[0].objectValue?["code"], .string("outcome_unknown"))
+        XCTAssertEqual(fatalRows[1].objectValue?["code"], .string("batch_aborted"))
+        XCTAssertEqual(fatalRows[1].objectValue?["changed"], .bool(false))
+    }
+
+    func testArchiveDestinationConsultsAccountsDirectory() throws {
+        let customArchive = MailMailboxSnapshot(
+            rowID: 9,
+            store: "V10",
+            name: "Filed Away",
+            url: "imap://acct-1/Filed%20Away",
+            role: nil,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let inbox = MailMailboxSnapshot(
+            rowID: 1,
+            store: "V10",
+            name: "INBOX",
+            url: "imap://acct-1/INBOX",
+            role: .inbox,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let snap = MailMessageSnapshot(
+            envelopeID: "V10:1:101",
+            store: "V10",
+            rowID: 101,
+            mailboxRowID: 1,
+            date: Date(),
+            isRead: false,
+            accountID: "acct-1",
+            accountEmail: "me@work.example",
+            mailboxName: "INBOX",
+            mailboxRole: .inbox,
+            mailboxPathParts: ["INBOX"]
+        )
+        let accountRecord = MailAccountRecord(
+            id: "acct-1",
+            name: "Work",
+            type: "com.apple.account.IMAP",
+            addresses: ["me@work.example"],
+            roles: ["archive": "Filed Away"],
+            roleSource: "accounts"
+        )
+        let directory = MailAccountDirectory(accounts: [accountRecord], warnings: [])
+        let context = MailWriteContext(
+            snapshots: [snap],
+            mailboxes: [inbox, customArchive],
+            versionURL: nil,
+            accountDirectory: directory
+        )
+        let destination = try MailMessageWrites.archiveDestination(for: snap, in: context)
+        XCTAssertEqual(destination.mailboxRowID, 9)
+        XCTAssertEqual(destination.pathText, "Filed Away")
+    }
+
+    func testForwardDraftReattachesDownloadedOriginalsWhenBodySet() async throws {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let runner = StubMailRunner()
+        runner.responses["listAccounts"] = [["Work", "acct-1", "me@work.example", "imap"]]
+        runner.responses["messageRows"] = [
+            [
+                "101", "Invoice", "sender@example.com",
+                "\(comps.year!)", "\(comps.month!)", "\(comps.day!)",
+                "\(comps.hour!)", "\(comps.minute!)", "\(comps.second!)",
+                "true", "false",
+            ]
+        ]
+        let expectedBody =
+            "FYI\n\n---------- Forwarded message ---------\nFrom: sender@example.com\nSubject: Invoice\n\nOriginal text"
+        runner.responses["forwardDraft"] = [
+            [
+                "ok", "Fwd: Invoice", expectedBody, "me@work.example",
+                "colleague@example.com", "", "", "invoice.pdf", "",
+            ]
+        ]
+
+        let inbox = MailMailboxSnapshot(
+            rowID: 1,
+            store: "V10",
+            name: "INBOX",
+            url: "imap://acct-1/INBOX",
+            role: .inbox,
+            accountID: "acct-1",
+            accountEmail: "me@work.example"
+        )
+        let snap = MailMessageSnapshot(
+            envelopeID: "V10:1:101",
+            store: "V10",
+            rowID: 101,
+            mailboxRowID: 1,
+            subject: "Invoice",
+            sender: "sender@example.com",
+            date: date,
+            isRead: true,
+            accountID: "acct-1",
+            accountEmail: "me@work.example",
+            mailboxName: "INBOX",
+            mailboxRole: .inbox,
+            mailboxPathParts: ["INBOX"]
+        )
+        let pdfBytes = Data("%PDF-1.4\n".utf8)
+        let originalAtt = MailDecodedAttachment(
+            name: "invoice.pdf",
+            bytes: pdfBytes,
+            sha256: MailDigest.sha256Hex(pdfBytes)
+        )
+        let source = MailSourceContent(
+            headers: [("From", "sender@example.com"), ("Subject", "Invoice")],
+            body: "Original text",
+            attachmentNames: ["invoice.pdf"],
+            originalAttachments: [originalAtt]
+        )
+        let staging = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mail-fwd-test-\(UUID().uuidString)", isDirectory: true)
+        let storeDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mail-req-test-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: staging)
+            try? FileManager.default.removeItem(at: storeDir)
+        }
+        let payload = try await MailDraftWrites.forward(
+            runner: runner,
+            writesEnabled: true,
+            context: MailWriteContext(snapshots: [snap], mailboxes: [inbox], versionURL: nil),
+            snapshot: snap,
+            source: source,
+            to: ["colleague@example.com"],
+            cc: [],
+            bcc: [],
+            body: "FYI",
+            attachments: [],
+            accountToken: nil,
+            requestID: nil,
+            expectation: nil,
+            stagingDirectory: staging,
+            requestStore: MailDraftRequestStore(directory: storeDir),
+            findDraftID: { _, _ in nil }
+        )
+        XCTAssertEqual(payload.objectValue?["status"], .string("ok"))
+        let attRow = try XCTUnwrap(payload.objectValue?["attachments"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(attRow["name"], .string("invoice.pdf"))
+        XCTAssertEqual(attRow["carried"], .bool(true))
+        XCTAssertEqual(attRow["forwarded"], .bool(true))
+    }
+
+    func testMimeFilenameRFC2047AndRFC2231AndRawHeaderBlock() {
+        XCTAssertEqual(
+            MailMimeParts.decodeRFC2047("=?UTF-8?B?5pel5pys6KqeLnBkZg==?="),
+            "日本語.pdf"
+        )
+        XCTAssertEqual(
+            MailMimeParts.decodeRFC2047("=?UTF-8?Q?hello_world=21.txt?="),
+            "hello world!.txt"
+        )
+        XCTAssertEqual(
+            MailMimeParts.decodeRFC2047("=?UTF-8?Q?part1_?= =?UTF-8?Q?part2.pdf?="),
+            "part1 part2.pdf"
+        )
+        XCTAssertEqual(
+            MailMimeParts.decodeRFC2231("UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.pdf"),
+            "日本語.pdf"
+        )
+        XCTAssertEqual(
+            MailMimeParts.decodeRFC2231("iso-8859-1'en'caf%E9.txt"),
+            "café.txt"
+        )
+        XCTAssertEqual(
+            MailMimeParts.decodeFilename(
+                dispositionParams: ["filename*0*": "UTF-8''hello%20", "filename*1*": "world.pdf"],
+                contentTypeParams: [:]
+            ),
+            "hello world.pdf"
+        )
+
+        let rawRFC822 = "From: a@b.com\r\nSubject: Hi\r\n\r\nBody here"
+        let emlx = Data("\(rawRFC822.utf8.count)\n\(rawRFC822)".utf8)
+        XCTAssertEqual(MailMimeParts.rawHeaderBlock(in: emlx), "From: a@b.com\r\nSubject: Hi")
+
+        let lfRFC822 = "From: a@b.com\nSubject: Hi\n\nBody here"
+        let lfEmlx = Data("\(lfRFC822.utf8.count)\n\(lfRFC822)".utf8)
+        XCTAssertEqual(MailMimeParts.rawHeaderBlock(in: lfEmlx), "From: a@b.com\nSubject: Hi")
+    }
+}

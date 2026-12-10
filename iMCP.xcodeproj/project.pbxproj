@@ -110,7 +110,15 @@
 		A40000000000000000000024 /* ../../Shared/Services/Service.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000014 /* ../../Shared/Services/Service.swift */; };
 		A40000000000000000000029 /* ../../Shared/Services/HomeHelperLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40000000000000000000019 /* ../../Shared/Services/HomeHelperLocator.swift */; };
 		A50000000000000000000020 /* MailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000010 /* MailTests.swift */; };
-		A50000000000000000000021 /* ../../App/Services/Mail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000011 /* ../../App/Services/Mail.swift */; };
+		A50000000000000000000201 /* ../../App/Services/Mail/MailService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000101 /* ../../App/Services/Mail/MailService.swift */; };
+		A50000000000000000000202 /* ../../App/Services/Mail/MailAccounts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000102 /* ../../App/Services/Mail/MailAccounts.swift */; };
+		A50000000000000000000203 /* ../../App/Services/Mail/MailPlists.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000103 /* ../../App/Services/Mail/MailPlists.swift */; };
+		A50000000000000000000204 /* ../../App/Services/Mail/MailQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000104 /* ../../App/Services/Mail/MailQuery.swift */; };
+		A50000000000000000000205 /* ../../App/Services/Mail/MailIndexReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000105 /* ../../App/Services/Mail/MailIndexReader.swift */; };
+		A50000000000000000000206 /* ../../App/Services/Mail/MailMime.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000106 /* ../../App/Services/Mail/MailMime.swift */; };
+		A50000000000000000000207 /* ../../App/Services/Mail/MailScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000107 /* ../../App/Services/Mail/MailScript.swift */; };
+		A50000000000000000000208 /* ../../App/Services/Mail/MailWrites.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000108 /* ../../App/Services/Mail/MailWrites.swift */; };
+		A50000000000000000000209 /* ../../App/Services/Mail/MailDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000109 /* ../../App/Services/Mail/MailDrafts.swift */; };
 		A50000000000000000000022 /* ../../Shared/Services/FoundationExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */; };
 		A50000000000000000000030 /* Envelope in Frameworks */ = {isa = PBXBuildFile; productRef = A50000000000000000000040 /* Envelope */; };
 		A60000000000000000000021 /* ../../Shared/Home/HomeHelperXPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */; };
@@ -456,7 +464,15 @@
 		A40000000000000000000014 /* ../../Shared/Services/Service.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Service.swift; sourceTree = "<group>"; };
 		A40000000000000000000019 /* ../../Shared/Services/HomeHelperLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/HomeHelperLocator.swift; sourceTree = "<group>"; };
 		A50000000000000000000010 /* MailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailTests.swift; sourceTree = "<group>"; };
-		A50000000000000000000011 /* ../../App/Services/Mail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail.swift; sourceTree = "<group>"; };
+		A50000000000000000000101 /* ../../App/Services/Mail/MailService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailService.swift; sourceTree = "<group>"; };
+		A50000000000000000000102 /* ../../App/Services/Mail/MailAccounts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailAccounts.swift; sourceTree = "<group>"; };
+		A50000000000000000000103 /* ../../App/Services/Mail/MailPlists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailPlists.swift; sourceTree = "<group>"; };
+		A50000000000000000000104 /* ../../App/Services/Mail/MailQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailQuery.swift; sourceTree = "<group>"; };
+		A50000000000000000000105 /* ../../App/Services/Mail/MailIndexReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailIndexReader.swift; sourceTree = "<group>"; };
+		A50000000000000000000106 /* ../../App/Services/Mail/MailMime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailMime.swift; sourceTree = "<group>"; };
+		A50000000000000000000107 /* ../../App/Services/Mail/MailScript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailScript.swift; sourceTree = "<group>"; };
+		A50000000000000000000108 /* ../../App/Services/Mail/MailWrites.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailWrites.swift; sourceTree = "<group>"; };
+		A50000000000000000000109 /* ../../App/Services/Mail/MailDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail/MailDrafts.swift; sourceTree = "<group>"; };
 		A50000000000000000000012 /* ../../Shared/Services/FoundationExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/FoundationExtensions.swift; sourceTree = "<group>"; };
 		A60000000000000000000011 /* ../../Shared/Home/HomeHelperXPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/HomeHelperXPC.swift; sourceTree = "<group>"; };
 		A70000000000000000000001 /* iMCP iOS Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "iMCP iOS Widgets.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1067,7 +1083,15 @@
 				D2E1A00000000000000000D3 /* ../../Shared/Services/AppKitExtensions.swift */,
 				D2E1A00000000000000000E3 /* ../../Shared/Services/EventKitExtensions.swift */,
 				A50000000000000000000010 /* MailTests.swift */,
-				A50000000000000000000011 /* ../../App/Services/Mail.swift */,
+				A50000000000000000000101 /* ../../App/Services/Mail/MailService.swift */,
+				A50000000000000000000102 /* ../../App/Services/Mail/MailAccounts.swift */,
+				A50000000000000000000103 /* ../../App/Services/Mail/MailPlists.swift */,
+				A50000000000000000000104 /* ../../App/Services/Mail/MailQuery.swift */,
+				A50000000000000000000105 /* ../../App/Services/Mail/MailIndexReader.swift */,
+				A50000000000000000000106 /* ../../App/Services/Mail/MailMime.swift */,
+				A50000000000000000000107 /* ../../App/Services/Mail/MailScript.swift */,
+				A50000000000000000000108 /* ../../App/Services/Mail/MailWrites.swift */,
+				A50000000000000000000109 /* ../../App/Services/Mail/MailDrafts.swift */,
 				ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */,
 				NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */,
 				F1A700000000000000000010 /* NotesFixtureTests.swift */,
@@ -1751,7 +1775,15 @@
 				D2E1A00000000000000000D4 /* ../../Shared/Services/AppKitExtensions.swift in Sources */,
 				D2E1A00000000000000000E4 /* ../../Shared/Services/EventKitExtensions.swift in Sources */,
 				A50000000000000000000020 /* MailTests.swift in Sources */,
-				A50000000000000000000021 /* ../../App/Services/Mail.swift in Sources */,
+				A50000000000000000000201 /* ../../App/Services/Mail/MailService.swift in Sources */,
+				A50000000000000000000202 /* ../../App/Services/Mail/MailAccounts.swift in Sources */,
+				A50000000000000000000203 /* ../../App/Services/Mail/MailPlists.swift in Sources */,
+				A50000000000000000000204 /* ../../App/Services/Mail/MailQuery.swift in Sources */,
+				A50000000000000000000205 /* ../../App/Services/Mail/MailIndexReader.swift in Sources */,
+				A50000000000000000000206 /* ../../App/Services/Mail/MailMime.swift in Sources */,
+				A50000000000000000000207 /* ../../App/Services/Mail/MailScript.swift in Sources */,
+				A50000000000000000000208 /* ../../App/Services/Mail/MailWrites.swift in Sources */,
+				A50000000000000000000209 /* ../../App/Services/Mail/MailDrafts.swift in Sources */,
 				D1E000000000000000000020 /* NotesTests.swift in Sources */,
 				B13B00000000000000000020 /* NotesInlineTests.swift in Sources */,
 				D1E000000000000000000021 /* ../../App/Services/NotesQuery.swift in Sources */,
