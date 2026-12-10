@@ -14592,7 +14592,7 @@ enum MailScript {
                         set end of row to (read status of m) as text
                         set end of row to (flagged status of m) as text
                         repeat with field in row
-                            set end of out to field
+                            set end of out to (field as text)
                         end repeat
                     end try
                 end repeat

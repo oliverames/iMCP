@@ -1420,11 +1420,18 @@ enum RemindersPrivate {
                 holder.store(box)
                 queue.async {
                     let unmanaged = bridge.perform(Selector(("perform:")), with: json)
-                    // The bridge returns an alloc-init string through
-                    // perform:, which does not retain it: takeRetainedValue
-                    // owns that +1 (takeUnretainedValue leaked one reply per
-                    // call).
-                    box.resume(returning: unmanaged?.takeRetainedValue() as? String ?? "")
+                    // perform: returns an alloc-init string which the Swift
+                    // perform wrapper autoreleases into this queue's pool:
+                    // borrow it (takeRetainedValue double-releases at pool
+                    // drain) and copy the bytes out while the pool — and
+                    // therefore the NSString — is still alive. A bridged
+                    // Swift string can share the NSString buffer, so using
+                    // it after the drain is a use-after-free.
+                    let reply =
+                        (unmanaged?.takeUnretainedValue() as? NSString)
+                        .flatMap { $0.utf8String }
+                        .map { String(cString: $0) } ?? ""
+                    box.resume(returning: reply)
                 }
                 Task {
                     try? await Task.sleep(for: .seconds(120))
