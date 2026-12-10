@@ -441,7 +441,7 @@ struct CalendarEventsIntent {
 struct LocationCurrentIntent {
     static let title: LocalizedStringResource = "Current Location"
     static let description = IntentDescription(
-        "Gets the user's current location. When Location is on in iMCP+ on the iPhone or iPad and it is connected, that fix is used; otherwise the last fix the phone sent, or this computer's location.",
+        "Gets the user's current location. When Location is on in iMCP+ on this device and it is connected, that fix is used; otherwise the last fix this device sent, or the user's computer's location.",
         searchKeywords: ["location", "current", "where am i", "gps", "here", "computer"]
     )
     static var supportedModes: IntentModes { .background }
