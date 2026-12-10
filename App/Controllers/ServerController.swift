@@ -2383,7 +2383,7 @@ actor ServerNetworkManager {
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             var prompts = EngineCatalog.shared.prompts(access: access)
             for offer in RemindersOffers.prompts
-            where await self?.nativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? true {
+            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
                 prompts.append(offer.prompt)
             }
             for offer in NotesOffers.prompts
@@ -2400,7 +2400,7 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(GetPrompt.self, gate: gate) { [weak self] params in
             log.notice("Prompt request from \(connectionID): \(params.name)")
             if let needs = RemindersOffers.promptNeeds(params.name) {
-                guard await self?.nativeAllowed(needs, isToolAllowed: isToolAllowed) ?? true,
+                guard await self?.offeredNativeAllowed(needs, isToolAllowed: isToolAllowed) ?? false,
                     let result = RemindersOffers.promptResult(
                         name: params.name,
                         arguments: params.arguments ?? [:]
@@ -2456,7 +2456,7 @@ actor ServerNetworkManager {
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             var templates = EngineCatalog.shared.resourceTemplates(access: access)
             for offer in RemindersOffers.resourceTemplates
-            where await self?.nativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? true {
+            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
                 templates.append(offer.template)
             }
             for offer in NotesOffers.resourceTemplates
@@ -2971,21 +2971,9 @@ actor ServerNetworkManager {
     /// Retired tools, and the Reminders engine's while a list is hidden, are left out, as ListTools and CallTool do.
     /// Whether this client may use a native Reminders offer that needs these tools:
     /// every one of them must be allowed for the client, as engine offers require.
-    private func nativeAllowed(
-        _ needs: [String],
-        isToolAllowed: (@Sendable (Tool) async -> Bool)?
-    ) async -> Bool {
-        guard let isToolAllowed else { return true }
-        let tools = RemindersService.shared.tools
-        for name in needs {
-            guard let tool = tools.first(where: { $0.name == name }), await isToolAllowed(tool) else {
-                return false
-            }
-        }
-        return true
-    }
-
-    /// Whether every native tool named in `needs` is currently offered to this client.
+    /// Whether every native tool named in `needs` is currently offered to this client
+    /// (respects master enabled state, per-service toggle, `disabledTools`, private-feature
+    /// gating, and per-client `isToolAllowed`).
     private func offeredNativeAllowed(
         _ needs: [String],
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
@@ -3040,17 +3028,17 @@ actor ServerNetworkManager {
         func notFound() -> MCPError { MCPError.invalidParams("Resource not found: \(uri)") }
         switch kind {
         case .reminder(let identifier):
-            guard await nativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
+            guard await offeredNativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
                 let text = try await RemindersService.shared.reminderResource(identifier: identifier)
             else { throw notFound() }
             return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "application/json")])
         case .list(let identifier):
-            guard await nativeAllowed(["reminders_fetch"], isToolAllowed: isToolAllowed),
+            guard await offeredNativeAllowed(["reminders_fetch"], isToolAllowed: isToolAllowed),
                 let text = try await RemindersService.shared.listResource(identifier: identifier)
             else { throw notFound() }
             return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "application/json")])
         case .reminderAttachment(let identifier, let index):
-            guard await nativeAllowed(["reminders_attachments"], isToolAllowed: isToolAllowed) else {
+            guard await offeredNativeAllowed(["reminders_attachments"], isToolAllowed: isToolAllowed) else {
                 throw notFound()
             }
             let reply = try await RemindersPrivate.run(
@@ -3064,7 +3052,7 @@ actor ServerNetworkManager {
                 .binary(data, uri: uri, mimeType: reply["mimeType"] as? String)
             ])
         case .reminderLink(let identifier, let index):
-            guard await nativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
+            guard await offeredNativeAllowed(["reminders_get"], isToolAllowed: isToolAllowed),
                 let text = try await RemindersService.shared.reminderResource(identifier: identifier),
                 let data = text.data(using: .utf8),
                 let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

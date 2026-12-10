@@ -138,19 +138,37 @@ final class CoreMotionActivityProvider: MotionActivityProviding, @unchecked Send
 /// refuses quickly instead of waiting out the timeout; foreground syncs queue
 /// fixes the Mac can answer from. One request runs at a time.
 final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManagerDelegate, @unchecked Sendable {
-    private let manager = CLLocationManager()
+    private var manager: CLLocationManager?
     private let lock = NSLock()
     private var fixContinuation: CheckedContinuation<LocationFixReading, Error>?
-    private var authorizationContinuation: CheckedContinuation<Void, Never>?
+    private var fixRequestID: UUID?
+    private var fixTimeoutTask: Task<Void, Never>?
+    private var authorizationContinuations: [CheckedContinuation<Void, Never>] = []
 
     override init() {
         super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    @MainActor
+    private func ensureManager() -> CLLocationManager {
+        if let manager { return manager }
+        let created = CLLocationManager()
+        created.delegate = self
+        created.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        self.manager = created
+        return created
     }
 
     func authorizationState() -> String {
-        switch manager.authorizationStatus {
+        let status: CLAuthorizationStatus
+        if Thread.isMainThread {
+            status = MainActor.assumeIsolated { ensureManager().authorizationStatus }
+        } else {
+            status = DispatchQueue.main.sync {
+                MainActor.assumeIsolated { ensureManager().authorizationStatus }
+            }
+        }
+        switch status {
         case .authorizedWhenInUse: return "authorizedWhenInUse"
         case .authorizedAlways: return "authorizedAlways"
         case .denied: return "denied"
@@ -160,12 +178,22 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
     }
 
     func requestAuthorization() async {
-        guard manager.authorizationStatus == .notDetermined else { return }
+        let shouldPrompt = await MainActor.run { () -> Bool in
+            guard UIApplication.shared.applicationState == .active else { return false }
+            return ensureManager().authorizationStatus == .notDetermined
+        }
+        guard shouldPrompt else { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.withLock {
-                authorizationContinuation = continuation
+            let first = lock.withLock { () -> Bool in
+                let wasEmpty = authorizationContinuations.isEmpty
+                authorizationContinuations.append(continuation)
+                return wasEmpty
             }
-            manager.requestWhenInUseAuthorization()
+            if first {
+                Task { @MainActor [weak self] in
+                    self?.ensureManager().requestWhenInUseAuthorization()
+                }
+            }
         }
     }
 
@@ -174,10 +202,12 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
         guard isActive else {
             throw MobileError("Location needs iMCP+ to be open on the iPhone or iPad.")
         }
-        if manager.authorizationStatus == .notDetermined {
+        let initialStatus = await MainActor.run { ensureManager().authorizationStatus }
+        if initialStatus == .notDetermined {
             await requestAuthorization()
         }
-        switch manager.authorizationStatus {
+        let status = await MainActor.run { ensureManager().authorizationStatus }
+        switch status {
         case .denied, .restricted:
             throw MobileError("Location is off for iMCP+. Allow it in Settings > Apps > iMCP+ > Location.")
         case .notDetermined:
@@ -185,44 +215,58 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
         default:
             break
         }
+        let requestID = UUID()
         return try await withCheckedThrowingContinuation { continuation in
             let busy = lock.withLock { () -> Bool in
                 if fixContinuation != nil { return true }
                 fixContinuation = continuation
+                fixRequestID = requestID
+                fixTimeoutTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                    self?.finishFix(
+                        requestID: requestID,
+                        with: .failure(
+                            MobileError("Location timed out. Try again with iMCP+ open on the iPhone or iPad.")
+                        )
+                    )
+                }
                 return false
             }
             if busy {
                 continuation.resume(throwing: MobileError("A location request is already in progress."))
                 return
             }
-            manager.requestLocation()
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(10))
-                self?.finishFix(
-                    with: .failure(
-                        MobileError("Location timed out. Try again with iMCP+ open on the iPhone or iPad.")
-                    )
-                )
+            Task { @MainActor [weak self] in
+                self?.ensureManager().requestLocation()
             }
         }
     }
 
-    private func finishFix(with result: Result<LocationFixReading, Error>) {
-        let continuation = lock.withLock { () -> CheckedContinuation<LocationFixReading, Error>? in
+    private func finishFix(requestID: UUID? = nil, with result: Result<LocationFixReading, Error>) {
+        let (continuation, timeout) = lock.withLock {
+            () -> (CheckedContinuation<LocationFixReading, Error>?, Task<Void, Never>?) in
+            if let requestID, fixRequestID != requestID { return (nil, nil) }
             let current = fixContinuation
+            let timer = fixTimeoutTask
             fixContinuation = nil
-            return current
+            fixRequestID = nil
+            fixTimeoutTask = nil
+            return (current, timer)
         }
+        timeout?.cancel()
         continuation?.resume(with: result)
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-            let current = authorizationContinuation
-            authorizationContinuation = nil
+        let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            let current = authorizationContinuations
+            authorizationContinuations.removeAll()
             return current
         }
-        continuation?.resume()
+        for continuation in continuations {
+            continuation.resume()
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

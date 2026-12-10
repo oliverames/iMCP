@@ -145,7 +145,7 @@ enum MailOffers {
                 description: "One Apple Mail message's metadata and content, as JSON.",
                 mimeType: "application/json"
             ),
-            "mail_messages_show"
+            "mail_show"
         )
     ]
 
@@ -160,7 +160,7 @@ enum MailOffers {
             case .accounts: return "mail_accounts_list"
             case .mailboxes: return "mail_mailboxes_list"
             case .templates: return "mail_templates_list"
-            case .message: return "mail_messages_show"
+            case .message: return "mail_show"
             }
         }
 

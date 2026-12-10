@@ -46,10 +46,15 @@ final class NativeOffersTests: XCTestCase {
         XCTAssertEqual(NotesOffers.ResourceKind.doctor.requiredTool, "notes_status")
         XCTAssertEqual(NotesOffers.ResourceKind.note(identifier: "N1").requiredTool, "notes_read")
         XCTAssertEqual(NotesOffers.ResourceKind.note(identifier: "N1").toolArguments, ["id": .string("N1")])
-        XCTAssertEqual(NotesOffers.ResourceKind.folder(identifier: "F1").requiredTool, "notes_query_workspace")
+        XCTAssertEqual(NotesOffers.ResourceKind.folder(identifier: "42").requiredTool, "notes_query_workspace")
         XCTAssertEqual(
-            NotesOffers.ResourceKind.folder(identifier: "F1").toolArguments,
-            ["folder_identifier": .string("F1")]
+            NotesOffers.ResourceKind.folder(identifier: "42").toolArguments,
+            ["operation": .string("list"), "view": .string("folder"), "folderId": .int(42)]
+        )
+        XCTAssertEqual(NotesOffers.ResourceKind.folder(identifier: "Work").requiredTool, "notes_fetch")
+        XCTAssertEqual(
+            NotesOffers.ResourceKind.folder(identifier: "Work").toolArguments,
+            ["folder": .string("Work")]
         )
     }
 
@@ -65,8 +70,14 @@ final class NativeOffersTests: XCTestCase {
         let unknownRef = CompletionReference.prompt(Prompt.Reference(name: "daily_review"))
         XCTAssertNil(NotesOffers.completionTool(for: unknownRef, argumentName: "folder"))
 
+        let folderTemplateRef = CompletionReference.resource(ResourceReference(uri: NotesOffers.folderTemplate))
+        XCTAssertEqual(
+            NotesOffers.completionTool(for: folderTemplateRef, argumentName: "identifier"),
+            "notes_folders"
+        )
+
         let foldersValue: Value = .object([
-            "folders": .array([
+            "itemListElement": .array([
                 .object(["name": .string("Work"), "identifier": .string("f1")]),
                 .object(["name": .string("Workshop"), "identifier": .string("f2")]),
                 .object(["name": .string("Personal"), "identifier": .string("f3")]),
@@ -79,7 +90,7 @@ final class NativeOffersTests: XCTestCase {
         XCTAssertEqual(matched.completion.hasMore, false)
 
         let tagsValue: Value = .object([
-            "tags": .array([
+            "itemListElement": .array([
                 .object(["tag": .string("#urgent")]),
                 .object(["tag": .string("#update")]),
                 .object(["tag": .string("#home")]),
@@ -136,7 +147,7 @@ final class NativeOffersTests: XCTestCase {
         XCTAssertEqual(MailOffers.ResourceKind.accounts.requiredTool, "mail_accounts_list")
         XCTAssertEqual(MailOffers.ResourceKind.mailboxes.requiredTool, "mail_mailboxes_list")
         XCTAssertEqual(MailOffers.ResourceKind.templates.requiredTool, "mail_templates_list")
-        XCTAssertEqual(MailOffers.ResourceKind.message(identifier: "9876").requiredTool, "mail_messages_show")
+        XCTAssertEqual(MailOffers.ResourceKind.message(identifier: "9876").requiredTool, "mail_show")
         XCTAssertEqual(
             MailOffers.ResourceKind.message(identifier: "9876").toolArguments,
             ["id": .string("9876")]

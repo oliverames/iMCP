@@ -259,42 +259,82 @@ enum NotesTranscription {
     /// Runs `operation`, or fails with `transcription_timeout` after `seconds`: the timeout returns at once
     /// and cancels the operation, so work that ignores cancellation cannot hold the call past its budget.
     /// The clock is injected, so tests decide which side wins without waiting.
+    private final class TimeoutTaskBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tasks: [() -> Void] = []
+        private var cancelled = false
+
+        func add(_ cancel: @escaping () -> Void) {
+            lock.lock()
+            let alreadyCancelled = cancelled
+            if !alreadyCancelled { tasks.append(cancel) }
+            lock.unlock()
+            if alreadyCancelled { cancel() }
+        }
+
+        func cancelAll() {
+            lock.lock()
+            cancelled = true
+            let list = tasks
+            tasks.removeAll()
+            lock.unlock()
+            for cancel in list { cancel() }
+        }
+    }
+
     static func withTimeout<T: Sendable>(
         seconds: Double,
         sleep: @escaping @Sendable (Duration) async throws -> Void,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let gate = TimeoutGate()
-        return try await withCheckedThrowingContinuation { continuation in
-            let work = Task {
-                do {
-                    let value = try await operation()
-                    if gate.claim() { continuation.resume(returning: value) }
-                } catch {
-                    if gate.claim() { continuation.resume(throwing: error) }
+        let box = TimeoutTaskBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let work = Task {
+                    do {
+                        let value = try await operation()
+                        if gate.claim() {
+                            box.cancelAll()
+                            continuation.resume(returning: value)
+                        }
+                    } catch {
+                        if gate.claim() {
+                            box.cancelAll()
+                            continuation.resume(throwing: error)
+                        }
+                    }
                 }
-            }
-            Task {
-                // Let the operation run first: it may finish without suspending, and the
-                // timer must not win that race merely by being scheduled first (a test
-                // clock that returns at once would otherwise always time out). With a real
-                // clock the yields cost microseconds against a budget of seconds.
-                for _ in 0 ..< 100 {
-                    if gate.isClaimed { return }
-                    await Task.yield()
-                }
-                let pause = Duration.seconds(max(0, seconds))
-                try? await sleep(pause)
-                if gate.claim() {
-                    work.cancel()
-                    continuation.resume(
-                        throwing: Failure(
-                            code: "transcription_timeout",
-                            message: "transcription timed out after \(Int(seconds)) seconds"
+                let timer = Task {
+                    // Let the operation run first: it may finish without suspending, and the
+                    // timer must not win that race merely by being scheduled first (a test
+                    // clock that returns at once would otherwise always time out). With a real
+                    // clock the yields cost microseconds against a budget of seconds.
+                    for _ in 0 ..< 100 {
+                        if gate.isClaimed || Task.isCancelled { return }
+                        await Task.yield()
+                    }
+                    let pause = Duration.seconds(max(0, seconds))
+                    do {
+                        try await sleep(pause)
+                    } catch {
+                        return
+                    }
+                    if !Task.isCancelled, gate.claim() {
+                        work.cancel()
+                        continuation.resume(
+                            throwing: Failure(
+                                code: "transcription_timeout",
+                                message: "transcription timed out after \(Int(seconds)) seconds"
+                            )
                         )
-                    )
+                    }
                 }
+                box.add { work.cancel() }
+                box.add { timer.cancel() }
             }
+        } onCancel: {
+            box.cancelAll()
         }
     }
 }
@@ -423,14 +463,14 @@ struct LiveNotesTranscriber: NotesTranscription.Transcriber {
         let request = SFSpeechURLRecognitionRequest(url: fileURL)
         if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
         let collector = RecognitionCollector()
-        let task = recognizer.recognitionTask(with: request, delegate: collector)
         do {
             let transcript = try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
-                    collector.start(continuation)
+                    collector.start(continuation) {
+                        recognizer.recognitionTask(with: request, delegate: collector)
+                    }
                 }
             } onCancel: {
-                task.cancel()
                 collector.cancel()
             }
             return NotesTranscription.Output(transcript: transcript, duration: duration)
@@ -448,15 +488,41 @@ struct LiveNotesTranscriber: NotesTranscription.Transcriber {
     private final class RecognitionCollector: NSObject, SFSpeechRecognitionTaskDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<String, Error>?
+        private var recognitionTask: SFSpeechRecognitionTask?
+        private var pendingResult: Result<String, Error>?
         private var finished = false
 
-        func start(_ continuation: CheckedContinuation<String, Error>) {
+        func start(
+            _ continuation: CheckedContinuation<String, Error>,
+            launch: () -> SFSpeechRecognitionTask
+        ) {
             lock.lock()
+            if let early = pendingResult {
+                finished = true
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: early)
+                return
+            }
             self.continuation = continuation
             lock.unlock()
+            let task = launch()
+            lock.lock()
+            if finished {
+                lock.unlock()
+                task.cancel()
+            } else {
+                self.recognitionTask = task
+                lock.unlock()
+            }
         }
 
         func cancel() {
+            lock.lock()
+            let task = recognitionTask
+            recognitionTask = nil
+            lock.unlock()
+            task?.cancel()
             resume(
                 .failure(
                     NotesTranscription.Failure(code: "transcription_failed", message: "Transcription was cancelled")
@@ -466,11 +532,17 @@ struct LiveNotesTranscriber: NotesTranscription.Transcriber {
 
         private func resume(_ result: Result<String, Error>) {
             lock.lock()
-            guard !finished, let continuation else { lock.unlock(); return }
-            finished = true
-            self.continuation = nil
-            lock.unlock()
-            continuation.resume(with: result)
+            guard !finished else { lock.unlock(); return }
+            if let continuation {
+                finished = true
+                self.continuation = nil
+                self.recognitionTask = nil
+                lock.unlock()
+                continuation.resume(with: result)
+            } else {
+                pendingResult = result
+                lock.unlock()
+            }
         }
 
         func speechRecognitionTask(
@@ -481,7 +553,9 @@ struct LiveNotesTranscriber: NotesTranscription.Transcriber {
         }
 
         func speechRecognitionTask(_ task: SFSpeechRecognitionTask, didFinishSuccessfully successfully: Bool) {
-            if !successfully {
+            if successfully {
+                resume(.success(""))
+            } else {
                 let message = task.error?.localizedDescription ?? "Speech recognition failed"
                 resume(.failure(NotesTranscription.Failure(code: "transcription_failed", message: message)))
             }

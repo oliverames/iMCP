@@ -857,10 +857,16 @@ final class HubController: ObservableObject {
     /// Whether this Mac has applied a signed arrangement (kept here only, never synced). An unsigned arrangement
     /// is taken only until then, so nothing unverified can replace a signed one afterwards.
     static let appliedSignedArrangementDefaultsKey = "hubAppliedSignedArrangement"
+    static let acceptedArrangementUpdatedAtDefaultsKey = "hubAcceptedArrangementUpdatedAt"
 
     var hasAppliedSignedArrangement: Bool {
         get { defaults.bool(forKey: Self.appliedSignedArrangementDefaultsKey) }
         set { defaults.set(newValue, forKey: Self.appliedSignedArrangementDefaultsKey) }
+    }
+
+    var lastAcceptedArrangementUpdatedAt: Int64 {
+        get { Int64(defaults.integer(forKey: Self.acceptedArrangementUpdatedAtDefaultsKey)) }
+        set { defaults.set(Int(newValue), forKey: Self.acceptedArrangementUpdatedAtDefaultsKey) }
     }
 
     static let syncInterval: Duration = .seconds(10)
@@ -1207,12 +1213,13 @@ final class HubController: ObservableObject {
             stamped.sig = nil
         }
         macs = stamped
+        if let updatedAt = stamped.updatedAt, updatedAt > lastAcceptedArrangementUpdatedAt {
+            lastAcceptedArrangementUpdatedAt = updatedAt
+        }
         do {
-            macs = try await client.setMacs(stamped)
+            let reply = try await client.setMacs(stamped)
             lastError = nil
-            if macs.signer != nil, macs.sig != nil, !hasAppliedSignedArrangement {
-                hasAppliedSignedArrangement = true
-            }
+            applyRemoteMacs(reply)
         } catch {
             macs = before
             lastError = error.localizedDescription
@@ -1367,11 +1374,23 @@ final class HubController: ObservableObject {
 
     /// Takes the hub's arrangement only when this Mac's key signed it (its echo), when a pinned Mac signed it, or,
     /// until a signed one has been applied, when it is unsigned, for Macs from before signing. Nothing
-    /// unverified replaces the arrangement once a signed one was applied.
+    /// unverified or older than the newest accepted signed arrangement replaces the arrangement once signed.
     private func applyRemoteMacs(_ remote: HubMacs) {
         let received = Date().timeIntervalSince1970 * 1000
         if HubSigning.verifiedArrangement(remote, now: received, keyFor: { arrangementKey(for: $0) }) {
+            let incomingStamp = remote.updatedAt ?? 0
+            if hasAppliedSignedArrangement, incomingStamp < lastAcceptedArrangementUpdatedAt {
+                if firstReport("macs-stale:\(remote.signer ?? "unknown")@\(incomingStamp)") {
+                    log.notice(
+                        "Ignored stale signed Mac arrangement from \(remote.signer ?? "unknown", privacy: .public)"
+                    )
+                }
+                return
+            }
             macs = remote
+            if incomingStamp > lastAcceptedArrangementUpdatedAt {
+                lastAcceptedArrangementUpdatedAt = incomingStamp
+            }
             if !hasAppliedSignedArrangement { hasAppliedSignedArrangement = true }
             return
         }

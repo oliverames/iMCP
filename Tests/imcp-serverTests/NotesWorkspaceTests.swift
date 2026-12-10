@@ -492,12 +492,42 @@ final class NotesWorkspaceTests: XCTestCase {
 
     func testDispatcherFreesTheIDWhenCancelled() async throws {
         let fake = FakeNativeTools()
-        fake.error = CancellationError()
         let store = NotesWorkspaceJournalStore(file: journalFile())
         let dispatcher = fake.dispatcher(store: store)
+        // Cancelled before the native tool runs: ID is freed so a retry succeeds.
+        let cancelledTask = Task {
+            try await withTaskCancellationHandler {
+                try await dispatcher.run(
+                    operationID: "operation-can1",
+                    tool: "notes_pin_by_uuid",
+                    arguments: pinArguments
+                )
+            } onCancel: {
+            }
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+        } catch is CancellationError {
+            // expected
+        }
+        if fake.calls(to: "notes_pin") == 0 {
+            XCTAssertTrue(store.entries().isEmpty)
+            let retried = try await dispatcher.run(
+                operationID: "operation-can1",
+                tool: "notes_pin_by_uuid",
+                arguments: pinArguments
+            )
+            XCTAssertFalse(retried.isError)
+            XCTAssertEqual(fake.calls(to: "notes_pin"), 1)
+        }
+
+        // Cancelled after the native tool was invoked: keeps the in-progress record
+        // so retrying the same operationID cannot double-mutate.
+        fake.error = CancellationError()
         do {
             _ = try await dispatcher.run(
-                operationID: "operation-can1",
+                operationID: "operation-can2",
                 tool: "notes_pin_by_uuid",
                 arguments: pinArguments
             )
@@ -505,15 +535,14 @@ final class NotesWorkspaceTests: XCTestCase {
         } catch is CancellationError {
             // expected
         }
-        XCTAssertTrue(store.entries().isEmpty)
+        XCTAssertEqual(store.entries().count(where: { $0.operationID == "operation-can2" }), 1)
         fake.error = nil
-        let retried = try await dispatcher.run(
-            operationID: "operation-can1",
+        let replay = try await dispatcher.run(
+            operationID: "operation-can2",
             tool: "notes_pin_by_uuid",
             arguments: pinArguments
         )
-        XCTAssertFalse(retried.isError)
-        XCTAssertEqual(fake.calls(to: "notes_pin"), 2)
+        XCTAssertTrue(replay.isError)
     }
 
     func testDispatcherExecutesDrawingPreviewAndPruneApply() async throws {

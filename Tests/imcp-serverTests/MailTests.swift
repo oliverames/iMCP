@@ -6085,4 +6085,17 @@ final class MailMiscTests: XCTestCase {
         let row = try XCTUnwrap(items(result).first)
         XCTAssertTrue(row["snippet"]?.stringValue?.contains("SECRETWORD") ?? false)
     }
+
+    func testMailScriptSourceCompiles() {
+        let script = NSAppleScript(source: MailScript.source)
+        XCTAssertNotNil(script)
+        var error: NSDictionary?
+        let compiled = script?.compileAndReturnError(&error) ?? false
+        XCTAssertTrue(compiled, "MailScript.source failed to compile: \(String(describing: error))")
+    }
+
+    func testLocalhostFileMailboxURLParsing() {
+        let url = "file://localhost/Users/tester/Library/Mail/V10/LOCAL-ACCOUNT/Archive.mbox"
+        XCTAssertEqual(MailAccountsDirectory.path(ofURL: url), "Archive")
+    }
 }

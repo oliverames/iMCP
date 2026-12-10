@@ -1267,13 +1267,18 @@ private func workspaceFolderStampProvesMismatch(
     let stamps = ["ifFolderIdentifier", "folderIdentifier", "folderScriptIdentifier"]
         .compactMap { item[$0]?.stringValue }
     if stamps.contains(where: { $0.lowercased() == suppliedLower }) { return false }
-    if UUID(uuidString: supplied) != nil,
+    let isUUID = UUID(uuidString: supplied) != nil
+    let isCoreData = suppliedLower.hasPrefix("x-coredata://")
+    if isUUID,
         let stamped = item["folderIdentifier"]?.stringValue,
         UUID(uuidString: stamped) != nil
     {
         return true
     }
-    if supplied.hasPrefix("x-coredata://"), item["folderScriptIdentifier"]?.stringValue != nil {
+    if isCoreData, item["folderScriptIdentifier"]?.stringValue != nil {
+        return true
+    }
+    if !isUUID, !isCoreData, !stamps.isEmpty {
         return true
     }
     return false
@@ -1485,6 +1490,10 @@ struct NotesWorkspaceMutateDispatcher {
                     return (result, true)
                 }
             }
+            if Task.isCancelled {
+                try? journal.abandon(operationID: operationID, digest: digest)
+                throw CancellationError()
+            }
             let rawValue = try await nativeTool.callAsFunction(plannedArguments)
             // A batch preview validates the supplied folders against the
             // folders the dry run stamped, per item, before the result is
@@ -1496,9 +1505,9 @@ struct NotesWorkspaceMutateDispatcher {
             try? journal.finish(operationID: operationID, digest: digest, result: value, isError: false)
             return (value, false)
         } catch is CancellationError {
-            // Cancelled while queued: the change never ran, so the ID is
-            // free again, as in the plugin.
-            try? journal.abandon(operationID: operationID, digest: digest)
+            // Do not abandon the journal entry on cancellation: once nativeTool may have
+            // started or committed, keeping the in-progress record preserves at-most-once
+            // semantics so a retry cannot double-mutate.
             throw CancellationError()
         } catch {
             let result = workspaceMutateErrorValue(
@@ -1534,7 +1543,15 @@ func workspaceMutateIsPreviewChange(_ tool: String, arguments: [String: Value]) 
         "notes_preview_edit", "notes_preview_prune_table", "notes_preview_trash":
         return true
     case "notes_move_reviewed":
-        return arguments["dryRun"]?.boolValue == true || arguments["dry_run"]?.boolValue == true
+        // Must match workspaceMutatePlan's precedence (`dry_run` before `dryRun`) and
+        // refuse to classify as preview when the two spellings disagree.
+        if let snake = arguments["dry_run"]?.boolValue,
+            let camel = arguments["dryRun"]?.boolValue,
+            snake != camel
+        {
+            return false
+        }
+        return workspaceArgBool(arguments, ["dry_run", "dryRun"]) == true
     default:
         return false
     }

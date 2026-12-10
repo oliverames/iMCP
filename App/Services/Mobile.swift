@@ -1643,10 +1643,10 @@ actor MobileService: MobileBackend {
     }
 
     /// The mobile domains the connected phone reports on, for the hub's routing.
+    /// Reads the cached status rather than performing a live phone RPC so a slow
+    /// or offline phone can never stall the 10-second hub heartbeat.
     func liveDomains() async -> [String] {
-        guard let link else { return [] }
-        _ = await refreshPhoneStatus(link)
-        guard let status = await cachedPhoneStatus() else { return [] }
+        guard link != nil, let status = await cachedPhoneStatus() else { return [] }
         return MobileDomain.allCases.filter {
             status.objectValue?["services"]?.objectValue?[$0.rawValue]?.objectValue?["enabled"] == .bool(true)
         }

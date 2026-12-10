@@ -300,8 +300,8 @@ actor PhoneBackend: MobileBackend {
         case .health:
             return details["requested_groups"]?.arrayValue?.isEmpty == false
         case .device:
-            // Battery and Focus need no permission, and Motion asks when it first reads.
-            return true
+            // Avoid triggering a Location prompt while the app is in the background.
+            return details["location_authorization"] != .string("notDetermined")
         case .alarms, .home:
             return details["authorization"] == .string("authorized")
         case .contacts:

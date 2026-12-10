@@ -3029,7 +3029,8 @@ struct NotesDownloadsWriter: Sendable {
         for index in 1 ..< 1000 {
             let name = index == 1 ? filename : "\(stem) \(index)\(suffix)"
             let url = directory.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: url.path) { return url }
+            var st = stat()
+            if lstat(url.path, &st) != 0 { return url }
         }
         return directory.appendingPathComponent(filename)
     }
@@ -3047,6 +3048,7 @@ struct NotesDownloadsWriter: Sendable {
                 if errno == EEXIST { continue }
                 throw Self.failure("could not create \(name) in \(directory.path): \(String(cString: strerror(errno)))")
             }
+            var fdOpen = true
             do {
                 try data.withUnsafeBytes { buffer in
                     var written = 0
@@ -3064,10 +3066,11 @@ struct NotesDownloadsWriter: Sendable {
                         written += count
                     }
                 }
+                fdOpen = false
                 let closed = close(descriptor)
                 guard closed == 0 else { throw Self.failure("could not finish \(name) in \(directory.path)") }
             } catch {
-                close(descriptor)
+                if fdOpen { close(descriptor) }
                 try? FileManager.default.removeItem(atPath: path)
                 throw error
             }

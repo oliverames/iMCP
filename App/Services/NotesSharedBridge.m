@@ -1315,7 +1315,10 @@ static NSDictionary *paperBundleMeta(NSString *bundlePath, NSString *dbPath) {
         @"largestReferenceBytes" : @0,
     } mutableCopy];
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) return meta;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return meta;
+    }
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT length(Data), substr(Data, 1, 4) FROM Reference LIMIT ?";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
@@ -1342,7 +1345,10 @@ static NSDictionary *paperLegacyStrokesJSON(NSString *bundlePath) {
     NSString *dbPath = paperLegacyDatabasePath(bundlePath);
     if (!dbPath) return nil;
     sqlite3 *db = NULL;
-    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) return nil;
+    if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return nil;
+    }
     PKDrawing *recoveredDrawing = nil;
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT Data FROM Reference WHERE length(Data) <= ? ORDER BY length(Data) DESC LIMIT ?";
@@ -3364,8 +3370,13 @@ static NSDictionary *actionUnmarkAttachments(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         // Notes may have marked rows in its own process since this context last read them.
+        NSTimeInterval previousStaleness = m.stalenessInterval;
         m.stalenessInterval = 0;
-        for (id attachment in allAttachmentsOf(note, m)) [m refreshObject:attachment mergeChanges:NO];
+        @try {
+            for (id attachment in allAttachmentsOf(note, m)) [m refreshObject:attachment mergeChanges:NO];
+        } @finally {
+            m.stalenessInterval = previousStaleness;
+        }
         NSUInteger cleared = unmarkAttachments(note, m);
         if (cleared > 0) saveContext(m);
         NSUInteger left = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(markedAttachmentCount(fn, f)); }) unsignedIntegerValue];
@@ -4159,7 +4170,6 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         if (!sectionName.length) sectionName = normalizedParagraphTextForMatch([[targetBody string] substringWithRange:contentsRange]);
         if (minted) {
             replaceInNote(target, enclosingRange, paragraphWithStyleUUID(targetBody, enclosingRange, paraUUID, key));
-            saveContext(m);
         }
         NSString *inlineId = [[[NSUUID UUID] UUIDString] uppercaseString];
         createSectionLinkAttachment(source, m, inlineId, sectionName, token);
@@ -6100,10 +6110,10 @@ static NSDictionary *pruneOrphanTable(id note, NSManagedObjectContext *m, NSDict
 
 /// The color a stroke spec carries, clamped as the engine's fallback clamps it.
 static NSColor *drawingColorFromDict(NSDictionary *color) {
-    double red = [color[@"red"] doubleValue] / 255.0;
-    double green = [color[@"green"] doubleValue] / 255.0;
-    double blue = [color[@"blue"] doubleValue] / 255.0;
-    double rawAlpha = color[@"alpha"] ? [color[@"alpha"] doubleValue] : 1.0;
+    double red = [color[@"red"] isKindOfClass:[NSNumber class]] ? [color[@"red"] doubleValue] / 255.0 : 0.0;
+    double green = [color[@"green"] isKindOfClass:[NSNumber class]] ? [color[@"green"] doubleValue] / 255.0 : 0.0;
+    double blue = [color[@"blue"] isKindOfClass:[NSNumber class]] ? [color[@"blue"] doubleValue] / 255.0 : 0.0;
+    double rawAlpha = [color[@"alpha"] isKindOfClass:[NSNumber class]] ? [color[@"alpha"] doubleValue] : 1.0;
     CGFloat r = isfinite(red) ? fmin(1.0, fmax(0.0, red)) : 0.0;
     CGFloat g = isfinite(green) ? fmin(1.0, fmax(0.0, green)) : 0.0;
     CGFloat b = isfinite(blue) ? fmin(1.0, fmax(0.0, blue)) : 0.0;
@@ -6145,7 +6155,8 @@ static PKDrawing *pkDrawingFromBridgeStrokes(NSArray *strokes, NSUInteger *point
         if (!isfinite(width) || width <= 0 || width > 10000) width = 2.0;
         NSDictionary *colorValue = [stroke[@"color"] isKindOfClass:[NSDictionary class]] ? stroke[@"color"] : @{};
         NSColor *color = drawingColorFromDict(colorValue);
-        PKInk *ink = [[PKInk alloc] initWithInkType:drawingInkTypeFromName(stroke[@"inkType"]) color:color];
+        NSString *inkName = [stroke[@"inkType"] isKindOfClass:[NSString class]] ? stroke[@"inkType"] : nil;
+        PKInk *ink = [[PKInk alloc] initWithInkType:drawingInkTypeFromName(inkName) color:color];
         double strokeOpacity = [stroke[@"opacity"] isKindOfClass:[NSNumber class]] ? [stroke[@"opacity"] doubleValue] : color.alphaComponent;
         if (!isfinite(strokeOpacity)) strokeOpacity = color.alphaComponent;
         strokeOpacity = fmin(1.0, fmax(0.0, strokeOpacity));
@@ -6154,6 +6165,9 @@ static PKDrawing *pkDrawingFromBridgeStrokes(NSArray *strokes, NSUInteger *point
         for (NSUInteger i = 0; i < count; i++) {
             if (![points[i] isKindOfClass:[NSDictionary class]]) fail(@"invalid_drawing", @"drawing points must be objects");
             NSDictionary *pt = points[i];
+            if (![pt[@"x"] isKindOfClass:[NSNumber class]] || ![pt[@"y"] isKindOfClass:[NSNumber class]]) {
+                fail(@"invalid_drawing", @"drawing point coordinates must be numbers");
+            }
             double x = [pt[@"x"] doubleValue], y = [pt[@"y"] doubleValue];
             if (!isfinite(x) || !isfinite(y) || fabs(x) > 1000000 || fabs(y) > 1000000) {
                 fail(@"invalid_drawing", @"drawing coordinates are outside the supported range");
@@ -6246,7 +6260,10 @@ static void setDrawingInkFlags(id attachment, NSArray *strokes) {
     if (!model) return;
     BOOL needs2022 = NO, needs2023 = NO, needsSpring2024 = NO, needs2025 = NO;
     for (NSDictionary *stroke in strokes) {
-        NSString *ink = stroke[@"inkType"];
+        if (![stroke isKindOfClass:[NSDictionary class]]) continue;
+        id rawInk = stroke[@"inkType"];
+        if (![rawInk isKindOfClass:[NSString class]]) continue;
+        NSString *ink = rawInk;
         if ([ink isEqualToString:@"com.apple.ink.monoline"] || [ink isEqualToString:@"com.apple.ink.fountainPen"]) needs2022 = YES;
         if ([ink isEqualToString:@"com.apple.ink.watercolor"] || [ink isEqualToString:@"com.apple.ink.crayon"]) needs2023 = YES;
         if ([ink isEqualToString:@"com.apple.ink.reed"]) { needsSpring2024 = YES; needs2025 = YES; }

@@ -196,9 +196,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             var storeName: String?
             var indexPresent = false
             do {
-                let root = try self.resolveBookmarkURL() ?? self.mailDirectoryURL
+                let (root, isStale) = try self.resolveBookmarkURL() ?? (self.mailDirectoryURL, false)
                 let location = try self.withSecurityScopedAccess(root) { root in
-                    try self.store(for: root).location()
+                    if isStale {
+                        self.directoryGrant.renewIfStale(root, isStale: isStale)
+                    }
+                    return try self.store(for: root).location()
                 }
                 indexPresent = FileManager.default.fileExists(atPath: location.indexURL.path)
                 storeName = location.versionURL.lastPathComponent
@@ -2932,9 +2935,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         mailboxes: [Envelope.Mailbox]
     ) -> (directory: MailAccountDirectory?, unavailable: String?) {
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
             let versionURL = try withSecurityScopedAccess(root) { root in
-                try store(for: root).location().versionURL
+                if isStale {
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
+                return try store(for: root).location().versionURL
             }
             let descriptors = mailboxes.map {
                 MailMailboxDescriptor(accountID: $0.account?.id, url: $0.url, name: $0.name, role: $0.role)
@@ -5291,8 +5297,8 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// Runs `mail_draft_create` end to end.
     func createDraft(request: MailDraftFields, attachments: [MailAttachmentSpec]) async throws -> Value {
         let since = Date()
-        let findDraft: (String, Date) async -> String? = { _, _ in
-            await self.draftMessageID(subject: request.subject ?? "", since: since)
+        let findDraft: (String, Date) async -> String? = { subject, _ in
+            await self.draftMessageID(subject: subject, since: since)
         }
         return try await MailDraftWrites.create(
             runner: scriptRunner,
@@ -5434,8 +5440,11 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         // Status checks must not join Mail's SQLite locking protocol.
         // Schema and journal checks belong to explicit read requests.
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
             return try withSecurityScopedAccess(root) { root in
+                if isStale {
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
                 let location = try store(for: root).location()
                 return FileManager.default.isReadableFile(atPath: location.indexURL.path)
             }
@@ -5463,12 +5472,16 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// or at the default path when nothing is bookmarked.
     private func withStore<T>(_ operation: (Envelope.Store) async throws -> T) async throws -> T {
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
 
             // Each store call finishes its database and file work before it returns,
             // so the grant must stay open until the operation returns.
             return try await withSecurityScopedAccess(root) { root in
-                try await operation(store(for: root))
+                if isStale {
+                    log.debug("Renewing the stale Mail folder bookmark")
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
+                return try await operation(store(for: root))
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -5487,8 +5500,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         _ operation: (MailIndexReader, Envelope.Store) throws -> T
     ) throws -> T {
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
             return try withSecurityScopedAccess(root) { root in
+                if isStale {
+                    log.debug("Renewing the stale Mail folder bookmark")
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
                 let store = self.store(for: root)
                 let location = try store.location()
                 let reader = try MailIndexReader(indexURL: location.indexURL)
@@ -5506,8 +5523,12 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         _ operation: (MailIndexReader, Envelope.Store) async throws -> T
     ) async throws -> T {
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
             return try await withSecurityScopedAccess(root) { root in
+                if isStale {
+                    log.debug("Renewing the stale Mail folder bookmark")
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
                 let store = self.store(for: root)
                 let location = try store.location()
                 let reader = try MailIndexReader(indexURL: location.indexURL)
@@ -5528,9 +5549,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// `mail_data_dir` rule over the store the bookmark names.
     private func withMailData<T>(_ operation: (URL) throws -> T) throws -> T {
         do {
-            let root = try resolveBookmarkURL() ?? mailDirectoryURL
+            let (root, isStale) = try resolveBookmarkURL() ?? (mailDirectoryURL, false)
             return try withSecurityScopedAccess(root) { root in
-                try operation(mailDataURL(for: root))
+                if isStale {
+                    log.debug("Renewing the stale Mail folder bookmark")
+                    directoryGrant.renewIfStale(root, isStale: isStale)
+                }
+                return try operation(mailDataURL(for: root))
             }
         } catch {
             throw MailToolError(underlying: error)
@@ -5561,18 +5586,13 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
     /// stays read-only (and keeps reading), a read-write grant stays read-write.
     /// Resolution options are the same for both levels; the bookmark data
     /// itself encodes which scope it opens.
-    private func resolveBookmarkURL() throws -> URL? {
+    private func resolveBookmarkURL() throws -> (URL, Bool)? {
         guard directoryGrant.hasGrant else {
             return nil
         }
 
         do {
-            let (url, isStale) = try directoryGrant.resolvedURL()
-            if isStale {
-                log.debug("Renewing the stale Mail folder bookmark")
-                directoryGrant.renewIfStale(url, isStale: isStale)
-            }
-            return url
+            return try directoryGrant.resolvedURL()
         } catch {
             log.error("Failed to resolve the Mail folder bookmark: \(error.localizedDescription)")
             throw MailError.accessExpired
@@ -6123,7 +6143,7 @@ enum MailAccountsDirectory {
             components.scheme?.lowercased() == "file"
         else { return nil }
         let segments = decodedSegments(ofURL: url)
-        if let host = components.host, !host.isEmpty {
+        if let host = components.host, !host.isEmpty, host.lowercased() != "localhost" {
             return (host.removingPercentEncoding ?? host, segments.map(stripMboxSuffix))
         }
         if let marker = segments.lastIndex(where: isVersionSegment), segments.count > marker + 1 {
@@ -10497,9 +10517,8 @@ enum MailIndexQuery {
         let temporary =
             schema.hasColumn("message_global_data", "category_is_temporary")
             ? "SUM(CASE WHEN mgd.category_is_temporary = 1 THEN 1 ELSE 0 END)" : "0"
-        let subcategory =
-            schema.hasColumn("message_global_data", "model_subcategory")
-            ? "mgd.model_subcategory" : "NULL"
+        let hasSubcategory = schema.hasColumn("message_global_data", "model_subcategory")
+        let subcategory = hasSubcategory ? "mgd.model_subcategory" : "NULL"
         var sql =
             "SELECT mgd.model_category AS model_category, \(subcategory) AS model_subcategory, "
             + "\(highImpact) AS high_impact, \(temporary) AS temporary, COUNT(*) AS count "
@@ -10507,7 +10526,8 @@ enum MailIndexQuery {
         if !clauses.isEmpty {
             sql += " WHERE \(clauses.joined(separator: " AND "))"
         }
-        sql += " GROUP BY mgd.model_category, mgd.model_subcategory ORDER BY mgd.model_category, mgd.model_subcategory"
+        let groupBy = hasSubcategory ? "mgd.model_category, mgd.model_subcategory" : "mgd.model_category"
+        sql += " GROUP BY \(groupBy) ORDER BY \(groupBy)"
         return Built(sql: sql, bindings: bindings)
     }
 }
@@ -11563,15 +11583,14 @@ final class MailIndexReader {
             schema.hasColumn("recipients", "address")
         else { return [] }
         let positionColumn = schema.hasColumn("recipients", "position") ? "r.position" : "0"
-        let commentJoin =
-            schema.hasTable("addresses") && schema.hasColumn("addresses", "comment")
-                && schema.hasColumn("addresses", "address")
-            ? "LEFT JOIN addresses a ON a.ROWID = r.address" : ""
-        let commentColumn = commentJoin.isEmpty ? "NULL" : "a.comment"
+        let hasAddresses = schema.hasTable("addresses") && schema.hasColumn("addresses", "address")
+        let addressJoin = hasAddresses ? "LEFT JOIN addresses a ON a.ROWID = r.address" : ""
+        let addressColumn = hasAddresses ? "a.address" : "NULL"
+        let commentColumn = hasAddresses && schema.hasColumn("addresses", "comment") ? "a.comment" : "NULL"
         let dicts = try query(
             """
-            SELECT r.type AS type, \(positionColumn) AS position, a.address AS address, \
-            \(commentColumn) AS comment FROM recipients r \(commentJoin) \
+            SELECT r.type AS type, \(positionColumn) AS position, \(addressColumn) AS address, \
+            \(commentColumn) AS comment FROM recipients r \(addressJoin) \
             WHERE r.message = ? ORDER BY position
             """,
             [.integer(messageRowID)]
@@ -11689,14 +11708,19 @@ final class MailIndexReader {
         var bindings: [MailIndexBinding] = []
         var whereClause = ""
         if let search, !search.isEmpty {
-            let needle = "%\(search)%"
+            let escaped =
+                search
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            let needle = "%\(escaped)%"
             var likes: [String] = []
             for column in ["address_comment", "domain", "localized_brand_name", "name"]
             where schema.hasColumn("businesses", column) {
-                likes.append("COALESCE(\(column), '') LIKE ?")
+                likes.append("COALESCE(\(column), '') LIKE ? ESCAPE '\\'")
                 bindings.append(.text(needle))
             }
-            likes.append("CAST(ROWID AS TEXT) LIKE ?")
+            likes.append("CAST(ROWID AS TEXT) LIKE ? ESCAPE '\\'")
             bindings.append(.text(needle))
             whereClause = " WHERE (" + likes.joined(separator: " OR ") + ")"
         }
@@ -11722,9 +11746,14 @@ final class MailIndexReader {
         var bindings: [MailIndexBinding] = []
         var join = ""
         if let search, !search.isEmpty {
-            let needle = "%\(search)%"
+            let escaped =
+                search
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "%", with: "\\%")
+                .replacingOccurrences(of: "_", with: "\\_")
+            let needle = "%\(escaped)%"
             if schema.hasColumn("senders", "contact_identifier") {
-                clauses.append("COALESCE(senders.contact_identifier, '') LIKE ?")
+                clauses.append("COALESCE(senders.contact_identifier, '') LIKE ? ESCAPE '\\'")
                 bindings.append(.text(needle))
             }
             if schema.hasTable("sender_addresses"), schema.hasTable("addresses"),
@@ -11735,10 +11764,10 @@ final class MailIndexReader {
                 join =
                     " LEFT JOIN sender_addresses sa ON sa.sender = senders.ROWID"
                     + " LEFT JOIN addresses a ON a.ROWID = sa.address"
-                clauses.append("COALESCE(a.address, '') LIKE ?")
+                clauses.append("COALESCE(a.address, '') LIKE ? ESCAPE '\\'")
                 bindings.append(.text(needle))
                 if schema.hasColumn("addresses", "comment") {
-                    clauses.append("COALESCE(a.comment, '') LIKE ?")
+                    clauses.append("COALESCE(a.comment, '') LIKE ? ESCAPE '\\'")
                     bindings.append(.text(needle))
                 }
             }
@@ -11905,84 +11934,6 @@ final class MailIndexReader {
         case .double(let number): .double(number)
         case .text(let text): .string(text)
         case .blob(let data): .string(data.base64EncodedString())
-        }
-    }
-
-    /// The businesses Mail recognizes (`cmd_businesses` in the engine's
-    /// commands_intel.py), searched over the brand columns it searches and
-    /// paged as it pages. An absent table reads as no businesses.
-    func businesses(search: String?, limit: Int, offset: Int) throws -> [[String: Value]] {
-        guard schema.hasTable("businesses") else { return [] }
-        let columns = ["address_comment", "domain", "localized_brand_name", "name"]
-            .filter { schema.hasColumn("businesses", $0) }
-        var sql = "SELECT ROWID AS _rowid, * FROM businesses"
-        var bindings: [MailIndexBinding] = []
-        if let search, !search.isEmpty {
-            let needle = "%\(search)%"
-            var clauses = columns.map { "COALESCE(\($0), '') LIKE ?" }
-            clauses.append("CAST(ROWID AS TEXT) LIKE ?")
-            sql += " WHERE " + clauses.joined(separator: " OR ")
-            bindings = clauses.map { _ in MailIndexBinding.text(needle) }
-        }
-        sql += " ORDER BY ROWID LIMIT ? OFFSET ?"
-        bindings.append(.integer(Int64(limit)))
-        bindings.append(.integer(Int64(offset)))
-        return try query(sql, bindings).map { row in
-            var object: [String: Value] = row.mapValues(Self.value(from:))
-            let rowID = object.removeValue(forKey: "_rowid")
-            if object["id"] == nil || object["id"] == .null {
-                object["id"] = rowID ?? .null
-            }
-            return object
-        }
-    }
-
-    /// The senders Mail categorized (`cmd_senders` in the engine's
-    /// commands_intel.py): every senders row, with its bucket and whether
-    /// the categorization was the person's own. A search also matches the
-    /// sender addresses joined through sender_addresses, when this store
-    /// records them. An absent table reads as no senders.
-    func senders(search: String?, limit: Int, offset: Int) throws -> [[String: Value]] {
-        guard schema.hasTable("senders") else { return [] }
-        var sql = "SELECT senders.ROWID AS _rowid, senders.* FROM senders"
-        var bindings: [MailIndexBinding] = []
-        if let search, !search.isEmpty {
-            let needle = "%\(search)%"
-            var clauses: [String] = []
-            if schema.hasColumn("senders", "contact_identifier") {
-                clauses.append("COALESCE(senders.contact_identifier, '') LIKE ?")
-                bindings.append(.text(needle))
-            }
-            if schema.hasTable("sender_addresses"), schema.hasTable("addresses") {
-                sql +=
-                    " LEFT JOIN sender_addresses sa ON sa.sender = senders.ROWID"
-                    + " LEFT JOIN addresses a ON a.ROWID = sa.address"
-                clauses.append("COALESCE(a.address, '') LIKE ?")
-                clauses.append("COALESCE(a.comment, '') LIKE ?")
-                bindings.append(.text(needle))
-                bindings.append(.text(needle))
-            }
-            if !clauses.isEmpty {
-                sql =
-                    "SELECT DISTINCT senders.ROWID AS _rowid, senders.* FROM senders"
-                    + String(sql.dropFirst("SELECT senders.ROWID AS _rowid, senders.* FROM senders".count))
-                sql += " WHERE " + clauses.joined(separator: " OR ")
-            }
-        }
-        sql += " ORDER BY senders.ROWID LIMIT ? OFFSET ?"
-        bindings.append(.integer(Int64(limit)))
-        bindings.append(.integer(Int64(offset)))
-        return try query(sql, bindings).map { row in
-            var object: [String: Value] = row.mapValues(Self.value(from:))
-            let rowID = object.removeValue(forKey: "_rowid")
-            if object["id"] == nil || object["id"] == .null {
-                object["id"] = rowID ?? .null
-            }
-            object["bucket"] = object["bucket"] ?? .null
-            if object["userInitiated"] == nil {
-                object["userInitiated"] = object["user_initiated"] ?? .null
-            }
-            return object
         }
     }
 
@@ -14128,13 +14079,31 @@ enum MailScript {
         on trimText(theText)
             set theText to theText as text
             repeat while (count of theText) > 0 and (character 1 of theText is " " or character 1 of theText is tab)
-                set theText to text 2 thru -1 of theText
+                if (count of theText) is 1 then
+                    set theText to ""
+                else
+                    set theText to text 2 thru -1 of theText
+                end if
             end repeat
             repeat while (count of theText) > 0 and (last character of theText is " " or last character of theText is tab)
-                set theText to text 1 thru -2 of theText
+                if (count of theText) is 1 then
+                    set theText to ""
+                else
+                    set theText to text 1 thru -2 of theText
+                end if
             end repeat
             return theText
         end trimText
+
+        on extractAngleAddress(s)
+            set s to s as text
+            set lt to offset of "<" in s
+            if lt > 0 then
+                set gt to offset of ">" in s
+                if gt > lt then return text (lt + 1) thru (gt - 1) of s
+            end if
+            return s
+        end extractAngleAddress
 
         on mailboxOf(accountName, pathText)
             tell application "Mail"
@@ -14156,13 +14125,7 @@ enum MailScript {
                     return ""
                 end try
                 if s is missing value then return ""
-                set s to s as text
-                set lt to offset of "<" in s
-                if lt > 0 then
-                    set gt to offset of ">" in s
-                    if gt > lt then return text (lt + 1) thru (gt - 1) of s
-                end if
-                return s
+                return my extractAngleAddress(s as text)
             end tell
         end senderAddressOf
 
@@ -14195,7 +14158,12 @@ enum MailScript {
                     if collecting then set result to result & " " & my trimText(para)
                 else if para starts with headerName & ":" then
                     set collecting to true
-                    set result to my trimText(text ((count of headerName) + 2) thru -1 of para)
+                    set prefixLen to (count of headerName) + 1
+                    if (count of para) > prefixLen then
+                        set result to my trimText(text (prefixLen + 1) thru -1 of para)
+                    else
+                        set result to ""
+                    end if
                 else
                     set collecting to false
                 end if
@@ -14212,7 +14180,7 @@ enum MailScript {
                 if foundSender is not expSender then set ok to false
                 set d to date received of theMessage
                 if (year of d) is not (expYear as integer) then set ok to false
-                if (month of d) is not (expMonth as integer) then set ok to false
+                if ((month of d) as integer) is not (expMonth as integer) then set ok to false
                 if (day of d) is not (expDay as integer) then set ok to false
                 if (hours of d) is not (expHour as integer) then set ok to false
                 if (minutes of d) is not (expMinute as integer) then set ok to false
@@ -14277,7 +14245,7 @@ enum MailScript {
                         set end of out to my subjectOf(m)
                         set end of out to my senderAddressOf(m)
                         set end of out to (year of d) as text
-                        set end of out to (month of d) as text
+                        set end of out to ((month of d) as integer) as text
                         set end of out to (day of d) as text
                         set end of out to (hours of d) as text
                         set end of out to (minutes of d) as text
@@ -14376,12 +14344,12 @@ enum MailScript {
                 set indexOfPart to 1
                 repeat with partName in parts
                     set partNameText to partName as text
-                    set exists to false
+                    set mailboxExists to false
                     try
                         set testMb to mailbox partNameText of cur
-                        set exists to true
+                        set mailboxExists to true
                     end try
-                    if exists then
+                    if mailboxExists then
                         set cur to mailbox partNameText of cur
                         if indexOfPart is (count of parts) then set wasCreated to false
                     else
@@ -14451,14 +14419,14 @@ enum MailScript {
                 end try
                 set atts to {}
                 try
-                    repeat with at in attachments of theMessage
+                    repeat with att in attachments of theMessage
                         set attName to ""
                         try
-                            set attName to name of at
+                            set attName to name of att
                         end try
                         if attName is "" then
                             try
-                                set attName to (file name of at) as text
+                                set attName to (file name of att) as text
                             end try
                         end if
                         set end of atts to attName
@@ -14482,6 +14450,9 @@ enum MailScript {
                 end if
                 my addRecipients(m, toList, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                try
+                    save m
+                end try
                 set f to my outgoingFields(m)
                 return {"ok"} & f
             end tell
@@ -14541,6 +14512,9 @@ enum MailScript {
                 if replyAllFlag then my removeRecipients(m, excludeList)
                 my addRecipients(m, {}, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                try
+                    save m
+                end try
                 set f to my outgoingFields(m)
                 return {"ok"} & f
             end tell
@@ -14557,6 +14531,9 @@ enum MailScript {
                 if setContentFlag then set content of m to contentText
                 my addRecipients(m, toList, ccList, bccList)
                 my attachFiles(m, attachPaths)
+                try
+                    save m
+                end try
                 set f to my outgoingFields(m)
                 return {"ok"} & f
             end tell
@@ -16118,11 +16095,22 @@ enum MailDraftWrites {
             sourceKey: nil
         )
         if let requestID = fields.requestID {
-            if case .replay(let payload) = try requestStore.begin(
-                requestID: requestID,
-                fingerprint: fingerprint,
-                sourceKey: nil
-            ) {
+            let cachedReplay: Value?
+            do {
+                if case .replay(let payload) = try requestStore.begin(
+                    requestID: requestID,
+                    fingerprint: fingerprint,
+                    sourceKey: nil
+                ) {
+                    cachedReplay = payload
+                } else {
+                    cachedReplay = nil
+                }
+            } catch {
+                cleanup(stage.directory)
+                throw error
+            }
+            if let payload = cachedReplay {
                 cleanup(stage.directory)
                 return replayed(payload)
             }
@@ -16191,6 +16179,10 @@ enum MailDraftWrites {
                 "variables": .array(built.templateVariables.map(Value.string)),
             ]
         }
+        if !warnings.isEmpty {
+            payload["status"] = .string("partial")
+            payload["warnings"] = .array(warnings.map(Value.string))
+        }
         if let requestID = fields.requestID {
             payload["requestId"] = .string(requestID)
             if !finishClaim(
@@ -16200,10 +16192,8 @@ enum MailDraftWrites {
                 warnings: &warnings
             ) {
                 payload["status"] = .string("partial")
+                payload["warnings"] = .array(warnings.map(Value.string))
             }
-        }
-        if !warnings.isEmpty {
-            payload["warnings"] = .array(warnings.map(Value.string))
         }
         cleanup(stage.directory)
         return .object(payload)
@@ -16287,11 +16277,22 @@ enum MailDraftWrites {
             sourceKey: snapshot.sourceKey
         )
         if let requestID {
-            if case .replay(let payload) = try requestStore.begin(
-                requestID: requestID,
-                fingerprint: fingerprint,
-                sourceKey: snapshot.sourceKey
-            ) {
+            let cachedReplay: Value?
+            do {
+                if case .replay(let payload) = try requestStore.begin(
+                    requestID: requestID,
+                    fingerprint: fingerprint,
+                    sourceKey: snapshot.sourceKey
+                ) {
+                    cachedReplay = payload
+                } else {
+                    cachedReplay = nil
+                }
+            } catch {
+                cleanup(stage.directory)
+                throw error
+            }
+            if let payload = cachedReplay {
                 cleanup(stage.directory)
                 return replayed(payload)
             }
@@ -16363,6 +16364,10 @@ enum MailDraftWrites {
             "attachments": .array(decoded.map(\.reportValue)),
         ]
         payload["draftId"] = await findDraftID(readBack.subject, startedAt).map(Value.string) ?? .null
+        if !warnings.isEmpty {
+            payload["status"] = .string("partial")
+            payload["warnings"] = .array(warnings.map(Value.string))
+        }
         if let requestID {
             payload["requestId"] = .string(requestID)
             if !finishClaim(
@@ -16372,14 +16377,8 @@ enum MailDraftWrites {
                 warnings: &warnings
             ) {
                 payload["status"] = .string("partial")
-            } else if !warnings.isEmpty {
-                payload["status"] = .string("partial")
+                payload["warnings"] = .array(warnings.map(Value.string))
             }
-        } else if !warnings.isEmpty {
-            payload["status"] = .string("partial")
-        }
-        if !warnings.isEmpty {
-            payload["warnings"] = .array(warnings.map(Value.string))
         }
         cleanup(stage.directory)
         return .object(payload)
@@ -16462,11 +16461,22 @@ enum MailDraftWrites {
             sourceKey: snapshot.sourceKey
         )
         if let requestID {
-            if case .replay(let payload) = try requestStore.begin(
-                requestID: requestID,
-                fingerprint: fingerprint,
-                sourceKey: snapshot.sourceKey
-            ) {
+            let cachedReplay: Value?
+            do {
+                if case .replay(let payload) = try requestStore.begin(
+                    requestID: requestID,
+                    fingerprint: fingerprint,
+                    sourceKey: snapshot.sourceKey
+                ) {
+                    cachedReplay = payload
+                } else {
+                    cachedReplay = nil
+                }
+            } catch {
+                cleanup(stage.directory)
+                throw error
+            }
+            if let payload = cachedReplay {
                 cleanup(stage.directory)
                 return replayed(payload)
             }
@@ -16576,6 +16586,10 @@ enum MailDraftWrites {
             "attachments": .array(attachmentRows),
         ]
         payload["draftId"] = await findDraftID(readBack.subject, startedAt).map(Value.string) ?? .null
+        if !warnings.isEmpty {
+            payload["status"] = .string("partial")
+            payload["warnings"] = .array(warnings.map(Value.string))
+        }
         if let requestID {
             payload["requestId"] = .string(requestID)
             if !finishClaim(
@@ -16585,14 +16599,8 @@ enum MailDraftWrites {
                 warnings: &warnings
             ) {
                 payload["status"] = .string("partial")
-            } else if !warnings.isEmpty {
-                payload["status"] = .string("partial")
+                payload["warnings"] = .array(warnings.map(Value.string))
             }
-        } else if !warnings.isEmpty {
-            payload["status"] = .string("partial")
-        }
-        if !warnings.isEmpty {
-            payload["warnings"] = .array(warnings.map(Value.string))
         }
         cleanup(stage.directory)
         return .object(payload)

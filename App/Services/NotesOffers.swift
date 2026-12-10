@@ -190,7 +190,8 @@ enum NotesOffers {
             case .folders: return "notes_folders"
             case .doctor: return "notes_status"
             case .note: return "notes_read"
-            case .folder: return "notes_query_workspace"
+            case .folder(let identifier):
+                return Int(identifier) != nil ? "notes_query_workspace" : "notes_fetch"
             }
         }
 
@@ -198,7 +199,15 @@ enum NotesOffers {
             switch self {
             case .folders, .doctor: return [:]
             case .note(let identifier): return ["id": .string(identifier)]
-            case .folder(let identifier): return ["folder_identifier": .string(identifier)]
+            case .folder(let identifier):
+                if let folderID = Int(identifier) {
+                    return [
+                        "operation": .string("list"),
+                        "view": .string("folder"),
+                        "folderId": .int(folderID),
+                    ]
+                }
+                return ["folder": .string(identifier)]
             }
         }
     }
@@ -224,17 +233,19 @@ enum NotesOffers {
 
     /// Maps a completion reference and argument name to the native Notes tool that supplies values.
     static func completionTool(for ref: CompletionReference, argumentName: String) -> String? {
-        let isNotesOffer: Bool
         switch ref {
         case .prompt(let promptRef):
-            isNotesOffer = promptNeeds(promptRef.name) != nil
+            guard promptNeeds(promptRef.name) != nil else { return nil }
         case .resource(let resourceRef):
-            isNotesOffer =
+            if resourceRef.uri == folderTemplate, argumentName == "identifier" {
+                return "notes_folders"
+            }
+            guard
                 resourceRef.uri == noteTemplate
-                || resourceRef.uri == folderTemplate
-                || resourceKind(for: resourceRef.uri) != nil
+                    || resourceRef.uri == folderTemplate
+                    || resourceKind(for: resourceRef.uri) != nil
+            else { return nil }
         }
-        guard isNotesOffer else { return nil }
 
         switch argumentName {
         case "folder", "parent":
@@ -257,20 +268,24 @@ enum NotesOffers {
     ) -> Complete.Result {
         var candidates: [String] = []
         switch argumentName {
-        case "folder", "parent":
+        case "folder", "parent", "identifier":
             candidates = collectStrings(
                 from: value,
-                arrayKeys: ["folders", "items"],
+                arrayKeys: ["itemListElement", "folders", "items"],
                 itemKeys: ["name", "identifier"]
             )
         case "account":
             candidates = collectStrings(
                 from: value,
-                arrayKeys: ["accounts", "items"],
+                arrayKeys: ["itemListElement", "accounts", "items"],
                 itemKeys: ["name", "identifier"]
             )
         case "tag", "tags":
-            candidates = collectStrings(from: value, arrayKeys: ["tags", "items"], itemKeys: ["tag", "name"])
+            candidates = collectStrings(
+                from: value,
+                arrayKeys: ["itemListElement", "tags", "items"],
+                itemKeys: ["tag", "name"]
+            )
         default:
             candidates = []
         }

@@ -1567,8 +1567,10 @@ actor RemoteAccessServer {
 
     private func closeSessions(where predicate: (Session) -> Bool) async {
         let closing = sessions.filter { predicate($0.value) }
-        for (id, session) in closing {
+        for id in closing.keys {
             sessions.removeValue(forKey: id)
+        }
+        for (_, session) in closing {
             await session.transport.disconnect()
             await session.server.stop()
         }

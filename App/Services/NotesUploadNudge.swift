@@ -149,14 +149,17 @@ actor NotesUploadNudge {
 
     private func runRounds() async {
         while !Task.isCancelled {
-            guard !written.isEmpty, await environment.isNotesRunning(),
-                let pending = await environment.pendingNoteIDs(written)
+            let snapshot = written
+            guard !snapshot.isEmpty, await environment.isNotesRunning(),
+                let pending = await environment.pendingNoteIDs(snapshot),
+                !Task.isCancelled
             else { return }
             // A note that no longer waits starts again with a clean count.
             attempts = attempts.filter { pending.contains($0.key) }
             let ids = Self.plan(notesRunning: true, pending: pending, attempts: attempts)
             guard !ids.isEmpty else {
-                written.removeAll()
+                let checked = Set(snapshot)
+                written.removeAll { checked.contains($0) }
                 return
             }
             roundsRun += 1
@@ -311,6 +314,18 @@ extension NotesUploadNudge {
             let pause = min(options.wait, options.timeout)
             try await environment.sleep(pause)
             elapsed += pause
+            pendingIDs = try await pending()
+            if pendingIDs.isEmpty {
+                return SyncNudgeOutcome(
+                    status: SyncNudgeOutcome.uploaded,
+                    touchedIDs: touched,
+                    pendingIDs: [],
+                    touchRounds: rounds
+                )
+            }
+            if elapsed < options.timeout {
+                await touchRound(pendingIDs)
+            }
         }
         let poll = options.pollInterval > .zero ? options.pollInterval : .seconds(1)
         while elapsed < options.timeout {
@@ -406,7 +421,12 @@ enum NotesSyncPush {
                         message: "Notes is not running, so there is nothing to relaunch."
                     )
                 }
-                _ = notes.terminate()
+                guard notes.terminate() else {
+                    throw NotesPrivate.Failure(
+                        code: "notes_quit_refused",
+                        message: "macOS refused to quit Notes, so it was not relaunched."
+                    )
+                }
             },
             launchNotes: {
                 guard
@@ -693,7 +713,9 @@ enum NotesSyncPush {
             }
             return result
         } catch is CancellationError {
-            if quitAttempted, !(await environment.isNotesRunning()) {
+            if quitAttempted {
+                // Notes may still be in the middle of terminating when cancelled; relaunch
+                // unconditionally so a cancelled sync push never leaves Notes closed.
                 do {
                     try await Task.detached { try await environment.launchNotes() }.value
                 } catch {

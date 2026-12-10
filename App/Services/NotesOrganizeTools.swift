@@ -498,7 +498,6 @@ enum NotesOrganizeTools {
                             maximum: NotesOrganizeInput.maximumBatch
                         ),
                     ],
-                    required: ["format"],
                     additionalProperties: false
                 ),
                 annotations: .init(title: "Export Notes", readOnlyHint: true, openWorldHint: false)
@@ -1985,7 +1984,7 @@ enum NotesOrganizeTools {
                     if inDownloads {
                         return try await withDownloadsGrant(downloadsGrant) { folder in
                             let path = try NotesAttachmentFolder.resolveNew(validated, in: folder)
-                            guard !FileManager.default.fileExists(atPath: path) else {
+                            guard !NotesAttachmentFolder.entryExists(atPath: path) else {
                                 throw NotesWriteError.invalid("a file already exists at path")
                             }
                             let saved = try await saveAttachmentFile(
@@ -1998,7 +1997,7 @@ enum NotesOrganizeTools {
                         }
                     }
                     let path = try NotesAttachmentFolder.resolveNew(validated, in: attachmentFolder)
-                    guard !FileManager.default.fileExists(atPath: path) else {
+                    guard !NotesAttachmentFolder.entryExists(atPath: path) else {
                         throw NotesWriteError.invalid("a file already exists at path")
                     }
                     let saved = try await saveAttachmentFile(id: id, attachment: attachment, path: path, runner: runner)
@@ -2086,7 +2085,6 @@ enum NotesOrganizeTools {
                             maximum: NotesExportLimits.maximumNotes
                         ),
                     ],
-                    required: ["format"],
                     additionalProperties: false
                 ),
                 annotations: .init(
@@ -2799,6 +2797,12 @@ enum NotesAttachmentFolder {
         return resolved
     }
 
+    /// Returns true if any directory entry (including a dangling symlink) exists at `path`.
+    static func entryExists(atPath path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0
+    }
+
     /// The path of a file to create, or throws when it would land outside `folder`.
     /// The folder that holds it is resolved, so a symbolic link in the way is followed and judged.
     static func resolveNew(_ path: String, in folder: URL = defaultURL) throws -> String {
@@ -2808,7 +2812,13 @@ enum NotesAttachmentFolder {
         guard !name.isEmpty, name != ".", name != ".." else { throw outside(folder) }
         let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
         guard parent == root || parent.hasPrefix(root + "/") else { throw outside(folder) }
-        return URL(fileURLWithPath: parent).appendingPathComponent(name).path
+        let candidate = URL(fileURLWithPath: parent).appendingPathComponent(name).path
+        // Reject symlinks (including dangling ones) at the target path itself.
+        var st = stat()
+        if lstat(candidate, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+            throw outside(folder)
+        }
+        return candidate
     }
 
     private static func outside(_ folder: URL) -> NotesWriteError {
