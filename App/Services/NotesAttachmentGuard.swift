@@ -97,7 +97,7 @@ enum NotesAttachmentTable {
 
         let folderQuery = """
             SELECT f.ZFOLDERTYPE, f.ZPARENT FROM ZICCLOUDSYNCINGOBJECT n
-            JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
+            LEFT JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
             WHERE n.Z_PK = ? AND n.Z_ENT = (SELECT Z_ENT FROM Z_PRIMARYKEY WHERE Z_NAME = 'ICNote')
             """
         var exists = false
@@ -105,7 +105,7 @@ enum NotesAttachmentTable {
         var parent: Int64?
         try run(connection, folderQuery, [notePrimaryKey]) { statement in
             exists = true
-            folderType = sqlite3_column_int64(statement, 0)
+            folderType = sqlite3_column_type(statement, 0) == SQLITE_NULL ? 0 : sqlite3_column_int64(statement, 0)
             parent = sqlite3_column_type(statement, 1) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, 1)
         }
         var trashed = exists && folderType == 1

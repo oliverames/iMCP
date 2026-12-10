@@ -30,6 +30,13 @@ enum NotesOrganizeTools {
         "notes_delete_saved_search", "notes_save_template", "notes_delete_template",
     ]
 
+    /// The subset of `writeToolNames` that support `dryRun: true` previews and remain offered
+    /// as read-only preview tools while "Allow tools that make changes" is off, matching
+    /// `NotesPrivateTools`.
+    static let dryRunWriteToolNames: Set<String> = [
+        "notes_delete", "notes_move", "notes_batch_delete", "notes_batch_move", "notes_add_attachment",
+    ]
+
     /// The tools that only look, which need the person's permission to use the Notes app and nothing else.
     static let readToolNames: Set<String> = [
         "notes_get", "notes_list_recent", "notes_selected", "notes_folder_tree", "notes_default_location",
@@ -976,6 +983,21 @@ enum NotesOrganizeTools {
             )
         let hashValue: JSONSchema =
             .string(description: "The contentHash that notes_get returned for the text that you are changing")
+        // Like `NotesPrivateTools`, write tools that support `dryRun: true` stay offered as
+        // read-only preview tools when "Allow tools that make changes" is off, and refuse actual
+        // mutations in their handler.
+        let dryRunOnly = !isEnabled()
+        let dryRunOnlyNotice =
+            dryRunOnly
+            ? " \"Allow tools that make changes\" is off, so only a dry run (dryRun: true) can be used now."
+            : ""
+        let requireWriteAllowed: @Sendable (Bool) throws -> Void = { dryRun in
+            guard !dryRun else { return }
+            if dryRunOnly {
+                try NotesWriteTools.requireEnabled(false)
+            }
+            try NotesWriteTools.requireEnabled(isEnabled())
+        }
         return [
             Tool(
                 name: "notes_update",
@@ -1142,7 +1164,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_delete",
                 description:
-                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. \(changesNotice)",
+                    "Move a note to Recently Deleted in the Notes app, from which it can be restored for about 30 days. Nothing is erased for good. It is refused unless expectedContentHash is the contentHash of the note's current text; only a note locked with a password, which has none, is deleted without it. With dryRun, nothing is deleted: the result carries revisionBefore, and passing it back deletes the note only if it still has that text (and is still in folderIdentifier, when given) — the guarded two-step the Notes engine's notes_preview_trash and notes_trash take. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1180,16 +1202,16 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(
                     title: "Delete Note",
-                    readOnlyHint: false,
-                    destructiveHint: true,
+                    readOnlyHint: dryRunOnly,
+                    destructiveHint: !dryRunOnly,
                     openWorldHint: false
                 )
             ) { arguments in
-                try NotesWriteTools.requireEnabled(isEnabled())
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                try requireWriteAllowed(dryRun)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let expectedArgument = try string("expectedContentHash", in: arguments)
-                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
                 let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
                 let folderIdentifier =
                     try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
@@ -1267,7 +1289,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_move",
                 description:
-                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded); unguarded can't be combined with dryRun or revisionBefore. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)",
+                    "Move a note into a folder that exists. The note's ids can change when it moves to another account, so use the ids in the result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (as notes_recover does, which needs Private Notes features), because Notes marks the attachments of a note that scripting moves out and removes them when it quits; that takes about 30 seconds and the destination must be in the note's own account. For any other note with attachments, their details are saved first (attachmentBackup) and checked afterwards, and an error says if one was lost. With dryRun, nothing moves: the result carries revisionBefore, and passing it back moves the note only if it is still in the same folder with the same text. folderIdentifier additionally refuses unless the note is still in that folder. Without either, the move is unguarded, as passing unguarded: true also says (the Notes engine's --unguarded); unguarded can't be combined with dryRun or revisionBefore. This is the guarded two-step the Notes engine's notes_move_reviewed takes. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1311,12 +1333,13 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(
                     title: "Move Note",
-                    readOnlyHint: false,
+                    readOnlyHint: dryRunOnly,
                     destructiveHint: false,
                     openWorldHint: false
                 )
             ) { arguments in
-                try NotesWriteTools.requireEnabled(isEnabled())
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                try requireWriteAllowed(dryRun)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let target = try NotesOrganizeInput.moveTarget(try requiredString("folder", in: arguments))
                 let account = try string("account", in: arguments).map(NotesWriteInput.validatedAccount)
@@ -1326,7 +1349,6 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
-                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
                 let revisionText = try aliasedString(["revisionBefore", "revision_before"], in: arguments)
                 let folderIdentifier =
                     try aliasedString(["folderIdentifier", "folder_identifier"], in: arguments, caseInsensitive: true)
@@ -1486,7 +1508,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_delete",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted. Each note needs the contentHash of its current text in expectedContentHashes, except a note locked with a password, which has none. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. With dryRun, nothing is deleted: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back deletes each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for trash. \(changesNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted. Each note needs the contentHash of its current text in expectedContentHashes, except a note locked with a password, which has none. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. With dryRun, nothing is deleted: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back deletes each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for trash. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -1525,14 +1547,14 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(
                     title: "Delete Notes",
-                    readOnlyHint: false,
-                    destructiveHint: true,
+                    readOnlyHint: dryRunOnly,
+                    destructiveHint: !dryRunOnly,
                     openWorldHint: false
                 )
             ) { arguments in
-                try NotesWriteTools.requireEnabled(isEnabled())
-                let guardItems = try batchGuardItems(in: arguments)
                 let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                try requireWriteAllowed(dryRun)
+                let guardItems = try batchGuardItems(in: arguments)
                 let hasIDs = arguments["ids"].map { !$0.isNull } ?? false
                 if guardItems != nil && hasIDs {
                     throw NotesWriteError.invalid("Pass items or ids, not both")
@@ -1628,7 +1650,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. With dryRun, nothing moves: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back moves each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for move. \(changesNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. With dryRun, nothing moves: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back moves each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for move. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -1666,14 +1688,14 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(
                     title: "Move Notes",
-                    readOnlyHint: false,
+                    readOnlyHint: dryRunOnly,
                     destructiveHint: false,
                     openWorldHint: false
                 )
             ) { arguments in
-                try NotesWriteTools.requireEnabled(isEnabled())
-                let guardItems = try batchGuardItems(in: arguments)
                 let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                try requireWriteAllowed(dryRun)
+                let guardItems = try batchGuardItems(in: arguments)
                 let hasIDs = arguments["ids"].map { !$0.isNull } ?? false
                 if guardItems != nil && hasIDs {
                     throw NotesWriteError.invalid("Pass items or ids, not both")
@@ -1790,7 +1812,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_add_attachment",
                 description:
-                    "Attach a file to the end of a note. Give the absolute path of a file inside the attachments folder (\(attachmentFolder.path)), or the file's contents as base64 with its name. Paths outside that folder are refused. With dryRun, nothing is attached: the result reports the file's sha256 and size, as the Notes engine's notes_preview_attach_file does. folderIdentifier refuses unless the note is still in that folder. The result carries the saved copy's sha256 and size. \(changesNotice)",
+                    "Attach a file to the end of a note. Give the absolute path of a file inside the attachments folder (\(attachmentFolder.path)), or the file's contents as base64 with its name. Paths outside that folder are refused. With dryRun, nothing is attached: the result reports the file's sha256 and size, as the Notes engine's notes_preview_attach_file does. folderIdentifier refuses unless the note is still in that folder. The result carries the saved copy's sha256 and size. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "id": idValue,
@@ -1838,12 +1860,13 @@ enum NotesOrganizeTools {
                 ),
                 annotations: .init(
                     title: "Add Note Attachment",
-                    readOnlyHint: false,
+                    readOnlyHint: dryRunOnly,
                     destructiveHint: false,
                     openWorldHint: false
                 )
             ) { arguments in
-                try NotesWriteTools.requireEnabled(isEnabled())
+                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
+                try requireWriteAllowed(dryRun)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
                 let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
@@ -1863,7 +1886,6 @@ enum NotesOrganizeTools {
                     }
                 }
                 _ = try string("uti", in: arguments)
-                let dryRun = try aliasedBool(["dryRun", "dry_run"], in: arguments) ?? false
                 let givenPath = try aliasedString(["path", "macPath", "mac_path"], in: arguments)
                 let encoded = try aliasedString(["base64", "dataBase64", "data_base64"], in: arguments)
                 if givenPath != nil, encoded != nil {

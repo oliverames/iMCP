@@ -221,6 +221,12 @@ static void saveContext(NSManagedObjectContext *moc) {
     }
 }
 
+/// Asks Notes to upload an object it just changed, as Notes does after an edit. Skipped when the object doesn't offer it.
+static void markChanged(id object, NSString *reason) {
+    if (!object || ![object respondsToSelector:SEL_(updateChangeCountWithReason:)]) return;
+    @try { ((V1)objc_msgSend)(object, SEL_(updateChangeCountWithReason:), reason); } @catch (NSException *e) {}
+}
+
 /// Discards unsaved edits on the shared context. The context outlives each request, so an edit
 /// made before a `fail()` or an exception, and never saved, would otherwise be committed with the
 /// next request's save. Does nothing when the context was never opened.
@@ -728,30 +734,40 @@ static NSString *savedRevision(id note) {
     });
 }
 
-/// Drops what the writing context holds of a note and returns the revision of what it then reads.
-static NSString *revisionAfterReload(NSManagedObject *note, NSManagedObjectContext *m) {
+/// Drops what the writing context holds of a note and its noteData so mutations never operate on stale cached objects.
+static void reloadNoteInContext(id note, NSManagedObjectContext *m) {
+    if (![note isKindOfClass:[NSManagedObject class]]) return;
     NSTimeInterval staleness = m.stalenessInterval;
     m.stalenessInterval = 0;
     @try {
         id data = safeValue(note, @"noteData");
         if ([data isKindOfClass:[NSManagedObject class]]) [m refreshObject:data mergeChanges:NO];
         [m refreshObject:note mergeChanges:NO];
-        return revisionOf(note);
     } @finally {
         m.stalenessInterval = staleness;
     }
 }
 
+/// Drops what the writing context holds of a note and returns the revision of what it then reads.
+static NSString *revisionAfterReload(NSManagedObject *note, NSManagedObjectContext *m) {
+    reloadNoteInContext(note, m);
+    return revisionOf(note);
+}
+
 /// Whether the note still has the revision that was taken before the caller's content hash was
 /// checked. `args[@"expectedRevisions"]` holds it, keyed by the note id as given; without that key
-/// the caller asked for no check. Call it on the writing context's queue, just before the edit.
+/// the caller asked for no check, but the writing context's copy is still refreshed before mutating.
+/// Call it on the writing context's queue, just before the edit.
 static BOOL isUnchanged(id note, id ident, NSDictionary *args, NSManagedObjectContext *m) {
     id expected = args[@"expectedRevisions"];
-    if (!expected) return YES;
+    if (!expected) {
+        reloadNoteInContext(note, m);
+        return YES;
+    }
     id want = [expected isKindOfClass:[NSDictionary class]] && ident ? expected[ident] : nil;
     if (![want isKindOfClass:[NSString class]] || ![savedRevision(note) isEqualToString:want]) return NO;
-    if ([revisionOf(note) isEqualToString:want]) return YES;
-    // The writing context is behind the saved note, so it must not edit its old copy.
+    // Always refresh the writing context's copy of note and noteData so non-body fields (such as
+    // isPinned or folder) and body bytes match the store before any mutation.
     return [revisionAfterReload(note, m) isEqualToString:want];
 }
 
@@ -766,11 +782,16 @@ static void requireUnchanged(id note, NSDictionary *args, NSManagedObjectContext
 /// The note's Notes-app id and the revision of its saved state, for a guarded write. Its folder's
 /// identifier and id ride along, so a preview can check a folderIdentifier in either form.
 static NSDictionary *actionRevision(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
-        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{ @"id" : nn(noteURI(note)), @"revision" : savedRevision(note), @"pinned" : YN(boolVal(note, @"isPinned")) }];
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithDictionary:@{
+            @"id" : nn(noteURI(note)),
+            @"revision" : revisionOf(note),
+            @"pinned" : YN(boolVal(note, @"isPinned")),
+        }];
         id folder = safeValue(note, @"folder");
         if (folder) {
             out[@"folderIdentifier"] = nn(strVal(folder, @"identifier"));
@@ -968,23 +989,63 @@ static const NSUInteger syncPendingLimit = 200;
 static BOOL noteIsInTrash(id note);
 
 static NSDictionary *actionSyncPending(NSDictionary *args) {
-    NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+    NSMutableArray<NSString *> *wantedItems = [NSMutableArray array];
     if ([args[@"ids"] isKindOfClass:[NSArray class]]) {
-        for (id item in args[@"ids"]) if ([item isKindOfClass:[NSString class]]) [wanted addObject:[item lowercaseString]];
+        for (id item in args[@"ids"]) if ([item isKindOfClass:[NSString class]] && [item length]) [wantedItems addObject:item];
     }
     BOOL all = [args[@"all"] boolValue];
-    if (!all && wanted.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
+    if (!all && wantedItems.count == 0) return @{ @"ids" : @[], @"truncated" : YN(NO) };
     NSManagedObjectContext *f = freshContext();
     return onContext(f, ^id {
         f.stalenessInterval = 0;
-        NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
-        r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
-        if (all) r.fetchLimit = syncStatusNoteLimit + 1;
-        r.fetchBatchSize = 200;
-        NSError *e = nil;
-        NSArray *notes = [f executeFetchRequest:r error:&e];
-        if (!notes) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
-        BOOL truncated = all && notes.count > syncStatusNoteLimit;
+        NSArray *notes = nil;
+        BOOL truncated = NO;
+        if (all) {
+            NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
+            r.predicate = [NSPredicate predicateWithFormat:@"markedForDeletion == NO"];
+            r.fetchLimit = syncStatusNoteLimit + 1;
+            r.fetchBatchSize = 200;
+            NSError *e = nil;
+            notes = [f executeFetchRequest:r error:&e];
+            if (!notes) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+            truncated = notes.count > syncStatusNoteLimit;
+        } else {
+            NSMutableArray *resolved = [NSMutableArray array];
+            NSMutableSet<NSManagedObjectID *> *seenOIDs = [NSMutableSet set];
+            NSMutableSet<NSString *> *uuids = [NSMutableSet set];
+            for (NSString *item in wantedItems) {
+                if ([[item lowercaseString] hasPrefix:@"x-coredata://"]) {
+                    NSURL *u = [NSURL URLWithString:item];
+                    NSManagedObjectID *oid = u ? [f.persistentStoreCoordinator managedObjectIDForURIRepresentation:u] : nil;
+                    if (!oid || [seenOIDs containsObject:oid]) continue;
+                    id obj = nil;
+                    @try { obj = [f existingObjectWithID:oid error:nil]; } @catch (NSException *ex) { obj = nil; }
+                    if (obj && [entityName(obj) isEqualToString:@"ICNote"] && !boolVal(obj, @"markedForDeletion")) {
+                        [seenOIDs addObject:oid];
+                        [resolved addObject:obj];
+                    }
+                } else if (looksLikeUUID(item)) {
+                    [uuids addObject:item];
+                    [uuids addObject:[item uppercaseString]];
+                    [uuids addObject:[item lowercaseString]];
+                }
+            }
+            if (uuids.count > 0) {
+                NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
+                r.predicate = [NSPredicate predicateWithFormat:@"identifier IN %@ AND markedForDeletion == NO", uuids];
+                NSError *e = nil;
+                NSArray *byUUID = [f executeFetchRequest:r error:&e];
+                if (!byUUID) fail(@"sync_pending_failed", [@"The notes could not be listed: " stringByAppendingString:errText(e)]);
+                for (id note in byUUID) {
+                    NSManagedObjectID *oid = [note objectID];
+                    if (![seenOIDs containsObject:oid]) {
+                        [seenOIDs addObject:oid];
+                        [resolved addObject:note];
+                    }
+                }
+            }
+            notes = resolved;
+        }
         NSUInteger seen = 0;
         NSMutableArray *ids = [NSMutableArray array];
         for (id note in notes) {
@@ -992,10 +1053,7 @@ static NSDictionary *actionSyncPending(NSDictionary *args) {
             seen++;
             @autoreleasepool {
                 NSString *uri = noteURI(note);
-                NSString *uuid = strVal(note, @"identifier");
-                BOOL named = all || [wanted containsObject:uri.lowercaseString]
-                    || (uuid && [wanted containsObject:uuid.lowercaseString]);
-                if (named && safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note)) {
+                if (safeValue(note, @"folder") && !isLocked(note) && !noteIsInTrash(note)) {
                     NSDictionary *sync = cloudSyncOf(note);
                     id attachments = sync[@"attachmentsPending"];
                     BOOL pending = [sync[@"notePending"] isEqual:@YES]
@@ -1062,9 +1120,10 @@ static NSDictionary *actionStructure(NSDictionary *args) {
 }
 
 static NSDictionary *actionChecklistGet(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSArray *items = [IMCPNotesRules checklistItemsFromBlocks:blocksOf(note, 5000)];
         NSUInteger done = 0;
@@ -1074,12 +1133,13 @@ static NSDictionary *actionChecklistGet(NSDictionary *args) {
 }
 
 static NSDictionary *actionTableGet(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSMutableArray *tables = [NSMutableArray array];
-        for (NSDictionary *o in bodyObjects(note, m, YES)) if ([o[@"kind"] isEqualToString:@"table"]) [tables addObject:o];
+        for (NSDictionary *o in bodyObjects(note, f, YES)) if ([o[@"kind"] isEqualToString:@"table"]) [tables addObject:o];
         return @{ @"id" : nn(noteURI(note)), @"tables" : tables };
     });
 }
@@ -1104,9 +1164,10 @@ static id audioModelForAttachment(id attachment) {
 /// The transcript Notes already stored for a note's voice recordings (or one recording by
 /// attachmentIdentifier), without running speech recognition.
 static NSDictionary *actionTranscriptGet(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSString *wanted = [args[@"attachmentIdentifier"] isKindOfClass:[NSString class]] ? args[@"attachmentIdentifier"] : nil;
         NSArray *candidates = nil;
@@ -1119,7 +1180,7 @@ static NSDictionary *actionTranscriptGet(NSDictionary *args) {
         }
         if (!candidates) {
             id visible = safeValue(note, @"visibleAttachments");
-            candidates = [visible isKindOfClass:[NSArray class]] ? visible : allAttachmentsOf(note, m);
+            candidates = [visible isKindOfClass:[NSArray class]] ? visible : allAttachmentsOf(note, f);
         }
         NSMutableArray *audio = [NSMutableArray array];
         for (id attachment in candidates) {
@@ -1529,9 +1590,10 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
 /// read keeps its place with an error, as the engine's drawing command keeps
 /// one entry per attachment.
 static NSDictionary *actionDrawingGet(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSAttributedString *body = bodyOf(note);
         NSMutableArray *candidates = [NSMutableArray array];
@@ -1542,14 +1604,14 @@ static NSDictionary *actionDrawingGet(NSDictionary *args) {
             if (!value) return;
             NSString *uti = attachmentUTI(value) ?: @"";
             if (![uti hasPrefix:@"com.apple.drawing"] && ![uti isEqualToString:@"com.apple.paper"]) return;
-            id model = modelAttachment(value, m);
+            id model = modelAttachment(value, f);
             NSString *ident = nil;
             if ([value respondsToSelector:SEL_(attachmentIdentifier)]) {
                 id v = ((F0)objc_msgSend)(value, SEL_(attachmentIdentifier));
                 if ([v isKindOfClass:[NSString class]]) ident = v;
             }
             if (!model && ident.length) {
-                for (id a in allAttachmentsOf(note, m)) {
+                for (id a in allAttachmentsOf(note, f)) {
                     if ([strVal(a, @"identifier") isEqualToString:ident]) { model = a; break; }
                 }
             }
@@ -1577,9 +1639,10 @@ static NSDictionary *actionDrawingGet(NSDictionary *args) {
 }
 
 static NSDictionary *actionLinkGet(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         if (isLocked(note)) fail(@"note_locked", @"A password protected note cannot be linked.");
         NSString *link = deepLink(note);
         if (!link) fail(@"no_identifier", @"Notes did not give this note an identifier.");
@@ -1590,12 +1653,13 @@ static NSDictionary *actionLinkGet(NSDictionary *args) {
 }
 
 static NSDictionary *actionLinkList(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSMutableArray *links = [NSMutableArray array];
-        for (NSDictionary *o in bodyObjects(note, m, NO)) if ([o[@"kind"] isEqualToString:@"note_link"]) [links addObject:o];
+        for (NSDictionary *o in bodyObjects(note, f, NO)) if ([o[@"kind"] isEqualToString:@"note_link"]) [links addObject:o];
         return @{ @"id" : nn(noteURI(note)), @"links" : links };
     });
 }
@@ -1623,22 +1687,23 @@ static NSArray *tagInventory(NSManagedObjectContext *m) {
 }
 
 static NSDictionary *actionTagsList(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
         if (args[@"id"]) {
-            id note = findNote(args[@"id"]);
+            id note = findNoteIn(f, args[@"id"]);
             requireReadable(note);
-            return @{ @"id" : nn(noteURI(note)), @"tags" : tagsOf(bodyObjects(note, m, NO)) };
+            return @{ @"id" : nn(noteURI(note)), @"tags" : tagsOf(bodyObjects(note, f, NO)) };
         }
         if (args[@"folder"]) {
-            id folder = findFolder(m, args[@"folder"], args[@"account"]);
+            id folder = findFolder(f, args[@"folder"], args[@"account"]);
             NSFetchRequest *r = [NSFetchRequest fetchRequestWithEntityName:@"ICNote"];
             r.predicate = [NSPredicate predicateWithFormat:@"folder == %@ AND markedForDeletion == NO", folder];
             NSMutableDictionary *map = [NSMutableDictionary dictionary];
             NSMutableArray *unreadable = [NSMutableArray array];
-            for (id n in [m executeFetchRequest:r error:nil] ?: @[]) {
+            for (id n in [f executeFetchRequest:r error:nil] ?: @[]) {
                 if (isLocked(n)) { [unreadable addObject:nn(noteURI(n))]; continue; }
-                for (NSString *t in tagsOf(bodyObjects(n, m, NO))) {
+                for (NSString *t in tagsOf(bodyObjects(n, f, NO))) {
                     NSMutableArray *ids = map[t] ?: [NSMutableArray array];
                     [ids addObject:noteURI(n)];
                     map[t] = ids;
@@ -1648,7 +1713,7 @@ static NSDictionary *actionTagsList(NSDictionary *args) {
             for (NSString *t in [map.allKeys sortedArrayUsingSelector:SEL_(caseInsensitiveCompare:)]) [tags addObject:@{ @"tag" : t, @"noteIds" : map[t] }];
             return @{ @"folder" : folderPath(folder), @"tags" : tags, @"lockedNotesSkipped" : @(unreadable.count) };
         }
-        return @{ @"inventory" : tagInventory(m) };
+        return @{ @"inventory" : tagInventory(f) };
     });
 }
 
@@ -1813,9 +1878,10 @@ static NSDictionary *actionTagsChange(NSDictionary *args) {
 }
 
 static NSDictionary *actionParagraphList(NSDictionary *args) {
-    NSManagedObjectContext *m = store();
-    return onContext(m, ^id {
-        id note = findNote(args[@"id"]);
+    NSManagedObjectContext *f = freshContext();
+    return onContext(f, ^id {
+        f.stalenessInterval = 0;
+        id note = findNoteIn(f, args[@"id"]);
         requireReadable(note);
         NSString *key = paragraphStyleKey();
         if (!key) fail(@"notes_private_changed", @"Notes' paragraph style attribute is missing.");
@@ -1831,6 +1897,7 @@ static NSDictionary *actionParagraphAssign(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
+        reloadNoteInContext(note, m);
         requireEditable(note);
         NSString *key = paragraphStyleKey();
         if (!key) fail(@"notes_private_changed", @"Notes' paragraph style attribute is missing.");
@@ -1866,6 +1933,7 @@ static NSDictionary *actionParagraphAssign(NSDictionary *args) {
         need(note, sel);
         NSError *e = nil;
         if (!((BReplace)objc_msgSend)(note, sel, range, replacement, 0, &e)) fail(@"edit_failed", [@"Notes refused the edit: " stringByAppendingString:errText(e)]);
+        markChanged(note, @"Assigned paragraph identifier");
         saveContext(m);
         BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSAttributedString *now = bodyOf(fn);
@@ -1897,6 +1965,7 @@ static NSDictionary *actionPin(NSDictionary *args) {
             SEL s = SEL_(setIsPinned:);
             need(note, s);
             ((VB)objc_msgSend)(note, s, want);
+            markChanged(note, @"Pinned note");
             saveContext(m);
         }
         BOOL now = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) { return @(boolVal(fn, @"isPinned")); }) boolValue];
@@ -3353,6 +3422,7 @@ static NSDictionary *actionRecover(NSDictionary *args) {
         NSManagedObjectID *folderID = [folder objectID];
         need(note, SEL_(setFolder:));
         ((V1)objc_msgSend)(note, SEL_(setFolder:), folder);
+        markChanged(note, @"Recovered note");
         NSUInteger cleared = unmarkAttachments(note, m);
         saveContext(m);
         NSDictionary *back = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -3370,6 +3440,7 @@ static NSDictionary *actionUnmarkAttachments(NSDictionary *args) {
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
         // Notes may have marked rows in its own process since this context last read them.
+        reloadNoteInContext(note, m);
         NSTimeInterval previousStaleness = m.stalenessInterval;
         m.stalenessInterval = 0;
         @try {
@@ -3641,6 +3712,8 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         if (sep) [addText appendAttributedString:sep];
         [addText appendAttributedString:[[NSAttributedString alloc] initWithString:@"￼" attributes:@{ NSAttachmentAttributeName : marker }]];
         appendTo(note, addText);
+        markChanged(att, @"Created table");
+        markChanged(note, @"Created table");
         saveContext(m);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
             NSArray *tables = [bodyObjects(fn, f, YES) filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"kind == 'table'"]];
@@ -3739,6 +3812,7 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         id note = findNote(args[@"id"]);
         id target = findNote(args[@"target"]);
         requireUnchanged(note, args, m);
+        reloadNoteInContext(target, m);
         requireEditable(note);
         requireFolder(note, args[@"folderIdentifier"]);
         if (isLocked(target)) fail(@"note_locked", @"A password protected note cannot be linked.");
@@ -3790,12 +3864,6 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
 }
 
 static NSArray *attachmentIdentifiers(NSAttributedString *body);
-
-/// Asks Notes to upload an object it just changed, as Notes does after an edit. Skipped when the object doesn't offer it.
-static void markChanged(id object, NSString *reason) {
-    if (!object || ![object respondsToSelector:SEL_(updateChangeCountWithReason:)]) return;
-    @try { ((V1)objc_msgSend)(object, SEL_(updateChangeCountWithReason:), reason); } @catch (NSException *e) {}
-}
 
 static NSData *dataFromBase64(id text) {
     return [text isKindOfClass:[NSString class]] && [text length] ? [[NSData alloc] initWithBase64EncodedString:text options:0] : nil;
@@ -4128,6 +4196,7 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         NSString *targetIdent = [args[@"target"] isKindOfClass:[NSString class]] && [args[@"target"] length] ? args[@"target"] : args[@"id"];
         id target = findNote(targetIdent);
         BOOL sameNote = [[source objectID] isEqual:[target objectID]];
+        if (!sameNote) reloadNoteInContext(target, m);
         NSString *targetFolderIdent = [args[@"targetFolderIdentifier"] isKindOfClass:[NSString class]] ? args[@"targetFolderIdentifier"] : nil;
         if (sameNote) {
             if (targetFolderIdent.length) fail(@"invalid_target", @"targetFolderIdentifier goes with a target in another note.");
@@ -6553,22 +6622,25 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
 + (NSString *)perform:(NSString *)requestJSON {
     NSDictionary *out;
     @autoreleasepool {
-        @try {
-            NSData *data = [requestJSON dataUsingEncoding:NSUTF8StringEncoding];
-            NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            if (![req isKindOfClass:[NSDictionary class]] || ![req[@"action"] isKindOfClass:[NSString class]]) fail(@"invalid_request", @"The request must be a JSON object with an action.");
+        NSData *data = [requestJSON dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if (![req isKindOfClass:[NSDictionary class]] || ![req[@"action"] isKindOfClass:[NSString class]]) {
+            out = @{ @"ok" : @NO, @"error" : @{ @"code" : @"invalid_request", @"message" : @"The request must be a JSON object with an action." } };
+        } else {
             NSDictionary *args = [req[@"args"] isKindOfClass:[NSDictionary class]] ? req[@"args"] : @{};
             @synchronized(self) {
-                out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
-            }
-        } @catch (NSException *ex) {
-            // A request that failed part way must not leave its half edit for the next save.
-            @try { rollbackSharedContext(); } @catch (NSException *ignored) {}
-            if ([ex.name isEqualToString:kFail]) {
-                out = @{ @"ok" : @NO, @"error" : @{ @"code" : ex.userInfo[@"code"] ?: @"error", @"message" : ex.reason ?: @"" } };
-            } else {
-                out = @{ @"ok" : @NO, @"error" : @{ @"code" : @"notes_private_exception",
-                    @"message" : [NSString stringWithFormat:@"NotesShared raised %@: %@. Apple may have changed the private API.", ex.name, ex.reason ?: @""] } };
+                @try {
+                    out = @{ @"ok" : @YES, @"result" : [self dispatch:req[@"action"] args:args] };
+                } @catch (NSException *ex) {
+                    // A request that failed part way must not leave its half edit for the next save.
+                    @try { rollbackSharedContext(); } @catch (NSException *ignored) {}
+                    if ([ex.name isEqualToString:kFail]) {
+                        out = @{ @"ok" : @NO, @"error" : @{ @"code" : ex.userInfo[@"code"] ?: @"error", @"message" : ex.reason ?: @"" } };
+                    } else {
+                        out = @{ @"ok" : @NO, @"error" : @{ @"code" : @"notes_private_exception",
+                            @"message" : [NSString stringWithFormat:@"NotesShared raised %@: %@. Apple may have changed the private API.", ex.name, ex.reason ?: @""] } };
+                    }
+                }
             }
         }
     }

@@ -510,6 +510,8 @@ actor NotesParagraphLinkService {
         if !NotesParagraphLinks.hasOwnIdentifier(paragraph, in: note) {
             let identifier = UUID().uuidString
             try await editor.assign(identifier, to: paragraph, in: note.identifier)
+            // A change through NotesShared uploads only after a nudge (see NotesUploadNudge).
+            NotesUploadNudge.shared.noteWritten(ids: [note.identifier])
             note = try await editor.note(note.identifier)
             guard let written = note.paragraphs.first(where: { $0.index == paragraph.index }),
                 written.identifier == identifier, NotesParagraphLinks.hasOwnIdentifier(written, in: note)

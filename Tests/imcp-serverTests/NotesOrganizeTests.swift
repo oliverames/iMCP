@@ -1896,6 +1896,84 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(runner.recorded.isEmpty)
     }
 
+    func testDryRunOrganizeToolsStayAvailableForPreviewWhileChangesAreOff() async throws {
+        let runner = FakeRunner(plain: "Plan\nline")
+        let enabledBox = OSAllocatedUnfairLock(initialState: false)
+        let all = Dictionary(
+            uniqueKeysWithValues: NotesOrganizeTools.tools(
+                isEnabled: { enabledBox.withLock { $0 } },
+                runner: runner,
+                mapper: FakeNotesIDMapper(uuidByScriptID: [
+                    noteID: "0F3A7C54-5B1E-4D0B-9C57-2E8D1A6B4F10",
+                    "x-coredata://ABC/ICFolder/p3": "9B2E6D31-7A44-4C8F-8E0D-3C5A1F7B2D90",
+                ]),
+                traitLookup: { _ in .plain }
+            ).map { ($0.name, $0) }
+        )
+
+        for name in NotesOrganizeTools.dryRunWriteToolNames {
+            let tool = try XCTUnwrap(all[name], name)
+            XCTAssertEqual(tool.annotations.readOnlyHint, true, name)
+            XCTAssertEqual(tool.annotations.destructiveHint, false, name)
+            XCTAssertTrue(ToolPermissions.readOnly.allows(tool), name)
+            XCTAssertTrue(tool.description.contains("dryRun: true"), name)
+        }
+        for name in NotesOrganizeTools.writeToolNames.subtracting(NotesOrganizeTools.dryRunWriteToolNames) {
+            let tool = try XCTUnwrap(all[name], name)
+            XCTAssertEqual(tool.annotations.readOnlyHint, false, name)
+            XCTAssertFalse(ToolPermissions.readOnly.allows(tool), name)
+        }
+
+        let deletePreview = try await all["notes_delete"]!(["id": .string(noteID), "dryRun": .bool(true)])
+        XCTAssertEqual(deletePreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let deleteAliasPreview = try await all["notes_delete"]!(["id": .string(noteID), "dry_run": .bool(true)])
+        XCTAssertEqual(deleteAliasPreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let movePreview = try await all["notes_move"]!([
+            "id": .string(noteID), "folder": "Work", "dryRun": .bool(true),
+        ])
+        XCTAssertEqual(movePreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let batchDeletePreview = try await all["notes_batch_delete"]!([
+            "ids": [.string(noteID)], "dryRun": .bool(true),
+        ])
+        XCTAssertEqual(batchDeletePreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let batchMovePreview = try await all["notes_batch_move"]!([
+            "ids": [.string(noteID)], "folder": "Work", "dryRun": .bool(true),
+        ])
+        XCTAssertEqual(batchMovePreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let attachPreview = try await all["notes_add_attachment"]!([
+            "id": .string(noteID),
+            "base64": .string(Data("hello".utf8).base64EncodedString()),
+            "filename": "note.txt",
+            "dryRun": .bool(true),
+        ])
+        XCTAssertEqual(attachPreview.objectValue?["dryRun"]?.boolValue, true)
+
+        let writeCalls = runner.recorded.filter {
+            ["deleteNote", "moveNote", "addAttachment"].contains($0.name)
+        }
+        XCTAssertTrue(writeCalls.isEmpty)
+
+        // A definition handed out as a read-only preview tool must still refuse actual mutations
+        // even if the setting flips on later.
+        enabledBox.withLock { $0 = true }
+        for name in NotesOrganizeTools.dryRunWriteToolNames {
+            do {
+                _ = try await all[name]!([
+                    "id": .string(noteID), "ids": [.string(noteID)], "folder": "Archive",
+                    "expectedContentHash": .string(NotesContentHash.hash(of: "Plan\nline")),
+                ])
+                XCTFail("\(name) mutated through a dry-run-only definition")
+            } catch {
+                XCTAssertEqual(error as? NotesWriteError, .writesDisabled, name)
+            }
+        }
+    }
+
     func testUpdateWritesOnlyWhenTheHashIsCurrent() async throws {
         let runner = FakeRunner(plain: "Plan\nline")
         let all = tools(runner: runner)
@@ -3872,12 +3950,14 @@ final class NotesOrganizeTests: XCTestCase {
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE) VALUES (1, 15, 1);
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE, ZPARENT) VALUES (2, 15, 0, 1);
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDERTYPE) VALUES (3, 15, 0);
-            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDER) VALUES (10, 12, 1), (11, 12, 2), (12, 12, 3);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFOLDER) VALUES (10, 12, 1), (11, 12, 2), (12, 12, 3), (13, 12, NULL);
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZFILENAME) VALUES (20, 11, 'pic.png');
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZMEDIA, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZMARKEDFORDELETION)
                 VALUES (30, 5, 10, 20, 'ATT-1', 'public.png', 'pic', 1);
             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZURLSTRING, ZMARKEDFORDELETION)
                 VALUES (31, 5, 10, 'ATT-2', 'public.url', 'Example', 'https://example.com/', 0);
+            INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZNOTE, ZIDENTIFIER, ZTYPEUTI, ZTITLE, ZMARKEDFORDELETION)
+                VALUES (32, 5, 13, 'ATT-3', 'public.plain-text', 'draft.txt', 0);
             """
         XCTAssertEqual(sqlite3_exec(connection, script, nil, nil, nil), SQLITE_OK)
         sqlite3_close(connection)
@@ -3892,6 +3972,10 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertTrue(try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 11).inRecentlyDeleted)
         let ordinary = try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 12)
         XCTAssertTrue(ordinary.exists && !ordinary.inRecentlyDeleted && ordinary.rows.isEmpty)
+        // A note with ZFOLDER IS NULL (such as an abandoned draft) still exists and is not trashed.
+        let folderless = try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 13)
+        XCTAssertTrue(folderless.exists && !folderless.inRecentlyDeleted)
+        XCTAssertEqual(folderless.rows.map(\.id), ["ATT-3"])
         XCTAssertFalse(try NotesAttachmentTable.state(databaseAt: database, notePrimaryKey: 99).exists)
     }
 }
