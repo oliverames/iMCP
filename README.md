@@ -642,8 +642,8 @@ a part Mail has not downloaded is reported as not downloaded, never as empty byt
 The Mail writes are native, through Mail's own scripting.
 With "Allow tools that make changes" on, they archive, move, flag, and mark messages read,
 create mailboxes, and save drafts, replies, and forwards in Mail; a saved draft is never sent.
-`mail_rule_set_enabled` turns a Mail rule on or off by name and needs a read-write Mail folder grant;
-with a read-only grant it refuses and changes nothing, and reads keep working.
+`mail_rule_set_enabled` turns a Mail rule on or off by name through Mail scripting as well,
+so the Mail folder grant stays read-only.
 
 ### Connect to Claude Desktop
 
