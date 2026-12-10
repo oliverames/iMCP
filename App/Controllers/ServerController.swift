@@ -2377,13 +2377,21 @@ actor ServerNetworkManager {
     ) async {
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
-        // iMCP+'s own Reminders prompts follow the same rule through their native tools.
+        // iMCP+'s own Reminders, Notes, and Mail offers follow the same rule through their native tools.
         await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             var prompts = EngineCatalog.shared.prompts(access: access)
             for offer in RemindersOffers.prompts
             where await self?.nativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? true {
+                prompts.append(offer.prompt)
+            }
+            for offer in NotesOffers.prompts
+            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
+                prompts.append(offer.prompt)
+            }
+            for offer in MailOffers.prompts
+            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
                 prompts.append(offer.prompt)
             }
             return ListPrompts.Result(prompts: prompts)
@@ -2394,6 +2402,24 @@ actor ServerNetworkManager {
             if let needs = RemindersOffers.promptNeeds(params.name) {
                 guard await self?.nativeAllowed(needs, isToolAllowed: isToolAllowed) ?? true,
                     let result = RemindersOffers.promptResult(
+                        name: params.name,
+                        arguments: params.arguments ?? [:]
+                    )
+                else { throw MCPError.invalidParams("Prompt not found: \(params.name)") }
+                return result
+            }
+            if let needs = NotesOffers.promptNeeds(params.name) {
+                guard await self?.offeredNativeAllowed(needs, isToolAllowed: isToolAllowed) ?? false,
+                    let result = NotesOffers.promptResult(
+                        name: params.name,
+                        arguments: params.arguments ?? [:]
+                    )
+                else { throw MCPError.invalidParams("Prompt not found: \(params.name)") }
+                return result
+            }
+            if let needs = MailOffers.promptNeeds(params.name) {
+                guard await self?.offeredNativeAllowed(needs, isToolAllowed: isToolAllowed) ?? false,
+                    let result = MailOffers.promptResult(
                         name: params.name,
                         arguments: params.arguments ?? [:]
                     )
@@ -2412,8 +2438,17 @@ actor ServerNetworkManager {
             log.debug("Handling ListResources request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             // iMCP's own widgets hold no data of the person's, so every client may read them.
-            let widgets = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
-            return ListResources.Result(resources: widgets + EngineCatalog.shared.resources(access: access))
+            var resources = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
+            resources.append(contentsOf: EngineCatalog.shared.resources(access: access))
+            for offer in NotesOffers.resources
+            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+                resources.append(offer.resource)
+            }
+            for offer in MailOffers.resources
+            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+                resources.append(offer.resource)
+            }
+            return ListResources.Result(resources: resources)
         }
 
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
@@ -2422,6 +2457,14 @@ actor ServerNetworkManager {
             var templates = EngineCatalog.shared.resourceTemplates(access: access)
             for offer in RemindersOffers.resourceTemplates
             where await self?.nativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? true {
+                templates.append(offer.template)
+            }
+            for offer in NotesOffers.resourceTemplates
+            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+                templates.append(offer.template)
+            }
+            for offer in MailOffers.resourceTemplates
+            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
                 templates.append(offer.template)
             }
             return ListResourceTemplates.Result(templates: templates)
@@ -2445,11 +2488,35 @@ actor ServerNetworkManager {
                     isToolAllowed: isToolAllowed
                 ) ?? ReadResource.Result(contents: [])
             }
+            if let kind = NotesOffers.resourceKind(for: params.uri) {
+                return try await self?.nativeToolResource(
+                    toolName: kind.requiredTool,
+                    arguments: kind.toolArguments,
+                    uri: params.uri,
+                    isToolAllowed: isToolAllowed
+                ) ?? ReadResource.Result(contents: [])
+            }
+            if let kind = MailOffers.resourceKind(for: params.uri) {
+                return try await self?.nativeToolResource(
+                    toolName: kind.requiredTool,
+                    arguments: kind.toolArguments,
+                    uri: params.uri,
+                    isToolAllowed: isToolAllowed
+                ) ?? ReadResource.Result(contents: [])
+            }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
         }
 
         await server.withApprovedMethodHandler(Complete.self, gate: gate) { [weak self] params in
+            if let toolName = NotesOffers.completionTool(for: params.ref, argumentName: params.argument.name) {
+                return await self?.nativeNotesCompletion(
+                    toolName: toolName,
+                    argumentName: params.argument.name,
+                    prefix: params.argument.value,
+                    isToolAllowed: isToolAllowed
+                ) ?? Complete.Result(completion: .init(values: []))
+            }
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
             return try await EngineCatalog.shared.complete(params, access: access)
         }
@@ -2916,6 +2983,52 @@ actor ServerNetworkManager {
             }
         }
         return true
+    }
+
+    /// Whether every native tool named in `needs` is currently offered to this client.
+    private func offeredNativeAllowed(
+        _ needs: [String],
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async -> Bool {
+        let available = Set(await offeredTools(isToolAllowed).filter { $0.engine == nil }.map(\.tool.name))
+        return needs.allSatisfy { available.contains($0) }
+    }
+
+    /// Reads one native JSON resource by invoking its backing native tool under the client's access.
+    private func nativeToolResource(
+        toolName: String,
+        arguments: [String: Value],
+        uri: String,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async throws -> ReadResource.Result {
+        guard
+            let tool = await offeredTools(isToolAllowed)
+                .first(where: { $0.engine == nil && $0.tool.name == toolName })?.tool
+        else {
+            throw MCPError.invalidParams("Resource not found: \(uri)")
+        }
+        let value = try await tool(arguments)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(value)
+        let text = String(decoding: data, as: UTF8.self)
+        return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "application/json")])
+    }
+
+    /// Completes a Notes prompt/resource argument from its backing native Notes tool.
+    private func nativeNotesCompletion(
+        toolName: String,
+        argumentName: String,
+        prefix: String,
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async -> Complete.Result {
+        let empty = Complete.Result(completion: .init(values: []))
+        guard
+            let tool = await offeredTools(isToolAllowed)
+                .first(where: { $0.engine == nil && $0.tool.name == toolName })?.tool,
+            let value = try? await tool([:])
+        else { return empty }
+        return NotesOffers.extractCompletions(from: value, for: argumentName, prefix: prefix)
     }
 
     /// One native Reminders resource's contents, or the usual not-found error.

@@ -175,7 +175,7 @@ enum NotesTranscription {
         _ inputs: [AttachmentInput],
         locale: String,
         transcriber: any Transcriber,
-        durationProbe: @Sendable (URL) -> Double? = NotesTranscription.liveAudioDuration,
+        durationProbe: @Sendable (URL) -> Double? = { NotesTranscription.liveAudioDuration(of: $0) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> [AttachmentResult] {
         var results: [AttachmentResult] = []

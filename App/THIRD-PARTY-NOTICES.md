@@ -49,14 +49,26 @@ SOFTWARE.
 
 ## NotesCTL
 
-iMCP+'s native drawing and hidden-table tools follow the behavior of NotesCTL and carry portions of its code:
+iMCP+'s native Notes tools follow the behavior of NotesCTL and carry portions of its code:
 the drawing normalization and SVG analysis, the drawing-to-SVG rendering, the shape-to-stroke conversion,
-the PencilKit stroke encoding, and the Paper attachment and
-orphan-table prune selector sequences. Files with ported material say so in a header.
+the PencilKit stroke encoding, the Paper attachment and orphan-table prune selector sequences,
+the HTML and Markdown export template rendering, and the workspace Boolean query parser.
+Files with ported material say so in a header.
 
 - Author: Federico Viticci
 - License: MIT (the copyright notice and license above, under RemCTL, are the same author's; NotesCTL is
   distributed under the MIT license with Copyright (c) 2026 Federico Viticci).
+
+## MailCTL
+
+iMCP+'s native Mail tools follow the behavior of MailCTL and carry portions of its code:
+account and mailbox role resolution (`accounts.py`), EMLX parsing, HTML-to-text, snippet, URL, and calendar
+event extraction (`emlx.py`), plist decoders for rules, signatures, smart mailboxes, and VIPs (`plists.py`),
+Boolean query and date parsing (`query.py`, `dates.py`), flag/category/state decoding (`rows.py`),
+and draft template placeholder rendering (`templates.py`). Files with ported material say so in a header.
+
+- Author: Federico Viticci
+- License: MIT (distributed under the MIT license with Copyright (c) 2026 Federico Viticci; full license text above under RemCTL).
 
 ## Swift packages
 

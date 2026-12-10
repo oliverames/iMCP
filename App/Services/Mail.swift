@@ -7264,9 +7264,9 @@ enum MailSystemPermissions {
     }
 
     static func automationMail() async -> String {
-        let descriptor = NSAppleEventDescriptor(bundleIdentifier: "com.apple.mail")
         let status = await withCheckedContinuation { (continuation: CheckedContinuation<OSStatus, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
+                let descriptor = NSAppleEventDescriptor(bundleIdentifier: "com.apple.mail")
                 let status = withExtendedLifetime(descriptor) {
                     AEDeterminePermissionToAutomateTarget(
                         descriptor.aeDesc,

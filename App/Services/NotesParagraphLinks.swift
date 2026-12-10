@@ -520,7 +520,7 @@ enum NotesParagraphLinkTools {
     static func all(
         defaults: UserDefaults,
         service: NotesParagraphLinkService,
-        handler: @escaping @Sendable () -> String? = NotesParagraphLinkTools.defaultHandler
+        handler: @escaping @Sendable () -> String? = { NotesParagraphLinkTools.defaultHandler() }
     ) -> [Tool] {
         [
             reader(defaults: defaults, service: service),
