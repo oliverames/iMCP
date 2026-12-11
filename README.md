@@ -1515,25 +1515,31 @@ The way a paragraph is found again follows
 The tools provided by iMCP+ return results as
 [JSON-LD][json-ld] documents.
 For example,
-the `contacts_search` tool uses the [Contacts framework][contacts-framework],
+`contacts_search` uses the [Contacts framework][contacts-framework],
 which represents people and organizations with the [`CNContact`][cncontact] type.
-Here's how an object of that type is encoded as JSON-LD:
+The `contacts_search`, `contacts_list`, `contacts_update`, and `contacts_me` tools
+return company cards without a given or family name as `Organization`.
+Company cards with a given or family name return as `Person`, like other person cards.
+Use the card's `@id` as the `identifier` argument for `contacts_update`.
+For example, `contacts_me` can return this `Person` card.
 
 ```json
 {
   "@context": "https://schema.org",
   "@type": "Person",
-  "name": "Mattt",
-  "url": "https://mat.tt"
+  "@id": "12345678-1234-1234-1234-123456789ABC:ABPerson",
+  "givenName": "Mattt",
+  "url": ["https://mat.tt"]
 }
 ```
 
-A tool that returns a list, such as `contacts_search`,
+A tool that returns a list, such as `contacts_search` or `contacts_list`,
 returns a JSON-LD document that holds the list in `@graph`
 under a single `@context`.
 To keep results short,
-values nested in another value, including the values in a graph,
-leave out `@type`.
+nested values usually omit `@type`.
+When a contact graph includes an organization,
+each card in the graph includes its `@type`.
 
 [Schema.org][schema.org] provides standard vocabularies for
 people, postal addresses, events, and many other objects we want to represent.

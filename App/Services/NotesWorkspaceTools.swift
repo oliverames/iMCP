@@ -294,7 +294,7 @@ extension NotesService {
         candidate.checklistDone = counts.done
         candidate.checklistTotal = counts.total
         candidate.bodyPreview = content.plainText()
-        candidate.attachmentCount = attachmentValues(in: content) { _ in nil }.count
+        candidate.attachmentCount = attachmentValues(in: content) { _ in nil }.values.count
     }
 
     /// The shared and Quick Note UUID sets, either `nil` when the database
@@ -644,7 +644,7 @@ extension NotesService {
         candidate.checklistDone = counts.done
         candidate.checklistTotal = counts.total
         candidate.bodyPreview = content.plainText()
-        candidate.attachmentCount = attachmentValues(in: content) { _ in nil }.count
+        candidate.attachmentCount = attachmentValues(in: content) { _ in nil }.values.count
         view.body = NoteSearchTexts(content: content).text
         view.words = traits.wordCount
         view.hasChecklist = traits.features.contains(.checklist)
@@ -981,7 +981,7 @@ extension NotesService {
         let counts = checklistCounts(in: content)
         candidate.checklistDone = counts.done
         candidate.checklistTotal = counts.total
-        let attachments = attachmentValues(in: content) { _ in nil }
+        let attachments = attachmentValues(in: content) { _ in nil }.values
         candidate.attachmentCount = attachments.count
         let kinds = attachments.map { $0.objectValue?["kind"]?.stringValue ?? "" }
         if let index = firstImageIndex(kinds: kinds),
@@ -1147,7 +1147,7 @@ extension NotesService {
                     attachmentValues(in: content) { attachment in
                         guard let url = try? snapshot.fileURL(for: attachment.id) else { return nil }
                         return try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                    }
+                    }.values
                 )
                 var backlinks: [Value] = []
                 let links = (try? readIfSupported { try snapshot.backlinks(to: id) }) ?? nil

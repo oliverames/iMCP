@@ -43,6 +43,7 @@
 		5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */; };
 		5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */; };
 		5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */; };
+		544F4F000000000000000025 /* ContactsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 544F4F000000000000000015 /* ContactsTests.swift */; };
 		5B00000000000000000B0201 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */; };
 		5B00000000000000000B0203 /* VoiceMemoWriterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */; };
 		5EC5A1E70000000000000002 /* LocalSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC5A1E70000000000000001 /* LocalSocket.swift */; };
@@ -404,6 +405,7 @@
 		5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Calendar.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/Contacts.swift; sourceTree = "<group>"; };
 		5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Services/ContactsExtensions.swift; sourceTree = "<group>"; };
+		544F4F000000000000000015 /* ContactsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsTests.swift; sourceTree = "<group>"; };
 		5B00000000000000000B0101 /* ../../Shared/VoiceMemos/VoiceMemoWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/VoiceMemos/VoiceMemoWriter.swift; sourceTree = "<group>"; };
 		5B00000000000000000B0103 /* VoiceMemoWriterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceMemoWriterTests.swift; sourceTree = "<group>"; };
 		5EC5A1E70000000000000001 /* LocalSocket.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LocalSocket.swift; path = ../../CLI/LocalSocket.swift; sourceTree = "<group>"; };
@@ -924,6 +926,7 @@
 				5A1F00000000000000000016 /* ../../Shared/Services/Calendar.swift */,
 				5A1F00000000000000000017 /* ../../Shared/Services/Contacts.swift */,
 				5A1F00000000000000000018 /* ../../Shared/Services/ContactsExtensions.swift */,
+				544F4F000000000000000015 /* ContactsTests.swift */,
 				A40000000000000000000010 /* HomeXPCTests.swift */,
 				59DE6C73F45F5069A5C32229 /* ../../Shared/Mobile/MobileAlarmRequest.swift */,
 				30DCD03A1950234EBB61EFEE /* ../../Shared/Mobile/MobileOutbox.swift */,
@@ -1610,6 +1613,7 @@
 				5A1F00000000000000000046 /* ../../Shared/Services/Calendar.swift in Sources */,
 				5A1F00000000000000000047 /* ../../Shared/Services/Contacts.swift in Sources */,
 				5A1F00000000000000000048 /* ../../Shared/Services/ContactsExtensions.swift in Sources */,
+				544F4F000000000000000025 /* ContactsTests.swift in Sources */,
 				A40000000000000000000020 /* HomeXPCTests.swift in Sources */,
 				F26A5BE8BADF564840BB4AE9 /* ../../Shared/Mobile/MobileAlarmRequest.swift in Sources */,
 				8172E39E4AC809B22EE49411 /* ../../Shared/Mobile/MobileOutbox.swift in Sources */,

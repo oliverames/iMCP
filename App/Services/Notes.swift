@@ -470,7 +470,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_read",
             description:
-                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). With format blocks, the result carries the note's paragraphs as typed blocks (style, text, runs with formatting and attachment identifiers, checklist items stamped with their index) beside its markdown, the way the Notes engine's notes_show answers. Notes locked with a password can't be read.",
+                "Read the full contents of a note from the Notes app (by its UUID or x-coredata:// id), as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), the notes that link to it (linkedFrom), and its word count. Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. When Notes has recognized text in an image or scan, imageText lists it per attachment as recognizedText (found by Notes reading the picture, not written in the note; it can be wrong, and a long one is cut, with recognizedTextTruncated). Handwriting Notes recognized in a drawing is listed the same way, as handwritingText (with handwritingTextTruncated). Recognized and handwriting text across the whole note is also capped, with imageTextTruncated when text is left out. With format blocks, the result carries the note's paragraphs as typed blocks (style, text, runs with formatting and attachment identifiers, checklist items stamped with their index) beside its markdown. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -530,8 +530,11 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             object.merge(context.inlineProperties) { current, _ in current }
             object.merge(NoteTraits(content: content).properties) { current, _ in current }
             let imageText = imageTextValues(in: content)
-            if !imageText.isEmpty {
-                object["imageText"] = .array(imageText)
+            if !imageText.values.isEmpty {
+                object["imageText"] = .array(imageText.values)
+            }
+            if imageText.truncated {
+                object["imageTextTruncated"] = true
             }
             return await self.withScriptIdentifiers(.object(object))
         }
@@ -539,7 +542,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachments",
             description:
-                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
+                "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents, except that an image or scan with text Notes recognized in it has that text as recognizedText (not note text; it can be wrong, and a long one is cut, with recognizedTextTruncated), and a drawing with handwriting Notes recognized has it as handwritingText (the same caveats, cut with handwritingTextTruncated). Recognized and handwriting text across the whole list is also capped, with recognizedTextTruncated on the result when text is left out. With firstImage, only the note's lead visual is listed: the first image in body order, or when there is none the first scan or drawing, or no attachments when the note holds none. Notes locked with a password can't be read.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -1705,7 +1708,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         // Notes hides an attachment that it has marked for deletion, and removes it when it quits. notes_get and
         // the scripting count don't see it, so it is left out here too, and said to be left out.
         let marked = await markedAttachmentIDs(ofNote: id)
-        let (kept, hidden) = withoutMarkedAttachments(attachments, markedIDs: marked)
+        let (kept, hidden) = withoutMarkedAttachments(attachments.values, markedIDs: marked)
         // The lead visual is picked from what is shown, so an attachment Notes has marked
         // for deletion is never handed back as the note's first image.
         let shown: [Value]
@@ -1724,6 +1727,9 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
             "numberOfItems": .int(shown.count),
             "itemListElement": .array(shown),
         ]
+        if attachments.recognizedTextTruncated {
+            result["recognizedTextTruncated"] = true
+        }
         if hidden > 0 {
             result["numberOfAttachmentsMarkedForDeletion"] = .int(hidden)
             result["markedForDeletionNote"] = .string(markedForDeletionNote)

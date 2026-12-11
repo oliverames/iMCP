@@ -245,6 +245,14 @@ func noteDeepLinkValue(identifier: String, title: String) -> Value {
     ])
 }
 
+/// Attachments of a note for `notes_attachments`, together with whether recognized or handwriting text
+/// hit the whole-result limit.
+struct AttachmentList: Sendable {
+    var values: [Value]
+    /// `true` when the whole-result recognized-text limit cut or left out text from one or more attachments.
+    var recognizedTextTruncated: Bool
+}
+
 /// The attachments of a note, as objects of the note's `hasPart` property,
 /// with what Notes records about each attachment but not the file's contents.
 ///
@@ -255,10 +263,16 @@ func noteDeepLinkValue(identifier: String, title: String) -> Value {
 ///   - fileSize: Returns the size in bytes of the file that holds an attachment, or `nil` if it has none.
 func attachmentValues(
     in content: TopoText.Note.Content,
+    recognizedTextLimit: Int = recognizedTextLimit,
+    recognizedTextTotalLimit: Int = recognizedTextTotalLimit,
     fileSize: (TopoText.Note.Attachment) -> Int?
-) -> [Value] {
+) -> AttachmentList {
     var seen: Set<TopoText.Note.Attachment.ID> = []
     var values: [Value] = []
+    var budget = RecognizedTextBudget(
+        remaining: recognizedTextTotalLimit,
+        perAttachmentLimit: recognizedTextLimit
+    )
     for paragraph in content.paragraphs {
         for attachment in paragraph.runs.compactMap(\.attachment) {
             let kind = attachment.kind
@@ -283,12 +297,11 @@ func attachmentValues(
             if let size = fileSize(attachment) {
                 object["contentSize"] = .int(size)
             }
-            object.merge(recognizedTextProperties(of: attachment)) { current, _ in current }
-            object.merge(handwritingTextProperties(of: attachment)) { current, _ in current }
+            object.merge(budget.properties(of: attachment)) { current, _ in current }
             values.append(.object(object))
         }
     }
-    return values
+    return AttachmentList(values: values, recognizedTextTruncated: budget.truncated)
 }
 
 /// Splits an attachment list into the attachments that Notes keeps and a count of those it has marked for deletion.
@@ -303,15 +316,18 @@ func withoutMarkedAttachments(_ values: [Value], markedIDs: Set<String>) -> (kep
     return (kept, values.count - kept.count)
 }
 
-/// The most characters of an image's recognized text that a tool result carries for one attachment.
+/// The most characters of recognized or handwriting text that a tool result carries for one attachment.
 let recognizedTextLimit = 4_000
+
+/// The most characters of recognized and handwriting text that a single tool result carries across all attachments.
+let recognizedTextTotalLimit = 16_000
 
 /// The text that Notes recognized in an image or scan, labeled as such, or nothing if there is none.
 ///
 /// This is not note text: Notes finds it by reading the picture, so it can be wrong or incomplete.
-/// Notes follows each recognized line with its other readings of that line, indented by a tab;
-/// only the first reading is kept. A long text is cut at `limit` characters and flagged
-/// with `recognizedTextTruncated`.
+/// Observed in real macOS Notes stores (`ZOCRSUMMARY`): Notes follows each recognized line with
+/// alternate readings of that line indented by a tab; only the first reading is kept.
+/// A long text is cut at `limit` characters and flagged with `recognizedTextTruncated`.
 func recognizedTextProperties(
     of attachment: TopoText.Note.Attachment,
     limit: Int = recognizedTextLimit
@@ -319,13 +335,12 @@ func recognizedTextProperties(
     labeledReadings(attachment.recognizedText, key: "recognizedText", limit: limit)
 }
 
-/// The text that Notes recognized in handwriting in a drawing (`ZHANDWRITINGSUMMARY`), labeled as such,
-/// or nothing if there is none.
+/// The text that Notes recognized in handwriting in a drawing, labeled as such, or nothing if there is none.
 ///
 /// Like `recognizedTextProperties(of:limit:)`, this is not note text and can be wrong or incomplete;
 /// it is trimmed, cut at `limit` characters, and flagged with `handwritingTextTruncated`.
-/// TopoText's documentation doesn't say whether these summaries carry tab-indented alternate readings;
-/// `firstReadings(of:)` leaves text without such lines unchanged, so it is applied either way.
+/// `firstReadings(of:)` leaves text without tab-indented alternate readings unchanged,
+/// so it is applied here too even though tab-indented lines were only observed in `ZOCRSUMMARY`.
 func handwritingTextProperties(
     of attachment: TopoText.Note.Attachment,
     limit: Int = recognizedTextLimit
@@ -344,8 +359,12 @@ private func labeledReadings(_ stored: String?, key: String, limit: Int) -> [Str
     ]
 }
 
-/// Recognized text without the alternative readings that Notes stores after each line,
+/// Recognized text without the alternative readings that Notes stores after each line
 /// on lines that start with a tab, and without surrounding whitespace.
+///
+/// Observed in `ZOCRSUMMARY` (`Attachment.recognizedText`) on real macOS Notes screenshots,
+/// where each recognized line is followed by one or more tab-indented alternate OCR readings.
+/// TopoText does not document this format; lines without a leading tab are left untouched.
 func firstReadings(of recognized: String) -> String {
     recognized.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         .filter { !$0.hasPrefix("\t") }
@@ -353,18 +372,71 @@ func firstReadings(of recognized: String) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// Tracks how many characters of recognized and handwriting text one tool result may still carry.
+private struct RecognizedTextBudget {
+    var remaining: Int
+    var perAttachmentLimit: Int
+    var truncated = false
+
+    var isExhausted: Bool { remaining <= 0 && truncated }
+
+    mutating func properties(of attachment: TopoText.Note.Attachment) -> [String: Value] {
+        guard !isExhausted else { return [:] }
+        var properties = take(attachment.recognizedText, key: "recognizedText")
+        guard !isExhausted else { return properties }
+        properties.merge(take(attachment.handwritingText, key: "handwritingText")) { current, _ in current }
+        return properties
+    }
+
+    private mutating func take(_ stored: String?, key: String) -> [String: Value] {
+        guard let stored, !isExhausted else { return [:] }
+        let text = firstReadings(of: stored)
+        guard !text.isEmpty else { return [:] }
+        guard remaining > 0 else {
+            truncated = true
+            return [:]
+        }
+        let limit = min(perAttachmentLimit, remaining)
+        if text.count <= limit {
+            remaining -= text.count
+            return [key: .string(text)]
+        }
+        if remaining < perAttachmentLimit {
+            truncated = true
+        }
+        remaining -= limit
+        return [
+            key: .string(String(text.prefix(limit))),
+            "\(key)Truncated": true,
+        ]
+    }
+}
+
+/// Recognized and handwriting text entries for `notes_read`, together with whether the whole-result limit was hit.
+struct ImageTextList: Sendable {
+    var values: [Value]
+    /// `true` when the whole-result recognized-text limit cut or left out text from one or more attachments.
+    var truncated: Bool
+}
+
 /// The attachments of a note that have recognized or handwriting text, for `notes_read`, in the order they appear.
 ///
 /// Each has the attachment's `@id` (the same one `notes_attachments` lists), its `kind`,
 /// and the properties of `recognizedTextProperties(of:limit:)` and `handwritingTextProperties(of:limit:)`.
-func imageTextValues(in content: TopoText.Note.Content) -> [Value] {
+/// Total recognized and handwriting text across the result is capped at `totalLimit` characters.
+func imageTextValues(
+    in content: TopoText.Note.Content,
+    limit: Int = recognizedTextLimit,
+    totalLimit: Int = recognizedTextTotalLimit
+) -> ImageTextList {
     var seen: Set<TopoText.Note.Attachment.ID> = []
     var values: [Value] = []
+    var budget = RecognizedTextBudget(remaining: totalLimit, perAttachmentLimit: limit)
     for paragraph in content.paragraphs {
         for attachment in paragraph.runs.compactMap(\.attachment) {
+            if budget.isExhausted { break }
             guard !attachment.kind.isInline, seen.insert(attachment.id).inserted else { continue }
-            let text = recognizedTextProperties(of: attachment)
-                .merging(handwritingTextProperties(of: attachment)) { current, _ in current }
+            let text = budget.properties(of: attachment)
             guard !text.isEmpty else { continue }
             var object: [String: Value] = [
                 "@id": .string(attachment.id.description),
@@ -373,8 +445,9 @@ func imageTextValues(in content: TopoText.Note.Content) -> [Value] {
             object.merge(text) { current, _ in current }
             values.append(.object(object))
         }
+        if budget.isExhausted { break }
     }
-    return values
+    return ImageTextList(values: values, truncated: budget.truncated)
 }
 
 /// A folder's place in the folder tree, for `folderPath(of:in:)`.
