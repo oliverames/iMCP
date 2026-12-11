@@ -1599,7 +1599,14 @@ final class HubController: ObservableObject {
     }
 
     private func saveState() {
-        if let data = try? JSONEncoder().encode(state) { defaults.set(data, forKey: HubSettingsState.defaultsKey) }
+        do {
+            let data = try JSONEncoder().encode(state)
+            defaults.set(data, forKey: HubSettingsState.defaultsKey)
+        } catch {
+            log.error(
+                "Couldn't encode the hub settings state, so sync watermarks won't persist: \(error.localizedDescription, privacy: .private)"
+            )
+        }
     }
 
     // MARK: Grants
