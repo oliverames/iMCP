@@ -1,3 +1,15 @@
+## 2026-12-11 - macOS 27.3 Siri tools (#55), iOS navigation fixes, upstream sync, and Envelope #11 rebase (build 47)
+
+**What changed**:
+- **macOS 27.3 Siri tools and Spotlight entities (#55)**: Shared `MacToolCatalog`, `MacToolArguments`, `ContactQuery`, and `MacMailResults` in `Shared/Siri/SiriCatalog.swift`; added `App/Intents/LocalSiriBridge.swift` (in-process MCP pipe enforcing `SiriToolPolicy` and requiring explicit Siri confirmation on writes), `App/Intents/MacSiriIntents.swift` (21 `@AppIntent(.tool)` tools + 2 Spotlight-backed Shortcuts actions), `App/Intents/MacSiriEntities.swift` (`LocalNoteEntity` and `LocalContactEntity` indexed in Spotlight), and `App/Skills.skillsbundle` (compiled to `Metadata.appintents/Skills.skillsc`). Wired `localSiriToolServer(confirmed:)` in `App/Controllers/ServerController.swift` and added macOS description/shared-catalog tests in `Tests/imcp-serverTests/MacToolIntentDescriptionsTests.swift`.
+- **iOS navigation and Mac Services UI fixes**: Switched both `MacHomeView` (`iOS/RootView.swift` + `iOS/MacToolsView.swift`) and `DeviceServicesView` (`iOS/DeviceServicesView.swift`) to consistent value-based `NavigationStack` routes (`MacTabRoute` and `DeviceTabRoute`) and removed `.id(generation)` from the root `List`, fixing the bug where navigating back from a Mac service detail skipped `Mac Services` and popped straight to the `Mac` tab. Removed `Capture` from `Mac Services` (excluded by `SiriToolPolicy`), documented `Terminal` as read-only via Siri, split `Run Mac Tool` into its own section on service detail screens, and corrected read-only Terminal wording in `iOS/Skills.skillsbundle/Skills/imcp-terminal/SKILL.md`.
+- **Upstream sync and collaboration (#12, #43, #8, `mattt/Envelope#11`, `mattt/iMCP#364`)**: Merged 4 upstream commits (`#428`, `#429`, `#434`, `#435`) into `main` (`97ae554`); closed `#43` as superseded by Tailscale default + self-hosted Cloudflare; updated `#8` with an accurate audit of implemented phone-only features; rebased and split `oliverames/Envelope` onto `mattt/Envelope` `main` (`#12`) into `oliverames/index-fields-and-filters` (`f031c4c`, 140/140 tests) and `oliverames/lookups-and-mailbox-counts` (`8004793`, 145/145 tests) throwing `MailError.unsupportedSchema` on missing filter/lookup columns and posted both on `mattt/Envelope#11`; offered upstream-applicable audit fixes on `mattt/iMCP#364`.
+- Bumped `CURRENT_PROJECT_VERSION` to 47 across all targets.
+
+**Verified**: Both `iMCP.app` and `iMCP iOS.app` pass `xcrun sirimetadataanalyzer --skip-embedded-apps` with 0 findings (23 intents / 21 tools, 2 entities, compiled `Skills.skillsc`); macOS and iOS Debug builds succeed; 81/81 targeted `imcp-serverTests` pass (`MacToolIntentDescriptionsTests`, `SiriWritesTests`, `MacEntityParsingTests`, `ContactsTests`, `NotesTests`) and 179/179 merge tests pass; `swift format lint --strict` clean on all modified Swift files.
+
+---
+
 ## 2026-12-11 - Audit follow-up fixes (#56-#62) and build 46
 
 **What changed**: Resolved all seven follow-up issues filed during the repository audit and bumped `CURRENT_PROJECT_VERSION` to 46:

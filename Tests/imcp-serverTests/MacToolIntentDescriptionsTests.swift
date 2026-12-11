@@ -1,17 +1,21 @@
+import MCP
 import XCTest
 
-/// App Store Connect rejects iOS builds whose App Intent descriptions name
+/// App Store Connect rejects builds whose App Intent descriptions name
 /// iPhone, iPad, Mac, Apple, or Siri (ITMS-90626, rejected under build 41).
-/// Intents on the phone act on the user's computer, so their descriptions say
-/// "this device" and "the user's computer" instead. This scans the intent
-/// sources so a rewording cannot reintroduce a forbidden word.
+/// Intents act on the user's computer, so their descriptions say
+/// "this device" and "the user's computer" / "this computer" instead.
+/// This scans both iOS and macOS intent sources so a rewording cannot reintroduce a forbidden word.
 final class MacToolIntentDescriptionsTests: XCTestCase {
     // Pinned at prep HEAD and re-verified at apply time: every IntentDescription
-    // and every @Parameter description: in iOS/Intents is extracted below. A new
-    // intent or parameter must update these counts deliberately.
+    // and every @Parameter/@Property description in iOS/ and App/Intents/ is extracted below.
+    // A new intent or parameter must update these counts deliberately.
     private static let expectedIntentDescriptionCount = 23
     private static let expectedParameterDescriptionCount = 22
     private static let expectedPropertyDescriptionCount = 7
+    private static let expectedMacIntentDescriptionCount = 23
+    private static let expectedMacParameterDescriptionCount = 22
+    private static let expectedMacPropertyDescriptionCount = 7
 
     func testIntentAndParameterDescriptionsAvoidForbiddenWords() throws {
         let directory = Self.repositoryRoot().appendingPathComponent("iOS")
@@ -59,6 +63,112 @@ final class MacToolIntentDescriptionsTests: XCTestCase {
             violations.isEmpty,
             "Forbidden words in intent descriptions:\n" + violations.joined(separator: "\n")
         )
+    }
+
+    func testMacIntentAndParameterDescriptionsAvoidForbiddenWords() throws {
+        let directory = Self.repositoryRoot().appendingPathComponent("App/Intents")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: directory.path),
+            "Missing App/Intents directory at \(directory.path)"
+        )
+        let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: nil
+        )
+        var files: [URL] = []
+        while let url = enumerator?.nextObject() as? URL {
+            if url.pathExtension == "swift" { files.append(url) }
+        }
+        files.sort { $0.path < $1.path }
+        XCTAssertFalse(files.isEmpty, "No Swift sources found in App/Intents at \(directory.path)")
+
+        var intentDescriptions: [String] = []
+        var searchKeywords: [String] = []
+        var parameterDescriptions: [String] = []
+        var propertyDescriptions: [String] = []
+        var violations: [String] = []
+        for file in files {
+            let source = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            let intents = Self.intentDescriptions(in: source)
+            let keywords = Self.intentSearchKeywords(in: source)
+            let parameters = Self.attributeDescriptions(named: "@Parameter(", in: source)
+            let properties = Self.attributeDescriptions(named: "@Property(", in: source)
+            intentDescriptions.append(contentsOf: intents)
+            searchKeywords.append(contentsOf: keywords)
+            parameterDescriptions.append(contentsOf: parameters)
+            propertyDescriptions.append(contentsOf: properties)
+            for description in intents + keywords + parameters + properties
+            where Self.containsForbiddenWord(description) {
+                violations.append("\(file.lastPathComponent): \(description)")
+            }
+        }
+
+        XCTAssertEqual(intentDescriptions.count, Self.expectedMacIntentDescriptionCount)
+        XCTAssertEqual(parameterDescriptions.count, Self.expectedMacParameterDescriptionCount)
+        XCTAssertEqual(propertyDescriptions.count, Self.expectedMacPropertyDescriptionCount)
+        XCTAssertFalse(searchKeywords.isEmpty)
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Forbidden words in macOS intent descriptions:\n" + violations.joined(separator: "\n")
+        )
+    }
+
+    func testSharedSiriCatalogAndHelpers() throws {
+        let tools: [MCP.Tool] = [
+            MCP.Tool(
+                name: "safari_tabs_list",
+                description: "List open Safari tabs. Extra detail.",
+                inputSchema: .object([:])
+            ),
+            MCP.Tool(
+                name: "notes_read",
+                description: "Read a note.",
+                inputSchema: .object([
+                    "type": "object",
+                    "properties": .object([
+                        "id": .object(["type": "string"]),
+                        "format": .object(["type": "string"]),
+                    ]),
+                    "required": .array([.string("id")]),
+                ])
+            ),
+        ]
+        XCTAssertEqual(MacToolCatalog.area(of: "safari_tabs_list"), "safari")
+        XCTAssertTrue(MacToolCatalog.isCatalogRequest("list_my_mac_s_tools"))
+        XCTAssertFalse(MacToolCatalog.isCatalogRequest("safari_tabs_list"))
+
+        let summaryJSON = MacToolCatalog.json(tools, area: "")
+        XCTAssertTrue(summaryJSON.contains("\"count\":2"))
+        XCTAssertTrue(summaryJSON.contains("safari_tabs_list"))
+
+        let detailJSON = MacToolCatalog.json(tools, area: "notes_read")
+        XCTAssertTrue(detailJSON.contains("\"id\":\"string\""))
+        XCTAssertTrue(detailJSON.contains("\"format\":\"string, optional\""))
+
+        XCTAssertEqual(MacToolArguments.summary([:]), "no arguments")
+        XCTAssertEqual(ContactQuery.field(for: "oliver@example.com"), "email")
+        XCTAssertEqual(ContactQuery.field(for: "+1 802-555-0100"), "phone")
+        XCTAssertEqual(ContactQuery.field(for: "Oliver Ames"), "name")
+
+        let merged = MacMailResults.merged([
+            .object([
+                "itemListElement": .array([
+                    .object(["@id": "1", "dateReceived": "2026-12-10T10:00:00Z"]),
+                    .object(["@id": "2", "dateReceived": "2026-12-11T10:00:00Z"]),
+                ])
+            ]),
+            .object([
+                "itemListElement": .array([
+                    .object(["@id": "2", "dateReceived": "2026-12-11T10:00:00Z"])
+                ])
+            ]),
+        ])
+        let data = try XCTUnwrap(merged.data(using: .utf8))
+        let decoded = try JSONDecoder().decode(Value.self, from: data)
+        let ids = decoded.objectValue?["itemListElement"]?.arrayValue?.compactMap {
+            $0.objectValue?["@id"]?.stringValue
+        }
+        XCTAssertEqual(ids, ["2", "1"])
     }
 
     func testTheForbiddenWordPatternFlagsForbiddenWords() {

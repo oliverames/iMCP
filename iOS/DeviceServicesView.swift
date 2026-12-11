@@ -35,16 +35,25 @@ extension MobileDomain {
 /// per service, like the Mac app's Services list. The Mac's own data already
 /// covers Contacts, Location, Calendar, Reminders, and Home, so those stay
 /// under "On This iPhone" as a fallback for when the Macs can't answer.
+/// Destinations inside the Device tab's `NavigationStack`.
+/// Value-based navigation across all depths prevents SwiftUI from dropping intermediate views.
+enum DeviceTabRoute: Hashable {
+    case domain(MobileDomain)
+    case healthAccess
+    case alarmList
+    case deviceStatus
+}
+
 struct DeviceServicesView: View {
-    // Each row reads its own state when the list appears again.
+    // Bumped on appear so rows re-read PhoneSettings without tearing down the List identity.
     @State private var generation = 0
 
     var body: some View {
         List {
             Section {
                 ForEach(MobileDomain.allCases.filter(\.sharedWithMac), id: \.self) { domain in
-                    NavigationLink(value: domain) {
-                        DeviceServiceRow(domain: domain)
+                    NavigationLink(value: DeviceTabRoute.domain(domain)) {
+                        DeviceServiceRow(domain: domain, generation: generation)
                     }
                 }
             } header: {
@@ -56,8 +65,8 @@ struct DeviceServicesView: View {
             }
             Section {
                 ForEach(MobileDomain.allCases.filter { !$0.sharedWithMac }, id: \.self) { domain in
-                    NavigationLink(value: domain) {
-                        DeviceServiceRow(domain: domain)
+                    NavigationLink(value: DeviceTabRoute.domain(domain)) {
+                        DeviceServiceRow(domain: domain, generation: generation)
                     }
                 }
             } header: {
@@ -68,17 +77,29 @@ struct DeviceServicesView: View {
                 )
             }
         }
-        .id(generation)
         .navigationTitle(UIDevice.current.model)
-        .navigationDestination(for: MobileDomain.self) { DeviceServiceView(domain: $0) }
+        .navigationDestination(for: DeviceTabRoute.self) { route in
+            switch route {
+            case .domain(let domain):
+                DeviceServiceView(domain: domain)
+            case .healthAccess:
+                HealthAccessView()
+            case .alarmList:
+                AlarmListView()
+            case .deviceStatus:
+                DeviceStatusView()
+            }
+        }
         .onAppear { generation += 1 }
     }
 }
 
 private struct DeviceServiceRow: View {
     let domain: MobileDomain
+    let generation: Int
 
     var body: some View {
+        let _ = generation
         let isOn = PhoneSettings.isEnabled(domain)
         LabeledContent {
             Text(isOn ? "On" : "Off")
@@ -133,25 +154,19 @@ struct DeviceServiceView: View {
             if enabled {
                 Section {
                     if domain == .health {
-                        NavigationLink {
-                            HealthAccessView()
-                        } label: {
+                        NavigationLink(value: DeviceTabRoute.healthAccess) {
                             RowLabel(title: "Health Data Access") {
                                 SettingsIcon(symbol: "heart.text.square.fill", color: .pink)
                             }
                         }
                     } else if domain == .alarms {
-                        NavigationLink {
-                            AlarmListView()
-                        } label: {
+                        NavigationLink(value: DeviceTabRoute.alarmList) {
                             RowLabel(title: "Alarms and Timers") {
                                 SettingsIcon(symbol: "timer", color: .orange)
                             }
                         }
                     } else if domain == .device {
-                        NavigationLink {
-                            DeviceStatusView()
-                        } label: {
+                        NavigationLink(value: DeviceTabRoute.deviceStatus) {
                             RowLabel(title: "Device Status") {
                                 SettingsIcon(symbol: "battery.75percent", color: .yellow)
                             }

@@ -4,7 +4,7 @@ import SwiftUI
 /// that the Mac app's menu and Settings use, and the Siri actions on this iPhone that reach it.
 ///
 /// Health, Alarms, and Device data come from this iPhone, so they are under "This iPhone", not here.
-/// Photos stays off on the Mac and isn't listed.
+/// Capture and Photos are excluded from Siri by `SiriToolPolicy` and aren't listed.
 struct MacService: Identifiable, Hashable {
     let id: String
     let name: String
@@ -15,6 +15,8 @@ struct MacService: Identifiable, Hashable {
     let actions: [String]
     /// Actions that are in Shortcuts but aren't Siri tools.
     var shortcutsOnly: [String] = []
+    /// Optional policy note shown on the service detail screen (e.g., Terminal read-only).
+    var siriNote: String? = nil
 
     static let all: [MacService] = [
         .init(
@@ -24,14 +26,6 @@ struct MacService: Identifiable, Hashable {
             symbol: "calendar",
             color: .red,
             actions: ["Calendar Events"]
-        ),
-        .init(
-            id: "capture",
-            name: "Capture",
-            summary: "Take pictures with the camera, record audio, and take screenshots.",
-            symbol: "camera.on.rectangle.fill",
-            color: .gray.mix(with: .black, by: 0.7),
-            actions: []
         ),
         .init(
             id: "contacts",
@@ -148,7 +142,8 @@ struct MacService: Identifiable, Hashable {
             summary: "Offer your own command-line tools to AI apps.",
             symbol: "apple.terminal.fill",
             color: .gray.mix(with: .black, by: 0.5),
-            actions: []
+            actions: [],
+            siriNote: "Read-only through Siri. Commands that make changes run only from your Mac."
         ),
         .init(
             id: "voiceMemos",
@@ -186,7 +181,7 @@ struct MacServicesView: View {
         List {
             Section {
                 ForEach(MacService.all) { service in
-                    NavigationLink(value: service) {
+                    NavigationLink(value: MacTabRoute.service(service)) {
                         RowLabel(title: service.name, subtitle: subtitle(for: service)) {
                             ServiceIcon(symbol: service.symbol, color: service.color)
                         }
@@ -199,10 +194,10 @@ struct MacServicesView: View {
             }
         }
         .navigationTitle("Mac Services")
-        .navigationDestination(for: MacService.self) { MacServiceView(service: $0) }
     }
 
     private func subtitle(for service: MacService) -> String {
+        if service.id == "terminal" { return "Read-only via Siri" }
         switch service.actions.count {
         case 0: return "Ask Siri in iMCP+"
         case 1: return service.actions[0]
@@ -225,21 +220,33 @@ struct MacServiceView: View {
                     summary: service.summary
                 )
             } footer: {
-                Text("Turn \(service.name) on or off in iMCP+ on your Mac.")
+                Text(
+                    service.siriNote
+                        ?? "Turn \(service.name) on or off in iMCP+ on your Mac."
+                )
+            }
+
+            if !service.actions.isEmpty {
+                Section {
+                    ForEach(service.actions, id: \.self) { action in
+                        Label(action, systemImage: "apple.intelligence")
+                    }
+                } header: {
+                    Text("Siri and Shortcuts")
+                } footer: {
+                    Text("Ask Siri in iMCP+, or find these actions in Shortcuts.")
+                }
             }
 
             Section {
-                ForEach(service.actions, id: \.self) { action in
-                    Label(action, systemImage: "apple.intelligence")
-                }
                 Label("Run Mac Tool", systemImage: "apple.intelligence")
             } header: {
-                Text("Siri and Shortcuts")
+                Text(service.actions.isEmpty ? "Siri and Shortcuts" : "All Other \(service.name) Tools")
             } footer: {
                 Text(
                     service.actions.isEmpty
-                        ? "Ask Siri to use \(service.name) in iMCP+, or use Run Mac Tool in Shortcuts. It can call any tool the Mac offers."
-                        : "Ask Siri in iMCP+, or find these actions in Shortcuts. Run Mac Tool calls any other tool the Mac offers."
+                        ? "Ask Siri to use \(service.name) in iMCP+, or use Run Mac Tool in Shortcuts. It can call any \(service.name) tool your Mac offers."
+                        : "Run Mac Tool calls any other \(service.name) tool your Mac offers."
                 )
             }
 

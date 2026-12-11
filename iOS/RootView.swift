@@ -122,6 +122,16 @@ enum DebugScreen: String {
 
 // MARK: - Mac
 
+/// Destinations inside the Mac tab's `NavigationStack`.
+/// Every link in the tab uses value-based navigation so SwiftUI keeps intermediate
+/// screens (such as `MacServicesView`) intact when pushing deeper details.
+enum MacTabRoute: Hashable {
+    case connection
+    case services
+    case siri
+    case service(MacService)
+}
+
 /// The Mac tab: requests waiting for an answer, the paired Mac and its connection, and its services.
 struct MacHomeView: View {
     @ObservedObject var connection: PhoneConnection
@@ -141,9 +151,7 @@ struct MacHomeView: View {
                     if connection.credentials == nil {
                         UnpairedCard { showingPairing = true }
                     } else {
-                        NavigationLink {
-                            ConnectionView(connection: connection)
-                        } label: {
+                        NavigationLink(value: MacTabRoute.connection) {
                             MacStatusCard(connection: connection)
                         }
                     }
@@ -156,16 +164,12 @@ struct MacHomeView: View {
                 }
 
                 Section {
-                    NavigationLink {
-                        MacServicesView()
-                    } label: {
+                    NavigationLink(value: MacTabRoute.services) {
                         RowLabel(title: "Services", subtitle: "What Siri can use on your Mac") {
                             SettingsIcon(symbol: "square.grid.2x2.fill", color: .blue)
                         }
                     }
-                    NavigationLink {
-                        SiriSettingsView()
-                    } label: {
+                    NavigationLink(value: MacTabRoute.siri) {
                         RowLabel(title: "Siri", subtitle: "Notes, contacts, and changes") {
                             SettingsIcon(symbol: "apple.intelligence", color: .purple)
                         }
@@ -179,6 +183,18 @@ struct MacHomeView: View {
                 }
             }
             .navigationTitle("Mac")
+            .navigationDestination(for: MacTabRoute.self) { route in
+                switch route {
+                case .connection:
+                    ConnectionView(connection: connection)
+                case .services:
+                    MacServicesView()
+                case .siri:
+                    SiriSettingsView()
+                case .service(let service):
+                    MacServiceView(service: service)
+                }
+            }
             .refreshable { await connection.refresh() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

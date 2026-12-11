@@ -1,0 +1,11 @@
+---
+name: imcp-mac-utilities
+description: Run a shortcut, check the time, play a sound, or use the Mac's other small tools. Use when the user asks to run a shortcut or a small Mac utility that is not notes, mail, messages, files, reminders, calendar, home, or terminal.
+---
+
+# Mac Utilities
+
+- Run a shortcut with Run Shortcut (name, optional input). It confirms before running.
+- List shortcuts with Run Tool `shortcuts_list`; create one with `shortcuts_create` (opens Shortcuts' Add sheet; the user confirms).
+- Play a sound with Run Tool `utilities_beep`.
+- For anything else, use List Tools to find the tool, then the Run Tool tool.

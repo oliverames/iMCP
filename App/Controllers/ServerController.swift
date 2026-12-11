@@ -1342,6 +1342,15 @@ final class ServerController: ObservableObject {
             await MobileService.shared.setMacToolServerProvider { device in
                 await networkManager.siriToolServer(device: device)
             }
+            await LocalSiriBridge.shared.setServerProvider { confirmed in
+                await networkManager.localSiriToolServer(confirmed: confirmed)
+            }
+            if !Self.isCapturingSettings {
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    try? await LocalEntityIndex.refresh()
+                }
+            }
             // Listen for a paired iPhone or iPad so it can sync before the first tool call
             // or receive approval requests even when Health and Alarms are off.
             if !Self.isCapturingSettings,
@@ -1968,6 +1977,35 @@ actor ServerNetworkManager {
                     ? "Siri on this iPhone can't run \(tool)."
                     : "Siri on this iPhone only reads from the Mac, so it can't run \(tool). "
                         + "To let Siri make changes, turn on \"Siri can make changes\" for this iPhone in iMCP+'s iPhone & iPad settings on the Mac."
+            }
+        )
+        return server
+    }
+
+    func localSiriToolServer(confirmed: Bool) async -> MCP.Server {
+        let server = MCP.Server(
+            name: Bundle.main.name ?? "iMCP",
+            version: Bundle.main.shortVersionString ?? "unknown",
+            instructions: """
+                These are the tools on this Mac, served live by iMCP+. \
+                Only the services turned on in iMCP+ have tools.
+                """,
+            capabilities: .init(tools: .init(listChanged: true))
+        )
+        let gate = ConnectionApprovalGate()
+        try? await gate.approve { true }
+        await registerHandlers(
+            for: server,
+            connectionID: UUID(),
+            client: ToolCallClient(name: "Siri on this Mac", isVerified: true, isPairedPhone: false),
+            gate: gate,
+            isRemote: false,
+            confirmWrite: { _, _, _ in confirmed },
+            isToolAllowed: { tool in
+                SiriToolPolicy.allows(tool, writes: true)
+            },
+            notAllowedMessage: { tool in
+                "Siri on this Mac can't run \(tool)."
             }
         )
         return server
@@ -2635,18 +2673,22 @@ actor ServerNetworkManager {
                 }
             }
 
-            // A change from a paired phone's Siri runs only with the person's signed confirmation
-            // for exactly this call, which also stands in for the Mac's own confirmation window.
+            // A change from Siri runs only with explicit confirmation for this call,
+            // which also stands in for the Mac's own confirmation window.
             var siriConfirmed = false
             if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
                 guard await confirmWrite(tool, params.arguments ?? [:], params._meta) else {
                     log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
-                    await record(.denied, detail: "No confirmation from the iPhone")
+                    let detail = client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
+                    let message =
+                        client.isPairedPhone
+                        ? "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(params.name). Ask Siri again and confirm it."
+                        : "iMCP+ didn't get a confirmation for this change, so it didn't run \(params.name). Ask Siri again and confirm it."
+                    await record(.denied, detail: detail)
                     return CallTool.Result(
                         content: [
                             .text(
-                                text:
-                                    "The Mac didn't get a confirmation for this change from the iPhone, so it didn't run \(params.name). Ask Siri again and confirm it.",
+                                text: message,
                                 annotations: nil,
                                 _meta: nil
                             )
