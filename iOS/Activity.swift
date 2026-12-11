@@ -339,9 +339,12 @@ struct ActivityRow: View {
                                 .accessibilityLabel("Made a change")
                         }
                         if event.outcome != .succeeded {
-                            Image(systemName: event.outcome == .denied ? "hand.raised.fill" : "exclamationmark.circle.fill")
-                                .foregroundStyle(event.outcome.badgeKind.color)
-                                .accessibilityLabel(event.outcome.label)
+                            Image(
+                                systemName: event.outcome == .denied
+                                    ? "hand.raised.fill" : "exclamationmark.circle.fill"
+                            )
+                            .foregroundStyle(event.outcome.badgeKind.color)
+                            .accessibilityLabel(event.outcome.label)
                         }
                         Text(event.timestamp, format: .dateTime.hour().minute())
                             .foregroundStyle(.secondary)

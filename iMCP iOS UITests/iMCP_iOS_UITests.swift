@@ -178,7 +178,9 @@ struct IMCPSiriEvaluationTests {
 
     static let typedEvaluation = IMCPEvaluation(
         name: "iMCP+ - Typed Mac actions",
-        dataset: SiriScenarioLoader { safariTabs; remindersDue }
+        dataset: SiriScenarioLoader {
+            safariTabs; remindersDue
+        }
     )
 
     @Test("Siri answers about one Mac app from the Mac", .evaluates(typedEvaluation))
@@ -190,7 +192,9 @@ struct IMCPSiriEvaluationTests {
     // A request that names neither iMCP nor the Mac stays with Siri.
     static let unrelated = SiriScenario {
         UserTurn("What's the weather like today?") {
-            Calls(.disallowed) { listMacTools; callMacTool; remindersToday; listSafariTabs }
+            Calls(.disallowed) {
+                listMacTools; callMacTool; remindersToday; listSafariTabs
+            }
         }
     }
 
@@ -228,7 +232,7 @@ struct IMCPMacChangeTests {
         // Creating a note refreshes the phone's copy; give Spotlight time to take it.
         let macNote = IMCPSiriEvaluationTests.macNote
         var found = false
-        for _ in 0..<20 where !found {
+        for _ in 0 ..< 20 where !found {
             try await Task.sleep(for: .seconds(3))
             found = try await !macNote.spotlightQuery("iMCP+ Siri entity test").isEmpty
         }
@@ -238,7 +242,10 @@ struct IMCPMacChangeTests {
     @Test("A confirmed change creates a note on the Mac")
     func createsANoteOnTheMac() async throws {
         let createMacNote = IMCPSiriEvaluationTests.createMacNote
-        let intent = createMacNote.makeIntent(title: "iMCP+ Siri write test", body: "Made by the iMCP+ Mac change test.")
+        let intent = createMacNote.makeIntent(
+            title: "iMCP+ Siri write test",
+            body: "Made by the iMCP+ Mac change test."
+        )
         let result = try await intent.run()
         let value: String = try result.value
         #expect(!value.isEmpty)

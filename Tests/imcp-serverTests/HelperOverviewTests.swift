@@ -70,7 +70,8 @@ final class HelperOverviewTests: XCTestCase {
     func testToolDescriptionSummaryDropsNotesForAIApps() {
         XCTAssertEqual(
             ToolDescription.summary(
-                of: "Read the full contents of a note (by its UUID or x-coredata:// id), with its tags (keywords). Pass format."
+                of:
+                    "Read the full contents of a note (by its UUID or x-coredata:// id), with its tags (keywords). Pass format."
             ),
             "Read the full contents of a note, with its tags."
         )

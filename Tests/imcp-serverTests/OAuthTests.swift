@@ -1730,24 +1730,49 @@ final class OAuthTests: XCTestCase {
         let clock = Clock()
         let authority = makeAuthority(clock: clock)
         let client = try register(authority)
-        var tokens = try exchange(authority, code: try issueCode(authority, client: client, readOnly: true), client: client)
+        var tokens = try exchange(
+            authority,
+            code: try issueCode(authority, client: client, readOnly: true),
+            client: client
+        )
         let id = try XCTUnwrap(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.id)
         XCTAssertEqual(authority.grant(id: id)?.permissions, .readOnly)
 
         // Widening applies to the access token already issued, and refresh reports the full scope.
         clock.advance(1)
         try authority.setReadOnly(false, id: id)
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .allTools)
-        tokens = try authority.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host, scope: "mcp")
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .allTools
+        )
+        tokens = try authority.refresh(
+            refreshToken: tokens.refreshToken,
+            clientID: client.id,
+            resource: nil,
+            host: host,
+            scope: "mcp"
+        )
         XCTAssertEqual(tokens.scope, "mcp mcp:write")
 
         // Narrowing doesn't sign the app out: a refresh that asks for `mcp` gets a read-only token.
         clock.advance(1)
         try authority.setReadOnly(true, id: id)
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
-        tokens = try authority.refresh(refreshToken: tokens.refreshToken, clientID: client.id, resource: nil, host: host, scope: "mcp")
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
+        tokens = try authority.refresh(
+            refreshToken: tokens.refreshToken,
+            clientID: client.id,
+            resource: nil,
+            host: host,
+            scope: "mcp"
+        )
         XCTAssertEqual(tokens.scope, "mcp:read")
-        XCTAssertEqual(authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions, .readOnly)
+        XCTAssertEqual(
+            authority.authenticate(accessToken: tokens.accessToken, resource: resource)?.permissions,
+            .readOnly
+        )
     }
 
     func testAuthorizeAcceptsEachScopeAndRefusesUnknownOnes() async throws {

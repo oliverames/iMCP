@@ -216,7 +216,8 @@
             if let left = await raw("leftovers", "debug.leftovers", [:], quiet: true) {
                 let items = (left["leftovers"] as? [[String: Any]]) ?? []
                 steps.append([
-                    "step": "no leftover lists, groups, smart lists, or templates named iMCP+ test", "ok": items.isEmpty,
+                    "step": "no leftover lists, groups, smart lists, or templates named iMCP+ test",
+                    "ok": items.isEmpty,
                     "detail": items,
                 ])
             }

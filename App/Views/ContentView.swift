@@ -21,7 +21,10 @@ struct ContentView: View {
         let lines: [(String, String?)] = [
             ("Made by Ames Consulting", "https://ames.consulting"),
             ("Based on iMCP, created by Mattt", "https://github.com/mattt/iMCP"),
-            ("MIT License and Third-Party Notices", "https://github.com/oliverames/imcp_plus/blob/main/App/THIRD-PARTY-NOTICES.md"),
+            (
+                "MIT License and Third-Party Notices",
+                "https://github.com/oliverames/imcp_plus/blob/main/App/THIRD-PARTY-NOTICES.md"
+            ),
             ("Report an Issue", "https://github.com/oliverames/imcp_plus/issues/new"),
         ]
         let credits = NSMutableAttributedString()
@@ -34,7 +37,6 @@ struct ContentView: View {
         credits.setAlignment(.center, range: NSRange(location: 0, length: credits.length))
         return credits
     }()
-
 
     init(
         serverManager: ServerController,

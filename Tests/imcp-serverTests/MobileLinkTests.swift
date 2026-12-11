@@ -1142,7 +1142,10 @@ extension MobileLinkTests {
         )
         XCTAssertFalse(
             MobileLink.verify(
-                bound.proof, key: key, device: "dev1", purpose: "connect",
+                bound.proof,
+                key: key,
+                device: "dev1",
+                purpose: "connect",
                 context: MobileNonce.fresh().data
             )
         )
