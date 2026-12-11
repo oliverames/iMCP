@@ -393,12 +393,15 @@ enum FilesOperations {
                     // Content is searched in files only, and never through a symbolic link.
                     if info.isRegularFile {
                         beforeOpening(name)
+                        // The closure reads a copy of the deadline: capturing `state` itself
+                        // would overlap the `&state` inout access in the same call.
+                        let deadline = state.deadline
                         let found = lines(
                             in: folder,
                             named: name,
                             containing: content,
                             maxHits: state.limit - state.matches.count + 1,
-                            shouldStop: { now() > state.deadline || Task.isCancelled },
+                            shouldStop: { now() > deadline || Task.isCancelled },
                             state: &state
                         )
                         for hit in found.hits {
