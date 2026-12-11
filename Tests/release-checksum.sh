@@ -5,7 +5,7 @@ release_script="$(cd "$(dirname "$0")/../Scripts" && pwd)/release.sh"
 fixture_dir="$(mktemp -d)"
 trap 'rm -rf "${fixture_dir}"' EXIT
 cd "${fixture_dir}"
-mkdir -p iMCP.app bin downloads
+mkdir -p iMCP.app/Contents/Helpers/"iMCP Helper.app" bin downloads
 echo fixture > iMCP.app/fixture
 
 # Copy the files passed to gh into an empty download directory.

@@ -29,7 +29,7 @@ printf '%s\n' "$@" > xcodebuild-arguments
 cp Shared/Mobile/GeneratedBootstrapSecrets.swift secrets-during-build
 printf '%s\n' "${IMCP_ENGINES_DIR:-}" > engines-during-build
 [[ -z "${FAIL_BUILD:-}" ]] || exit 65
-mkdir -p dist/export/iMCP.app/Contents/MacOS
+mkdir -p dist/export/iMCP.app/Contents/MacOS "dist/export/iMCP.app/Contents/Helpers/iMCP Helper.app"
 cp /usr/bin/true dist/export/iMCP.app/Contents/MacOS/iMCP
 EOF
 chmod +x bin/xcodebuild

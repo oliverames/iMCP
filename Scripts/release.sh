@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 APP_NAME="${APP_NAME:-iMCP}"
 APP_BUNDLE="${APP_BUNDLE:-${APP_NAME}.app}"
 KEYCHAIN_PROFILE="${KEYCHAIN_PROFILE:-}"
@@ -793,7 +796,7 @@ use_public_bootstrap() {
     echo "Dev bootstrap set aside in ${BOOTSTRAP_BACKUP_DIR} for the build"
   fi
   PUBLIC_BOOTSTRAP_ACTIVE=1
-  IMCP_SKIP_1PASSWORD=1 Scripts/generate-bootstrap-secrets.sh >/dev/null
+  IMCP_SKIP_1PASSWORD=1 "${SCRIPT_DIR}/generate-bootstrap-secrets.sh" >/dev/null
   if ! grep -q 'isConfigured: Bool = false' "${BOOTSTRAP_FILE}"; then
     echo "The public bootstrap file still says it's configured." >&2
     exit 1
@@ -828,7 +831,7 @@ require_no_bootstrap_in_app() {
     exit 1
   fi
   BOOTSTRAP_VALUES_FILE="$(mktemp)"
-  Scripts/bootstrap-values.sh "${BOOTSTRAP_FILE}" "${BOOTSTRAP_VALUES_FILE}"
+  "${SCRIPT_DIR}/bootstrap-values.sh" "${REPO_ROOT}/${BOOTSTRAP_FILE}" "${BOOTSTRAP_VALUES_FILE}"
   if [[ ! -s "${BOOTSTRAP_VALUES_FILE}" ]]; then
     if [[ -f "${BOOTSTRAP_FILE}" ]] && ! grep -q 'isConfigured: Bool = false' "${BOOTSTRAP_FILE}"; then
       echo "Can't read ${BOOTSTRAP_FILE}, so can't check the app for its values." >&2
