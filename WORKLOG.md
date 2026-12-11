@@ -1,3 +1,13 @@
+## 2026-12-11 - Published 2.0.0-beta.5 (build 44) to the Sparkle channel
+
+**What changed**: Published `2.0.0-beta.5` (`7b64281`, build 44, tag `2.0.0-beta.5`) built from current main — the Dec 10 local-only build 41 was never tagged or published, so the live channel stayed on beta.4/build 40 until now. `BUILD_NUMBER=44` was explicit because `release.sh bump` normalizes every target to max+1 (iOS 43 → 44, Helper included, ending the repo-41/installed-42 divergence). Release run needed the documented `TEAM_ID`/`BUNDLE_ID` + `iMCP Plus Developer ID` / Helper Catalyst provisioning profiles and the App Store Connect key in 1Password (no keychain notary profile); notarization submission `5b01bde2-e98f-43ff-ba3f-7dbcdb4cb0e8` accepted and stapled. Engines re-stamped to the new HEAD before the run. Also landed today: `814fcab` (imcp_plus URLs → iMCP-plus), `39ca14f` (search-deadline compile fix), `88653aa` (phone-status cache + funnel send logging).
+
+**Verified**: Draft verified before publishing — `iMCP.zip` SHA-256 `a015a9df…ac9` (47,506,002 bytes) matches its `.sha256` asset; Ed25519 appcast signature was verified over the zip with the embedded `SUPublicEDKey`; `codesign --verify --deep --strict` and `stapler validate` pass; embedded version 2.0.0-beta.5/build 44. After `Scripts/release.sh publish`, the live appcast at `releases/latest/download/appcast.xml` serves beta.5/build 44 with the iMCP-plus enclosure URL, and the release API reports it latest and not a draft: https://github.com/oliverames/iMCP-plus/releases/tag/2.0.0-beta.5
+
+**Not verified**: No user-side Sparkle update check was run against beta.4 installs, and the dev-bootstrap installs on Oliver's Macs never check Sparkle by design.
+
+---
+
 ## 2026-12-10 - Hub header hardening (05d9d9f) verified live at imcp.dev
 
 **What changed**: No deploy in this check and no change to the hub code. The in-repo deploy record for the header hardening (`05d9d9f`) was missing: this log had recorded only the earlier `7c8899b` imcp-hub deploy. This entry records the live verification only.
