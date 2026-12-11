@@ -25,7 +25,7 @@ struct App: SwiftUI.App {
     // the SUFeedURL / SUPublicEDKey keys in Info.plist are inert
     // and installs never learn about newer releases,
     // no matter how long they run.
-    // Fork only: iMCP+ follows its own feed on GitHub Releases (oliverames/imcp_plus), signed with its own key.
+    // Fork only: iMCP+ follows its own feed on GitHub Releases (oliverames/iMCP-plus), signed with its own key.
     // Debug builds don't check, so a development build is never replaced by a release. Neither do builds that carry
     // the dev bootstrap: they hold engines that the public release leaves out.
     #if DEBUG

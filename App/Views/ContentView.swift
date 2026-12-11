@@ -23,9 +23,9 @@ struct ContentView: View {
             ("Based on iMCP, created by Mattt", "https://github.com/mattt/iMCP"),
             (
                 "MIT License and Third-Party Notices",
-                "https://github.com/oliverames/imcp_plus/blob/main/App/THIRD-PARTY-NOTICES.md"
+                "https://github.com/oliverames/iMCP-plus/blob/main/App/THIRD-PARTY-NOTICES.md"
             ),
-            ("Report an Issue", "https://github.com/oliverames/imcp_plus/issues/new"),
+            ("Report an Issue", "https://github.com/oliverames/iMCP-plus/issues/new"),
         ]
         let credits = NSMutableAttributedString()
         for (index, (text, link)) in lines.enumerated() {
