@@ -1916,6 +1916,8 @@ struct MobileDevice: Codable, Equatable, Identifiable, Sendable {
 /// The revision goes up by one whenever the offer's content changes,
 /// and the last content is kept so a relaunch with the same settings keeps the same revision.
 struct MobileConfigurationLedger: @unchecked Sendable {
+    private static let log = Logger.service("mobile")
+
     let defaults: UserDefaults
     static let revisionKey = "mobileConfigRevision"
     static let contentKey = "mobileConfigContent"
@@ -1924,7 +1926,15 @@ struct MobileConfigurationLedger: @unchecked Sendable {
     var revision: Int { defaults.integer(forKey: Self.revisionKey) }
 
     func configuration(for state: MobileMacState) -> MobileConfiguration {
-        let content = (try? MobileCoding.encoder.encode(MobileConfigurationBuilder.build(state, revision: 0))) ?? Data()
+        let content: Data
+        do {
+            content = try MobileCoding.encoder.encode(MobileConfigurationBuilder.build(state, revision: 0))
+        } catch {
+            Self.log.error(
+                "Couldn't encode the mobile configuration content: \(error.localizedDescription, privacy: .private)"
+            )
+            content = Data()
+        }
         var revision = self.revision
         if revision < 1 || defaults.data(forKey: Self.contentKey) != content {
             revision += 1
@@ -1961,6 +1971,8 @@ protocol MobilePairingStore: AnyObject, Sendable {
 
 /// Keeps the device list in user defaults and each device key in the Keychain.
 final class MobileKeychainPairings: MobilePairingStore, @unchecked Sendable {
+    private static let log = Logger.service("mobile")
+
     private let lock = NSLock()
     private let defaultsKey = "mobileDevices"
 
@@ -1988,11 +2000,25 @@ final class MobileKeychainPairings: MobilePairingStore, @unchecked Sendable {
 
     private func load() -> [MobileDevice] {
         guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return [] }
-        return (try? JSONDecoder().decode([MobileDevice].self, from: data)) ?? []
+        do {
+            return try JSONDecoder().decode([MobileDevice].self, from: data)
+        } catch {
+            Self.log.error(
+                "Couldn't decode the paired mobile devices: \(error.localizedDescription, privacy: .private)"
+            )
+            return []
+        }
     }
 
     private func store(_ devices: [MobileDevice]) {
-        UserDefaults.standard.set(try? JSONEncoder().encode(devices), forKey: defaultsKey)
+        do {
+            UserDefaults.standard.set(try JSONEncoder().encode(devices), forKey: defaultsKey)
+        } catch {
+            Self.log.error(
+                "Couldn't encode the paired mobile devices: \(error.localizedDescription, privacy: .private)"
+            )
+            UserDefaults.standard.set(nil, forKey: defaultsKey)
+        }
     }
 }
 
