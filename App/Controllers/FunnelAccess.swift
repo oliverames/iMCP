@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import Network
+import os
 
 // MARK: - Policy
 
@@ -380,8 +381,11 @@ final class LoopbackListener: LocalForwardListener, @unchecked Sendable {
     }
 
     func shutdown() {
-        continuation?.finish()
-        listener.cancel()
+        if let continuation {
+            continuation.finish()
+        } else {
+            listener.cancel()
+        }
     }
 }
 
@@ -391,10 +395,22 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
     let remoteAddress: String? = nil
     private let connection: NWConnection
     private let queue: DispatchQueue
+    private let cancelOnce = OSAllocatedUnfairLock(initialState: false)
 
     init(connection: NWConnection, queue: DispatchQueue) {
         self.connection = connection
         self.queue = queue
+    }
+
+    private func cancelConnectionOnce() {
+        let shouldCancel = cancelOnce.withLock { alreadyCancelled -> Bool in
+            if alreadyCancelled { return false }
+            alreadyCancelled = true
+            return true
+        }
+        if shouldCancel {
+            connection.cancel()
+        }
     }
 
     func receive(timeout: Duration) async throws -> Data {
@@ -416,7 +432,7 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
                 }
             }
         } onCancel: {
-            connection.cancel()
+            self.cancelConnectionOnce()
         }
     }
 
@@ -441,12 +457,12 @@ private final class LoopbackConnection: TailnetConnection, @unchecked Sendable {
                 )
             }
         } onCancel: {
-            connection.cancel()
+            self.cancelConnectionOnce()
         }
     }
 
     func close() async {
-        connection.cancel()
+        cancelConnectionOnce()
     }
 }
 

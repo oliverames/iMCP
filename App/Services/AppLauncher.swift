@@ -112,15 +112,28 @@ actor AppLauncher {
                 return
             }
             let workspace = self.workspace
-            let launch = Task { try await workspace.launchHidden(bundleID) }
+            let launch = Task { [weak self] in
+                try await workspace.launchHidden(bundleID)
+                await self?.markLaunched(bundleID)
+            }
             entries[bundleID]?.launch = launch
             defer { entries[bundleID]?.launch = nil }
             try await launch.value
-            entries[bundleID]?.launchedByIMCP = true
-            log.notice("Opened \(bundleID, privacy: .public) hidden for a tool call")
         } catch {
             await release(bundleID)
             throw error
+        }
+    }
+
+    private func markLaunched(_ bundleID: String) {
+        if entries[bundleID] == nil {
+            entries[bundleID] = Entry()
+        }
+        entries[bundleID]?.launchedByIMCP = true
+        log.notice("Opened \(bundleID, privacy: .public) hidden for a tool call")
+        if entries[bundleID]?.holds == 0 {
+            entries[bundleID]?.pendingQuit?.cancel()
+            entries[bundleID]?.pendingQuit = Task { await self.quitWhenIdle(bundleID) }
         }
     }
 

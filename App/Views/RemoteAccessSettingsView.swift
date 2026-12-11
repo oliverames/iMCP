@@ -266,7 +266,7 @@ struct RemoteAccessSettingsView: View {
             Text("Cloudflare Tunnel")
         } footer: {
             Text(
-                "iMCP+ creates one tunnel and one address on your domain, and nothing else. Turning it off deletes both."
+                "iMCP+ creates one tunnel and one address on your domain, and nothing else. Turning it off stops the tunnel on this Mac; you can delete the tunnel and DNS record in Cloudflare."
             )
         }
     }

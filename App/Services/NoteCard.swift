@@ -80,13 +80,15 @@ enum NoteCard {
     /// Tools that move or trash a note, or touch several, are left out.
     static let readBackTools: Set<String> = [
         "notes_update", "notes_append", "notes_add_attachment",
-        "notes_append_rich", "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link",
+        "notes_append_rich", "notes_edit", "notes_checklist", "notes_table", "notes_native_tags", "notes_pin",
+        "notes_link",
     ]
 
     /// The tools that change a note through Notes' own code, which saves to the database at once.
     /// Their card reads the note from the database, which keeps checklist state; the others read it through scripting.
     static let databaseTools: Set<String> = [
-        "notes_append_rich", "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link",
+        "notes_append_rich", "notes_edit", "notes_checklist", "notes_table", "notes_native_tags", "notes_pin",
+        "notes_link",
     ]
 
     /// Reads the note `id` for a card, from the database or through scripting. Nil when it can't be read.

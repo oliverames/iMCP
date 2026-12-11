@@ -91,7 +91,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
                 openWorldHint: false
             )
         ) { arguments in
-            let limit = try self.argument("limit", in: arguments, as: \.intValue) ?? defaultLimit
+            let limit = min(try self.argument("limit", in: arguments, as: \.intValue) ?? defaultLimit, 500)
             guard limit >= 1 else {
                 throw ArgumentError.invalid("limit must be a positive integer")
             }
@@ -469,7 +469,7 @@ final class VoicemailService: NSObject, Service, NSOpenSavePanelDelegate {
         let alert = NSAlert()
         alert.messageText = "Voicemail Store Access Required"
         alert.informativeText = """
-            To read your voicemails, iMCP needs access to their Data Store folder: \
+            To read your voicemails, iMCP+ needs access to their Data Store folder: \
             the database, its write-ahead log, and the audio files next to it.
 
             Next, select the "Data Store" folder and click "Grant Access".

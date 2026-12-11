@@ -219,7 +219,7 @@ enum SafariSQLValue: Equatable, Sendable {
 
 /// A connection to a private copy of one of Safari's databases.
 final class SafariDatabase {
-    private let connection: OpaquePointer
+    private var connection: OpaquePointer?
 
     /// Opens a copy. The copy is iMCP's own, so it is opened for writing,
     /// which lets SQLite apply the write-ahead log that was copied beside it.
@@ -234,7 +234,14 @@ final class SafariDatabase {
         self.connection = connection
     }
 
-    deinit { sqlite3_close(connection) }
+    func close() {
+        if let connection {
+            sqlite3_close(connection)
+            self.connection = nil
+        }
+    }
+
+    deinit { close() }
 
     /// The names of a table's columns, or none when the table doesn't exist.
     func columns(of table: String) throws -> Set<String> {
@@ -242,6 +249,9 @@ final class SafariDatabase {
     }
 
     func query(_ sql: String, _ bindings: [SafariSQLValue] = []) throws -> [[SafariSQLValue]] {
+        guard let connection else {
+            throw SafariError.libraryUnreadable("database", "database connection is closed")
+        }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
             throw SafariError.libraryUnreadable("database", String(cString: sqlite3_errmsg(connection)))
@@ -316,6 +326,7 @@ final class SafariDatabase {
             try? FileManager.default.copyItem(at: wal, to: URL(fileURLWithPath: copy.path + "-wal"))
         }
         let database = try SafariDatabase(copyAt: copy)
+        defer { database.close() }
         return try read(database)
     }
 }

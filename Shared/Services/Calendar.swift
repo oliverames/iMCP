@@ -12,6 +12,15 @@ final class CalendarService: Service {
     /// so that creating the service to list its tools doesn't call EventKit.
     private var eventStore: EKEventStore { Self.eventStore }
     private static let eventStore = EKEventStore()
+    private static let writeQueue = DispatchQueue(label: "iMCP.calendar.writes", qos: .userInitiated)
+
+    private func runWrite<T>(_ operation: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.writeQueue.async {
+                continuation.resume(with: Result { try operation() })
+            }
+        }
+    }
 
     /// The calendars the person using iMCP has chosen to share.
     /// Every tool gets its calendars from here
@@ -368,8 +377,6 @@ final class CalendarService: Service {
                             ]
                         )
                     ),
-                    "hasAlarms": .boolean(),
-                    "isRecurring": .boolean(),
                 ],
                 required: ["title", "start", "end"],
                 additionalProperties: false
@@ -389,162 +396,196 @@ final class CalendarService: Service {
                 )
             }
 
-            // Create new event
-            let event = EKEvent(eventStore: self.eventStore)
+            return try await self.runWrite {
+                // Create new event
+                let event = EKEvent(eventStore: self.eventStore)
 
-            // Set required properties
-            guard case .string(let title) = arguments["title"] else {
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Event title is required"]
-                )
-            }
-            event.title = title
-
-            // Parse dates
-            guard case .string(let startDateStr) = arguments["start"],
-                let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
-                    fromISO8601String: startDateStr
-                ),
-                case .string(let endDateStr) = arguments["end"],
-                let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
-                    fromISO8601String: endDateStr
-                )
-            else {
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "Invalid start or end date format. Expected ISO 8601 format."
-                    ]
-                )
-            }
-
-            let calendar = Calendar.current
-            let startDate = calendar.normalizedStartDate(
-                from: parsedStart.date,
-                isDateOnly: parsedStart.isDateOnly
-            )
-            let endDate = calendar.normalizedStartDate(
-                from: parsedEnd.date,
-                isDateOnly: parsedEnd.isDateOnly
-            )
-
-            // For all-day events, ensure we use local midnight
-            if case .bool(true) = arguments["isAllDay"] {
-                var startComponents = calendar.dateComponents(
-                    [.year, .month, .day],
-                    from: startDate
-                )
-                startComponents.hour = 0
-                startComponents.minute = 0
-                startComponents.second = 0
-
-                var endComponents = calendar.dateComponents([.year, .month, .day], from: endDate)
-                endComponents.hour = 23
-                endComponents.minute = 59
-                endComponents.second = 59
-
-                event.startDate = calendar.date(from: startComponents)!
-                event.endDate = calendar.date(from: endComponents)!
-                event.isAllDay = true
-            } else {
-                event.startDate = startDate
-                event.endDate = endDate
-            }
-
-            // Set calendar
-            var targetCalendar = self.eventStore.defaultCalendarForNewEvents
-            if case .string(let calendarName) = arguments["calendar"] {
-                if let matchingCalendar = try self.calendarSelectionStore.selection.resolve(
-                    names: [calendarName],
-                    in: self.eventStore.calendars(for: .event)
-                ).first {
-                    targetCalendar = matchingCalendar
-                }
-            }
-            if let targetCalendar {
-                try self.calendarSelectionStore.selection.require(targetCalendar)
-            }
-            event.calendar = targetCalendar
-
-            // Set optional properties
-            if case .string(let location) = arguments["location"] {
-                event.location = location
-            }
-
-            if case .string(let notes) = arguments["notes"] {
-                event.notes = notes
-            }
-
-            switch arguments["url"] {
-            case nil: break
-            case .string(let urlString):
-                // .uri is absolute by definition; URL(string:) alone would
-                // accept relative references like an empty string.
-                guard let url = URL(string: urlString), url.scheme != nil else {
+                // Set required properties
+                guard case .string(let title) = arguments["title"] else {
                     throw NSError(
                         domain: "CalendarError",
                         code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "URL \"\(urlString)\" must be absolute (carry a scheme)."
-                        ]
+                        userInfo: [NSLocalizedDescriptionKey: "Event title is required"]
                     )
                 }
-                event.url = url
-            default:
-                // inputSchema is advertised, not enforced: a present value
-                // of any other shape is an error, not a silently unset URL.
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "URL must be a string."]
-                )
-            }
+                event.title = title
 
-            if case .string(let availability) = arguments["availability"] {
-                guard
-                    EKEventAvailability.allCases.contains(where: {
-                        $0.stringValue == availability.lowercased()
-                    })
+                // Parse dates
+                guard case .string(let startDateStr) = arguments["start"],
+                    let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
+                        fromISO8601String: startDateStr
+                    ),
+                    case .string(let endDateStr) = arguments["end"],
+                    let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
+                        fromISO8601String: endDateStr
+                    )
                 else {
                     throw NSError(
                         domain: "CalendarError",
                         code: 2,
                         userInfo: [
                             NSLocalizedDescriptionKey:
-                                "Invalid availability \"\(availability)\". Expected one of \(EKEventAvailability.allCases.map(\.stringValue).joined(separator: ", "))."
+                                "Invalid start or end date format. Expected ISO 8601 format."
                         ]
                     )
                 }
-                event.availability = EKEventAvailability(availability)
-            }
 
-            // Set alarms
-            switch arguments["alarms"] {
-            case nil: break
-            case .array(let alarmConfigs):
-                event.alarms = try alarmConfigs.map { try Self.alarm(from: $0) }
-            default:
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            "Alarms must be an array of alarm configurations."
-                    ]
+                let calendar = Calendar.current
+                let startDate = calendar.normalizedStartDate(
+                    from: parsedStart.date,
+                    isDateOnly: parsedStart.isDateOnly
                 )
+                let endDate = calendar.normalizedStartDate(
+                    from: parsedEnd.date,
+                    isDateOnly: parsedEnd.isDateOnly
+                )
+
+                // For all-day events, ensure we use local midnight
+                let resolvedStart: Date
+                let resolvedEnd: Date
+                if case .bool(true) = arguments["isAllDay"] {
+                    var startComponents = calendar.dateComponents(
+                        [.year, .month, .day],
+                        from: startDate
+                    )
+                    startComponents.hour = 0
+                    startComponents.minute = 0
+                    startComponents.second = 0
+
+                    var endComponents = calendar.dateComponents([.year, .month, .day], from: endDate)
+                    endComponents.hour = 23
+                    endComponents.minute = 59
+                    endComponents.second = 59
+
+                    guard let snappedStart = calendar.date(from: startComponents),
+                        let snappedEnd = calendar.date(from: endComponents)
+                    else {
+                        throw NSError(
+                            domain: "CalendarError",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "Could not resolve all-day boundaries."]
+                        )
+                    }
+                    resolvedStart = snappedStart
+                    resolvedEnd = snappedEnd
+                    event.isAllDay = true
+                } else {
+                    resolvedStart = startDate
+                    resolvedEnd = endDate
+                }
+                guard resolvedEnd >= resolvedStart else {
+                    throw NSError(
+                        domain: "CalendarError",
+                        code: 2,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "End date \(resolvedEnd.formatted(.iso8601)) is before start date \(resolvedStart.formatted(.iso8601))."
+                        ]
+                    )
+                }
+                event.startDate = resolvedStart
+                event.endDate = resolvedEnd
+
+                // Set calendar
+                var targetCalendar = self.eventStore.defaultCalendarForNewEvents
+                if case .string(let calendarName) = arguments["calendar"] {
+                    guard
+                        let matchingCalendar = try self.calendarSelectionStore.selection.resolve(
+                            names: [calendarName],
+                            in: self.eventStore.calendars(for: .event)
+                        ).first(where: { $0.allowsContentModifications })
+                    else {
+                        throw NSError(
+                            domain: "CalendarError",
+                            code: 2,
+                            userInfo: [
+                                NSLocalizedDescriptionKey: "No calendar named \"\(calendarName)\""
+                            ]
+                        )
+                    }
+                    targetCalendar = matchingCalendar
+                }
+                if let targetCalendar {
+                    try self.calendarSelectionStore.selection.require(targetCalendar)
+                }
+                event.calendar = targetCalendar
+
+                // Set optional properties
+                if case .string(let location) = arguments["location"] {
+                    event.location = location
+                }
+
+                if case .string(let notes) = arguments["notes"] {
+                    event.notes = notes
+                }
+
+                switch arguments["url"] {
+                case nil: break
+                case .string(let urlString):
+                    // .uri is absolute by definition; URL(string:) alone would
+                    // accept relative references like an empty string.
+                    guard let url = URL(string: urlString), url.scheme != nil else {
+                        throw NSError(
+                            domain: "CalendarError",
+                            code: 2,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "URL \"\(urlString)\" must be absolute (carry a scheme)."
+                            ]
+                        )
+                    }
+                    event.url = url
+                default:
+                    // inputSchema is advertised, not enforced: a present value
+                    // of any other shape is an error, not a silently unset URL.
+                    throw NSError(
+                        domain: "CalendarError",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "URL must be a string."]
+                    )
+                }
+
+                if case .string(let availability) = arguments["availability"] {
+                    guard
+                        EKEventAvailability.allCases.contains(where: {
+                            $0.stringValue == availability.lowercased()
+                        })
+                    else {
+                        throw NSError(
+                            domain: "CalendarError",
+                            code: 2,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "Invalid availability \"\(availability)\". Expected one of \(EKEventAvailability.allCases.map(\.stringValue).joined(separator: ", "))."
+                            ]
+                        )
+                    }
+                    event.availability = EKEventAvailability(availability)
+                }
+
+                // Set alarms
+                switch arguments["alarms"] {
+                case nil: break
+                case .array(let alarmConfigs):
+                    event.alarms = try alarmConfigs.map { try Self.alarm(from: $0) }
+                default:
+                    throw NSError(
+                        domain: "CalendarError",
+                        code: 2,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Alarms must be an array of alarm configurations."
+                        ]
+                    )
+                }
+
+                // Save the event
+                try self.eventStore.save(event, span: .thisEvent)
+
+                var result = Event(event)
+                result.identifier = event.eventIdentifier
+                return result
             }
-
-            // Save the event
-            try self.eventStore.save(event, span: .thisEvent)
-
-            var result = Event(event)
-            result.identifier = event.eventIdentifier
-            return result
         }
 
         Tool(
@@ -692,7 +733,9 @@ final class CalendarService: Service {
                 try self.calendarSelectionStore.selection.require(calendar)
             }
 
-            try self.eventStore.remove(event, span: span, commit: true)
+            try await self.runWrite {
+                try self.eventStore.remove(event, span: span, commit: true)
+            }
 
             return Value.object([
                 "deleted": .bool(true),
@@ -1071,18 +1114,61 @@ final class CalendarService: Service {
                 )
             }
 
+            // Compute effective all-day state and snap boundaries before validating the range
+            // so converting a timed event to all-day with a date-only end does not falsely fail.
+            switch arguments["isAllDay"] {
+            case nil, .bool: break
+            default:
+                throw NSError(
+                    domain: "CalendarError",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "isAllDay must be a boolean."]
+                )
+            }
+
+            let effectiveIsAllDay: Bool
+            if case .bool(let isAllDay) = arguments["isAllDay"] {
+                effectiveIsAllDay = isAllDay
+            } else {
+                effectiveIsAllDay = event.isAllDay
+            }
+
+            var resolvedStart = newStartDate ?? event.startDate
+            var resolvedEnd = newEndDate ?? event.endDate
+            if effectiveIsAllDay, let startToSnap = resolvedStart, let endToSnap = resolvedEnd {
+                let calendar = Calendar.current
+                var startComponents = calendar.dateComponents([.year, .month, .day], from: startToSnap)
+                startComponents.hour = 0
+                startComponents.minute = 0
+                startComponents.second = 0
+
+                var endComponents = calendar.dateComponents([.year, .month, .day], from: endToSnap)
+                endComponents.hour = 23
+                endComponents.minute = 59
+                endComponents.second = 59
+
+                guard let snappedStart = calendar.date(from: startComponents),
+                    let snappedEnd = calendar.date(from: endComponents)
+                else {
+                    throw NSError(
+                        domain: "CalendarError",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Could not resolve all-day boundaries."]
+                    )
+                }
+                resolvedStart = snappedStart
+                resolvedEnd = snappedEnd
+            }
+
             // An inverted range only fails at save, after the shared EKEvent
             // has been mutated; check the effective bounds first.
-            let effectiveStart = newStartDate ?? event.startDate
-            let effectiveEnd = newEndDate ?? event.endDate
-            if let effectiveStart, let effectiveEnd, effectiveEnd < effectiveStart {
-                let formatter = ISO8601DateFormatter()
+            if let effectiveStart = resolvedStart, let effectiveEnd = resolvedEnd, effectiveEnd < effectiveStart {
                 throw NSError(
                     domain: "CalendarError",
                     code: 2,
                     userInfo: [
                         NSLocalizedDescriptionKey:
-                            "End date \(formatter.string(from: effectiveEnd)) is before start date \(formatter.string(from: effectiveStart))."
+                            "End date \(effectiveEnd.formatted(.iso8601)) is before start date \(effectiveStart.formatted(.iso8601))."
                     ]
                 )
             }
@@ -1175,16 +1261,6 @@ final class CalendarService: Service {
                 )
             }
 
-            switch arguments["isAllDay"] {
-            case nil, .bool: break
-            default:
-                throw NSError(
-                    domain: "CalendarError",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "isAllDay must be a boolean."]
-                )
-            }
-
             var newAlarms: [EKAlarm]?
             var clearAlarms = false
             switch arguments["alarms"] {
@@ -1206,97 +1282,66 @@ final class CalendarService: Service {
                 )
             }
 
-            if case .string(let title) = arguments["title"] {
-                event.title = title
-            } else if case .null = arguments["title"] {
-                event.title = nil
-            }
+            return try await self.runWrite {
+                if case .string(let title) = arguments["title"] {
+                    event.title = title
+                } else if case .null = arguments["title"] {
+                    event.title = nil
+                }
 
-            if let targetCalendar {
-                event.calendar = targetCalendar
-            }
+                if let targetCalendar {
+                    event.calendar = targetCalendar
+                }
 
-            if case .string(let location) = arguments["location"] {
-                event.location = location
-            } else if case .null = arguments["location"] {
-                event.location = nil
-            }
+                if case .string(let location) = arguments["location"] {
+                    event.location = location
+                } else if case .null = arguments["location"] {
+                    event.location = nil
+                }
 
-            if case .string(let notes) = arguments["notes"] {
-                event.notes = notes
-            } else if case .null = arguments["notes"] {
-                event.notes = nil
-            }
+                if case .string(let notes) = arguments["notes"] {
+                    event.notes = notes
+                } else if case .null = arguments["notes"] {
+                    event.notes = nil
+                }
 
-            if let newURL {
-                event.url = newURL
-            } else if case .null = arguments["url"] {
-                event.url = nil
-            }
+                if let newURL {
+                    event.url = newURL
+                } else if case .null = arguments["url"] {
+                    event.url = nil
+                }
 
-            if case .string(let availability) = arguments["availability"] {
-                event.availability = EKEventAvailability(availability)
-            }
+                if case .string(let availability) = arguments["availability"] {
+                    event.availability = EKEventAvailability(availability)
+                }
 
-            if let newStartDate {
-                event.startDate = newStartDate
-            }
-            if let newEndDate {
-                event.endDate = newEndDate
-            }
+                if let resolvedStart, newStartDate != nil || effectiveIsAllDay {
+                    event.startDate = resolvedStart
+                }
+                if let resolvedEnd, newEndDate != nil || effectiveIsAllDay {
+                    event.endDate = resolvedEnd
+                }
+                if case .bool(let isAllDay) = arguments["isAllDay"] {
+                    event.isAllDay = isAllDay
+                }
 
-            // Whole-day boundaries follow the event's effective all-day
-            // state — a supplied isAllDay, else the unchanged one — so an
-            // already-all-day event that moves one bound without resending
-            // isAllDay still snaps instead of gaining a local-midnight end.
-            // Mirrors events_create.
-            let effectiveIsAllDay: Bool
-            if case .bool(let isAllDay) = arguments["isAllDay"] {
-                effectiveIsAllDay = isAllDay
-            } else {
-                effectiveIsAllDay = event.isAllDay
-            }
-            if effectiveIsAllDay {
-                let calendar = Calendar.current
-                var startComponents = calendar.dateComponents(
-                    [.year, .month, .day],
-                    from: event.startDate
-                )
-                startComponents.hour = 0
-                startComponents.minute = 0
-                startComponents.second = 0
+                if let newAlarms {
+                    event.alarms = newAlarms
+                } else if clearAlarms {
+                    event.alarms = []
+                }
 
-                var endComponents = calendar.dateComponents(
-                    [.year, .month, .day],
-                    from: event.endDate
-                )
-                endComponents.hour = 23
-                endComponents.minute = 59
-                endComponents.second = 59
+                do {
+                    try self.eventStore.save(event, span: span)
+                } catch {
+                    event.rollback()
+                    throw error
+                }
 
-                event.startDate = calendar.date(from: startComponents)!
-                event.endDate = calendar.date(from: endComponents)!
+                var result = Event(event)
+                result.identifier = event.eventIdentifier
+                return result
             }
-            if case .bool(let isAllDay) = arguments["isAllDay"] {
-                event.isAllDay = isAllDay
-            }
-
-            if let newAlarms {
-                event.alarms = newAlarms
-            } else if clearAlarms {
-                event.alarms = []
-            }
-
-            do {
-                try self.eventStore.save(event, span: span)
-            } catch {
-                event.rollback()
-                throw error
-            }
-
-            var result = Event(event)
-            result.identifier = event.eventIdentifier
-            return result
         }
     }
 

@@ -301,6 +301,7 @@ class ConnectionApprovalWindowController: NSObject, NSWindowDelegate {
     }
 
     func closeWindow(for id: String) {
+        denyHandlers.removeValue(forKey: id)
         guard let window = windows.removeValue(forKey: id) else { return }
         window.delegate = nil
         window.close()

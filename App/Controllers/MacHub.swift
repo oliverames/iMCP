@@ -815,7 +815,7 @@ struct HubClient: Sendable {
                     self.continuation = continuation
                 }
 
-                private func finish(_ result: Result<(Data, URLResponse), Error>) {
+                func finish(_ result: Result<(Data, URLResponse), Error>) {
                     let cont = lock.withLock { () -> CheckedContinuation<(Data, URLResponse), Error>? in
                         defer { continuation = nil }
                         return continuation
@@ -901,8 +901,9 @@ struct HubClient: Sendable {
                     if taskBox.set(task) {
                         task.resume()
                     } else {
+                        task.delegate = nil
                         task.cancel()
-                        continuation.resume(throwing: CancellationError())
+                        delegate.finish(.failure(CancellationError()))
                     }
                 }
             } onCancel: {
@@ -1093,8 +1094,7 @@ final class HubController: ObservableObject {
     /// A join code for another Mac to join this hub, when this Mac joined one and has its key.
     var joinCode: String? {
         guard let identity else { return nil }
-        let stored = (defaults === UserDefaults.standard ? HubKeyStore.load() : nil) ?? key
-        guard let stored else { return nil }
+        guard let stored = key ?? (defaults === UserDefaults.standard ? HubKeyStore.load() : nil) else { return nil }
         return HubIdentity.joinCode(domain: identity.domain, token: stored)
     }
 

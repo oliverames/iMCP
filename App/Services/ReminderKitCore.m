@@ -121,7 +121,7 @@ NSString *rkNameOf(id obj) {
 }
 
 id rkObjectIDFor(NSString *className, NSString *uuidText) {
-    NSUUID *u = uuidText.length ? [[NSUUID alloc] initWithUUIDString:uuidText] : nil;
+    NSUUID *u = ([uuidText isKindOfClass:[NSString class]] && uuidText.length) ? [[NSUUID alloc] initWithUUIDString:uuidText] : nil;
     if (!u) rkFail(@"invalid_id", [NSString stringWithFormat:@"'%@' is not a valid identifier.", uuidText ?: @""]);
     Class c = rkCls(className);
     if (![c respondsToSelector:@selector(objectIDWithUUID:)]) rkFail(@"reminderkit_changed", [className stringByAppendingString:@" has no +objectIDWithUUID:"]);

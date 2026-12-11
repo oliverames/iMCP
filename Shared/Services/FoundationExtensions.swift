@@ -310,6 +310,10 @@ extension Calendar {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     executionQueue.async {
+                        if isCancelled.withLock({ $0 }) {
+                            continuation.resume(throwing: CancellationError())
+                            return
+                        }
                         guard let script = NSAppleScript(source: source) else {
                             continuation.resume(
                                 throwing: ExecutionError(number: nil, message: "the script could not be loaded")

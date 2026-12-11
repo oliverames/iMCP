@@ -26,6 +26,9 @@ TOOLS = {
     "alarms_create",
     "timers_create",
     "alarms_cancel",
+    "device_status",
+    "device_motion_activity",
+    "device_location",
     "mobile_status",
 }
 WRITES = {"alarms_create", "timers_create", "alarms_cancel"}
@@ -35,17 +38,19 @@ READ_ARGUMENTS = {
     "workouts_fetch": {"limit": 5},
     "clinical_records_fetch": {"limit": 5},
     "alarms_list": {},
+    "device_status": {},
+    "device_motion_activity": {},
+    "device_location": {},
 }
 
 
 class Client:
-    def __init__(self, server: Path, service_type: str):
+    def __init__(self, server: Path):
         self.process = subprocess.Popen(
             [str(server.resolve())],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "IMCP_SERVICE_TYPE": service_type},
         )
         self.sequence = 0
         self.buffer = b""
@@ -194,11 +199,10 @@ def main():
     parser.add_argument(
         "server", type=Path, help="Path to the built imcp-server executable"
     )
-    parser.add_argument("--service-type", default="_mcp._tcp")
     args = parser.parse_args()
     client = None
     try:
-        client = Client(args.server, args.service_type)
+        client = Client(args.server)
         check(client)
     finally:
         if client is not None:

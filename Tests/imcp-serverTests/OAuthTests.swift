@@ -49,7 +49,8 @@ final class OAuthTests: XCTestCase {
         XCTAssertEqual(authority.outcome(ofPending: request.id, pollSecret: secret), .waiting)
         authority.setDecision(.approved(readOnly: readOnly, code: request.verificationCode), for: request.id)
         guard case .approved(_, _, let code) = authority.outcome(ofPending: request.id, pollSecret: secret) else {
-            throw XCTSkip("Not approved")
+            XCTFail("Expected OAuth pending request to be approved")
+            throw NSError(domain: "OAuthTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Not approved"])
         }
         return code
     }
@@ -2001,7 +2002,10 @@ final class OAuthTests: XCTestCase {
     }
 
     private func rawBody(_ response: ServedResponse) throws -> Data {
-        guard case .raw(_, _, let body) = response else { throw XCTSkip("Not a raw response") }
+        guard case .raw(_, _, let body) = response else {
+            XCTFail("Expected raw HTTP response")
+            throw NSError(domain: "OAuthTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Not a raw response"])
+        }
         return body
     }
 

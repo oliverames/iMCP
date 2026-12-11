@@ -94,7 +94,10 @@ struct ClipboardFile: Equatable, Sendable {
                 throw EngineError("iMCP+ can't read the item on the clipboard as a file.")
             }
             guard (values?.fileSize ?? 0) <= maximumBytes else { throw tooLarge }
-            return try checked(name: url.lastPathComponent, data: Data(contentsOf: url))
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: maximumBytes + 1) ?? Data()
+            return try checked(name: url.lastPathComponent, data: data)
         }
         let types: [(NSPasteboard.PasteboardType, String)] = [
             (.pdf, "pdf"),
@@ -109,10 +112,11 @@ struct ClipboardFile: Equatable, Sendable {
             }
         }
         // Screenshots and copied pictures may offer only TIFF, which is large, so keep them as PNG.
-        if let tiff = pasteboard.data(forType: .tiff),
-            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-        {
-            return try checked(name: "Clipboard.png", data: png)
+        if let tiff = pasteboard.data(forType: .tiff) {
+            guard tiff.count <= maximumBytes * 4 else { throw tooLarge }
+            if let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                return try checked(name: "Clipboard.png", data: png)
+            }
         }
         throw EngineError("The clipboard holds no file, image, or PDF.")
     }

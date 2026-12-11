@@ -260,13 +260,16 @@ enum MacMCPClient: Sendable {
                 return try await bounded(timeout, what: "The Mac's address didn't answer in time.") {
                     try await onHTTP(endpoint, request)
                 }
-            } catch MacClientError.notReachable(let message) where PhoneCredentials.load() != nil {
-                MacCallLog.note("the Mac address failed (\(message)); trying the paired routes")
-                guard let credentials = PhoneCredentials.load() else {
-                    throw MacClientError.notReachable(message)
-                }
-                return try await bounded(timeout, what: "The Mac didn't answer in time.") {
-                    try await onLAN(credentials, timeout: timeout, request)
+            } catch let error as MacClientError where PhoneCredentials.load() != nil {
+                switch error {
+                case .notReachable(let message), .timedOut(let message):
+                    MacCallLog.note("the Mac address failed (\(message)); trying the paired routes")
+                    guard let credentials = PhoneCredentials.load() else { throw error }
+                    return try await bounded(timeout, what: "The Mac didn't answer in time.") {
+                        try await onLAN(credentials, timeout: timeout, request)
+                    }
+                default:
+                    throw error
                 }
             }
         case .lan(let credentials):
@@ -350,6 +353,14 @@ enum MacMCPClient: Sendable {
             await client.disconnect()
             await transport.disconnect()
             return value
+        } catch let error as MacClientError {
+            await client.disconnect()
+            await transport.disconnect()
+            throw error
+        } catch is CancellationError {
+            await client.disconnect()
+            await transport.disconnect()
+            throw CancellationError()
         } catch {
             await client.disconnect()
             await transport.disconnect()

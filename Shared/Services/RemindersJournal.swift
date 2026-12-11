@@ -15,7 +15,9 @@ enum RemindersJournal {
     /// Support/iMCP/RemindersJournal. Created on write, not here.
     static func directoryURL() -> URL {
         if let directoryOverride { return directoryOverride }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let support =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
         return support.appendingPathComponent("iMCP/RemindersJournal", isDirectory: true)
     }
 
@@ -72,6 +74,7 @@ enum RemindersJournal {
 
     private static let queue = DispatchQueue(label: "amesconsulting.imcp.reminders-journal")
     private static let maximumEntries = 500
+    private static let maximumFileBytes = 16 * 1024 * 1024
 
     static func lookup(operationID: String, digest: String) throws -> Lookup {
         queue.sync {
@@ -138,7 +141,14 @@ enum RemindersJournal {
     /// digest check on a later retry still catches a changed payload once a
     /// readable entry exists.
     private static func load() -> [String: [String: Any]] {
-        guard let data = try? Data(contentsOf: fileURL),
+        let url = fileURL
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+            size > maximumFileBytes
+        {
+            return [:]
+        }
+        guard let data = try? Data(contentsOf: url),
+            data.count <= maximumFileBytes,
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
         var entries: [String: [String: Any]] = [:]
@@ -152,7 +162,11 @@ enum RemindersJournal {
 
     private static func save(_ entries: [String: [String: Any]]) throws {
         let directory = directoryURL()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         let data = try JSONSerialization.data(
             withJSONObject: entries,
             options: [.sortedKeys, .prettyPrinted]
@@ -160,6 +174,7 @@ enum RemindersJournal {
         let destination = fileURL
         let temporary = directory.appendingPathComponent("operations-\(UUID().uuidString).tmp")
         try data.write(to: temporary)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
         do {
             if FileManager.default.fileExists(atPath: destination.path) {
                 _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)

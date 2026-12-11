@@ -809,10 +809,19 @@ final class MessagesStore {
     /// Opens `path` read-only. `immutable` must match how the other connection on the same
     /// grant was opened, or the sandbox refuses this one.
     init(path: String, immutable: Bool) throws {
-        let options = immutable ? "immutable=1&mode=ro" : "mode=ro"
+        var components = URLComponents()
+        components.scheme = "file"
+        components.path = path
+        components.queryItems =
+            immutable
+            ? [URLQueryItem(name: "immutable", value: "1"), URLQueryItem(name: "mode", value: "ro")]
+            : [URLQueryItem(name: "mode", value: "ro")]
+        guard let uri = components.string else {
+            throw StoreError(message: "cannot build SQLite URI for \(path)")
+        }
         var h: OpaquePointer?
         let rc = sqlite3_open_v2(
-            "file:\(path)?\(options)",
+            uri,
             &h,
             SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX,
             nil
@@ -1583,15 +1592,16 @@ final class MessagesStore {
             messageColumns.contains("associated_message_guid"), !pollGUIDs.isEmpty
         else { return [:] }
         var result: [String: [String: [String]]] = [:]
-        for chunk in Self.chunks(pollGUIDs, size: 500) {
+        for chunk in Self.chunks(pollGUIDs, size: 50) {
+            let spellings = chunk.flatMap { MessagesDecoding.associatedSpellings(of: $0) }
             try query(
                 """
                 SELECT m.associated_message_guid, m.payload_data FROM message m
                 WHERE m.balloon_bundle_id LIKE '%com.apple.messages.Polls%'
-                    AND m.associated_message_guid IN (\(Self.placeholders(chunk.count)))
+                    AND m.associated_message_guid IN (\(Self.placeholders(spellings.count)))
                 ORDER BY m.date, m.ROWID
                 """,
-                chunk.map(Binding.text)
+                spellings.map(Binding.text)
             ) { row in
                 guard let target = MessagesDecoding.associatedTarget(row.text(0))?.guid,
                     let payload = row.data(1), let poll = MessagesDecoding.poll(payload: payload)
@@ -1692,8 +1702,18 @@ final class MessagesContactNames: @unchecked Sendable {
     static let shared = MessagesContactNames()
 
     private let lock = NSLock()
+    private var contactStore: CNContactStore?
     private var cache: (built: Date, names: [String: String])?
     private let lifetime: TimeInterval = 120
+
+    private func sharedContactStore() -> CNContactStore {
+        lock.withLock {
+            if let contactStore { return contactStore }
+            let created = CNContactStore()
+            contactStore = created
+            return created
+        }
+    }
 
     /// Whether Contacts can be read without asking.
     static var isAuthorized: Bool {
@@ -1717,39 +1737,40 @@ final class MessagesContactNames: @unchecked Sendable {
     }
 
     private func names() -> [String: String] {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cache, Date().timeIntervalSince(cache.built) < lifetime { return cache.names }
+        let cached: [String: String]? = lock.withLock {
+            if let cache, Date().timeIntervalSince(cache.built) < lifetime { return cache.names }
+            return nil
+        }
+        if let cached { return cached }
+        guard Self.isAuthorized else { return [:] }
         var names: [String: String] = [:]
-        if Self.isAuthorized {
-            let keys: [CNKeyDescriptor] = [
-                CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
-                CNContactOrganizationNameKey as CNKeyDescriptor,
-                CNContactPhoneNumbersKey as CNKeyDescriptor,
-                CNContactEmailAddressesKey as CNKeyDescriptor,
-            ]
-            let request = CNContactFetchRequest(keysToFetch: keys)
-            do {
-                try CNContactStore().enumerateContacts(with: request) { contact, _ in
-                    let full = CNContactFormatter.string(from: contact, style: .fullName) ?? ""
-                    let name = full.isEmpty ? contact.organizationName : full
-                    guard !name.isEmpty else { return }
-                    for phone in contact.phoneNumbers {
-                        if let key = Self.key(for: phone.value.stringValue), names[key] == nil {
-                            names[key] = name
-                        }
-                    }
-                    for email in contact.emailAddresses {
-                        if let key = Self.key(for: email.value as String), names[key] == nil {
-                            names[key] = name
-                        }
+        let keys: [CNKeyDescriptor] = [
+            CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+            CNContactOrganizationNameKey as CNKeyDescriptor,
+            CNContactPhoneNumbersKey as CNKeyDescriptor,
+            CNContactEmailAddressesKey as CNKeyDescriptor,
+        ]
+        let request = CNContactFetchRequest(keysToFetch: keys)
+        do {
+            try sharedContactStore().enumerateContacts(with: request) { contact, _ in
+                let full = CNContactFormatter.string(from: contact, style: .fullName) ?? ""
+                let name = full.isEmpty ? contact.organizationName : full
+                guard !name.isEmpty else { return }
+                for phone in contact.phoneNumbers {
+                    if let key = Self.key(for: phone.value.stringValue), names[key] == nil {
+                        names[key] = name
                     }
                 }
-            } catch {
-                log.error("Could not read contact names: \(error.localizedDescription, privacy: .public)")
+                for email in contact.emailAddresses {
+                    if let key = Self.key(for: email.value as String), names[key] == nil {
+                        names[key] = name
+                    }
+                }
             }
+            lock.withLock { cache = (Date(), names) }
+        } catch {
+            log.error("Could not read contact names: \(error.localizedDescription, privacy: .public)")
         }
-        cache = (Date(), names)
         return names
     }
 
@@ -1761,7 +1782,7 @@ final class MessagesContactNames: @unchecked Sendable {
             CNContactEmailAddressesKey as CNKeyDescriptor,
         ]
         guard
-            let contacts = try? CNContactStore().unifiedContacts(
+            let contacts = try? sharedContactStore().unifiedContacts(
                 matching: CNContact.predicateForContacts(matchingName: name),
                 keysToFetch: keys
             )

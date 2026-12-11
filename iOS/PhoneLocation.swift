@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Answers the Location tools from this device's location manager.
 ///
@@ -39,6 +40,10 @@ struct LocationPhoneService: PhoneService {
 
     /// Queues the current fix if one can be had; a failure queues nothing.
     func sync(into outbox: MobileOutbox, generation: Int) async throws {
+        // CoreLocation with When-In-Use permission cannot obtain a fix in the background;
+        // avoid burning background refresh budget waiting for it to fail.
+        let isActive = await MainActor.run { UIApplication.shared.applicationState == .active }
+        guard isActive else { return }
         var records: [MobileRecord] = []
         if let current = await sharedTools().first(where: { $0.name == "location_current" }),
             let value = try? await current.callAsFunction([:]),
@@ -55,7 +60,9 @@ struct LocationPhoneService: PhoneService {
                 )
             ]
         }
-        try await outbox.enqueue(records, syncedAt: [.location: Date()], generation: generation)
+        if !records.isEmpty {
+            try await outbox.enqueue(records, syncedAt: [.location: Date()], generation: generation)
+        }
     }
 
     func startBackgroundDelivery() async {}

@@ -964,7 +964,7 @@ private final class MailAccountsDatabase {
             sqlite3_close(connection)
             throw MailIndexError.indexNotReadable(message)
         }
-        sqlite3_busy_timeout(connection, 0)
+        sqlite3_busy_timeout(connection, 300)
         self.connection = connection
     }
 

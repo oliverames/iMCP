@@ -32,10 +32,11 @@ struct ChecklistItem: Equatable, Identifiable, Sendable {
 /// Tailscale puts that address in the error that the node returns, so iMCP uses it as it is
 /// instead of building one.
 enum TailscaleEnablementLink {
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     static func url(in message: String) -> URL? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
         let range = NSRange(message.startIndex..., in: message)
-        let matches = detector?.matches(in: message, range: range) ?? []
+        let matches = linkDetector?.matches(in: message, range: range) ?? []
         for match in matches {
             guard var url = match.url, url.scheme == "https", let host = url.host?.lowercased(),
                 host == "tailscale.com" || host.hasSuffix(".tailscale.com")
@@ -296,7 +297,7 @@ enum CloudflareChecklist {
                 kind: .willCreate,
                 status: .done,
                 detail:
-                    "iMCP+ creates one tunnel and one proxied address. Nothing else. Turning it off later deletes both."
+                    "iMCP+ creates one tunnel and one proxied address. Nothing else. Turning it off stops the tunnel on this Mac."
             )
         )
         return items

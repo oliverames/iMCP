@@ -1860,13 +1860,28 @@ final class HTTPServerConnection: @unchecked Sendable {
         return sent
     }
 
+    private actor SerialChunkWriter {
+        private let send: @Sendable (Data) async -> Bool
+
+        init(_ send: @escaping @Sendable (Data) async -> Bool) {
+            self.send = send
+        }
+
+        func write(_ data: Data) async -> Bool {
+            await send(data)
+        }
+    }
+
     /// Sends a stream's events as chunks, with a comment while the stream is quiet.
     private func pipe(_ stream: AsyncThrowingStream<Data, Swift.Error>) async -> Bool {
-        await withTaskGroup(of: Bool?.self) { group in
+        let writer = SerialChunkWriter { [self] data in
+            await self.send(data)
+        }
+        return await withTaskGroup(of: Bool?.self) { group in
             group.addTask {
                 do {
                     for try await event in stream {
-                        guard await self.send(HTTPResponseEncoder.chunk(event)) else { return false }
+                        guard await writer.write(HTTPResponseEncoder.chunk(event)) else { return false }
                     }
                 } catch {
                     log.debug("Remote event stream ended with an error: \(error)")
@@ -1877,7 +1892,7 @@ final class HTTPServerConnection: @unchecked Sendable {
                 while true {
                     try? await Task.sleep(for: Self.keepAliveInterval)
                     if Task.isCancelled { return nil }
-                    guard await self.send(HTTPResponseEncoder.chunk(Data(": keep-alive\n\n".utf8))) else {
+                    guard await writer.write(HTTPResponseEncoder.chunk(Data(": keep-alive\n\n".utf8))) else {
                         return false
                     }
                 }

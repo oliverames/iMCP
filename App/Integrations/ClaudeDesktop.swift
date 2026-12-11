@@ -63,6 +63,8 @@ enum ClaudeDesktop {
             } else {
                 log.debug("User cancelled configuration update")
             }
+        } catch Error.noLocationSelected {
+            log.debug("User cancelled configuration save panel")
         } catch {
             log.error("Error configuring Claude Desktop: \(error.localizedDescription)")
             let alert = NSAlert()

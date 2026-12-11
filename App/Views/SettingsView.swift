@@ -99,6 +99,7 @@ struct GeneralSettingsView: View {
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
     @AppStorage(AppWidget.changesOnlyKey) private var cardsForChangesOnly = false
+    @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
     var updater: SPUUpdater?
@@ -155,8 +156,11 @@ struct GeneralSettingsView: View {
             Section {
                 Toggle(
                     isOn: Binding(
-                        get: { Unattended.isEnabled() },
-                        set: { Unattended.setEnabled($0) }
+                        get: { approveAutomatically },
+                        set: {
+                            approveAutomatically = $0
+                            Unattended.setEnabled($0)
+                        }
                     )
                 ) {
                     RowLabel(

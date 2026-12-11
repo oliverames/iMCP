@@ -8,6 +8,8 @@ import Foundation
 /// The pure parts of the complete reminder record: what ReminderKit adds to an EventKit reminder,
 /// where a view places a reminder, and the order and totals of the new views. It touches no store.
 enum RemindersRecord {
+    private static let earlyDurationRegex = try! NSRegularExpression(pattern: "^(\\d+)\\s*([a-z]+)$")
+
     struct Section: Equatable {
         var id: String?
         var name: String
@@ -170,8 +172,8 @@ enum RemindersRecord {
             "w": 3, "wk": 3, "wks": 3, "week": 3, "weeks": 3,
             "mo": 4, "mon": 4, "month": 4, "months": 4,
         ]
-        guard let regex = try? NSRegularExpression(pattern: "^(\\d+)\\s*([a-z]+)$"),
-            let match = regex.firstMatch(
+        guard
+            let match = earlyDurationRegex.firstMatch(
                 in: text,
                 range: NSRange(text.startIndex ..< text.endIndex, in: text)
             ),

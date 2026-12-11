@@ -78,7 +78,8 @@ private let contactProperties: OrderedDictionary<String, JSONSchema> = [
 ]
 
 final class ContactsService: Service {
-    private let contactStore = CNContactStore()
+    private var contactStore: CNContactStore { Self.sharedContactStore }
+    private static let sharedContactStore = CNContactStore()
     private let contactStoreQueue = DispatchQueue(label: "iMCP.contacts", qos: .utility)
 
     static let shared = ContactsService()
@@ -108,7 +109,11 @@ final class ContactsService: Service {
     var isActivated: Bool {
         get async {
             let status = CNContactStore.authorizationStatus(for: .contacts)
-            return status == .authorized
+            #if os(iOS)
+                return status == .authorized || status == .limited
+            #else
+                return status == .authorized
+            #endif
         }
     }
 
@@ -139,7 +144,15 @@ final class ContactsService: Service {
             )
         case .notDetermined:
             log.debug("Requesting contacts access")
-            _ = try await contactStore.requestAccess(for: .contacts)
+            let granted = try await contactStore.requestAccess(for: .contacts)
+            guard granted else {
+                log.error("Contacts access denied")
+                throw NSError(
+                    domain: "ContactsService",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "Contacts access denied"]
+                )
+            }
         @unknown default:
             log.error("Unknown contacts authorization status")
             throw NSError(
@@ -388,7 +401,7 @@ final class ContactsService: Service {
                 saveRequest.update(updatedContact)
 
                 try self.contactStore.execute(saveRequest)
-                return Person(updatedContact)
+                return listedPerson(from: updatedContact)
             }
         }
 

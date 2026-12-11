@@ -10,6 +10,8 @@ struct ClientsSettingsView: View {
     @State private var expanded: Set<String> = []
     /// Read again after Claude Desktop or Claude Code is set up.
     @State private var setupRevision = 0
+    @State private var isClaudeDesktopConfigured = false
+    @State private var isClaudeCodeConfigured = false
 
     init(serverController: ServerController) {
         self.serverController = serverController
@@ -17,7 +19,6 @@ struct ClientsSettingsView: View {
     }
 
     var body: some View {
-        let _ = setupRevision
         let trustedClients = serverController.trustedClients
         let legacyNames = serverController.legacyTrustedClientNames
         let publicURL = serverController.activePublicURLs.first?.url
@@ -92,6 +93,13 @@ struct ClientsSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("AI Apps")
+        .task(id: setupRevision) {
+            let (desktop, code) = await Task.detached(priority: .utility) {
+                (ClaudeDesktop.isConfigured, ClaudeCode.isConfigured)
+            }.value
+            isClaudeDesktopConfigured = desktop
+            isClaudeCodeConfigured = code
+        }
         .alert("Remove all trusted apps?", isPresented: $isConfirmingRemoveAll) {
             Button("Remove All", role: .destructive) {
                 serverController.resetTrustedClients()
@@ -171,8 +179,8 @@ struct ClientsSettingsView: View {
 
     private func isSetUp(_ client: KnownClient) -> Bool {
         switch client {
-        case .claudeDesktop: ClaudeDesktop.isConfigured
-        case .claudeCode: ClaudeCode.isConfigured
+        case .claudeDesktop: isClaudeDesktopConfigured
+        case .claudeCode: isClaudeCodeConfigured
         default: false
         }
     }

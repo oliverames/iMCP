@@ -489,11 +489,18 @@ final class ResultCardsTests: XCTestCase {
             "notes_delete_smart_folder": "done:Smart Folder Deleted",
             "notes_sync_nudge": "done:Sync Started",
             "notes_sync_push": "done:Notes Relaunched",
+            "notes_native_tags": "note",
+            "notes_tags": "collection:Tags",
+            "photos_albums_list": "auto",
+            "photo_image_fetch": nil,
+            "photos_contact_sheet": nil,
             "notes_attachment_image": nil,
         ]
         for (name, kind) in expected {
             XCTAssertEqual(AppWidget.kind(forTool: name), kind, name)
         }
+        XCTAssertTrue(NoteCard.readBackTools.contains("notes_native_tags"))
+        XCTAssertFalse(NoteCard.readBackTools.contains("notes_tags"))
     }
 
     func testRetiredEngineNamesGetNoCardOfTheirOwn() {
@@ -886,7 +893,7 @@ final class ListedToolsShapeTests: XCTestCase {
     func testListedToolsCarryTheOneWidgetAddress() async throws {
         let tools = try await listed(writesDefaults: writesOn, isToolAllowed: nil)
         let widgets = tools.filter {
-            ($0._meta?.fields["ui/resourceUri"]?.stringValue ?? "").hasPrefix("ui://imcp/imcp-view-")
+            AppWidget(uri: $0._meta?.fields["ui/resourceUri"]?.stringValue ?? "") == .view
         }
         XCTAssertFalse(widgets.isEmpty)
         for tool in widgets {

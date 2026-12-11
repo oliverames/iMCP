@@ -58,16 +58,24 @@ final class HomeKitStore: NSObject, HMHomeManagerDelegate {
         }
         try checkAuthorization()
         if !loaded {
+            try Task.checkCancellation()
             let id = UUID()
-            try await withCheckedThrowingContinuation { continuation in
-                waiters[id] = continuation
-                Task { [weak self] in
-                    try? await Task.sleep(for: timeout)
-                    self?.waiters.removeValue(forKey: id)?.resume(
-                        throwing: HomeError(
-                            "HomeKit did not load within 10 seconds. Grant HomeKit access, then retry."
+            let timeoutSeconds = timeout.components.seconds
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    waiters[id] = continuation
+                    Task { [weak self] in
+                        try? await Task.sleep(for: timeout)
+                        self?.waiters.removeValue(forKey: id)?.resume(
+                            throwing: HomeError(
+                                "HomeKit did not load within \(timeoutSeconds) seconds. Grant HomeKit access, then retry."
+                            )
                         )
-                    )
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.waiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
                 }
             }
         }

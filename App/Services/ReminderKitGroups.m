@@ -122,11 +122,13 @@ NSDictionary *rkActionGroups(NSDictionary *args) {
         } else if ([position isEqualToString:@"last"]) {
             sibling = others.lastObject;
             placeAfter = YES;
-        } else {
+        } else if ([position isEqualToString:@"before"] || [position isEqualToString:@"after"]) {
             placeAfter = [position isEqualToString:@"after"];
             id named = rkFindContainer(args, @"sibling_id", @"sibling", NO, @"list");
             for (id o in others) if ([rkIdOf(o) caseInsensitiveCompare:rkIdOf(named)] == NSOrderedSame) sibling = o;
             if (!sibling) rkFail(@"invalid_arguments", @"The sibling must be a different list in the same group.");
+        } else {
+            rkFail(@"invalid_arguments", @"position must be first, last, before, or after.");
         }
         NSMutableArray *expected = [NSMutableArray array];
         for (id o in others) [expected addObject:[rkIdOf(o) lowercaseString]];

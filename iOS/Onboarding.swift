@@ -247,7 +247,7 @@ private struct PairingStep: View {
                     .controlSize(.large)
             }
             Text(
-                "At home it connects over your local network. To reach your Mac from anywhere, turn on a remote route in iMCP+ on the Mac; this iPhone picks it up when it connects."
+                "At home it connects over your local network. To reach your Mac from anywhere, turn on Remote Access in iMCP+ on the Mac; this iPhone picks up the address when it connects."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)

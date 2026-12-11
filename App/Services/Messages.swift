@@ -1283,8 +1283,16 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
         init(_ access: DatabaseAccess) throws {
-            let options = access.immutable ? "immutable=1" : "mode=ro"
-            let uri = "file:\(access.path)?\(options)"
+            var components = URLComponents()
+            components.scheme = "file"
+            components.path = access.path
+            components.queryItems =
+                access.immutable
+                ? [URLQueryItem(name: "immutable", value: "1")]
+                : [URLQueryItem(name: "mode", value: "ro")]
+            guard let uri = components.string else {
+                throw DatabaseAccessError.queryFailed("cannot build SQLite URI for \(access.path)")
+            }
             var h: OpaquePointer?
             let rc = sqlite3_open_v2(uri, &h, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil)
             guard rc == SQLITE_OK, let h else {
@@ -1295,6 +1303,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             sqlite3_busy_timeout(h, 1000)
             handle = h
         }
+
+        deinit { close() }
 
         func close() {
             if let handle { sqlite3_close(handle) }

@@ -148,11 +148,20 @@ actor MacEntityStore {
 
     func load() -> StoredMacEntities {
         if let cached { return cached }
-        let stored =
-            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(StoredMacEntities.self, from: $0) }
-            ?? StoredMacEntities()
-        cached = stored
-        return stored
+        do {
+            let data = try Data(contentsOf: url)
+            let stored = (try? JSONDecoder().decode(StoredMacEntities.self, from: data)) ?? StoredMacEntities()
+            cached = stored
+            return stored
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            let empty = StoredMacEntities()
+            cached = empty
+            return empty
+        } catch {
+            // File may be temporarily inaccessible while the device is locked (.completeFileProtection);
+            // do not poison the cache with an empty snapshot.
+            return StoredMacEntities()
+        }
     }
 
     func save(_ entities: StoredMacEntities) throws {
@@ -215,33 +224,56 @@ enum MacEntityIndex {
     /// How long a copy stays current before the next refresh fetches again.
     static let refreshInterval: TimeInterval = 15 * 60
 
+    /// Serializes concurrent Spotlight refreshes so overlapping triggers share one session.
+    private actor RefreshGate {
+        private var inFlight: Task<Void, Error>?
+
+        func run(_ work: @escaping @Sendable () async throws -> Void) async throws {
+            if let existing = inFlight {
+                return try await existing.value
+            }
+            let task = Task { try await work() }
+            inFlight = task
+            defer { inFlight = nil }
+            try await task.value
+        }
+    }
+
+    private static let refreshGate = RefreshGate()
+
     /// Copies the Mac's notes and contacts and reindexes them. Without `force`, it does nothing
     /// when the last copy is recent. A failure keeps the previous copy.
     static func refresh(force: Bool = false) async throws {
         guard #available(iOS 27.3, *) else { return }
         guard isEnabled, PhoneCredentials.load() != nil || MacEndpoint.load() != nil else { return }
-        let held = await MacEntityStore.shared.load()
-        if !force, let refreshedAt = held.refreshedAt, Date().timeIntervalSince(refreshedAt) < refreshInterval {
-            return
+        try await refreshGate.run {
+            let held = await MacEntityStore.shared.load()
+            if !force, let refreshedAt = held.refreshedAt, Date().timeIntervalSince(refreshedAt) < refreshInterval {
+                return
+            }
+            let start = Date()
+            let fetched = try await MacMCPClient.session(timeout: .seconds(60)) { session in
+                var notes: [StoredMacNote] = []
+                var cursor: String?
+                repeat {
+                    var arguments: [String: Value] = ["limit": .int(100)]
+                    if let cursor { arguments["cursor"] = .string(cursor) }
+                    let page = try await session.call("notes_fetch", arguments)
+                    notes += MacEntityParsing.notes(in: page)
+                    cursor = MacEntityParsing.nextCursor(in: page)
+                } while cursor != nil && notes.count < maximumNotes
+                let contacts = MacEntityParsing.contacts(in: try await session.call("contacts_list", [:]))
+                return StoredMacEntities(
+                    notes: Array(notes.prefix(maximumNotes)),
+                    contacts: contacts,
+                    refreshedAt: Date()
+                )
+            }
+            try await apply(fetched, replacing: held)
+            log.notice(
+                "Copied \(fetched.notes.count) Mac notes and \(fetched.contacts.count) contacts in \(Date().timeIntervalSince(start), format: .fixed(precision: 1)) s"
+            )
         }
-        let start = Date()
-        let fetched = try await MacMCPClient.session(timeout: .seconds(60)) { session in
-            var notes: [StoredMacNote] = []
-            var cursor: String?
-            repeat {
-                var arguments: [String: Value] = ["limit": .int(100)]
-                if let cursor { arguments["cursor"] = .string(cursor) }
-                let page = try await session.call("notes_fetch", arguments)
-                notes += MacEntityParsing.notes(in: page)
-                cursor = MacEntityParsing.nextCursor(in: page)
-            } while cursor != nil && notes.count < maximumNotes
-            let contacts = MacEntityParsing.contacts(in: try await session.call("contacts_list", [:]))
-            return StoredMacEntities(notes: Array(notes.prefix(maximumNotes)), contacts: contacts, refreshedAt: Date())
-        }
-        try await apply(fetched, replacing: held)
-        log.notice(
-            "Copied \(fetched.notes.count) Mac notes and \(fetched.contacts.count) contacts in \(Date().timeIntervalSince(start), format: .fixed(precision: 1)) s"
-        )
     }
 
     /// Saves the copy and brings Spotlight in line with it.

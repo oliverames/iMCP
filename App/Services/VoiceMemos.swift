@@ -586,7 +586,7 @@ final class VoiceMemosService: NSObject, Service, NSOpenSavePanelDelegate {
         let alert = NSAlert()
         alert.messageText = "Voice Memos Access Required"
         alert.informativeText = """
-            To read your voice memos, iMCP needs access to their Recordings folder: \
+            To read your voice memos, iMCP+ needs access to their Recordings folder: \
             the database, its write-ahead log, and the audio files next to it.
 
             Next, select the "Recordings" folder and click "Grant Access".

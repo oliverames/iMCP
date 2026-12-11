@@ -123,8 +123,7 @@ struct MailMimePart: Sendable, Equatable {
 /// quoted-printable transfer decoding, and the X-Apple-Content-Length
 /// stub rule. Envelope's Content parser exposes no part payloads, so the
 /// attachment bytes the engine reads come from this walk over the same
-/// file bytes the store already hands out. RFC 2231 parameter continuations
-/// are not decoded.
+/// file bytes the store already hands out.
 enum MailMimeParts {
     /// Every leaf part of the message in the .emlx file, in walk order.
     static func parts(in emlxData: Data) -> [MailMimePart] {

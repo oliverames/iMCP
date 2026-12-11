@@ -984,6 +984,10 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
             startGate.cancel(process)
         }
 
+        if startGate.isCancelled() || Task.isCancelled {
+            throw CancellationError()
+        }
+
         let errText = stderrTail.string().trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard status == 0 else {
@@ -1552,8 +1556,12 @@ final class CloudflareTunnelController: ObservableObject {
             }
         } catch {
             log.error("Cloudflare zone discovery failed: \(error.localizedDescription, privacy: .public)")
-            state = .failed(error.localizedDescription)
-            retryAfterFailure()
+            if case .connected = previousState {
+                state = previousState
+            } else {
+                state = .failed(error.localizedDescription)
+                retryAfterFailure()
+            }
         }
     }
 

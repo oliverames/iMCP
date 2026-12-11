@@ -8,7 +8,7 @@ import Security
 /// The helper is a per-user launchd agent that iMCP registers with `SMAppService`.
 /// It owns HomeKit, which native macOS apps can't use,
 /// and it runs the engines that need permissions the sandboxed app can't have.
-/// Each call carries JSON in `Data`, so the interface stays five methods
+/// Each call carries JSON in `Data`, so the interface stays compact
 /// however many tools there are.
 /// Both ends validate the other's code signature, so no pairing code or shared key exists.
 @objc(HomeHelperXPC)

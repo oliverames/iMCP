@@ -266,7 +266,7 @@ The public download includes iMCP+ Helper in the app, without the HomeKit entitl
 On first launch, a setup assistant walks you through turning on services, connecting an AI app, remote access, and pairing an iPhone or iPad.
 You can also [build it from source](#quick-start) with your own Apple Developer team.
 
-<img align="right" width="344" src="/Assets/imcp-screenshot-first-launch.png" alt="Screenshot of the iMCP+ menu, with the Enable MCP Server switch at the top and a list of services below it" />
+<img align="right" width="344" src="/Assets/imcp-screenshot-first-launch.png" alt="Screenshot of the iMCP+ menu, with the Let AI Apps Connect switch at the top and a list of services below it" />
 
 When you open the app,
 you'll see a
@@ -274,7 +274,7 @@ you'll see a
 icon in your menu bar.
 
 Click this icon to open the iMCP+ menu.
-The blue "Enable MCP Server" switch at the top indicates that
+The blue "Let AI Apps Connect" switch at the top indicates that
 the MCP server is running and ready to connect with AI apps.
 iMCP+ must be open for AI apps to use it.
 
@@ -342,7 +342,7 @@ While it is on, a tool's own switch still turns that one tool off.
 
 | Service                                                   | **Allow tools that make changes** starts |
 | --------------------------------------------------------- | ----------------------- |
-| Calendar, Capture, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
+| Alarms, Calendar, Capture, Contacts, Home, Mail, Music, Phone, Reminders, Shortcuts | On                      |
 | Notes (creating notes and folders), Messages (sending), Files, Safari, Voice Memos    | Off                     |
 | Terminal (your tools that can change things)              | Off                     |
 
@@ -393,7 +393,7 @@ or that iMCP+ identifies by its code signature,
 iMCP+ denies connections from that client
 without asking for 30 seconds.
 iMCP+ shows up to three dialogs at once,
-and refuses connections while "Enable MCP Server" is off.
+and refuses connections while "Let AI Apps Connect" is off.
 
 Any app can report any name,
 so iMCP+ doesn't trust a client by its name.
@@ -477,7 +477,7 @@ iMCP+ stores only a hash of each credential, in your Keychain,
 and shows a notification each time a trusted client connects.
 You can remove trusted clients in
 <img style="display: inline" width="20" height="16" src="/Assets/icon.svg" />
-\> "Settings" > "Clients",
+\> "Settings" > "AI Apps",
 which revokes their credentials or signatures and closes their connections.
 
 > [!NOTE]
@@ -759,7 +759,7 @@ a result of `true` means that iMCP+ received the request.
   ask your administrator whether you can add MCP servers.
 - **iMCP+ doesn't show an approval dialog.**
   ChatGPT can't open iMCP+ for you.
-  Make sure that iMCP+ is open and "Enable MCP Server" is on,
+  Make sure that iMCP+ is open and "Let AI Apps Connect" is on,
   and then click "Restart" in ChatGPT's "MCP servers" settings.
   The dialog can also open behind other windows.
   If you added a trusted credential to ChatGPT's settings,
@@ -962,7 +962,7 @@ no token can use it, whatever the token's access allows.
 You can change a token's name and access at any time;
 connected clients get the new list of tools.
 To replace a lost or leaked token,
-choose Re-roll: the token keeps its name and access,
+choose Replace: the token keeps its name and access,
 and the old token stops working.
 To remove a client's access, delete its token.
 
@@ -999,7 +999,7 @@ and then requires a valid access token on every request.
 A token is bound to the first device that uses it,
 and other devices can't use it.
 A session belongs to the token that started it,
-and deleting or re-rolling a token ends its sessions.
+and deleting or replacing a token ends its sessions.
 
 The endpoint implements the
 [Streamable HTTP transport][mcp-streamable-http]
@@ -1390,15 +1390,8 @@ Recently Deleted that has attachments out through Notes' own recover code instea
 Every move or delete of a note with attachments saves their details first
 (`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
 Notes' scripting can't delete an iCloud folder (it reports success and leaves the folder),
-so `notes_delete_folder` needs the bundled Notes engine, which no current build carries.
-The tool isn't offered, and a call to it is refused with nothing changed; delete the folder
+so `notes_delete_folder` isn't offered and a call to it is refused with nothing changed; delete the folder
 in the Notes app, moving its notes out first.
-With `deleteContents`, every note in the folder and the folders inside it is read and backed up first
-(nothing changes if one can't be), then goes to Recently Deleted with `notes_delete`'s checks;
-the run stops at the first note that can't be moved safely, before any folder is deleted.
-The folders are then deleted deepest first, and the result lists the notes moved and the folders deleted.
-Default folders, Recently Deleted, smart folders and shared folders are refused.
-The Notes app may keep showing a deleted folder until it relaunches.
 If iMCP+ can't read the Notes database (it needs Full Disk Access), a note that scripting says has attachments,
 or whose attachments can't be counted, is not moved or deleted, and a check that can't read the rows back
 says the change is unverified.
@@ -1522,7 +1515,7 @@ The way a paragraph is found again follows
 The tools provided by iMCP+ return results as
 [JSON-LD][json-ld] documents.
 For example,
-the `fetchContacts` tool uses the [Contacts framework][contacts-framework],
+the `contacts_search` tool uses the [Contacts framework][contacts-framework],
 which represents people and organizations with the [`CNContact`][cncontact] type.
 Here's how an object of that type is encoded as JSON-LD:
 
@@ -1579,7 +1572,7 @@ macOS is asked for Home access only when you press **Allow**,
 in iMCP+'s Home settings or in the setup window.
 Until then the helper doesn't create HomeKit's home manager,
 which is what shows the prompt,
-so the Notes and Mail tools can start the helper without one.
+so Terminal tools and Voice Memos renames can start the helper without one.
 The helper remembers that you asked and loads HomeKit at later starts.
 The Home settings show whether access is allowed or denied.
 Turning Home on without access opens those settings.
@@ -1718,36 +1711,18 @@ ported from [RemCTL](https://github.com/viticci/remctl) (MIT, see `App/THIRD-PAR
 The Notes and Mail engines used to be assembled from local files outside this repository.
 Every tool they offered is covered by a native tool now, and its old name is retired:
 a call to one is refused with the native tools that replace it.
-A build from source still reads `../engines/dist` next to this checkout (or `IMCP_ENGINES_DIR`),
-but the current assembly carries no engines, so a build has no engine tools.
-The release script runs the engines repo's `check.sh` on that folder (the stamp records both
-repositories' commits and the checker scripts' hashes, so either moving makes it stale until
-`../engines/assemble.sh` runs again); a normal build does not gate on the stamp, because with
-no engines staged there is nothing for it to embed.
+No build embeds engines now.
 In the public download the helper still runs Terminal tools and the Voice Memos rename,
 and its Home tools explain the missing entitlement.
 
-iMCP+ passes on an engine's tools, prompts, resources, skills, and MCP Apps widgets,
-and a client gets each only while it may call the tools it needs.
-`engine.json` limits what iMCP+ runs: the commands and options allowed,
-which tools a client on another device may call and with which arguments,
-tools that iMCP+'s own tools replace or that are retired, and names a tool had before.
-`EngineManifest` in [`Shared/Engines/EngineModels.swift`](/Shared/Engines/EngineModels.swift) documents each field.
-
-Engine tools follow the same switches as every other tool:
-the service, "Allow tools that make changes", and each tool's own switch.
 `reminders_status` reports how the Reminders tools stand without reading a reminder.
-A native tool that the person switched off in Settings keeps the engine tool it replaces off too: hidden and refused.
 `reminders_show` is part of the Reminders service and is for clients on this Mac only.
 Every Reminders tool that names a reminder takes its identifier or its `deepLink`, and its records carry both.
 
-The engines need macOS permissions that you grant once:
-Full Disk Access in System Settings > Privacy & Security,
-and Automation and Speech Recognition when macOS asks.
+Features that read protected databases (such as Notes, Mail, Messages, Safari, Voicemail, and Voice Memos) need Full Disk Access in System Settings > Privacy & Security, plus Automation when macOS asks.
 macOS credits the helper's requests to the app that contains it,
 so add and allow iMCP+, not the helper.
-Settings > iMCP+ Helper shows which of them iMCP+ has, asks for the rest,
-and restarts the helper after you turn on Full Disk Access.
+Settings > iMCP+ Helper shows the helper's status and permissions, and restarts the helper after you turn on Full Disk Access.
 
 ### Terminal tools (this fork)
 
@@ -1822,8 +1797,8 @@ Scripts/install-ios.sh
 ```
 
 The script signs the app with your team's development certificate,
-gives it the bundle ID `local.imcp.ios.<team ID>`,
-checks that the build has its HealthKit and App Group entitlements,
+keeps the project's bundle ID when your team matches the project's team (otherwise `local.imcp.ios.<team ID>`),
+checks that the build has its HealthKit, HomeKit, and App Group entitlements,
 and installs it on your iPhone or iPad with `devicectl`.
 Run it with `--help` to choose another team, bundle ID, or device.
 You need a paid Apple Developer account with Xcode signed in to it,

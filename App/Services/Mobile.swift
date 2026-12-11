@@ -177,6 +177,7 @@ actor MobileService: MobileBackend {
     private var link: (any MobilePeerLink)?
     private var syncTask: Task<Void, Never>?
     private var draining = false
+    private var needsDrain = false
     private var syncingActivity = false
     private var needsActivitySync = false
     private var lastPairingError: String?
@@ -916,13 +917,14 @@ actor MobileService: MobileBackend {
     }
 
     private func accept(_ connection: NWConnection) async {
-        var transportMode: MobileTransportMode = .localOnly
-        if case .hostPort(let host, let remotePort) = connection.endpoint,
-            host == .ipv4(.loopback),
-            bridgedLoopbackPorts.remove(remotePort.rawValue) != nil
-        {
-            transportMode = .tailscaleVPN
-        }
+        let remoteLoopbackPort: UInt16? = {
+            if case .hostPort(let host, let remotePort) = connection.endpoint,
+                host == .ipv4(.loopback)
+            {
+                return remotePort.rawValue
+            }
+            return nil
+        }()
         let channel = MobileChannel(connection: connection)
         do {
             try await channel.open()
@@ -935,6 +937,13 @@ actor MobileService: MobileBackend {
                 await channel.disconnect()
                 return
             }
+            // Check after handshake so `acceptTailnetConnection` has finished inserting its local port.
+            let transportMode: MobileTransportMode =
+                if let remoteLoopbackPort, bridgedLoopbackPorts.remove(remoteLoopbackPort) != nil {
+                    .tailscaleVPN
+                } else {
+                    .localOnly
+                }
             if hello.role == .client {
                 await serveToolClient(device: device, channel: channel, transportMode: transportMode)
             } else {
@@ -1034,9 +1043,16 @@ actor MobileService: MobileBackend {
         let parameters = NWParameters.tcp
         let loopback = NWConnection(to: .hostPort(host: .ipv4(.loopback), port: nwPort), using: parameters)
         let loopbackStream = MobileNWByteStream(connection: loopback)
+        var registeredLocalPort: UInt16?
+        defer {
+            if let registeredLocalPort {
+                bridgedLoopbackPorts.remove(registeredLocalPort)
+            }
+        }
         do {
             try await loopbackStream.open(timeout: .seconds(10))
             if case .hostPort(_, let localPort) = loopback.currentPath?.localEndpoint {
+                registeredLocalPort = localPort.rawValue
                 bridgedLoopbackPorts.insert(localPort.rawValue)
             }
             await withTaskGroup(of: Void.self) { group in
@@ -1107,7 +1123,12 @@ actor MobileService: MobileBackend {
         }
         let id = UUID()
         toolSessions[device.id, default: [:]][id] = channel
-        defer { toolSessions[device.id]?[id] = nil }
+        defer {
+            toolSessions[device.id]?[id] = nil
+            if toolSessions[device.id]?.isEmpty == true {
+                toolSessions.removeValue(forKey: device.id)
+            }
+        }
 
         let provider = macToolServerProvider
         let server = await provider(device)
@@ -1427,10 +1448,11 @@ actor MobileService: MobileBackend {
         syncingActivity = true
         defer { syncingActivity = false }
 
+        var activeLink: (any MobilePeerLink)? = link
         repeat {
             needsActivitySync = false
-            while self.link === link {
-                let pending = await store.pendingEvents(for: link.device.id)
+            while let current = activeLink, self.link === current {
+                let pending = await store.pendingEvents(for: current.device.id)
                 guard !pending.isEmpty else { break }
                 do {
                     let request = MobileActivitySyncRequest(events: pending)
@@ -1438,59 +1460,71 @@ actor MobileService: MobileBackend {
                         [String: Value].self,
                         from: MobileCoding.encoder.encode(request)
                     )
-                    let text = try await link.call(MobileActivityLink.syncTool, arguments)
+                    let text = try await current.call(MobileActivityLink.syncTool, arguments)
                     let response = try MobileCoding.decoder.decode(
                         MobileActivitySyncResponse.self,
                         from: Data(text.utf8)
                     )
-                    let previousAcked = await store.ackedSequence(for: link.device.id)
+                    let previousAcked = await store.ackedSequence(for: current.device.id)
                     let acked = response.ackedSequence > 0 ? response.ackedSequence : (pending.last?.sequence ?? 0)
                     guard acked > previousAcked else { return }
-                    await store.acknowledge(acked, for: link.device.id)
+                    await store.acknowledge(acked, for: current.device.id)
                 } catch is MobileLinkLost {
-                    detach(link)
-                    return
+                    detach(current)
+                    break
                 } catch {
                     log.debug("Activity sync skipped or failed: \(error.localizedDescription, privacy: .public)")
                     return
                 }
             }
-        } while needsActivitySync && self.link === link
+            activeLink = self.link
+        } while needsActivitySync && activeLink != nil
     }
 
     /// Pulls queued batches from the phone, applies each to the cache,
     /// and acknowledges it so that the phone can drop it.
     private func drain(_ link: any MobilePeerLink) async {
-        guard !draining else { return }
+        guard !draining else {
+            needsDrain = true
+            return
+        }
         draining = true
         defer { draining = false }
-        do {
-            let cache = try openCache()
-            var cacheID = try await cache.cacheID()
-            for _ in 0 ..< 1_000 {
-                let text = try await link.call(MobileLink.pullTool, ["cache": .string(cacheID)])
-                let batch = try MobileCoding.decoder.decode(MobileBatch.self, from: Data(text.utf8))
-                guard batch.sequence > 0 else { break }
-                // The cache can be deleted while the pull is in flight.
-                // Don't apply or acknowledge a batch for the old copy;
-                // pull again with the new ID so that the phone sends everything.
-                guard try await cache.apply(batch, cacheID: cacheID) else {
-                    cacheID = try await cache.cacheID()
-                    continue
+        var activeLink: (any MobilePeerLink)? = link
+        repeat {
+            needsDrain = false
+            guard let current = activeLink, self.link === current else { break }
+            do {
+                let cache = try openCache()
+                var cacheID = try await cache.cacheID()
+                for _ in 0 ..< 1_000 {
+                    guard self.link === current else { break }
+                    let text = try await current.call(MobileLink.pullTool, ["cache": .string(cacheID)])
+                    let batch = try MobileCoding.decoder.decode(MobileBatch.self, from: Data(text.utf8))
+                    guard batch.sequence > 0 else { break }
+                    // The cache can be deleted while the pull is in flight.
+                    // Don't apply or acknowledge a batch for the old copy;
+                    // pull again with the new ID so that the phone sends everything.
+                    guard try await cache.apply(batch, cacheID: cacheID) else {
+                        cacheID = try await cache.cacheID()
+                        continue
+                    }
+                    _ = try await current.call(MobileLink.ackTool, ["sequence": .int(Int(batch.sequence))])
+                    guard batch.hasMore else { break }
                 }
-                _ = try await link.call(MobileLink.ackTool, ["sequence": .int(Int(batch.sequence))])
-                guard batch.hasMore else { break }
+            } catch is MobileLinkLost {
+                detach(current)
+            } catch {
+                // A newer connection or a disconnect cancels the sync; that isn't a failure.
+                if error is CancellationError || Task.isCancelled {
+                    log.debug("Mobile sync cancelled")
+                } else {
+                    log.error("Mobile sync failed: \(error.localizedDescription, privacy: .public)")
+                }
+                break
             }
-        } catch is MobileLinkLost {
-            detach(link)
-        } catch {
-            // A newer connection or a disconnect cancels the sync; that isn't a failure.
-            if error is CancellationError || Task.isCancelled {
-                log.debug("Mobile sync cancelled")
-            } else {
-                log.error("Mobile sync failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+            activeLink = self.link
+        } while needsDrain && activeLink != nil
     }
 
     // MARK: - Approvals
@@ -1583,6 +1617,12 @@ actor MobileService: MobileBackend {
                 return try await send(tool, input, readOnly: readOnly, to: next)
             } catch is MobileLinkLost {
                 detach(next)
+            } catch let error as MobileError where readOnly && error.message.contains(MobileTools.lockedMessage) {
+                return try await cached(
+                    tool,
+                    MobileArguments(input),
+                    note: "The iPhone or iPad is locked, so HealthKit can't be read live."
+                )
             }
         }
         if readOnly { return try await cached(tool, MobileArguments(input)) }

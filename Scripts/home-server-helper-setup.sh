@@ -86,22 +86,10 @@ grant() {
     $USER_SUDO $SQLITE "$USER_DB" "INSERT OR REPLACE INTO access ($columns) VALUES ($values);"
     echo "granted $service ${target_id/UNUSED/}"
 }
-apple_events() {
-    local target target_id target_req
-    for target in "$@"; do
-        target_id=$(defaults read "$target/Contents/Info" CFBundleIdentifier)
-        target_req=$(requirement_hex "$target")
-        grant kTCCServiceAppleEvents "$target_id" "$target_req"
-    done
-}
-
 stamp=$(date +%Y%m%d-%H%M%S)
 $USER_SUDO cp "$USER_DB" "$HOME/TCC-user-$stamp.db.bak"
 echo "User database backed up to ~/TCC-user-$stamp.db.bak"
-grant kTCCServiceReminders
-grant kTCCServiceSpeechRecognition
 grant kTCCServiceWillow
-apple_events /System/Applications/Notes.app /System/Applications/Reminders.app /System/Applications/Mail.app
 
 if [[ -n "$USER_SUDO" ]]; then
     owner=$(sudo stat -f '%Su:%Sg' "$USER_DB")
@@ -114,5 +102,5 @@ killall tccd 2>/dev/null || true
 osascript -e 'quit app id "com.amesconsulting.imcp.mac"' >/dev/null 2>&1 || true
 for i in {1..20}; do pgrep -f "$APP/Contents/MacOS/iMCP" >/dev/null || break; sleep 1; done
 open -a "$APP"
-echo "Done. iMCP was reopened; Settings → iMCP Helper should show it on."
+echo "Done. iMCP was reopened; Settings > iMCP+ Helper should show it on."
 check

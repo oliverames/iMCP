@@ -1796,11 +1796,27 @@ final class PhotosService: Service {
         let url = try referenceFiles.create(pathExtension: pathExtension, for: connectionID)
         do {
             let handle = try FileHandle(forWritingTo: url)
+            let handleBox = LockedValue<FileHandle?>(handle)
             do {
-                try await writeResource(resource, of: asset, to: handle)
-                try handle.close()
+                try await writeResource(resource, of: asset, to: handleBox)
+                let closeError: Error? = handleBox.withLock { current in
+                    guard let file = current else { return nil }
+                    current = nil
+                    do {
+                        try file.close()
+                        return nil
+                    } catch {
+                        return error
+                    }
+                }
+                if let closeError { throw closeError }
             } catch {
-                try? handle.close()
+                handleBox.withLock { current in
+                    if let file = current {
+                        current = nil
+                        try? file.close()
+                    }
+                }
                 throw error
             }
             try referenceFiles.finish(url, for: connectionID)
@@ -1814,7 +1830,7 @@ final class PhotosService: Service {
     private static func writeResource(
         _ resource: PHAssetResource,
         of asset: PHAsset,
-        to handle: FileHandle
+        to handleBox: LockedValue<FileHandle?>
     ) async throws {
         let writeError = LockedValue<Error?>(nil)
         let options = PHAssetResourceRequestOptions()
@@ -1828,9 +1844,16 @@ final class PhotosService: Service {
                     for: resource,
                     options: options,
                     dataReceivedHandler: { data in
-                        do {
-                            try handle.write(contentsOf: data)
-                        } catch {
+                        let error: Error? = handleBox.withLock { current in
+                            guard let handle = current else { return nil }
+                            do {
+                                try handle.write(contentsOf: data)
+                                return nil
+                            } catch {
+                                return error
+                            }
+                        }
+                        if let error {
                             writeError.withLock { $0 = $0 ?? error }
                         }
                     },
@@ -2161,6 +2184,8 @@ final class PhotosService: Service {
         let root: URL
         private let lock = NSLock()
         private var closedConnections: Set<UUID> = []
+        private var closedOrder: [UUID] = []
+        private static let maximumClosedRecords = 512
 
         init(root: URL) {
             self.root = root
@@ -2211,7 +2236,13 @@ final class PhotosService: Service {
         /// Records that a connection closed, and removes its files.
         func close(_ connectionID: UUID) {
             withLock {
-                closedConnections.insert(connectionID)
+                if closedConnections.insert(connectionID).inserted {
+                    closedOrder.append(connectionID)
+                    if closedOrder.count > Self.maximumClosedRecords {
+                        let oldest = closedOrder.removeFirst()
+                        closedConnections.remove(oldest)
+                    }
+                }
                 removeItem(at: directory(for: connectionID))
             }
         }

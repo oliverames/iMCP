@@ -202,10 +202,14 @@ enum MenuMetrics {
 final class MenuPanelController {
     var contentHeight: CGFloat = 0
 
-    private let log = Logger(subsystem: "com.amesconsulting.imcp.mac", category: "menu.panel")
     private(set) weak var window: NSWindow?
-    private var windowObserver: NSObjectProtocol?
-    private var resignObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var windowObserver: NSObjectProtocol?
+
+    deinit {
+        if let windowObserver {
+            NotificationCenter.default.removeObserver(windowObserver)
+        }
+    }
 
     func attach(to newWindow: NSWindow?) {
         guard newWindow !== window else { return }
@@ -213,10 +217,6 @@ final class MenuPanelController {
         if let windowObserver {
             NotificationCenter.default.removeObserver(windowObserver)
             self.windowObserver = nil
-        }
-        if let resignObserver {
-            NotificationCenter.default.removeObserver(resignObserver)
-            self.resignObserver = nil
         }
 
         window = newWindow
@@ -230,14 +230,6 @@ final class MenuPanelController {
             MainActor.assumeIsolated {
                 self?.resizeToFitContent()
             }
-        }
-        // The flyout belongs to the panel: when the panel stops being the key window it goes too.
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
-            object: newWindow,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { ActivityFlyout.shared.hide() }
         }
         resizeToFitContent()
     }
@@ -450,6 +442,9 @@ final class ActivityFlyout {
 
     private let model = ActivityFlyoutModel()
     private var panel: NSPanel?
+    private var hosting: NSHostingView<ActivityFlyoutView>?
+    private var lastRowFrame: CGRect = .zero
+    private weak var lastMenuWindow: NSWindow?
     private var showTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -500,26 +495,34 @@ final class ActivityFlyout {
 
     private func show(rowFrame: CGRect, menuWindow: NSWindow?) {
         guard let menuWindow else { return }
+        lastRowFrame = rowFrame
+        lastMenuWindow = menuWindow
         let panel = self.panel ?? makePanel()
         self.panel = panel
         refreshTask?.cancel()
         refreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self {
                 await self.model.refresh()
+                self.updatePanelFrame()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        panel.contentView?.layoutSubtreeIfNeeded()
-        let height = max(panel.contentView?.fittingSize.height ?? 120, 60)
+        updatePanelFrame()
+        panel.orderFrontRegardless()
+    }
+
+    private func updatePanelFrame() {
+        guard let panel, let menuWindow = lastMenuWindow else { return }
+        let measuredHeight = hosting?.fittingSize.height ?? panel.contentView?.fittingSize.height ?? 120
+        let height = max(measuredHeight, 60)
         // The row's top edge on screen: the panel's content fills its window, and SwiftUI measures from the top.
-        let rowTop = menuWindow.frame.maxY - rowFrame.minY
+        let rowTop = menuWindow.frame.maxY - lastRowFrame.minY
         var frame = NSRect(x: menuWindow.frame.maxX + 2, y: rowTop - height + 4, width: Self.width, height: height)
         if let visible = (menuWindow.screen ?? NSScreen.main)?.visibleFrame {
             if frame.maxX > visible.maxX { frame.origin.x = menuWindow.frame.minX - Self.width - 2 }
             frame.origin.y = min(max(frame.minY, visible.minY + 4), visible.maxY - height - 4)
         }
         panel.setFrame(frame, display: true)
-        panel.orderFrontRegardless()
     }
 
     private func makePanel() -> NSPanel {
@@ -550,7 +553,9 @@ final class ActivityFlyout {
         let hosting = NSHostingView(
             rootView: ActivityFlyoutView(model: model, hover: { [weak self] in self?.flyoutHovered($0) })
         )
+        hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
+        self.hosting = hosting
         effect.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: effect.leadingAnchor),

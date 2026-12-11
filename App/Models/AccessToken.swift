@@ -344,7 +344,10 @@ final class AccessTokenStore: @unchecked Sendable {
 
     /// The token with this ID, unless it's suspended.
     func token(id: UUID) -> AccessToken? {
-        lock.withLock { tokens.first { $0.id == id && !suspended.contains(id) } }
+        lock.withLock {
+            _ = try? loadIfNeeded()
+            return tokens.first { $0.id == id && !suspended.contains(id) }
+        }
     }
 
     /// The token whose secret this is, if any, unless it's suspended.

@@ -821,11 +821,12 @@ enum NotesTemplates {
         return false
     }
 
+    private static let validNameRegex = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,63}$")
+
     /// The slug a saved template name must match, or nil.
     static func validName(_ name: String) -> String? {
-        let pattern = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,63}$")
         let range = NSRange(name.startIndex ..< name.endIndex, in: name)
-        guard let match = pattern.firstMatch(in: name, range: range) else { return nil }
+        guard let match = validNameRegex.firstMatch(in: name, range: range) else { return nil }
         return match.range.location == 0 && match.range.length == range.length ? name : nil
     }
 }

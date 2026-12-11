@@ -1060,7 +1060,7 @@ final class RemindersService: Service {
                             break
                         }
                         if attempt < 9 {
-                            try? await Task.sleep(for: .milliseconds(100))
+                            try await Task.sleep(for: .milliseconds(100))
                         }
                     }
                 }
@@ -3221,7 +3221,14 @@ final class RemindersService: Service {
     /// Reminders does this itself for Groceries lists, so no note is needed when it lands.
     private func groceryCategorized(_ identifier: String) async -> Bool {
         for attempt in 0 ..< 6 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: 500_000_000) }
+            if attempt > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                } catch {
+                    return false
+                }
+            }
+            if Task.isCancelled { return false }
             let found = await RemindersPrivate.details(ids: [identifier], fields: ["section"])
             if found.rows?[identifier.lowercased()]?.section != nil { return true }
         }
@@ -3390,7 +3397,9 @@ final class RemindersService: Service {
                 if let count = sharing["shareeCount"] as? Int, count > 0 { return true }
                 if let shared = sharing["isShared"] as? Bool, shared { return true }
             }
-            if dict["id"] as? String == calendar.calendarIdentifier {
+            if let rowID = dict["id"] as? String,
+                rowID.caseInsensitiveCompare(calendar.calendarIdentifier) == .orderedSame
+            {
                 if let count = dict["shareeCount"] as? Int, count > 0 { return true }
             }
             return false
@@ -3420,7 +3429,9 @@ final class RemindersService: Service {
             return nil
         }
         if let rows = reply["lists"] as? [[String: Any]],
-            let row = rows.first(where: { ($0["id"] as? String) == listID }) ?? rows.first,
+            let row = rows.first(where: {
+                ($0["id"] as? String)?.caseInsensitiveCompare(listID) == .orderedSame
+            }) ?? rows.first,
             let known = flag(row)
         {
             return known
@@ -3531,11 +3542,16 @@ final class RemindersService: Service {
 
     /// Stores a finished call's result in the journal for at-most-once replay.
     private func finishJournal(_ context: JournalContext, result: Value) {
-        guard let operationID = context.operationID,
-            let data = try? JSONEncoder().encode(result),
-            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
-        try? RemindersJournal.store(operationID: operationID, result: dict)
+        guard let operationID = context.operationID else { return }
+        do {
+            let data = try JSONEncoder().encode(result)
+            guard let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            try RemindersJournal.store(operationID: operationID, result: dict)
+        } catch {
+            log.error(
+                "Could not store reminders journal result for \(operationID, privacy: .private): \(error.localizedDescription, privacy: .public)"
+            )
+        }
     }
 
     // MARK: - Shared helpers for the views, search, and batch tools
@@ -3552,10 +3568,69 @@ final class RemindersService: Service {
     }
 
     private func fetch(_ predicate: NSPredicate) async throws -> [EKReminder] {
-        await withCheckedContinuation { continuation in
-            eventStore.fetchReminders(matching: predicate) { reminders in
-                continuation.resume(returning: reminders ?? [])
+        try Task.checkCancellation()
+        final class FetchBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var token: Any?
+            private var continuation: CheckedContinuation<[EKReminder], Error>?
+            private var cancelled = false
+
+            func start(
+                _ continuation: CheckedContinuation<[EKReminder], Error>,
+                store: EKEventStore,
+                predicate: NSPredicate
+            ) {
+                let alreadyCancelled = lock.withLock { () -> Bool in
+                    if cancelled { return true }
+                    self.continuation = continuation
+                    return false
+                }
+                if alreadyCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let token = store.fetchReminders(matching: predicate) { [self] reminders in
+                    self.finish(.success(reminders ?? []))
+                }
+                let shouldCancel = lock.withLock { () -> Bool in
+                    if cancelled || self.continuation == nil { return true }
+                    self.token = token
+                    return false
+                }
+                if shouldCancel { store.cancelFetchRequest(token) }
             }
+
+            func finish(_ result: Result<[EKReminder], Error>) {
+                let continuation = lock.withLock { () -> CheckedContinuation<[EKReminder], Error>? in
+                    let current = self.continuation
+                    self.continuation = nil
+                    self.token = nil
+                    return current
+                }
+                continuation?.resume(with: result)
+            }
+
+            func cancel(store: EKEventStore) {
+                let (token, continuation) = lock.withLock { () -> (Any?, CheckedContinuation<[EKReminder], Error>?) in
+                    cancelled = true
+                    let currentToken = self.token
+                    let currentContinuation = self.continuation
+                    self.token = nil
+                    self.continuation = nil
+                    return (currentToken, currentContinuation)
+                }
+                if let token { store.cancelFetchRequest(token) }
+                continuation?.resume(throwing: CancellationError())
+            }
+        }
+        let box = FetchBox()
+        let store = self.eventStore
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                box.start(continuation, store: store, predicate: predicate)
+            }
+        } onCancel: {
+            box.cancel(store: store)
         }
     }
 
@@ -5620,10 +5695,9 @@ final class RemindersService: Service {
     /// A bare ISO 8601 string, as the reminders tools accept: the ontology
     /// encoder writes a JSON-LD wrapper for root-level DateTime values.
     private static func iso8601String(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone.current
-        return formatter.string(from: date)
+        date.formatted(
+            Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .current)
+        )
     }
 
     /// Parses an ISO 8601 date string into `start` date components.
@@ -6299,29 +6373,35 @@ final class RemindersService: Service {
     /// service does, so callers can name a place instead of knowing its
     /// coordinates.
     private static func searchLocation(_ query: String) async throws -> MKMapItem {
+        try Task.checkCancellation()
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = query
-        return try await withCheckedThrowingContinuation { continuation in
-            MKLocalSearch(request: request).start { response, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let mapItem = response?.mapItems.first else {
-                    continuation.resume(
-                        throwing: NSError(
-                            domain: "RemindersError",
-                            code: 4,
-                            userInfo: [
-                                NSLocalizedDescriptionKey:
-                                    "No location found for \"\(query)\""
-                            ]
+        let search = MKLocalSearch(request: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                search.start { response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                        return
+                    }
+                    guard let mapItem = response?.mapItems.first else {
+                        continuation.resume(
+                            throwing: NSError(
+                                domain: "RemindersError",
+                                code: 4,
+                                userInfo: [
+                                    NSLocalizedDescriptionKey:
+                                        "No location found for \"\(query)\""
+                                ]
+                            )
                         )
-                    )
-                    return
+                        return
+                    }
+                    continuation.resume(returning: mapItem)
                 }
-                continuation.resume(returning: mapItem)
             }
+        } onCancel: {
+            search.cancel()
         }
     }
 

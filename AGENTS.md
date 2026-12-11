@@ -8,17 +8,15 @@ This repository is Oliver Ames's fork of [mattt/iMCP](https://github.com/mattt/i
 | Folder (beside this checkout) | What it is | Public |
 |---|---|---|
 | `iMCP` (this repository) | The Mac and iPhone apps, `imcp-server`, and the result-card view | yes |
-| `../engines` | Used to assemble the Notes and Mail engines iMCP Helper ran; the current assembly carries none (builds still read `../engines/dist`) | no |
 | `../imcp-hub` | The Cloudflare Worker behind imcp.dev | no |
 | `../research` | Dated research notes and finished plans | no |
-| `../iMCP-worktrees`, `../engines-worktrees` | Worktrees for branches | - |
+| `../iMCP-worktrees` | Worktrees for upstream PR branches | - |
 | `../iMCP-backups` | The app as it was before each install | - |
-| `../installers` | The engine inputs that `../engines/pins` names | no |
 | `../libtailscale` | The `oliverames/libtailscale` checkout behind the Funnel pin | yes |
 | `../iMCP-assets`, `../iMCP-screenshots` | Icon sources and screenshots | - |
 
 Session notes go in this repository's `WORKLOG.md`, newest first.
-Open work is in GitHub issues: `oliverames/iMCP-plus` for the app, `oliverames/imcp-engines` for the engines.
+Open work is tracked in GitHub issues on `oliverames/iMCP-plus`.
 
 ## Private APIs stay on the fork
 
@@ -119,7 +117,7 @@ The fork carries work that is not going upstream:
   `AppIcon.appiconset`.
 - **Home helper**: the bundled XPC helper (`HomeHelperXPC`), with one concealed
   window (HomeKit refuses reads and writes from a helper without one), and
-  `HomeAccessGate`, which asks for Home access only on Allow. The helper app itself, `HomeBackend` and
+  `HomeAccessGate` (`Shared/Home/HomeAccess.swift`), which asks for Home access only on Allow. The helper app itself, `HomeBackend` and
   `HomeHelperLocator` are upstream.
 - **Privileged helper and engines**: the unsandboxed helper entitlements,
   `Shared/Engines/`, `EngineCatalog`, `HelperAccessModel`, `SystemPermissions`,
@@ -167,9 +165,8 @@ The fork carries work that is not going upstream:
 - **Plain wording in the Mac app**: "AI Apps" for the Clients tab, "Let AI Apps Connect"
   for the server switch, "Turn On/Off" for iMCP Helper, and "Replace" for re-rolling a token. On merge,
   keep these words over upstream's.
-- **Local config and dev tooling**: `Config/*.local.xcconfig`, the local plists,
-  and the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
-  `install-ios.sh`, `check-home.py`).
+- **Local dev tooling**: the fork's `Scripts/` helpers (`generate-bootstrap-secrets.sh`,
+  `install-ios.sh`, `check-home.py`, `check-ios.py`).
 
 ## Long-term plan for each fork-only feature
 
@@ -211,8 +208,7 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 
 - The gitignored `Shared/Mobile/GeneratedBootstrapSecrets.swift` must exist (`Scripts/generate-bootstrap-secrets.sh`
   makes it).
-- Tests: scheme `imcp-serverTests`. The `../engines/dist` stamp goes stale whenever either repository's HEAD moves (its check compares both recorded commits and the checker scripts' hashes); the release script runs `../engines/check.sh`, normal builds do not gate on it. Run `../engines/assemble.sh` to re-stamp after committing on either side.
-  A Release build stops if it would embed engines without that check; Debug only warns.
+- Tests: scheme `imcp-serverTests`.
 - Signed app: `xcodebuild -scheme iMCP -configuration Release -destination platform=macOS EMBED_HOME_HELPER=YES
   -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>`, which runs `codesign --verify --deep
   --strict` and fails on `get-task-allow` in any Mach-O or a main executable without the hardened runtime. Copy the app
@@ -233,6 +229,6 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
 - iOS TestFlight: archive the `iMCP iOS` scheme Release for generic iOS with the dev bootstrap in place (never `Scripts/release.sh`, which strips it), export with an `app-store-connect` ExportOptions plist (automatic signing, team `84M4ZF255G`), and upload the IPA with `xcrun altool --upload-app --type ios --apiKey ... --apiIssuer ...` using the App Store Connect key and issuer from 1Password (vault Development). `altool` only finds the key as `~/.private_keys/AuthKey_<KEY_ID>.p8` (mode 600); delete it after uploading. App Intent descriptions and parameter descriptions must not contain "iphone", "ipad", "mac", "apple" or "siri" (ITMS-90626, rejected in processing under build 41); say "this device" and "the user's computer". Poll `buildUploads` for processing errors (a failed upload never appears in `/v1/builds`), then confirm the build is `VALID` with `usesNonExemptEncryption=false` and check `internalBuildState` instead of assigning it to the internal group (which auto-distributes all builds). In the Development vault's "Ames Consulting App Store Connect API Key" item, the `credential` field holds the Key ID (the `username` field holds the key name) and the "Issuer ID" field holds the issuer. An ExportOptions plist with `destination=upload` makes `-exportArchive` upload directly (build 43 did this and landed VALID); to confirm via the API, list `/v1/builds` sorted by `-uploadedDate` (the build number is the `version` attribute there) and read distribution from the internal group's builds, as the `betaBuilds` endpoints 404 for this key. Build numbers can diverge per platform after a rejected iOS upload (2026-12-10: Mac and its embedded targets 41, iOS 43); `Scripts/release.sh bump` takes the maximum and normalizes. iMCP Helper is embedded in the Mac app and keeps the Mac build number even though its Catalyst `SDKROOT = iphoneos` makes it look like an iOS target: a manual iOS-only bump touches `iMCP iOS`, `iMCP iOS Widgets` and `iMCP iOS UITests` only, never Helper or SignatureService.
 - An upstream pull request starts from `upstream/main` (`git switch -c pr/<name> upstream/main`), never from fork main.
   Before pushing, this prints nothing:
-  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP+|Assets/m\.svg|blueprint-grid'`
+  `git diff upstream/main --name-only | xargs grep -n -E 'amesconsulting|84M4ZF255G|DevBootstrap|GeneratedBootstrapSecrets|oliverames|cloudflared|AppIconDev|iMCP\+|Assets/m\.svg|blueprint-grid'`
 - Verify a change by building the app, running `imcp-serverTests`, and running `swift format lint --strict` on the
   changed files.

@@ -410,7 +410,7 @@ final class ShortcutsService: Service {
 
         let result: (status: Int32, stdout: Data, stderr: Data)
         do {
-            result = try await runProcess(process, outputPipe: outputPipe, errorPipe: errorPipe)
+            result = try await runProcess(process, outputPipe: outputPipe, errorPipe: errorPipe, timeout: .seconds(30))
         } catch {
             log.error("Failed to run shortcuts command: \(error.localizedDescription, privacy: .private)")
             throw NSError(
@@ -567,7 +567,17 @@ final class ShortcutsService: Service {
 
         var output: String?
         if FileManager.default.fileExists(atPath: outputFileURL.path) {
-            output = try? String(contentsOf: outputFileURL, encoding: .utf8)
+            let maxOutputBytes = 4 * 1024 * 1024
+            if let handle = try? FileHandle(forReadingFrom: outputFileURL) {
+                defer { try? handle.close() }
+                if let data = try? handle.read(upToCount: maxOutputBytes + 1) {
+                    let truncated = data.count > maxOutputBytes
+                    let slice = truncated ? data.prefix(maxOutputBytes) : data
+                    var text = String(decoding: slice, as: UTF8.self)
+                    if truncated { text += "\n… (output truncated at 4 MiB)" }
+                    output = text
+                }
+            }
         }
 
         log.info("Shortcut '\(name, privacy: .private)' completed successfully")

@@ -140,16 +140,16 @@ actor MobileOutbox {
         }
         database.close()
 
-        // Copy every file that exists. A partial copy is harmless: the old
-        // files stay, and the next launch copies over them.
+        // Copy every file that exists, and remove any stale sidecar at the destination
+        // so an old -wal/-shm from a prior partial copy cannot corrupt the migrated database.
         for suffix in [""] + sidecars {
             let source = URL(fileURLWithPath: old.path + suffix)
             let destination = URL(fileURLWithPath: url.path + suffix)
-            guard manager.fileExists(atPath: source.path) else { continue }
             do {
                 if manager.fileExists(atPath: destination.path) {
                     try manager.removeItem(at: destination)
                 }
+                guard manager.fileExists(atPath: source.path) else { continue }
                 try manager.copyItem(at: source, to: destination)
             } catch {
                 return
@@ -241,10 +241,14 @@ actor MobileOutbox {
 
     // MARK: - Reading
 
-    func state(_ name: String) -> Data? {
+    private func readState(_ name: String) throws -> Data? {
         var value: Data?
-        try? database.run("SELECT value FROM state WHERE name = ?", [.text(name)]) { row in value = row.blob(0) }
+        try database.run("SELECT value FROM state WHERE name = ?", [.text(name)]) { row in value = row.blob(0) }
         return value
+    }
+
+    func state(_ name: String) -> Data? {
+        try? readState(name)
     }
 
     var pendingCount: Int {
@@ -255,7 +259,7 @@ actor MobileOutbox {
 
     /// The oldest queued batch, or an empty batch with sequence 0.
     func pull(cacheID: String) throws -> Pull {
-        if state("cache") != Data(cacheID.utf8) {
+        if try readState("cache") != Data(cacheID.utf8) {
             let next = generation + 1
             try database.transaction {
                 try database.run("DELETE FROM batches")

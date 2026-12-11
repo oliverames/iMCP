@@ -56,7 +56,8 @@ private struct Countdown: View {
     var body: some View {
         switch state.mode {
         case .countdown(let countdown):
-            Text(timerInterval: Date.now ... countdown.fireDate, countsDown: true)
+            let now = Date.now
+            Text(timerInterval: now ... max(now, countdown.fireDate), countsDown: true)
         case .paused(let paused):
             let remaining = max(0, paused.totalCountdownDuration - paused.previouslyElapsedDuration)
             Text(Duration.seconds(remaining).formatted(.time(pattern: .minuteSecond)))

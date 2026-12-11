@@ -45,12 +45,39 @@ struct VoicemailStore {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Maximum voicemail audio file size read into memory (50 MiB).
+    static let maximumAudioBytes = 50 * 1024 * 1024
+
     /// The bytes of the message's audio, when it exists in a playable format.
-    func audioData(for message: VoicemailMessage) throws -> Data? {
+    func audioData(for message: VoicemailMessage, maxBytes: Int = maximumAudioBytes) throws -> Data? {
         guard audioMimeType(for: message) != nil, let url = audioURL(for: message) else {
             return nil
         }
-        return try Data(contentsOf: url)
+        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+        if let size = values.fileSize, size > maxBytes {
+            throw NSError(
+                domain: "VoicemailStoreError",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Voicemail audio is too large to return (\(size) bytes; limit is \(maxBytes) bytes)."
+                ]
+            )
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        if data.count > maxBytes {
+            throw NSError(
+                domain: "VoicemailStoreError",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Voicemail audio exceeds the \(maxBytes)-byte limit."
+                ]
+            )
+        }
+        return data
     }
 
     /// The MIME type of the message's audio, when it is a format clients can play.
@@ -374,16 +401,26 @@ enum VoicemailTranscriptDecoder {
         )
     }
 
+    private static let maximumResolveDepth = 64
+
     /// Materializes a keyed-archive object graph, following `CFKeyedArchiverUID`
     /// references into the archive's `$objects` array.
     ///
     /// `PropertyListSerialization` hands those references back as opaque Core Foundation
     /// types. Their only public surface is the debug description,
     /// `<CFKeyedArchiverUID ...>{value = N}`, so the index is read from it.
-    private static func resolve(_ object: Any, in objects: [Any]) -> Any {
+    private static func resolve(
+        _ object: Any,
+        in objects: [Any],
+        visited: Set<Int> = [],
+        depth: Int = 0
+    ) -> Any {
+        guard depth < maximumResolveDepth else { return NSNull() }
         if let index = keyedArchiverUIDValue(of: object) {
-            guard objects.indices.contains(index) else { return NSNull() }
-            return resolve(objects[index], in: objects)
+            guard objects.indices.contains(index), !visited.contains(index) else { return NSNull() }
+            var nextVisited = visited
+            nextVisited.insert(index)
+            return resolve(objects[index], in: objects, visited: nextVisited, depth: depth + 1)
         }
 
         switch object {
@@ -394,25 +431,27 @@ enum VoicemailTranscriptDecoder {
             {
                 var pairs: [String: Any] = [:]
                 for (key, value) in zip(keys, values) {
-                    guard let key = resolve(key, in: objects) as? String else { continue }
-                    pairs[key] = resolve(value, in: objects)
+                    guard let key = resolve(key, in: objects, visited: visited, depth: depth + 1) as? String else {
+                        continue
+                    }
+                    pairs[key] = resolve(value, in: objects, visited: visited, depth: depth + 1)
                 }
                 return pairs
             }
             // A mutable-array proxy in the archive: materialize its elements.
             if let elements = dictionary["NS.objects"] as? [Any] {
-                return elements.map { resolve($0, in: objects) }
+                return elements.map { resolve($0, in: objects, visited: visited, depth: depth + 1) }
             }
             if dictionary["$classname"] != nil {
                 return NSNull()  // A class description, not data.
             }
             var values: [String: Any] = [:]
             for (key, value) in dictionary where key != "$class" {
-                values[key] = resolve(value, in: objects)
+                values[key] = resolve(value, in: objects, visited: visited, depth: depth + 1)
             }
             return values
         case let array as [Any]:
-            return array.map { resolve($0, in: objects) }
+            return array.map { resolve($0, in: objects, visited: visited, depth: depth + 1) }
         default:
             return object
         }
@@ -420,6 +459,12 @@ enum VoicemailTranscriptDecoder {
 
     /// The `$objects` index a `CFKeyedArchiverUID` refers to, read from its description.
     private static func keyedArchiverUIDValue(of object: Any) -> Int? {
+        // Fast-path skip common plist value types so we don't stringify whole trees.
+        if object is String || object is NSNumber || object is Data || object is Date || object is NSNull
+            || object is [String: Any] || object is [Any]
+        {
+            return nil
+        }
         let description = String(describing: object)
         guard description.hasPrefix("<CFKeyedArchiverUID"),
             let range = description.range(of: "value = ")
@@ -570,22 +615,31 @@ private func selectedColumns(in columns: Set<String>) -> String {
 private final class VoicemailStoreDatabase {
     private let connection: OpaquePointer
 
+    private var cachedColumns: Set<String>?
+
     /// The names of the columns of `ZSTOREDMESSAGE`.
-    private lazy var columns: Set<String> = {
+    private func loadColumns() throws -> Set<String> {
+        if let cachedColumns { return cachedColumns }
         var statement: OpaquePointer?
         let sql = "SELECT name FROM pragma_table_info('ZSTOREDMESSAGE')"
         guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK else {
-            return []
+            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
         }
         defer { sqlite3_finalize(statement) }
         var names: Set<String> = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
             if let name = sqlite3_column_text(statement, 0) {
                 names.insert(String(cString: name))
             }
+            step = sqlite3_step(statement)
         }
+        guard step == SQLITE_DONE else {
+            throw SQLiteError(message: String(cString: sqlite3_errmsg(connection)))
+        }
+        cachedColumns = names
         return names
-    }()
+    }
 
     /// Opens the store read-only.
     /// With `immutable`, SQLite ignores the write-ahead log and never touches the `-wal`
@@ -618,6 +672,7 @@ private final class VoicemailStoreDatabase {
     }
 
     func fetch(_ request: VoicemailMessage.FetchRequest) throws -> [VoicemailMessage] {
+        let columns = try loadColumns()
         let (sql, bindings) = try request.statement(columns: columns)
 
         var statement: OpaquePointer?
@@ -643,6 +698,7 @@ private final class VoicemailStoreDatabase {
     }
 
     func message(id: Int) throws -> VoicemailMessage? {
+        let columns = try loadColumns()
         var statement: OpaquePointer?
         let sql = """
             SELECT \(selectedColumns(in: columns))

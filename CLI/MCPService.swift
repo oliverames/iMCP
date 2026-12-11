@@ -5,8 +5,6 @@ import ServiceLifecycle
 
 /// Connects to the menubar app over its Unix domain socket and proxies stdio to it.
 actor MCPService: Service {
-    private var currentProxy: StdioProxy?
-
     func run() async throws {
         let loop = MCPConnectionLoop<LocalSocketHello, (descriptor: Int32, path: String)>(
             isShuttingDown: { Task.isShuttingDownGracefully },
@@ -61,7 +59,6 @@ actor MCPService: Service {
             stdinBufferSize: 10 * 1024 * 1024,
             pendingNotice: notice
         )
-        self.currentProxy = proxy
 
         let sessionError: (any Swift.Error)?
         do {

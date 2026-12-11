@@ -3577,6 +3577,18 @@ extension NotesEdit {
     )
     private static let svgPlainNumberRegex = try! NSRegularExpression(pattern: "^\\s*(\(svgNumberPattern))\\s*$")
     private static let svgTokenRegex = try! NSRegularExpression(pattern: svgNumberPattern)
+    private static let svgDTDRegex = try! NSRegularExpression(
+        pattern: "<!\\s*(DOCTYPE|ENTITY)\\b",
+        options: [.caseInsensitive]
+    )
+    private static let svgXMLDeclRegex = try! NSRegularExpression(
+        pattern: "^\\s*<\\?xml\\s[^?]*\\?>",
+        options: [.caseInsensitive]
+    )
+    private static let svgPIRegex = try! NSRegularExpression(
+        pattern: "<\\?(?!xml(?:\\s|\\?>))",
+        options: [.caseInsensitive]
+    )
 
     private static func svgNumber(_ value: String?, default fallback: Double? = nil, what: String) throws -> Double {
         guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -4186,13 +4198,11 @@ extension NotesEdit {
         if bytes.contains(0) {
             throw svgFail("unsafe_svg", "SVG input contains a NUL byte.")
         }
-        let dtd = try! NSRegularExpression(pattern: "<!\\s*(DOCTYPE|ENTITY)\\b", options: [.caseInsensitive])
-        if dtd.firstMatch(in: svg, range: NSRange(svg.startIndex ..< svg.endIndex, in: svg)) != nil {
+        if Self.svgDTDRegex.firstMatch(in: svg, range: NSRange(svg.startIndex ..< svg.endIndex, in: svg)) != nil {
             throw svgFail("unsafe_svg", "SVG DTD and entity declarations are not allowed.")
         }
         var stripped = svg
-        let xmlDecl = try! NSRegularExpression(pattern: "^\\s*<\\?xml\\s[^?]*\\?>", options: [.caseInsensitive])
-        if let match = xmlDecl.firstMatch(
+        if let match = Self.svgXMLDeclRegex.firstMatch(
             in: stripped,
             range: NSRange(stripped.startIndex ..< stripped.endIndex, in: stripped)
         ),
@@ -4200,8 +4210,10 @@ extension NotesEdit {
         {
             stripped.removeSubrange(range)
         }
-        let pi = try! NSRegularExpression(pattern: "<\\?(?!xml(?:\\s|\\?>))", options: [.caseInsensitive])
-        if pi.firstMatch(in: stripped, range: NSRange(stripped.startIndex ..< stripped.endIndex, in: stripped)) != nil {
+        if Self.svgPIRegex.firstMatch(
+            in: stripped,
+            range: NSRange(stripped.startIndex ..< stripped.endIndex, in: stripped)
+        ) != nil {
             throw svgFail("unsafe_svg", "SVG processing instructions are not allowed.")
         }
         let builder = SVGTreeBuilder()

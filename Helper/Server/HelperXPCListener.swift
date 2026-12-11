@@ -38,7 +38,9 @@ final class HelperPublishedStatus: @unchecked Sendable {
 final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private let listener: NSXPCListener
     private let exported: HelperXPCService
-    private let requirement: String?
+    private let helperIdentifier: String
+    private let requirementLock = NSLock()
+    private var resolvedRequirement: String??
     private let log = Logger.service("helper.xpc")
 
     init(
@@ -49,6 +51,7 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         guard let helperIdentifier = Bundle.main.bundleIdentifier else {
             throw HomeError("iMCP+ Helper has no bundle identifier.")
         }
+        self.helperIdentifier = helperIdentifier
         let appIdentifier = HomeHelperIdentity.appBundleIdentifier(helperBundleIdentifier: helperIdentifier)
         listener = Self.makeListener(
             machServiceName: HomeHelperIdentity.machServiceName(appBundleIdentifier: appIdentifier)
@@ -58,14 +61,37 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
             status: status,
             requestHomeAccess: requestHomeAccess
         )
-        requirement = HomeHelperIdentity.ownTeamIdentifier()
-            .flatMap { HomeHelperIdentity.clientRequirement(helperBundleIdentifier: helperIdentifier, team: $0) }
-            .flatMap { Self.isParseable($0) ? $0 : nil }
         super.init()
         listener.delegate = self
-        if requirement == nil {
+        // Security code-signature calls warn when invoked on the main thread, so warm up off-main.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            _ = self?.clientRequirement()
+        }
+    }
+
+    private func clientRequirement() -> String? {
+        requirementLock.lock()
+        if let cached = resolvedRequirement {
+            requirementLock.unlock()
+            return cached
+        }
+        requirementLock.unlock()
+
+        let computed = HomeHelperIdentity.ownTeamIdentifier()
+            .flatMap { HomeHelperIdentity.clientRequirement(helperBundleIdentifier: helperIdentifier, team: $0) }
+            .flatMap { Self.isParseable($0) ? $0 : nil }
+
+        requirementLock.lock()
+        if let cached = resolvedRequirement {
+            requirementLock.unlock()
+            return cached
+        }
+        resolvedRequirement = .some(computed)
+        requirementLock.unlock()
+        if computed == nil {
             log.error("iMCP Helper isn't signed with a team identifier, so it refuses every client.")
         }
+        return computed
     }
 
     func resume() { listener.resume() }
@@ -95,7 +121,7 @@ final class HelperXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        guard let requirement else { return false }
+        guard let requirement = clientRequirement() else { return false }
         // Messages from a client that fails the requirement are refused, and the connection is invalidated.
         Self.setCodeSigningRequirement(requirement, on: connection)
         connection.exportedInterface = NSXPCInterface(with: HomeHelperXPC.self)

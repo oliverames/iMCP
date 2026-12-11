@@ -27,7 +27,7 @@ enum MailIndexError: LocalizedError, Equatable {
         case .queryFailed(let reason):
             return "The Envelope Index query failed: \(reason)"
         case .databaseBusy:
-            return "Mail reading is busy. Try again later; iMCP+ does not wait for database locks."
+            return "Mail reading is busy. Try again later."
         }
     }
 }
@@ -1755,7 +1755,7 @@ final class MailIndexReader {
                 // private -shm index for the copied -wal without failing SQLITE_READONLY_RECOVERY.
                 _ = try rows(connection: connection, sql: "PRAGMA journal_mode", bindings: [])
             }
-            _ = try? rows(connection: connection, sql: "PRAGMA query_only = ON", bindings: [])
+            _ = try rows(connection: connection, sql: "PRAGMA query_only = ON", bindings: [])
             let journal = try rows(
                 connection: connection,
                 sql: "PRAGMA journal_mode",

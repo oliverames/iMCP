@@ -9,9 +9,20 @@ final class TailscalePolicyEditTests: XCTestCase {
 
     private func updated(_ policy: String) throws -> Data {
         guard case .updated(let data) = try TailscalePolicyEdit.apply(to: Data(policy.utf8), target: target) else {
-            throw XCTSkip("expected an update")
+            XCTFail("Expected TailscalePolicyEdit.apply to return .updated")
+            throw NSError(
+                domain: "TailscalePolicyEditTests",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Expected an update"]
+            )
         }
         return data
+    }
+
+    func testStandaloneSlashInPolicyDoesNotHangTokenizer() throws {
+        // A stray `/` outside a string that is not `//` or `/*` previously looped infinitely in tokenize().
+        let policy = #"{"nodeAttrs": [/]}"#
+        XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data(policy.utf8), target: target))
     }
 
     func testAddsNodeAttrsWhenMissingAndKeepsEverythingElse() throws {

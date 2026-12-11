@@ -9,16 +9,43 @@ import UIKit
 /// checks for cancellation inside its transaction and rolls back, and its
 /// transactions are synchronous, so none is open across a suspension point.
 enum BackgroundWork {
+    private final class WorkHolder<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var work: Task<T, Never>?
+        private var expired = false
+
+        func set(_ task: Task<T, Never>) {
+            let shouldCancel = lock.withLock { () -> Bool in
+                if expired { return true }
+                work = task
+                return false
+            }
+            if shouldCancel { task.cancel() }
+        }
+
+        func cancel() {
+            let task = lock.withLock { () -> Task<T, Never>? in
+                expired = true
+                let current = work
+                work = nil
+                return current
+            }
+            task?.cancel()
+        }
+    }
+
     @discardableResult
     static func run<T: Sendable>(_ name: String, _ operation: @escaping @Sendable () async -> T) async -> T {
-        let work = Task { await operation() }
+        let holder = WorkHolder<T>()
         let assertion = await MainActor.run {
-            Assertion(name: name) { work.cancel() }
+            Assertion(name: name) { holder.cancel() }
         }
+        let work = Task { await operation() }
+        holder.set(work)
         let result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
-            work.cancel()
+            holder.cancel()
         }
         await assertion.end()
         return result

@@ -149,7 +149,10 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
             }
 
             let dialString = phoneNumber.filter { !formatting.contains($0) }
-            guard dialString.contains(where: digits.contains) else {
+            let plusCount = dialString.filter { $0 == "+" }.count
+            guard plusCount == 0 || (plusCount == 1 && dialString.first == "+"),
+                dialString.contains(where: digits.contains)
+            else {
                 throw CallError.invalidPhoneNumber(phoneNumber)
             }
 
@@ -416,7 +419,7 @@ final class PhoneService: NSObject, Service, NSOpenSavePanelDelegate {
         let alert = NSAlert()
         alert.messageText = "Call History Database Access Required"
         alert.informativeText = """
-            To read your phone call history, iMCP needs access to your CallHistoryDB folder: \
+            To read your phone call history, iMCP+ needs access to your CallHistoryDB folder: \
             the database and the log new calls are written to first.
 
             Next, select the "CallHistoryDB" folder and click "Grant Access".

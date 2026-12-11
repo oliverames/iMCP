@@ -868,6 +868,8 @@ enum RemindersPrivate {
         return out
     }
 
+    private static let sharedContactStore = CNContactStore()
+
     /// Contacts by name from the Contacts store. It never asks for access: without permission it
     /// refuses, and the caller passes a phone number or email address instead.
     static func defaultMessagingLookup(_ name: String) throws -> [MessagingCandidate] {
@@ -879,7 +881,7 @@ enum RemindersPrivate {
                 "iMCP+ needs Contacts access to look up \"\(name)\". Allow Contacts for iMCP+ in System Settings > Privacy & Security > Contacts, or pass a phone number or email address instead."
             )
         }
-        let store = CNContactStore()
+        let store = sharedContactStore
         let keys: [CNKeyDescriptor] = [
             CNContactIdentifierKey as CNKeyDescriptor, CNContactGivenNameKey as CNKeyDescriptor,
             CNContactFamilyNameKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor,

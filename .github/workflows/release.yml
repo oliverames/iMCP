@@ -3,14 +3,13 @@ name: Release
 # Builds, signs, notarizes, and publishes a release
 # with the same Scripts/release.sh steps used locally.
 #
-# A pushed version tag (for example 1.5.0) runs the full flow.
+# Fork releases run locally via Scripts/release.sh local, so this workflow is
+# manual-only (workflow_dispatch) to avoid triggering upstream-team builds on tag pushes.
 # Manual runs default to a dry run,
 # which does everything except create the GitHub release and upload assets;
 # the artifacts are attached to the workflow run instead.
 
 on:
-    push:
-        tags: ["[0-9]+.[0-9]+.[0-9]+"]
     workflow_dispatch:
         inputs:
             version:

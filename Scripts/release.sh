@@ -52,7 +52,7 @@ print_usage() {
 Usage: Scripts/release.sh [command]
 
 Commands:
-  all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default); the Release workflow publishes
+  all         Build check, bump, archive, export, notarize, staple, package, commit/tag, push tag (default)
   local       iMCP+: the whole release on this Mac, with no dev bootstrap secrets in the app, up to a draft GitHub release
   check       Quick release build check
   verify-public Refuse an exported app that carries the dev bootstrap or the engines
@@ -91,8 +91,11 @@ Environment:
   TEAM_ID           Team ID for Developer ID signing (optional)
   SIGNING_CERTIFICATE Signing certificate (default: Developer ID Application)
   BUNDLE_ID         Bundle identifier for export profiles (optional)
+  HELPER_BUNDLE_ID  Bundle identifier for iMCP Helper export profile (optional)
   PROVISIONING_PROFILE_NAME Provisioning profile name for export (optional)
+  HELPER_PROVISIONING_PROFILE_NAME Provisioning profile name for iMCP Helper export (optional)
   PROVISIONING_PROFILE_UUID Provisioning profile UUID for export (optional)
+  GH_REPO           GitHub repository slug for release commands (default: oliverames/iMCP-plus)
   SPARKLE_BIN       Directory containing Sparkle's generate_appcast (default: found in DerivedData or PATH)
   SPARKLE_PRIVATE_KEY_FILE Path to the Sparkle EdDSA private key (default: the login keychain)
   SPARKLE_PUBLIC_KEY Expected SUPublicEDKey; the appcast step fails if the app carries a different key (optional)
@@ -325,8 +328,9 @@ bump_version() {
   done < "${PROJECT_FILE}"
   mv "${tmp_file}" "${PROJECT_FILE}"
   # App Store Connect takes only numbers in an iOS version, so the iOS targets get 2.0.0 for 2.0.0-beta.1.
+  # Exclude Mac Catalyst targets (iMCP Helper) so they keep the full Mac MARKETING_VERSION.
   IOS_VERSION="${VERSION%%-*}" perl -0pi -e \
-    's/(isa = XCBuildConfiguration;.*?\n\t\t\};)/my $b = $1; $b =~ s{MARKETING_VERSION = [^;]+;}{MARKETING_VERSION = $ENV{IOS_VERSION};} if $b =~ m{SDKROOT = iphoneos;}; $b/gse' \
+    's/(isa = XCBuildConfiguration;.*?\n\t\t\};)/my $b = $1; $b =~ s{MARKETING_VERSION = [^;]+;}{MARKETING_VERSION = $ENV{IOS_VERSION};} if $b =~ m{SDKROOT = iphoneos;} && $b !~ m{SUPPORTS_MACCATALYST = YES;}; $b/gse' \
     "${PROJECT_FILE}"
 }
 
@@ -768,10 +772,7 @@ all() {
   package_release
   commit_and_tag
   push_tags
-  # The Release workflow publishes from the pushed tag.
-  # Publishing here too would race it for the same release.
-  echo "Tag ${VERSION} pushed. The Release workflow builds and publishes it."
-  echo "Use the appcast, release, upload, upload-appcast, and publish commands only if it can't."
+  echo "Tag ${VERSION} pushed. Run appcast, release, upload, upload-appcast, and publish (or use 'Scripts/release.sh local') to publish."
 }
 
 appcast() {
@@ -847,8 +848,7 @@ require_no_bootstrap_in_app() {
   echo "No dev bootstrap values in ${APP_BUNDLE}"
 }
 
-# The Notes and Mail engines aren't published by their author, and Reminders is native Swift now,
-# so a public build carries no engines. The Helper joins public builds with #54.
+# Notes, Mail, and Reminders are all native in the app now, so no build carries engines.
 PUBLIC_ENGINES=""
 ENGINES_SOURCE="${ENGINES_SOURCE:-../engines/dist}"
 
@@ -885,7 +885,7 @@ require_only_public_engines() {
     fi
     count=$((count + 1))
   done < <(find "${APP_BUNDLE}" -name engine.json)
-  # Zero engines is expected now: Reminders is native, and the Notes and Mail engines aren't public yet.
+  # Zero engines is expected: Notes, Mail, and Reminders are native in the app.
   echo "Only public engines in ${APP_BUNDLE} (${count} embedded)"
 }
 

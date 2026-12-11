@@ -56,7 +56,10 @@
         id list = rkFindList(args);
         NSMutableDictionary *counts = [NSMutableDictionary dictionary];
         NEED(list, fetchRemindersWithError:);
-        for (id r in [list fetchRemindersWithError:nil] ?: @[]) for (NSString *t in rkTagNames(r)) counts[t] = @([counts[t] integerValue] + 1);
+        NSError *e = nil;
+        NSArray *items = [list fetchRemindersWithError:&e];
+        if (!items && e) rkFail(@"fetch_failed", rkErrText(e));
+        for (id r in items ?: @[]) for (NSString *t in rkTagNames(r)) counts[t] = @([counts[t] integerValue] + 1);
         NSMutableArray *out = [NSMutableArray array];
         for (NSString *k in [counts.allKeys sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)]) [out addObject:@{ @"tag" : k, @"reminders" : counts[k] }];
         return @{ @"list" : @{ @"id" : rkIdOf(list), @"name" : rkNameOf(list) }, @"tags" : out };

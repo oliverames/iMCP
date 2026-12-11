@@ -184,7 +184,8 @@ body {
 .mac .glyph { flex: none; width: 28px; height: 28px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font-size: 15px; background: var(--grouped); }
 .mac .ava { flex: none; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
   background: linear-gradient(180deg, #a5abb8, #848993); color: #fff; font-size: 14px; font-weight: 500; }
-.mac[data-long]:not([data-expanded]) .row.extra { display: none; }
+.mac[data-long]:not([data-expanded]) .row.extra,
+.mac[data-long]:not([data-expanded]) .rrow.extra { display: none; }
 
 /* Mail message */
 .mailmsg .mhead { display: flex; gap: 10px; padding: 14px 16px 10px; border-bottom: .5px solid var(--sep); }
@@ -258,7 +259,7 @@ body {
 .health .hbar { width: 100%; max-width: 28px; border-radius: 4px 4px 2px 2px; background: var(--hcolor, #ff2d55); min-height: 2px; }
 .health .hday { font-size: 11px; color: var(--text2); padding-top: 4px; }
 .health .hsum { padding: 4px 16px 10px; font-size: 13px; color: var(--text2); }
-.health .hbig { font-size: 28px; font-weight: 600; color: var(--text); letter-spacing: -.01em; padding: 0 16px; }
+.health .hbig { font-size: 28px; font-weight: 600; color: var(--label); letter-spacing: -.01em; padding: 0 16px; }
 .health .hnote { padding: 0 16px 12px; font-size: 12px; color: var(--text2); }
 .mailstats .mgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 4px 16px 12px; text-align: center; }
 .mailstats .mnum { font-size: 22px; font-weight: 600; }
@@ -387,19 +388,21 @@ body {
   }
 
   /* ════════ Notes ════════ */
-  function inline(source) {
+  const INLINE_SOURCE = /\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|`([^`]+)`|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\([^)]*\)|\\([\\`*_{}\[\]()#+\-.!~=>|])/.source;
+  function inline(source, depth = 0) {
+    if (depth >= 8) return [source];
     const out = [];
-    const pattern = /\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|==([^=]+)==|`([^`]+)`|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\([^)]*\)|\\([\\`*_{}\[\]()#+\-.!~=>|])/g;
+    const pattern = new RegExp(INLINE_SOURCE, "g");
     let last = 0, m;
     while ((m = pattern.exec(source))) {
       if (m.index > last) out.push(source.slice(last, m.index));
-      if (m[1] != null || m[2] != null) out.push(el("strong", null, ...inline(m[1] ?? m[2])));
-      else if (m[3] != null) out.push(el("s", null, ...inline(m[3])));
-      else if (m[4] != null) out.push(el("mark", null, ...inline(m[4])));
+      if (m[1] != null || m[2] != null) out.push(el("strong", null, ...inline(m[1] ?? m[2], depth + 1)));
+      else if (m[3] != null) out.push(el("s", null, ...inline(m[3], depth + 1)));
+      else if (m[4] != null) out.push(el("mark", null, ...inline(m[4], depth + 1)));
       else if (m[5] != null) out.push(el("code", null, m[5]));
-      else if (m[6] != null || m[7] != null) out.push(el("em", null, ...inline(m[6] ?? m[7])));
+      else if (m[6] != null || m[7] != null) out.push(el("em", null, ...inline(m[6] ?? m[7], depth + 1)));
       else if (m[8] != null) out.push(el("span", "attachment", m[8] || "Image"));
-      else if (m[9] != null) out.push(el("span", "link", ...inline(m[9])));
+      else if (m[9] != null) out.push(el("span", "link", ...inline(m[9], depth + 1)));
       else out.push(m[10]);
       last = pattern.lastIndex;
     }
@@ -796,7 +799,9 @@ body {
     const days = graph(data).filter((d) => d && d.dateTime).slice(0, 10);
     const lows = days.map((d) => tempValue(d.lowTemperature)).filter((v) => v != null);
     const highs = days.map((d) => tempValue(d.highTemperature)).filter((v) => v != null);
-    const min = Math.min(...lows), max = Math.max(...highs), span = Math.max(max - min, 1);
+    const min = lows.length ? Math.min(...lows) : 0;
+    const max = highs.length ? Math.max(...highs) : min;
+    const span = Math.max(max - min, 1);
     const first = days[0] || {};
     const card = el("article", "card wx");
     card.style.setProperty("--sky", sky(first.condition, false));
@@ -837,7 +842,8 @@ body {
     const now = new Date();
     if (dayKey(d) === dayKey(now)) return timeText(d);
     if (dayKey(d) === dayKey(new Date(Date.now() - 864e5))) return "Yesterday";
-    if (now - d < 6 * 864e5) return d.toLocaleDateString(locale, { weekday: "long" });
+    const age = now - d;
+    if (age >= 0 && age < 6 * 864e5) return d.toLocaleDateString(locale, { weekday: "long" });
     return d.toLocaleDateString(locale, { month: "numeric", day: "numeric", year: "2-digit" });
   }
   function initialsOf(name) {
@@ -901,7 +907,7 @@ body {
 
   function cleanMailBody(text) {
     return str(text, 60000)
-      .replace(/[​-‍⁠﻿͏­]/g, "")
+      .replace(/[\u200B-\u200D\u2060\uFEFF\u034F\u00AD]/g, "")
       .replace(/\s*<(?:https?|mailto):[^>\s]+>/g, "")
       .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   }
@@ -1076,7 +1082,8 @@ body {
       if (preview) {
         let host = "";
         try { host = new URL(preview.url || (Array.isArray(m.url) ? m.url[0] : m.url)).hostname.replace(/^www\./, ""); } catch (_) {}
-        const onlyLink = /^https?:\/\/\S+$/.test(text.trim());
+        const trimmed = text.trim();
+        const onlyLink = !trimmed || /^https?:\/\/\S+$/.test(trimmed);
         box.append(el("div", "bubble link", onlyLink ? null : el("div", "lp-text", text),
           el("div", "lp-title", oneLine(preview.name || preview.title, 200) || host), el("div", "lp-host", host)));
       } else {
@@ -1315,7 +1322,7 @@ body {
     const box = el("div", "pinmap");
     points.forEach((p, index) => {
       const g = p && p.geo;
-      if (!g || !isFinite(g.latitude)) return;
+      if (!g || !isFinite(g.latitude) || !isFinite(g.longitude)) return;
       const pin = el("div", "mpin", el("div", "head", el("span", null, String(index + 1))));
       pin.style.left = (50 + ((g.longitude - midLon) / spanLon) * 76) + "%";
       pin.style.top = (54 + ((midLat - g.latitude) / spanLat) * 64) + "%";
@@ -2094,8 +2101,8 @@ body {
   }
   const WORKOUT_NAMES = { crossTraining: "Cross Training", traditionalStrengthTraining: "Strength Training",
     functionalStrengthTraining: "Functional Strength Training", highIntensityIntervalTraining: "HIIT", mixedCardio: "Mixed Cardio" };
-  const durationText = (s) => { const v = Number(s); if (!isFinite(v)) return ""; const h = Math.floor(v / 3600), m = Math.round((v % 3600) / 60);
-    return h ? h + " hr " + m + " min" : m + " min"; };
+  const durationText = (s) => { const v = Number(s); if (!isFinite(v)) return ""; const totalMinutes = Math.round(v / 60); const h = Math.floor(totalMinutes / 60), m = totalMinutes % 60;
+    return h ? (m ? h + " hr " + m + " min" : h + " hr") : m + " min"; };
   function renderWorkouts(data) {
     const items = (data && Array.isArray(data.results) ? data.results : itemsOf(data)).filter((w) => w && typeof w === "object");
     const card = el("article", "card mac reminders");
@@ -2208,10 +2215,11 @@ body {
     const ROLE_ORDER = [/^inbox$/i, /^drafts$/i, /^sent/i, /^junk$|^spam$/i, /^trash$|^deleted/i, /^archive$|^all mail$/i];
     const rank = (n) => { const i = ROLE_ORDER.findIndex((r) => r.test(n)); return i < 0 ? 99 : i; };
     let other = 0;
+    const allNodes = [];
     for (const g of groups.values()) {
       const gmail = g.items.some((b) => /%5BGmail%5D|\[Gmail\]/.test(String(b.url || b.path || "")));
       if (groups.size > 1) card.append(el("div", "grouplabel", g.label || (gmail ? "Gmail" : "Account " + (++other))));
-      const rows = el("div", "rrows"), nodes = [];
+      const rows = el("div", "rrows");
       const path = (b) => { if (typeof b.path === "string") return b.path; try { return decodeURIComponent(new URL(String(b.url)).pathname).replace(/^\//, ""); } catch (_) { return str(b.name, 120); } };
       g.items.sort((a, b) => {
         const pa = path(a), pb = path(b), ra = pa.includes("/") ? 99 : rank(String(a.role || a.name)), rb = pb.includes("/") ? 99 : rank(String(b.role || b.name));
@@ -2223,11 +2231,11 @@ body {
         const unread = b.counts && Number(b.counts.unread) > 0 ? Number(b.counts.unread) : 0;
         const row = el("div", "rrow", el("div", "rmain", el("div", "rtitle", name)), unread ? el("div", "rcount", unread.toLocaleString(locale)) : null);
         if (depth) row.style.paddingLeft = (16 + 18 * Math.min(depth, 6)) + "px";
-        nodes.push(row); rows.append(row);
+        allNodes.push(row); rows.append(row);
       }
       card.append(rows);
-      limitRows(card, nodes, 25);
     }
+    limitRows(card, allNodes, 25);
     return card;
   }
   function renderFileRoots(data) {
@@ -2769,6 +2777,7 @@ body {
       }
       case "ui/notifications/host-context-changed": applyContext(message.params); break;
       case "ui/resource-teardown":
+        cleanupMount();
         if (message.id != null) post({ jsonrpc: "2.0", id: message.id, result: {} });
         break;
     }

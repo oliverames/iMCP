@@ -32,7 +32,9 @@ static NSDictionary *changed(NSString *selector) {
         @"modified" : [NSString stringWithFormat:@"%.6f", modified.timeIntervalSinceReferenceDate],
         @"blocks" : blocks ?: @[],
     };
-    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingSortedKeys error:nil];
+    NSError *error = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:state options:NSJSONWritingSortedKeys error:&error];
+    if (!data) return nil;
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
     NSMutableString *hex = [NSMutableString stringWithCapacity:2 * CC_SHA256_DIGEST_LENGTH];

@@ -292,21 +292,81 @@ actor HomeService: Service, HomeBackend {
         timeout: Duration? = nil,
         _ call: (any HomeHelperXPC, @escaping @Sendable (Data) -> Void) -> Void
     ) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            let once = ResumeOnce(continuation)
-            if let timeout {
-                let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
-                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
-                    once.resume(throwing: ConnectionLost())
+        try Task.checkCancellation()
+        final class TimerHolder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var workItem: DispatchWorkItem?
+            private var onCancel: (() -> Void)?
+            private var cancelled = false
+
+            func set(workItem: DispatchWorkItem?, onCancel: @escaping () -> Void) {
+                let shouldCancel = lock.withLock { () -> Bool in
+                    if cancelled { return true }
+                    self.workItem = workItem
+                    self.onCancel = onCancel
+                    return false
+                }
+                if shouldCancel {
+                    workItem?.cancel()
+                    onCancel()
                 }
             }
-            let lost: @Sendable (Error) -> Void = { _ in once.resume(throwing: ConnectionLost()) }
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler(lost) as? any HomeHelperXPC
-            else {
-                once.resume(throwing: ConnectionLost())
-                return
+
+            func clearTimer() {
+                let item = lock.withLock { () -> DispatchWorkItem? in
+                    let current = workItem
+                    workItem = nil
+                    onCancel = nil
+                    return current
+                }
+                item?.cancel()
             }
-            call(proxy) { once.resume(returning: $0) }
+
+            func cancel() {
+                let (item, handler) = lock.withLock { () -> (DispatchWorkItem?, (() -> Void)?) in
+                    cancelled = true
+                    let result = (workItem, onCancel)
+                    workItem = nil
+                    onCancel = nil
+                    return result
+                }
+                item?.cancel()
+                handler?()
+            }
+        }
+        let holder = TimerHolder()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let once = ResumeOnce(continuation)
+                var timer: DispatchWorkItem?
+                if let timeout {
+                    let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+                    let item = DispatchWorkItem {
+                        once.resume(throwing: ConnectionLost())
+                    }
+                    timer = item
+                    DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: item)
+                }
+                holder.set(workItem: timer) {
+                    once.resume(throwing: CancellationError())
+                }
+                let lost: @Sendable (Error) -> Void = { _ in
+                    holder.clearTimer()
+                    once.resume(throwing: ConnectionLost())
+                }
+                guard let proxy = connection.remoteObjectProxyWithErrorHandler(lost) as? any HomeHelperXPC
+                else {
+                    holder.clearTimer()
+                    once.resume(throwing: ConnectionLost())
+                    return
+                }
+                call(proxy) { data in
+                    holder.clearTimer()
+                    once.resume(returning: data)
+                }
+            }
+        } onCancel: {
+            holder.cancel()
         }
     }
 

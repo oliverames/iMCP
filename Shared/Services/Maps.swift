@@ -11,16 +11,11 @@ private let defaultMapsSearchLimit: Int = 30
 private let defaultMapImageSize: CGSize = CGSize(width: 1024, height: 1024)
 
 final class MapsService: NSObject, Service {
-    private let searchCompleter = MKLocalSearchCompleter()
-    private var searchResults: [MKLocalSearchCompletion] = []
-    private var searchContinuation: CheckedContinuation<[MKLocalSearchCompletion], Error>?
-
     static let shared = MapsService()
 
     override init() {
         log.debug("Initializing maps service")
         super.init()
-        self.searchCompleter.delegate = self
     }
 
     var isActivated: Bool {
@@ -733,33 +728,21 @@ final class MapsService: NSObject, Service {
 
             return mapItem
         } else if let coordinates = coordinates,
-            let lat = coordinates["latitude"]?.doubleValue,
-            let lng = coordinates["longitude"]?.doubleValue
+            let lat = coordinates["latitude"]?.doubleValue ?? coordinates["latitude"]?.intValue.map(Double.init),
+            let lng = coordinates["longitude"]?.doubleValue ?? coordinates["longitude"]?.intValue.map(Double.init),
+            lat.isFinite, lng.isFinite,
+            (-90.0 ... 90.0).contains(lat),
+            (-180.0 ... 180.0).contains(lng)
         {
-
             return Self.mapItem(latitude: lat, longitude: lng)
         } else {
             throw NSError(
                 domain: "MapsServiceError",
                 code: 12,
                 userInfo: [
-                    NSLocalizedDescriptionKey: "Either address or coordinates must be provided"
+                    NSLocalizedDescriptionKey: "Either address or valid coordinates must be provided"
                 ]
             )
         }
-    }
-}
-
-// MARK: - MKLocalSearchCompleterDelegate
-extension MapsService: MKLocalSearchCompleterDelegate {
-    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-        self.searchResults = completer.results
-        self.searchContinuation?.resume(returning: completer.results)
-        self.searchContinuation = nil
-    }
-
-    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
-        self.searchContinuation?.resume(throwing: error)
-        self.searchContinuation = nil
     }
 }

@@ -6,9 +6,10 @@
 //   - checks every selector with respondsToSelector: before calling it, and fails with a
 //     "notes_private_changed" error that names the missing selector;
 //   - catches every Objective-C exception, so none ever reaches Swift (Swift cannot catch them);
-//   - never opens the Notes database itself. Writes go through Notes' own model objects and its
+//   - never writes to the Notes database directly. Writes go through Notes' own model objects and its
 //     Core Data save, the path Notes.app uses, and every write is read back through a second,
-//     independent Core Data context before it is reported as verified.
+//     independent Core Data context before it is reported as verified. (Paper legacy bundle metadata
+//     and fallback stroke reads open the bundle's read-only data.sqlite3 file.)
 //
 // The interface is one class method taking and returning JSON text:
 //   +[IMCPNotesSharedBridge perform:]  {"action": "...", "args": {...}}
@@ -118,8 +119,12 @@ static id nn(id v) { return v ?: [NSNull null]; }
 
 static NSString *iso(NSDate *d) {
     if (![d isKindOfClass:[NSDate class]]) return nil;
-    NSISO8601DateFormatter *f = [NSISO8601DateFormatter new];
-    return [f stringFromDate:d];
+    static NSISO8601DateFormatter *formatter = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        formatter = [NSISO8601DateFormatter new];
+    });
+    return [formatter stringFromDate:d];
 }
 
 #pragma mark - Loading and store access
@@ -1246,8 +1251,6 @@ static NSDictionary *actionTranscriptGet(NSDictionary *args) {
     });
 }
 
-static NSArray *allAttachmentsOf(id note, NSManagedObjectContext *m);
-
 /// Portions ported from viticci/notesctl (MIT), Copyright (c) 2026 Federico Viticci:
 /// the PencilKit stroke encoding in notesctl-pencilkit.m, the Paper bundle
 /// decode order in notesctl-paperkit-decode.swift, and the legacy bundle
@@ -1380,6 +1383,7 @@ static NSDictionary *paperBundleMeta(NSString *bundlePath, NSString *dbPath) {
         if (db) sqlite3_close(db);
         return meta;
     }
+    sqlite3_busy_timeout(db, 300);
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT length(Data), substr(Data, 1, 4) FROM Reference LIMIT ?";
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
@@ -1410,6 +1414,7 @@ static NSDictionary *paperLegacyStrokesJSON(NSString *bundlePath) {
         if (db) sqlite3_close(db);
         return nil;
     }
+    sqlite3_busy_timeout(db, 300);
     PKDrawing *recoveredDrawing = nil;
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT Data FROM Reference WHERE length(Data) <= ? ORDER BY length(Data) DESC LIMIT ?";
@@ -1424,12 +1429,14 @@ static NSDictionary *paperLegacyStrokesJSON(NSString *bundlePath) {
             if (!bytes || len <= 0) continue;
             if ((NSUInteger)len > IMCP_PAPER_MAX_REFERENCE_TOTAL_BYTES - totalReferenceBytes) break;
             totalReferenceBytes += (NSUInteger)len;
-            NSData *blob = [NSData dataWithBytes:bytes length:len];
-            NSError *err = nil;
-            PKDrawing *drawing = [[PKDrawing alloc] initWithData:blob error:&err];
-            if (drawing && drawing.strokes.count > 0) {
-                recoveredDrawing = drawing;
-                break;
+            @autoreleasepool {
+                NSData *blob = [NSData dataWithBytes:bytes length:len];
+                NSError *err = nil;
+                PKDrawing *drawing = [[PKDrawing alloc] initWithData:blob error:&err];
+                if (drawing && drawing.strokes.count > 0) {
+                    recoveredDrawing = drawing;
+                    break;
+                }
             }
         }
         sqlite3_finalize(stmt);
@@ -1533,7 +1540,9 @@ static NSMutableDictionary *drawingEntry(id att, NSString *uti) {
             if (![one isKindOfClass:[PKDrawing class]]) continue;
             NSDictionary *json = drawingStrokesJSON(one, &total);
             if (!json) { overLimit = YES; break; }
-            strokeCount += [json[@"strokeCount"] unsignedIntegerValue];
+            NSUInteger added = [json[@"strokeCount"] unsignedIntegerValue];
+            if (added > 4096 - strokeCount) { overLimit = YES; break; }
+            strokeCount += added;
             [strokes addObjectsFromArray:json[@"strokes"]];
         }
         if (overLimit) {
@@ -4489,11 +4498,18 @@ static NSString *sha256OfData(NSData *data) {
 /// A digest of the text's UTF-16 code units, which is what NotesEdit.hash digests on the Swift side.
 static NSString *sha256OfText(NSString *text) {
     NSUInteger n = text.length;
-    unichar *units = malloc(MAX(n, (NSUInteger)1) * sizeof(unichar));
-    [text getCharacters:units range:NSMakeRange(0, n)];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unichar chunk[4096];
+    NSUInteger offset = 0;
+    while (offset < n) {
+        NSUInteger count = MIN((NSUInteger)4096, n - offset);
+        [text getCharacters:chunk range:NSMakeRange(offset, count)];
+        CC_SHA256_Update(&ctx, chunk, (CC_LONG)(count * sizeof(unichar)));
+        offset += count;
+    }
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(units, (CC_LONG)(n * sizeof(unichar)), digest);
-    free(units);
+    CC_SHA256_Final(digest, &ctx);
     return hexOf(digest);
 }
 

@@ -4,7 +4,7 @@ import Foundation
 // Foundation-only, so the placement is unit tested without AppKit.
 
 /// A pane in Settings, stored as its raw value so that Settings can reopen to it.
-/// The four tabs sit above the Services section of the sidebar, which has a pane for each service.
+/// The six top-level tabs sit above the Services section of the sidebar, which has a pane for each service.
 enum SettingsPane: Hashable, RawRepresentable, Sendable {
     case general
     case clients

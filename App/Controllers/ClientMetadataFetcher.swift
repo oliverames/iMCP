@@ -54,15 +54,68 @@ enum ClientMetadataFetcher {
         _ timeout: Duration,
         _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            let once = Once(continuation)
-            let work = Task {
-                do { once.finish(.success(try await operation())) } catch { once.finish(.failure(error)) }
+        let state = DeadlineState<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                let once = Once(continuation)
+                let timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    if once.finish(.failure(Refused())) { state.cancelWork() }
+                }
+                let work = Task {
+                    do {
+                        let value = try await operation()
+                        timer.cancel()
+                        once.finish(.success(value))
+                    } catch {
+                        timer.cancel()
+                        once.finish(.failure(error))
+                    }
+                }
+                if !state.register(work: work, timer: timer, once: once) {
+                    work.cancel()
+                    timer.cancel()
+                    once.finish(.failure(CancellationError()))
+                }
             }
-            Task {
-                try? await Task.sleep(for: timeout)
-                if once.finish(.failure(Refused())) { work.cancel() }
+        } onCancel: {
+            state.cancelAll()
+        }
+    }
+
+    private final class DeadlineState<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var work: Task<Void, Never>?
+        private var timer: Task<Void, Never>?
+        private var once: Once<T>?
+
+        func register(work: Task<Void, Never>, timer: Task<Void, Never>, once: Once<T>) -> Bool {
+            lock.withLock {
+                if cancelled { return false }
+                self.work = work
+                self.timer = timer
+                self.once = once
+                return true
             }
+        }
+
+        func cancelWork() {
+            lock.withLock { work }?.cancel()
+        }
+
+        func cancelAll() {
+            let (work, timer, once) = lock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?, Once<T>?) in
+                cancelled = true
+                let result = (self.work, self.timer, self.once)
+                self.work = nil
+                self.timer = nil
+                self.once = nil
+                return result
+            }
+            work?.cancel()
+            timer?.cancel()
+            once?.finish(.failure(CancellationError()))
         }
     }
 

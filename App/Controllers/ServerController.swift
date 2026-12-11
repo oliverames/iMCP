@@ -338,7 +338,9 @@ enum ServiceRegistry {
         case is MusicService: return "Music"
         case is NotesService: return "Notes"
         case is PhoneService: return "Phone"
+        case is PhotosService: return "Photos"
         case is RemindersService: return "Reminders"
+        case is SafariService: return "Safari"
         case is ShortcutsService: return "Shortcuts"
         case is TerminalService: return "Terminal"
         case is UtilitiesService: return "Utilities"
@@ -408,6 +410,9 @@ final class ServerController: ObservableObject {
     // MARK: - AppStorage for Disabled Tools
     @AppStorage("disabledTools") private var disabledToolsData = Data()
     private var disabledToolsGeneration = 0
+    private var cachedDisabledToolsData: Data?
+    private var cachedDisabledTools: Set<String> = []
+    private var remoteEndpointUpdateTask: Task<Void, Never>?
 
     // MARK: - Remote Access
     @AppStorage("remoteAccessEnabled") private var remoteAccessEnabled = false
@@ -523,8 +528,14 @@ final class ServerController: ObservableObject {
     var disabledTools: Set<String> {
         get {
             guard !disabledToolsData.isEmpty else { return [] }
+            if cachedDisabledToolsData == disabledToolsData {
+                return cachedDisabledTools
+            }
             do {
-                return try JSONDecoder().decode(Set<String>.self, from: disabledToolsData)
+                let decoded = try JSONDecoder().decode(Set<String>.self, from: disabledToolsData)
+                cachedDisabledToolsData = disabledToolsData
+                cachedDisabledTools = decoded
+                return decoded
             } catch {
                 log.error(
                     "Couldn't decode the disabled tools, so every tool reads as enabled: \(error.localizedDescription, privacy: .private)"
@@ -536,11 +547,15 @@ final class ServerController: ObservableObject {
             objectWillChange.send()
             do {
                 disabledToolsData = try JSONEncoder().encode(newValue)
+                cachedDisabledToolsData = disabledToolsData
+                cachedDisabledTools = newValue
             } catch {
                 log.error(
                     "Couldn't encode the disabled tools, so they won't persist: \(error.localizedDescription, privacy: .private)"
                 )
                 disabledToolsData = Data()
+                cachedDisabledToolsData = nil
+                cachedDisabledTools = []
             }
             disabledToolsGeneration += 1
             let generation = disabledToolsGeneration
@@ -643,7 +658,6 @@ final class ServerController: ObservableObject {
         }
     }
 
-    /// Adds the app's own tools for what an engine can do without the helper.
     /// Asks the apps that iMCP opened for tool calls to quit as iMCP quits.
     /// This runs on the main thread, which the launcher's workspace calls need,
     /// so it waits by running the run loop, and gives up after a few seconds.
@@ -659,6 +673,7 @@ final class ServerController: ObservableObject {
         }
     }
 
+    /// Adds the app's own tools for what an engine can do without the helper.
     private static func addEngineCompanions() {
         let attachment = "notes_add_attachment"
         EngineCatalog.shared.setCompanions(
@@ -1406,15 +1421,20 @@ final class ServerController: ObservableObject {
             }
             await self.networkManager.remoteAccess.setHandlers(
                 state: { [weak self] state in
-                    Task { @MainActor in self?.remoteAccessState = state }
-                    Task {
-                        if case .running(let endpoint) = state {
-                            await MobileService.shared.updateRemoteEndpoints(
-                                tailnetHost: endpoint.dnsName ?? endpoint.ipv4Address,
-                                funnelURL: endpoint.mobileWebSocketURL
-                            )
-                        } else {
-                            await MobileService.shared.updateRemoteEndpoints(tailnetHost: nil, funnelURL: nil)
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.remoteAccessState = state
+                        let previous = self.remoteEndpointUpdateTask
+                        self.remoteEndpointUpdateTask = Task {
+                            await previous?.value
+                            if case .running(let endpoint) = state {
+                                await MobileService.shared.updateRemoteEndpoints(
+                                    tailnetHost: endpoint.dnsName ?? endpoint.ipv4Address,
+                                    funnelURL: endpoint.mobileWebSocketURL
+                                )
+                            } else {
+                                await MobileService.shared.updateRemoteEndpoints(tailnetHost: nil, funnelURL: nil)
+                            }
                         }
                     }
                 },
@@ -1496,25 +1516,6 @@ final class ServerController: ObservableObject {
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             self.refreshEngineTools()
         }
-    }
-
-    /// Sends every service's binding to the server, including Utilities, which has no toggle.
-    /// Called by the UI when service toggles change.
-    func updateServiceBindings() async {
-        await networkManager.updateServiceBindings(currentServiceBindings)
-    }
-
-    func startServer() async {
-        await networkManager.start()
-        updateServerStatus("Running")
-        // Stopping the server turns off remote access until the settings are applied again.
-        applyRemoteAccessConfiguration()
-    }
-
-    func stopServer() async {
-        cloudflareTunnel.stopRunningProcess()
-        await networkManager.stop()
-        updateServerStatus("Stopped")
     }
 
     func setEnabled(_ enabled: Bool) async {
@@ -2006,7 +2007,9 @@ actor ServerNetworkManager {
             name: Bundle.main.name ?? "iMCP",
             version: Bundle.main.shortVersionString ?? "unknown",
             instructions: """
-                These are the tools on the user's Mac, served live.                 When the user asks which tools the Mac has or what it can do, answer from this list, not from any other list of actions.                 Only the services the user turns on in iMCP have tools.
+                These are the tools on the user's Mac, served live. \
+                When the user asks which tools the Mac has or what it can do, answer from this list, not from any other list of actions. \
+                Only the services the user turns on in iMCP have tools.
                 """,
             capabilities: .init(tools: .init(listChanged: true))
         )
@@ -2038,10 +2041,6 @@ actor ServerNetworkManager {
             }
         )
         return server
-    }
-
-    func isRunning() -> Bool {
-        isRunningState
     }
 
     func setConnectionClosedHandler(_ handler: @escaping ConnectionClosedHandler) {
@@ -2417,17 +2416,15 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             var prompts = EngineCatalog.shared.prompts(access: access)
-            for offer in RemindersOffers.prompts
-            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
+            for offer in RemindersOffers.prompts where offer.needs.allSatisfy({ availableNative.contains($0) }) {
                 prompts.append(offer.prompt)
             }
-            for offer in NotesOffers.prompts
-            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
+            for offer in NotesOffers.prompts where offer.needs.allSatisfy({ availableNative.contains($0) }) {
                 prompts.append(offer.prompt)
             }
-            for offer in MailOffers.prompts
-            where await self?.offeredNativeAllowed(offer.needs, isToolAllowed: isToolAllowed) ?? false {
+            for offer in MailOffers.prompts where offer.needs.allSatisfy({ availableNative.contains($0) }) {
                 prompts.append(offer.prompt)
             }
             return ListPrompts.Result(prompts: prompts)
@@ -2473,15 +2470,14 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResources request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             // iMCP's own widgets hold no data of the person's, so every client may read them.
             var resources = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
             resources.append(contentsOf: EngineCatalog.shared.resources(access: access))
-            for offer in NotesOffers.resources
-            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+            for offer in NotesOffers.resources where availableNative.contains(offer.needs) {
                 resources.append(offer.resource)
             }
-            for offer in MailOffers.resources
-            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+            for offer in MailOffers.resources where availableNative.contains(offer.needs) {
                 resources.append(offer.resource)
             }
             return ListResources.Result(resources: resources)
@@ -2490,17 +2486,15 @@ actor ServerNetworkManager {
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResourceTemplates request for \(connectionID)")
             let access = await self?.engineAccess(isToolAllowed) ?? [:]
+            let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             var templates = EngineCatalog.shared.resourceTemplates(access: access)
-            for offer in RemindersOffers.resourceTemplates
-            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+            for offer in RemindersOffers.resourceTemplates where availableNative.contains(offer.needs) {
                 templates.append(offer.template)
             }
-            for offer in NotesOffers.resourceTemplates
-            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+            for offer in NotesOffers.resourceTemplates where availableNative.contains(offer.needs) {
                 templates.append(offer.template)
             }
-            for offer in MailOffers.resourceTemplates
-            where await self?.offeredNativeAllowed([offer.needs], isToolAllowed: isToolAllowed) ?? false {
+            for offer in MailOffers.resourceTemplates where availableNative.contains(offer.needs) {
                 templates.append(offer.template)
             }
             return ListResourceTemplates.Result(templates: templates)
@@ -2927,7 +2921,7 @@ actor ServerNetworkManager {
                             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
 
                             let data = try encoder.encode(value)
-                            let text = String(data: data, encoding: .utf8)!
+                            let text = String(decoding: data, as: UTF8.self)
 
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
@@ -3013,10 +3007,13 @@ actor ServerNetworkManager {
         return offered
     }
 
-    /// For each engine, the names of its tools that a client may call now.
-    /// Retired tools, and the Reminders engine's while a list is hidden, are left out, as ListTools and CallTool do.
-    /// Whether this client may use a native Reminders offer that needs these tools:
-    /// every one of them must be allowed for the client, as engine offers require.
+    /// The names of native tools currently offered to this client.
+    private func offeredNativeToolNames(
+        isToolAllowed: (@Sendable (Tool) async -> Bool)?
+    ) async -> Set<String> {
+        Set(await offeredTools(isToolAllowed).filter { $0.engine == nil }.map(\.tool.name))
+    }
+
     /// Whether every native tool named in `needs` is currently offered to this client
     /// (respects master enabled state, per-service toggle, `disabledTools`, private-feature
     /// gating, and per-client `isToolAllowed`).
@@ -3024,7 +3021,7 @@ actor ServerNetworkManager {
         _ needs: [String],
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async -> Bool {
-        let available = Set(await offeredTools(isToolAllowed).filter { $0.engine == nil }.map(\.tool.name))
+        let available = await offeredNativeToolNames(isToolAllowed: isToolAllowed)
         return needs.allSatisfy { available.contains($0) }
     }
 
@@ -3143,31 +3140,7 @@ actor ServerNetworkManager {
     }
 
     private static func serviceDisplayName(_ service: any Service) -> String {
-        switch service {
-        case is AlarmsService: return "Alarms"
-        case is CalendarService: return "Calendar"
-        case is CaptureService: return "Capture"
-        case is ContactsService: return "Contacts"
-        case is DeviceService: return "Device"
-        case is FilesService: return "Files"
-        case is HealthService: return "Health"
-        case is HomeService: return "Home"
-        case is LocationService: return "Location"
-        case is MapsService: return "Maps"
-        case is MailService: return "Mail"
-        case is MessageService: return "Messages"
-        case is MusicService: return "Music"
-        case is NotesService: return "Notes"
-        case is PhoneService: return "Phone"
-        case is RemindersService: return "Reminders"
-        case is ShortcutsService: return "Shortcuts"
-        case is TerminalService: return "Terminal"
-        case is UtilitiesService: return "Utilities"
-        case is VoiceMemosService: return "Voice Memos"
-        default:
-            let raw = String(describing: type(of: service))
-            return raw.hasSuffix("Service") ? String(raw.dropLast("Service".count)) : raw
-        }
+        ServiceRegistry.displayName(for: service)
     }
 
     // Update the enabled state and notify clients.

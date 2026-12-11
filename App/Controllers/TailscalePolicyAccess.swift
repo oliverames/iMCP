@@ -272,6 +272,10 @@ enum TailscalePolicyEdit {
                 {
                     index += 1
                 }
+                // Consume a standalone `/` that wasn't `//` or `/*` so the tokenizer always advances.
+                if index == start {
+                    index += 1
+                }
                 tokens.append(Token(kind: .other, start: start, end: index))
             }
         }
@@ -669,7 +673,7 @@ final class TailscaleAccessController: ObservableObject {
 
     private let vault: TailscaleCredentialVault
     private let makeService: @Sendable (TailscaleCredential) -> any TailscalePolicyService
-    private let log = Logger(subsystem: "com.amesconsulting.imcp", category: "tailscale.policy")
+    private let log = Logger(subsystem: "com.amesconsulting.imcp.mac", category: "tailscale.policy")
 
     init(
         vault: TailscaleCredentialVault = TailscaleCredentialVault(),
@@ -718,7 +722,12 @@ final class TailscaleAccessController: ObservableObject {
 
     /// Writes the reviewed change, then reads the policy again to confirm it took.
     func confirm() async {
-        guard case .review(let plan) = phase, let credential = try? vault.load() else { return }
+        guard case .review(let plan) = phase else { return }
+        guard let credential = try? vault.load() else {
+            hasCredential = false
+            phase = .failed("Could not read your Tailscale access token from the Keychain.")
+            return
+        }
         phase = .working("Saving…")
         let service = makeService(credential)
         do {

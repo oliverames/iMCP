@@ -87,7 +87,12 @@ enum NotesAttachmentTable {
     static func state(databaseAt url: URL, notePrimaryKey: Int64) throws -> NotesAttachmentState {
         var connection: OpaquePointer?
         guard FileManager.default.fileExists(atPath: url.path),
-            sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK
+            sqlite3_open_v2(
+                url.path,
+                &connection,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE,
+                nil
+            ) == SQLITE_OK
         else {
             sqlite3_close(connection)
             throw NotesAttachmentGuardError(message: "the Notes database can't be opened")
@@ -167,7 +172,14 @@ enum NotesAttachmentTable {
             )
         }
         defer { sqlite3_finalize(statement) }
-        for (index, key) in keys.enumerated() { sqlite3_bind_int64(statement, Int32(index + 1), key) }
+        for (index, key) in keys.enumerated() {
+            guard sqlite3_bind_int64(statement, Int32(index + 1), key) == SQLITE_OK else {
+                throw NotesAttachmentGuardError(
+                    message:
+                        "the Notes database could not bind parameters (\(String(cString: sqlite3_errmsg(connection))))"
+                )
+            }
+        }
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW: row(statement)

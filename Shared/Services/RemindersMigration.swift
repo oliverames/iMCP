@@ -1,7 +1,6 @@
 import Foundation
 
-/// The one-time move of per-tool switches that goes with each step of replacing the Reminders engine
-/// (oliverames/iMCP#18).
+/// The one-time move of per-tool switches that goes with each step of replacing the Reminders engine.
 ///
 /// A person who switched an engine tool off meant that kind of access to stay off. When a new native tool takes over
 /// that access, it starts off too. The move only ever switches tools off: it never turns anything on, and it leaves

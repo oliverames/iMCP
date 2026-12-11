@@ -12,9 +12,6 @@ private let log = Logger.service("capture")
 final class CaptureService: NSObject, Service {
     static let shared = CaptureService()
 
-    private var captureSession: AVCaptureSession?
-    private var audioRecorder: AVAudioRecorder?
-    private var photoOutput: AVCapturePhotoOutput?
     private var activePhotoDelegates: [UUID: PhotoCaptureDelegate] = [:]
     /// Asks the person before each capture. See `CaptureConfirmation`.
     private let confirmer: any OutboundConfirming
@@ -23,12 +20,6 @@ final class CaptureService: NSObject, Service {
         self.confirmer = confirmer
         super.init()
         log.debug("Initializing capture service")
-    }
-
-    deinit {
-        log.info("Deinitializing capture service")
-        captureSession?.stopRunning()
-        audioRecorder?.stop()
     }
 
     var isActivated: Bool {
@@ -576,6 +567,7 @@ final class CaptureService: NSObject, Service {
             // Create content filter based on content type
             let contentFilter: SCContentFilter
             let target: String
+            let sourceSize: CGSize
             switch contentType {
             case .display:
                 let display: SCDisplay
@@ -603,6 +595,7 @@ final class CaptureService: NSObject, Service {
                     display = mainDisplay
                 }
                 contentFilter = SCContentFilter(display: display, excludingWindows: [])
+                sourceSize = CGSize(width: display.width, height: display.height)
                 target = "The whole screen of display \(display.displayID)"
 
             case .window:
@@ -625,6 +618,7 @@ final class CaptureService: NSObject, Service {
                     )
                 }
                 contentFilter = SCContentFilter(desktopIndependentWindow: window)
+                sourceSize = window.frame.size
                 let owner = window.owningApplication?.applicationName ?? "an unknown app"
                 target = "The window \"\(window.title ?? "")\" of \(owner)"
 
@@ -666,6 +660,7 @@ final class CaptureService: NSObject, Service {
                     display: firstDisplay,
                     including: appWindows
                 )
+                sourceSize = CGSize(width: firstDisplay.width, height: firstDisplay.height)
                 target = "Every window of \(application.applicationName) (\(bundleId))"
             }
             try await self.confirmer.approve(
@@ -679,82 +674,86 @@ final class CaptureService: NSObject, Service {
             streamConfiguration.scalesToFit = true
             streamConfiguration.pixelFormat = kCVPixelFormatType_32BGRA
 
-            // Apply quality settings based on the display
-            if let display = availableContent.displays.first {
-                let scaledWidth = Int(CGFloat(display.width) * quality.scaleFactor)
-                let scaledHeight = Int(CGFloat(display.height) * quality.scaleFactor)
-                streamConfiguration.width = scaledWidth
-                streamConfiguration.height = scaledHeight
+            // Apply quality settings based on the captured target dimensions
+            if sourceSize.width > 0, sourceSize.height > 0 {
+                streamConfiguration.width = max(1, Int(sourceSize.width * quality.scaleFactor))
+                streamConfiguration.height = max(1, Int(sourceSize.height * quality.scaleFactor))
             }
 
-            return try await withCheckedThrowingContinuation { continuation in
-                let resumeGate = ResumeGate()
-                let resumeOnce: (Result<Value, Error>, (() async -> Void)?) async -> Void = {
-                    result,
-                    _ in
-                    guard await resumeGate.shouldResume() else { return }
-                    continuation.resume(with: result)
-                }
+            let cancelBox = LockedCaptureTasks()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let resumeGate = ResumeGate()
+                    let resumeOnce: (Result<Value, Error>) async -> Void = { result in
+                        guard await resumeGate.shouldResume() else { return }
+                        continuation.resume(with: result)
+                    }
 
-                let timeoutTask = Task {
-                    try await Task.sleep(for: .seconds(10))
-                    await resumeOnce(
-                        .failure(
-                            NSError(
-                                domain: "CaptureServiceError",
-                                code: 26,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey: "Screenshot capture timeout"
-                                ]
+                    let timeoutTask = Task {
+                        try await Task.sleep(for: .seconds(10))
+                        await resumeOnce(
+                            .failure(
+                                NSError(
+                                    domain: "CaptureServiceError",
+                                    code: 26,
+                                    userInfo: [
+                                        NSLocalizedDescriptionKey: "Screenshot capture timeout"
+                                    ]
+                                )
                             )
-                        ),
-                        nil
-                    )
-                }
-
-                Task {
-                    do {
-                        // Use SCScreenshotManager for taking screenshots
-                        let image = try await SCScreenshotManager.captureImage(
-                            contentFilter: contentFilter,
-                            configuration: streamConfiguration
                         )
+                    }
 
-                        // Convert CGImage to Data
-                        let imageData: Data
-                        switch format {
-                        case .png:
-                            guard let pngData = image.pngData() else {
-                                throw NSError(
-                                    domain: "CaptureServiceError",
-                                    code: 28,
-                                    userInfo: [
-                                        NSLocalizedDescriptionKey: "Failed to create PNG data"
-                                    ]
-                                )
+                    let captureTask = Task {
+                        do {
+                            // Use SCScreenshotManager for taking screenshots
+                            let image = try await SCScreenshotManager.captureImage(
+                                contentFilter: contentFilter,
+                                configuration: streamConfiguration
+                            )
+
+                            // Convert CGImage to Data
+                            let imageData: Data
+                            switch format {
+                            case .png:
+                                guard let pngData = image.pngData() else {
+                                    throw NSError(
+                                        domain: "CaptureServiceError",
+                                        code: 28,
+                                        userInfo: [
+                                            NSLocalizedDescriptionKey: "Failed to create PNG data"
+                                        ]
+                                    )
+                                }
+                                imageData = pngData
+                            case .jpeg:
+                                guard let jpegData = image.jpegData(compressionQuality: 0.8) else {
+                                    throw NSError(
+                                        domain: "CaptureServiceError",
+                                        code: 29,
+                                        userInfo: [
+                                            NSLocalizedDescriptionKey: "Failed to create JPEG data"
+                                        ]
+                                    )
+                                }
+                                imageData = jpegData
                             }
-                            imageData = pngData
-                        case .jpeg:
-                            guard let jpegData = image.jpegData(compressionQuality: 0.8) else {
-                                throw NSError(
-                                    domain: "CaptureServiceError",
-                                    code: 29,
-                                    userInfo: [
-                                        NSLocalizedDescriptionKey: "Failed to create JPEG data"
-                                    ]
-                                )
-                            }
-                            imageData = jpegData
+
+                            timeoutTask.cancel()
+                            let screenshotValue = Value.data(mimeType: format.mimeType, imageData)
+                            await resumeOnce(.success(screenshotValue))
+                        } catch {
+                            timeoutTask.cancel()
+                            await resumeOnce(.failure(error))
                         }
+                    }
 
-                        timeoutTask.cancel()
-                        let screenshotValue = Value.data(mimeType: format.mimeType, imageData)
-                        await resumeOnce(.success(screenshotValue), nil)
-                    } catch {
-                        timeoutTask.cancel()
-                        await resumeOnce(.failure(error), nil)
+                    cancelBox.register(timeoutTask: timeoutTask, captureTask: captureTask) {
+                        Task { await resumeOnce(.failure(CancellationError())) }
                     }
                 }
+            } onCancel: {
+                cancelBox.cancel()
             }
         }
 
@@ -844,5 +843,48 @@ private class PhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         } catch {
             complete(with: .failure(error))
         }
+    }
+}
+
+/// Coordinates cancellation of screenshot capture and timeout tasks from `withTaskCancellationHandler`.
+private final class LockedCaptureTasks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var timeoutTask: Task<Void, Error>?
+    private var captureTask: Task<Void, Never>?
+    private var onCancel: (() -> Void)?
+
+    func register(
+        timeoutTask: Task<Void, Error>,
+        captureTask: Task<Void, Never>,
+        onCancel: @escaping () -> Void
+    ) {
+        let shouldCancelImmediately: Bool = lock.withLock {
+            if cancelled { return true }
+            self.timeoutTask = timeoutTask
+            self.captureTask = captureTask
+            self.onCancel = onCancel
+            return false
+        }
+        if shouldCancelImmediately {
+            timeoutTask.cancel()
+            captureTask.cancel()
+            onCancel()
+        }
+    }
+
+    func cancel() {
+        let (timeout, capture, handler) = lock.withLock {
+            () -> (Task<Void, Error>?, Task<Void, Never>?, (() -> Void)?) in
+            cancelled = true
+            let result = (timeoutTask, captureTask, onCancel)
+            timeoutTask = nil
+            captureTask = nil
+            onCancel = nil
+            return result
+        }
+        timeout?.cancel()
+        capture?.cancel()
+        handler?()
     }
 }

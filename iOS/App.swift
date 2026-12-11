@@ -10,6 +10,7 @@ struct MobileApp: App {
     @StateObject private var connection = PhoneConnection.shared
     @StateObject private var approvals = PhoneApprovals.shared
     @StateObject private var activity = PhoneActivityStore.shared
+    @State private var backgroundGraceTask: Task<Void, Never>?
 
     var body: some Scene {
         WindowGroup {
@@ -24,6 +25,8 @@ struct MobileApp: App {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                backgroundGraceTask?.cancel()
+                backgroundGraceTask = nil
                 activity.loadIfNeeded()
                 connection.start()
                 Task { await PhoneBackend.shared.syncAll() }
@@ -33,10 +36,12 @@ struct MobileApp: App {
                 MobileAppDelegate.scheduleRefresh()
                 // Stay connected for iOS's short grace period, so the Mac can still reach
                 // an approval that arrives as the person leaves the app.
-                Task {
+                backgroundGraceTask?.cancel()
+                backgroundGraceTask = Task {
                     await BackgroundWork.run("Stay reachable for approvals") {
                         try? await Task.sleep(for: .seconds(25))
                     }
+                    guard !Task.isCancelled else { return }
                     if UIApplication.shared.applicationState != .active { connection.stop() }
                 }
             default: break

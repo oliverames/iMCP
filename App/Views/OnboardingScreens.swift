@@ -269,7 +269,7 @@ struct ConnectAppsScreen: View {
                         isSetUp: nil,
                         id: agent.id,
                         buttonTitle: "Copy URL",
-                        action: { if let publicURL { copyForOnboarding(publicURL) } },
+                        action: { if let publicURL { copyToSettingsPasteboard(publicURL) } },
                         isEnabled: publicURL != nil
                     )
                 }
@@ -520,7 +520,7 @@ struct IPhoneScreen: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    Button("Copy Pairing Link") { copyForOnboarding(code.url.absoluteString) }
+                    Button("Copy Pairing Link") { copyToSettingsPasteboard(code.url.absoluteString) }
                         .onboardingSecondary()
                 } else {
                     ForEach(model.pairedDevices) { device in
@@ -549,14 +549,21 @@ struct IPhoneScreen: View {
         }
     }
 
+    private static let qrContext = CIContext()
+    @MainActor private static var cachedQR: (text: String, image: NSImage)?
+
+    @MainActor
     static func qrImage(_ text: String) -> NSImage? {
+        if let cached = cachedQR, cached.text == text { return cached.image }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 7, y: 7)),
-            let cgImage = CIContext().createCGImage(output, from: output.extent)
+            let cgImage = qrContext.createCGImage(output, from: output.extent)
         else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
+        let rendered = NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
+        cachedQR = (text, rendered)
+        return rendered
     }
 }
 
@@ -637,11 +644,4 @@ extension RemoteChoice {
         case .cloudflare: "Cloudflare Tunnel"
         }
     }
-}
-
-func copyForOnboarding(_ string: String) {
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-    pasteboard.setString(string, forType: .string)
-    _ = NSSound.play(.pop)
 }

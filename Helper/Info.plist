@@ -12,7 +12,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>iMCP+ Helper asks Notes, Reminders, and Mail to make the changes that you allow in iMCP+.</string>
+    <string>iMCP+ Helper runs the Terminal and Voice Memos tools that you allow in iMCP+.</string>
     <key>NSContactsUsageDescription</key>
     <string>iMCP+ Helper looks up the person that a reminder waits for you to message.</string>
     <key>NSRemindersFullAccessUsageDescription</key>

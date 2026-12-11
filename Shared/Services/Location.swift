@@ -29,12 +29,6 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
 
         super.init()
         locationManager.delegate = self
-
-        // Check authorization status first to avoid any permission prompts
-        if isAuthorized && CLLocationManager.locationServicesEnabled() {
-            log.debug("Starting location updates with existing authorization...")
-            locationManager.startUpdatingLocation()
-        }
     }
 
     deinit {
@@ -242,14 +236,21 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
                 openWorldHint: true
             )
         ) { arguments in
-            guard let latitude = arguments["latitude"]?.doubleValue,
+            guard let latitude = arguments["latitude"]?.doubleValue ?? arguments["latitude"]?.intValue.map(Double.init),
                 let longitude = arguments["longitude"]?.doubleValue
+                    ?? arguments["longitude"]?.intValue.map(Double.init),
+                latitude.isFinite, longitude.isFinite,
+                (-90.0 ... 90.0).contains(latitude),
+                (-180.0 ... 180.0).contains(longitude)
             else {
                 log.error("Invalid coordinates")
                 throw NSError(
                     domain: "LocationServiceError",
                     code: 5,
-                    userInfo: [NSLocalizedDescriptionKey: "Invalid coordinates"]
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Invalid coordinates (latitude must be -90...90, longitude -180...180)"
+                    ]
                 )
             }
 
@@ -488,25 +489,36 @@ final class LocationService: NSObject, Service, CLLocationManagerDelegate {
         guard let location = locations.last else { return }
         Task { @MainActor in
             self.latestLocation = location
-            if !self.locationWaiters.isEmpty {
-                let waiters = self.locationWaiters.values
-                self.locationWaiters.removeAll()
-                self.locationManager.stopUpdatingLocation()
-                for waiter in waiters {
-                    waiter.resume(returning: location)
-                }
+            let waiters = self.locationWaiters.values
+            self.locationWaiters.removeAll()
+            self.locationManager.stopUpdatingLocation()
+            for waiter in waiters {
+                waiter.resume(returning: location)
             }
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         log.error("Location manager failed with error: \(error.localizedDescription)")
+        Task { @MainActor in
+            guard !self.locationWaiters.isEmpty else {
+                self.locationManager.stopUpdatingLocation()
+                return
+            }
+            let clError = error as? CLError
+            // `locationUnknown` is transient while CoreLocation searches for a fix.
+            guard clError?.code != .locationUnknown else { return }
+            let waiters = self.locationWaiters.values
+            self.locationWaiters.removeAll()
+            self.locationManager.stopUpdatingLocation()
+            for waiter in waiters {
+                waiter.resume(throwing: error)
+            }
+        }
     }
 
-    func locationManager(
-        _ manager: CLLocationManager,
-        didChangeAuthorization status: CLAuthorizationStatus
-    ) {
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
         Task { @MainActor in
             self.completeAuthorization(status)
         }

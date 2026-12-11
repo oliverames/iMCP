@@ -2,18 +2,13 @@ import Foundation
 import MCP
 
 // Device tools for the paired iPhone or iPad: battery and Focus status,
-// motion activity, and the current location fix (imcp_plus#8, slice 1).
+// motion activity, and the current location fix (oliverames/iMCP-plus#8).
 //
 // The iOS app supplies the providers below (UIDevice, INFocusStatusCenter,
 // CoreMotion, CoreLocation); everything that decides what a tool returns,
 // or refuses, lives here so unit tests can drive it with fakes and no device.
 //
-// Deferred from this slice, with the evidence in the repo today:
-// - Phone HomeKit: iOS/iOS.entitlements has no com.apple.HomeKit and the iOS
-//   target has no NSHomeKitUsageDescription (only the Mac and Helper targets
-//   do). Adding the entitlement without a provisioning profile that carries
-//   the HomeKit capability breaks device signing, and the Mac already serves
-//   Home through its helper.
+// Still deferred for future slices:
 // - Phone camera: NSCameraUsageDescription exists for the pairing scan, but a
 //   capture tool needs foreground session/permission handling and an image
 //   payload path that haven't been designed or verified on a device.

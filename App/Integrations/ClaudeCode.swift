@@ -65,7 +65,14 @@ enum ClaudeCode {
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
 
         // Read and write back-to-back: Claude Code updates this file too.
-        let current = try? Data(contentsOf: url)
+        // Only treat a missing file as empty; rethrow any other read error so a transient
+        // permission or lock error cannot wipe existing Claude Code settings.
+        let current: Data?
+        do {
+            current = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            current = nil
+        }
         let existing = MCPClientConfig.environmentValue(
             ClientCredential.environmentVariable,
             server: serverName,

@@ -96,11 +96,32 @@ enum RemindersLists {
     /// A plain JSON value as an MCP value.
     static func value(_ any: Any?) -> Value {
         guard let any, !(any is NSNull) else { return .null }
-        guard JSONSerialization.isValidJSONObject([any]),
-            let data = try? JSONSerialization.data(withJSONObject: [any]),
-            let array = try? JSONDecoder().decode([Value].self, from: data), let first = array.first
-        else { return .null }
-        return first
+        switch any {
+        case let string as String:
+            return .string(string)
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return .bool(number.boolValue)
+            }
+            let doubleValue = number.doubleValue
+            guard doubleValue.isFinite else { return .null }
+            let objCType = String(cString: number.objCType)
+            if objCType == "f" || objCType == "d" {
+                return .double(doubleValue)
+            }
+            return .int(number.intValue)
+        case let array as [Any]:
+            return .array(array.map { value($0) })
+        case let dict as [String: Any]:
+            var out: [String: Value] = [:]
+            out.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                out[k] = value(v)
+            }
+            return .object(out)
+        default:
+            return .null
+        }
     }
 
     /// ReminderKit's details by list identifier, lowercased, from a `lists.info` reply.

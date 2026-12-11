@@ -64,7 +64,7 @@ struct MacService: Identifiable, Hashable {
             summary: "Get your current location, and convert between addresses and coordinates.",
             symbol: "location.fill",
             color: .blue,
-            actions: []
+            actions: ["Current Location"]
         ),
         .init(
             id: "maps",

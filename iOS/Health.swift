@@ -290,18 +290,23 @@ struct HealthPhoneService: PhoneService {
 
     // MARK: - Sync
 
+    private static let syncedAtHeartbeatInterval: TimeInterval = 3600
+
     func sync(into outbox: MobileOutbox, generation: Int) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { return }
         let groups = HealthGroup.requested
+        var wroteRecords = false
         do {
             for group in HealthGroup.allCases where groups.contains(group) {
                 for identifier in group.quantityTypes {
-                    try await syncStatistics(HKQuantityType(identifier), into: outbox, generation: generation)
+                    if try await syncStatistics(HKQuantityType(identifier), into: outbox, generation: generation) {
+                        wroteRecords = true
+                    }
                 }
                 for identifier in group.categoryTypes {
                     let type = HKCategoryType(identifier)
                     let name = MobileTools.healthTypeName(identifier.rawValue)
-                    try await syncSamples(
+                    let changed = try await syncSamples(
                         .categorySample(type: type),
                         anchorKey: "health.anchor.\(name)",
                         kind: .healthSample,
@@ -317,9 +322,10 @@ struct HealthPhoneService: PhoneService {
                             payload: try? Self.data(Self.payload(sample, name: name))
                         )
                     }
+                    if changed { wroteRecords = true }
                 }
                 if group == .workouts {
-                    try await syncSamples(
+                    let changed = try await syncSamples(
                         .workout(),
                         anchorKey: "health.anchor.workouts",
                         kind: .workout,
@@ -335,11 +341,12 @@ struct HealthPhoneService: PhoneService {
                             payload: try? Self.data(Self.payload(workout))
                         )
                     }
+                    if changed { wroteRecords = true }
                 }
                 if group == .records, store.supportsHealthRecords() {
                     for name in MobileTools.clinicalTypes {
                         guard let type = Self.clinicalType(name) else { continue }
-                        try await syncSamples(
+                        let changed = try await syncSamples(
                             .clinicalRecord(type: type),
                             anchorKey: "health.anchor.\(name)",
                             kind: .clinicalRecord,
@@ -355,6 +362,7 @@ struct HealthPhoneService: PhoneService {
                                 payload: try? Self.data(Self.payload(record))
                             )
                         }
+                        if changed { wroteRecords = true }
                     }
                 }
             }
@@ -363,11 +371,24 @@ struct HealthPhoneService: PhoneService {
             Self.log.notice("HealthKit is locked; sync waits for the next unlock")
             return
         }
-        try await outbox.enqueue([], syncedAt: [.health: Date()], generation: generation)
+        let now = Date()
+        let lastSent = await outbox.state("health.lastSyncedAt")
+            .flatMap { String(data: $0, encoding: .utf8) }
+            .flatMap(Double.init)
+            .map(Date.init(timeIntervalSince1970:))
+        let needsHeartbeat = lastSent.map { now.timeIntervalSince($0) >= Self.syncedAtHeartbeatInterval } ?? true
+        if wroteRecords || needsHeartbeat {
+            try await outbox.enqueue(
+                [],
+                syncedAt: [.health: now],
+                state: ["health.lastSyncedAt": Data(String(now.timeIntervalSince1970).utf8)],
+                generation: generation
+            )
+        }
     }
 
     /// Queues added and deleted objects since the type's anchor, a page at a time,
-    /// saving each page's anchor with its records.
+    /// saving each page's anchor with its records. Returns whether any records changed.
     private func syncSamples<Sample: HKSample>(
         _ predicate: HKSamplePredicate<Sample>,
         anchorKey: String,
@@ -375,8 +396,9 @@ struct HealthPhoneService: PhoneService {
         into outbox: MobileOutbox,
         generation: Int,
         record: (Sample) -> MobileRecord
-    ) async throws {
+    ) async throws -> Bool {
         var anchor = await outbox.state(anchorKey).flatMap(Self.anchor)
+        var wrote = false
         while true {
             let result = try await HKAnchoredObjectQueryDescriptor(
                 predicates: [predicate],
@@ -386,6 +408,7 @@ struct HealthPhoneService: PhoneService {
             let records =
                 result.addedSamples.map(record)
                 + result.deletedObjects.map { MobileRecord.deletion(kind: kind, id: $0.uuid.uuidString) }
+            if !records.isEmpty { wrote = true }
             try await outbox.enqueue(
                 records,
                 syncedAt: [:],
@@ -395,6 +418,7 @@ struct HealthPhoneService: PhoneService {
             anchor = result.newAnchor
             if result.addedSamples.count + result.deletedObjects.count < Self.pageSize { break }
         }
+        return wrote
     }
 
     /// Recomputes the daily statistics that new or deleted samples could change.
@@ -402,7 +426,8 @@ struct HealthPhoneService: PhoneService {
     /// The first sync computes every day of the last two years.
     /// Later syncs read the anchored changes to find the days with new samples.
     /// A deleted sample carries no date, so a deletion recomputes every day.
-    private func syncStatistics(_ type: HKQuantityType, into outbox: MobileOutbox, generation: Int) async throws {
+    private func syncStatistics(_ type: HKQuantityType, into outbox: MobileOutbox, generation: Int) async throws -> Bool
+    {
         let name = MobileTools.healthTypeName(type.identifier)
         let anchorKey = "health.anchor.\(name)"
         let calendar = Calendar.current
@@ -449,7 +474,7 @@ struct HealthPhoneService: PhoneService {
         }
         guard everyDay || !days.isEmpty else {
             if let anchor { try await outbox.setState(anchorKey, Self.archive(anchor), generation: generation) }
-            return
+            return false
         }
         let from = everyDay ? earliest : (days.min() ?? today)
         let unit = try await unit(for: type)
@@ -482,6 +507,7 @@ struct HealthPhoneService: PhoneService {
             state: [anchorKey: anchor.flatMap(Self.archive)],
             generation: generation
         )
+        return !records.isEmpty
     }
 
     // MARK: - Statistics
@@ -660,12 +686,10 @@ struct HealthPhoneService: PhoneService {
     }
 
     private static func dayString(from date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .autoupdatingCurrent
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 }
 
@@ -692,12 +716,12 @@ actor HealthObservers {
         pendingCompletions.append(ObserverCompletion(completion))
         guard syncTask == nil else { return }
         syncTask = Task {
-            // Brief coalesce window so a launch/wake burst of up to 41 observers shares one sync + assertion.
-            try? await Task.sleep(for: .milliseconds(200))
+            // Coalesce launch and Apple Watch delivery bursts so up to 41 observers share one sync + flush.
+            try? await Task.sleep(for: .seconds(2))
             await BackgroundWork.run("HealthKit sync") {
                 await PhoneBackend.shared.sync(.health)
-                await self.finishCompletions()
                 await PhoneConnection.shared.flush()
+                await self.finishCompletions()
             }
             self.clearSyncTask()
         }
@@ -721,7 +745,25 @@ actor HealthObservers {
     }
 
     func start(types: [HKSampleType], store: HKHealthStore) async {
-        for type in types where queries[type.identifier] == nil {
+        let newTypes = types.filter { queries[$0.identifier] == nil }
+        guard !newTypes.isEmpty else { return }
+        // Register background deliveries concurrently first so observers do not stagger over many seconds.
+        let log = self.log
+        await withTaskGroup(of: Void.self) { group in
+            for type in newTypes {
+                group.addTask {
+                    do {
+                        // iOS limits most types to hourly delivery whatever the requested frequency.
+                        try await store.enableBackgroundDelivery(for: type, frequency: .hourly)
+                    } catch {
+                        log.error(
+                            "Background delivery for \(type.identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
+                        )
+                    }
+                }
+            }
+        }
+        for type in newTypes where queries[type.identifier] == nil {
             let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
                 guard error == nil else {
                     completion()
@@ -734,14 +776,6 @@ actor HealthObservers {
             }
             queries[type.identifier] = query
             store.execute(query)
-            do {
-                // iOS limits most types to hourly delivery whatever the requested frequency.
-                try await store.enableBackgroundDelivery(for: type, frequency: .hourly)
-            } catch {
-                log.error(
-                    "Background delivery for \(type.identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
-                )
-            }
         }
     }
 

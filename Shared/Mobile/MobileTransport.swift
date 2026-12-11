@@ -4,6 +4,7 @@ import Logging
 import MCP
 import Network
 import Ontology
+import os
 
 /// TLS settings for the link between the phone and the Mac.
 ///
@@ -79,6 +80,7 @@ protocol MobileTransportChannel: Transport, Sendable {
 actor MobileChannel: MobileTransportChannel {
     nonisolated let logger = Logging.Logger(label: "co.dododo.iMCP.mobile.channel")
     private let connection: NWConnection
+    private let cancelOnce = OSAllocatedUnfairLock(initialState: false)
     private var buffer = Data()
     private var closed = false
     private var reader: Task<Void, Never>?
@@ -95,16 +97,36 @@ actor MobileChannel: MobileTransportChannel {
         (messages, continuation) = AsyncThrowingStream.makeStream(bufferingPolicy: .unbounded)
     }
 
+    private nonisolated func cancelConnectionOnce() {
+        let shouldCancel = cancelOnce.withLock { alreadyCancelled -> Bool in
+            if alreadyCancelled { return false }
+            alreadyCancelled = true
+            return true
+        }
+        if shouldCancel {
+            connection.cancel()
+        }
+    }
+
     /// Starts the connection and waits until TLS is ready.
     /// Closes the connection if it didn't negotiate `MobileTLS.cipherSuite`.
     func open(timeout: Duration = .seconds(15)) async throws {
         let connection = self.connection
-        try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+        let cancelOnce = { self.cancelConnectionOnce() }
+        let suite: UInt16? = try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: UInt16?.self) { group in
                 group.addTask {
-                    let states = AsyncStream<NWConnection.State> { continuation in
+                    let states = AsyncStream<(NWConnection.State, UInt16?)> { continuation in
                         connection.stateUpdateHandler = { state in
-                            continuation.yield(state)
+                            // Capture TLS metadata synchronously while the connection is ready,
+                            // before any concurrent cancel/close can tear it down.
+                            let negotiated: UInt16?
+                            if case .ready = state {
+                                negotiated = MobileTLS.negotiatedCipherSuite(connection)
+                            } else {
+                                negotiated = nil
+                            }
+                            continuation.yield((state, negotiated))
                             switch state {
                             case .ready, .failed, .cancelled: continuation.finish()
                             default: break
@@ -112,14 +134,14 @@ actor MobileChannel: MobileTransportChannel {
                         }
                     }
                     connection.start(queue: .global())
-                    for await state in states {
+                    for await (state, negotiated) in states {
                         switch state {
-                        case .ready: return
+                        case .ready: return negotiated
                         case .failed(let error):
                             throw MobileError("The connection failed: \(error.localizedDescription)")
                         case .waiting(let error):
                             // TLS failures, such as a key mismatch, report as waiting.
-                            connection.cancel()
+                            cancelOnce()
                             throw MobileError("The connection failed: \(error.localizedDescription)")
                         case .cancelled: throw MobileError("The connection was cancelled.")
                         default: continue
@@ -129,16 +151,16 @@ actor MobileChannel: MobileTransportChannel {
                 }
                 group.addTask {
                     try await Task.sleep(for: timeout)
-                    connection.cancel()
+                    cancelOnce()
                     throw MobileError("The connection didn't open within \(timeout).")
                 }
                 defer { group.cancelAll() }
-                try await group.next()
+                return try await group.next() ?? nil
             }
         } onCancel: {
-            connection.cancel()
+            cancelOnce()
         }
-        let suite = MobileTLS.negotiatedCipherSuite(connection)
+        try Task.checkCancellation()
         guard suite == MobileTLS.cipherSuite else {
             await finish()
             throw MobileError(
@@ -285,7 +307,7 @@ actor MobileChannel: MobileTransportChannel {
         closed = true
         reader?.cancel()
         reader = nil
-        connection.cancel()
+        cancelConnectionOnce()
         continuation.finish(throwing: Self.closedError)
         let handler = onClose
         onClose = nil
@@ -478,9 +500,21 @@ protocol MobileByteStream: Sendable {
 final class MobileNWByteStream: MobileByteStream, @unchecked Sendable {
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "co.dododo.iMCP.mobile.ws-stream")
+    private let cancelOnce = OSAllocatedUnfairLock(initialState: false)
 
     init(connection: NWConnection) {
         self.connection = connection
+    }
+
+    private func cancelConnectionOnce() {
+        let shouldCancel = cancelOnce.withLock { alreadyCancelled -> Bool in
+            if alreadyCancelled { return false }
+            alreadyCancelled = true
+            return true
+        }
+        if shouldCancel {
+            connection.cancel()
+        }
     }
 
     func open(timeout: Duration = .seconds(15)) async throws {
@@ -512,14 +546,14 @@ final class MobileNWByteStream: MobileByteStream, @unchecked Sendable {
                 }
                 group.addTask {
                     try await Task.sleep(for: timeout)
-                    connection.cancel()
+                    self.cancelConnectionOnce()
                     throw MobileError("The connection didn't open within \(timeout).")
                 }
                 defer { group.cancelAll() }
                 try await group.next()
             }
         } onCancel: {
-            connection.cancel()
+            self.cancelConnectionOnce()
         }
     }
 
@@ -548,14 +582,14 @@ final class MobileNWByteStream: MobileByteStream, @unchecked Sendable {
                 }
                 group.addTask {
                     try await Task.sleep(for: timeout)
-                    connection.cancel()
+                    self.cancelConnectionOnce()
                     throw MobileError("Timed out waiting for data.")
                 }
                 defer { group.cancelAll() }
                 return try await group.next()!
             }
         } onCancel: {
-            connection.cancel()
+            self.cancelConnectionOnce()
         }
     }
 
@@ -579,19 +613,19 @@ final class MobileNWByteStream: MobileByteStream, @unchecked Sendable {
                 }
                 group.addTask {
                     try await Task.sleep(for: timeout)
-                    connection.cancel()
+                    self.cancelConnectionOnce()
                     throw MobileError("Timed out sending data.")
                 }
                 defer { group.cancelAll() }
                 try await group.next()
             }
         } onCancel: {
-            connection.cancel()
+            self.cancelConnectionOnce()
         }
     }
 
     func close() async {
-        connection.cancel()
+        cancelConnectionOnce()
     }
 }
 
@@ -714,16 +748,32 @@ actor MobileServerWebSocketWire: MobileFrameWire {
     /// peer must not be able to make the Mac buffer megabytes.
     static let preAuthenticationFrameSize = 8 * 1024
     private var maximumFrameSize = MobileServerWebSocketWire.preAuthenticationFrameSize
+    private var lastSend: Task<Void, Never>?
 
     init(stream: any MobileByteStream, initialBuffer: Data = Data()) {
         self.stream = stream
         self.buffer = initialBuffer
     }
 
+    private func writeSerialized(_ frame: Data, timeout: Duration) async throws {
+        let previous = lastSend
+        let current = Task<Result<Void, Error>, Never> {
+            await previous?.value
+            do {
+                try await self.stream.send(frame, timeout: timeout)
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        lastSend = Task { _ = await current.value }
+        try await current.value.get()
+    }
+
     func sendFrame(_ data: Data) async throws {
         guard !closed else { throw MobileError("The WebSocket connection is closed.") }
         let frame = encodeFrame(opcode: 0x02, payload: data)
-        try await stream.send(frame, timeout: .seconds(30))
+        try await writeSerialized(frame, timeout: .seconds(30))
     }
 
     func receiveFrame() async throws -> Data? {
@@ -800,7 +850,7 @@ actor MobileServerWebSocketWire: MobileFrameWire {
                     throw MobileError("Invalid WebSocket control frame.")
                 }
                 let closeFrame = encodeFrame(opcode: 0x08, payload: Data())
-                try? await stream.send(closeFrame, timeout: .seconds(5))
+                try? await writeSerialized(closeFrame, timeout: .seconds(5))
                 await close()
                 return nil
             case 0x09:  // Ping -> Pong
@@ -809,7 +859,7 @@ actor MobileServerWebSocketWire: MobileFrameWire {
                     throw MobileError("Invalid WebSocket control frame.")
                 }
                 let pong = encodeFrame(opcode: 0x0A, payload: payload)
-                try? await stream.send(pong, timeout: .seconds(5))
+                try? await writeSerialized(pong, timeout: .seconds(5))
                 continue
             case 0x0A:  // Pong
                 guard fin, payloadLength <= 125 else {
@@ -1434,9 +1484,7 @@ enum MacEntityParsing {
     }
 
     private static func date(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text) { return date }
+        return try? Date.ISO8601FormatStyle().parse(text)
     }
 }

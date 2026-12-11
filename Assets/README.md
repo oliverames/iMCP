@@ -23,7 +23,9 @@ The README table stays in alphabetical order.
 To add or reorder icons, edit `SERVICES` in the script.
 Each entry contains the asset name and its background color for dark mode.
 The light mode color comes from the asset.
-Adjust `ICON_SIZE`, `RADIUS`, `ARC_TOP`, and `SWEEP` to change the layout.
-If more icons make the arc too crowded, reduce `ICON_SIZE` or increase `SWEEP`.
+Adjust `ICON_SIZE`, `PITCH`, `OUTER_RADIUS`, `INNER_RADIUS`, and `ARC_TOP` to change the layout.
+If more icons make the arc too crowded, reduce `ICON_SIZE` or increase `OUTER_RADIUS`.
 Regenerate and check both images after changes.
+For the iMCP+ PNG banners (`hero-plus-light.png` and `hero-plus-dark.png`), run
+`python3 Scripts/generate-plus-hero.py` (requires `rsvg-convert` and Pillow).
 

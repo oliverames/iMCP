@@ -121,7 +121,9 @@ id rkWaitForList(NSDictionary *args) {
             BOOL notFound = [ex.name isEqualToString:rkFailName] && [ex.userInfo[@"code"] isEqual:@"not_found"];
             if (!notFound || attempt >= 12) @throw;
         }
-        [NSThread sleepForTimeInterval:0.25];
+        rkBridgeWithoutLock(^{
+            [NSThread sleepForTimeInterval:0.25];
+        });
     }
 }
 

@@ -8,13 +8,6 @@
     /// tools use, prints each step as JSON, deletes everything it made, and exits.
     /// It never touches a reminder, list, or group it did not create.
     enum RemindersPrivateSelfTest {
-        private struct Step {
-            var name: String
-            var ok: Bool
-            var verified: Bool?
-            var detail: String
-        }
-
         static func run() async -> String {
             let suite = UserDefaults(suiteName: "RemindersPrivateSelfTest")!
             suite.set(true, forKey: RemindersPrivate.settingKey)

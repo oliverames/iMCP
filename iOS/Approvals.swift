@@ -73,7 +73,10 @@ final class PhoneApprovals: NSObject, ObservableObject, UNUserNotificationCenter
 
     /// Drops requests that expired while the app was open.
     func refresh() {
-        requests = inbox.visible()
+        let visible = inbox.visible()
+        if requests != visible {
+            requests = visible
+        }
     }
 
     private static func notificationID(_ id: String) -> String { "approval-\(id)" }

@@ -99,9 +99,17 @@ enum ServerIdentity {
         return "https://\(host)"
     }
 
+    private static let cachedMainBundleIconDataURI: String? = loadBundledIconDataURI(bundle: .main)
+    private static let serverInfoMarker = Data("\"serverInfo\"".utf8)
+
     /// The bundled 192px icon as a `data:image/png;base64,...` URI for clients without an HTTPS host
     /// (such as local stdio or plain-HTTP tailnet sessions).
     static func bundledIconDataURI(bundle: Bundle = .main) -> String? {
+        if bundle === Bundle.main { return cachedMainBundleIconDataURI }
+        return loadBundledIconDataURI(bundle: bundle)
+    }
+
+    private static func loadBundledIconDataURI(bundle: Bundle) -> String? {
         guard let url = bundle.url(forResource: "imcp-icon-192", withExtension: "png"),
             let data = try? Data(contentsOf: url)
         else { return nil }
@@ -136,7 +144,7 @@ enum ServerIdentity {
     /// and otherwise `data` unchanged. Fields that the server already set stay.
     static func decorate(_ data: Data, origin: String?, fallbackIconDataURI: String? = nil) -> Data {
         // Every message passes through, so skip the parse for all but the initialize result.
-        guard data.range(of: Data("\"serverInfo\"".utf8)) != nil,
+        guard data.range(of: serverInfoMarker) != nil,
             var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             var result = message["result"] as? [String: Any],
             var info = result["serverInfo"] as? [String: Any]

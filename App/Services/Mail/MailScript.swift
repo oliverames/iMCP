@@ -323,18 +323,12 @@ struct AppleMailScriptRunner: MailScriptRunning {
     }
 }
 
-/// The fixed AppleScript Tier D runs, and the subroutine calls into it.
+/// The fixed AppleScript for Mail writes, and the subroutine calls into it.
 ///
 /// One script, handlers per verb, values always as arguments. Mailbox paths
 /// travel as one `/`-joined string the script walks level by level. Handlers
 /// return flat string lists in the fixed widths the Swift readers expect,
 /// mirroring the Notes scripting layer.
-///
-/// Not live-verified (no Mail.app call was made for this slice): the reply
-/// verb's `reply to all` parameter spelling, the forward verb, outgoing
-/// message creation, and recipient/attachment element names follow Mail's
-/// scripting dictionary as the engine's host uses them; live verification
-/// belongs to the approved #13 run.
 enum MailScript {
     static let source = #"""
         on splitText(theText, theDelimiter)

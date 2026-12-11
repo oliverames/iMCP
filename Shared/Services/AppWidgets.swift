@@ -35,10 +35,10 @@ enum AppWidget: String, CaseIterable, Sendable {
     var uri: String {
         Self.loaded.withLock { state in
             if let uri = state.uri[rawValue] { return uri }
-            let digest =
-                Self.html(named: rawValue, state: &state).map {
-                    SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
-                } ?? ""
+            guard let html = Self.html(named: rawValue, state: &state) else {
+                return Self.scheme + rawValue + ".html"
+            }
+            let digest = SHA256.hash(data: Data(html.utf8)).map { String(format: "%02x", $0) }.joined()
             let uri = Self.scheme + rawValue + "-" + digest.prefix(12) + ".html"
             state.uri[rawValue] = uri
             return uri
@@ -83,8 +83,8 @@ enum AppWidget: String, CaseIterable, Sendable {
     /// such as an image or a recording.
     static func kind(forTool name: String) -> String? {
         let binary = [
-            "capture_", "photo", "_audio_fetch", "messages_attachment_read", "mail_attachment_fetch",
-            "notes_attachment_image", "notes_attachment_bytes", "maps_generate", "files_read",
+            "capture_", "photo_image_fetch", "photos_contact_sheet", "_audio_fetch", "messages_attachment_read",
+            "mail_attachment_fetch", "notes_attachment_image", "notes_attachment_bytes", "maps_generate", "files_read",
         ]
         if binary.contains(where: { name.hasPrefix($0) || name.hasSuffix($0) || name == $0 }) { return nil }
         switch name {
@@ -92,7 +92,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "messages_fetch": return "messages-thread"
         case "messages_send": return "messages-sent"
         case "notes_get", "notes_create", "notes_create_markdown", "notes_update", "notes_append", "notes_append_rich",
-            "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link",
+            "notes_edit", "notes_checklist", "notes_table", "notes_native_tags", "notes_pin", "notes_link",
             "notes_add_attachment":
             return "note"
         case "mail_messages_search", "mail_inbox", "mail_thread", "mail_drafts", "mail_summaries",
@@ -210,7 +210,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "reminders_list_sharing": return "collection:Sharing Updated"
         case "reminders_list_appearance": return "collection:List Appearance"
         case "reminders_get_private": return "collection:Reminder"
-        case "notes_native_tags": return "collection:Tags"
+        case "notes_tags": return "collection:Tags"
         case "notes_paragraph_links": return "collection:Paragraph Links"
         case "notes_paragraph_link": return "collection:Paragraph Link"
         case "notes_list_attachments": return "notes-attachments"
@@ -321,12 +321,13 @@ enum AppWidget: String, CaseIterable, Sendable {
         viewData: [String: Value] = [:],
         defaults: UserDefaults = .standard
     ) -> Metadata? {
+        let resolvedKind = tool.meta?[viewKey] ?? kind(forTool: tool.name).map(Value.string)
         guard showsCard(for: tool, defaults: defaults), viewData[hideCardKey] != .bool(true) else {
-            return tool.meta?["ui"] != nil || defaultToolMeta(for: tool)[viewKey] != nil
+            return tool.meta?["ui"] != nil || resolvedKind != nil
                 ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
         }
-        guard let kind = tool.meta?[viewKey] ?? defaultToolMeta(for: tool)[viewKey] else { return nil }
-        var fields: [String: Value] = [viewKey: kind]
+        guard let resolvedKind else { return nil }
+        var fields: [String: Value] = [viewKey: resolvedKind]
         if !viewData.isEmpty { fields[viewDataKey] = .object(viewData.filter { $0.key != hideCardKey }) }
         return Metadata(additionalFields: fields)
     }

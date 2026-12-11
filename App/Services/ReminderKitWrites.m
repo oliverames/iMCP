@@ -313,6 +313,13 @@ NSDictionary *rkActionReminderFields(NSDictionary *args) {
         }
     }
 
+    if (assignArg && unassignRequested) {
+        rkFail(@"invalid_arguments", @"Pass either assign or unassign, not both.");
+    }
+    if (earlyArg && earlyClearRequested) {
+        rkFail(@"invalid_arguments", @"Pass either early_reminder or clear_early_reminder, not both.");
+    }
+
     if (assignArg || unassignRequested) {
         id ctx = [change assignmentContext];
         NEED(ctx, removeAllAssignments);

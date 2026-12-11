@@ -9,9 +9,8 @@
 
 NSDictionary *rkActionDebug(NSString *action, NSDictionary *args) {
     id store = rkTheStore();
-    if ([action isEqualToString:@"debug.accounts"] || [action isEqualToString:@"debug.eventkit_has_reminder"]) goto skipAccount;
-    skipAccount:;
-    id account = [action isEqualToString:@"debug.accounts"] ? nil : rkPrimaryAccount();
+    BOOL needsAccount = ![action isEqualToString:@"debug.accounts"] && ![action isEqualToString:@"debug.eventkit_has_reminder"];
+    id account = needsAccount ? rkPrimaryAccount() : nil;
     if ([action isEqualToString:@"debug.create_list"]) {
         id save = rkNewSave();
         id ac = [save updateAccount:account];

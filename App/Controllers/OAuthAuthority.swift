@@ -256,7 +256,7 @@ struct KnownOAuthApp: Equatable, Sendable {
             return KnownOAuthApp(name: "ChatGPT", client: nil, symbol: "bubble.left.fill")
         }
         if geminiHosts.contains(host) {
-            return KnownOAuthApp(name: "Gemini", client: nil, symbol: "sparkles")
+            return KnownOAuthApp(name: "Gemini", client: .gemini, symbol: KnownClient.gemini.symbol)
         }
         return nil
     }

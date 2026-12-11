@@ -55,7 +55,7 @@ struct HelperSettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "iMCP+ Helper stops. Full Notes, Reminders, and Mail tools, Home, and Terminal stop working until you turn it on again."
+                "iMCP+ Helper stops. Home, Terminal, and Voice Memos rename tools stop working until you turn it on again."
             )
         }
     }

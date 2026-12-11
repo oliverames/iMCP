@@ -41,7 +41,7 @@ struct OAuthApprovalView: View {
         self.checkCode = checkCode
         self.onApprove = onApprove
         self.onDeny = onDeny
-        // The choice starts where the app's request is: read-only unless it asked for `mcp:write`.
+        // Starts read-only by default (matching `OAuthApprovalRequest.defaultReadOnly`).
         _readOnly = State(initialValue: request.defaultReadOnly)
     }
 

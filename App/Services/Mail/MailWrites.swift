@@ -3,18 +3,16 @@ import Envelope
 import Foundation
 import JSONSchema
 
-// MARK: - Tier D writes (engines#10)
+// MARK: - Native Mail writes
 
 /// Changing mail through Apple Mail, by scripting.
 ///
 /// Identity (the crux): Mail numbers a message with the same ROWID the Envelope
-/// Index keeps it under (the engine's writes.py makes the same claim and its
-/// capability host asks Mail for that exact row, then checks the Message-ID
-/// header). So an Envelope record's row number is the Mail.app message `id`,
+/// Index keeps it under. So an Envelope record's row number is the Mail.app message `id`,
 /// scoped to the record's home mailbox: the @id's mailbox component is the home
 /// mailbox row, resolved to a Mail account and mailbox path from the index's
-/// mailbox list. Envelope exposes no homeMailboxIDs or label membership
-/// (imcp_plus#38, not yet released upstream), so a message filed under several
+/// mailbox list. Envelope exposes no homeMailboxIDs or label membership yet
+/// (oliverames/iMCP-plus#38), so a message filed under several
 /// labels is addressed through its home mailbox only, and the Message-ID header
 /// (when the index column holds an RFC 5322 id) is checked against Mail's own
 /// source before anything changes. When the row number does not land — Mail's

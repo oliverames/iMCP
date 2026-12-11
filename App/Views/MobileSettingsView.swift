@@ -28,7 +28,7 @@ struct MobileSettingsView: View {
 
     /// Where paired devices connect when they are away from home.
     private var hubAddress: String {
-        HubIdentity.joined()?.hubHost ?? "the internet"
+        serverController.hub.identity?.hubHost ?? "the internet"
     }
 
     var body: some View {
@@ -321,14 +321,21 @@ struct MobileSettingsView: View {
         applyTransportSettings()
     }
 
+    private static let qrContext = CIContext()
+    @MainActor private static var cachedQR: (text: String, image: NSImage)?
+
+    @MainActor
     private static func qrImage(_ text: String) -> NSImage? {
+        if let cached = cachedQR, cached.text == text { return cached.image }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
-            let image = CIContext().createCGImage(output, from: output.extent)
+            let image = qrContext.createCGImage(output, from: output.extent)
         else { return nil }
-        return NSImage(cgImage: image, size: NSSize(width: output.extent.width, height: output.extent.height))
+        let rendered = NSImage(cgImage: image, size: NSSize(width: output.extent.width, height: output.extent.height))
+        cachedQR = (text, rendered)
+        return rendered
     }
 }
 

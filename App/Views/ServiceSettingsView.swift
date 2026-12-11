@@ -75,7 +75,7 @@ struct ServiceSettingsView: View {
             }
 
             if config.service is NotesService {
-                PrivateNotesSection()
+                PrivateNotesSection(serverController: serverController)
                     .disabled(!isOn)
                 NotesDownloadsSection()
                     .disabled(!isOn)
@@ -98,7 +98,7 @@ struct ServiceSettingsView: View {
                     load: { RemindersService.shared.listsBySource() },
                     kind: .reminderLists
                 )
-                PrivateRemindersSection()
+                PrivateRemindersSection(serverController: serverController)
             }
 
             // Terminal's tools are the person's own, so its list also adds and edits them,
@@ -226,12 +226,16 @@ private struct ToolRow: View {
 /// The switch for the Reminders tools that use Apple's private ReminderKit framework:
 /// tags, rich links, sections, subtasks, flags, list icons, groups, smart lists, and templates.
 private struct PrivateRemindersSection: View {
+    let serverController: ServerController
     @AppStorage(RemindersPrivate.settingKey) private var isEnabled = true
     @State private var moved = RemindersMigration.pendingNote()
 
     var body: some View {
         Section {
             Toggle("Private Reminders features", isOn: $isEnabled)
+                .onChange(of: isEnabled) { _, _ in
+                    serverController.toolListChanged()
+                }
         } footer: {
             Text(
                 "Lets AI apps change tags, links, sections, subtasks, flags, list icons, groups, list order, pins, Groceries lists, smart lists, and templates. They use parts of Reminders that Apple doesn't support, so a macOS update can stop them."
@@ -364,11 +368,15 @@ private struct WritesSection: View {
 /// The switch for the Notes tools that use Apple's private NotesShared framework:
 /// native tags, checklists, tables, pinning, note links, rich append, and Markdown notes.
 private struct PrivateNotesSection: View {
+    let serverController: ServerController
     @AppStorage(NotesPrivate.settingKey) private var isEnabled = true
 
     var body: some View {
         Section {
             Toggle("Private Notes features", isOn: $isEnabled)
+                .onChange(of: isEnabled) { _, _ in
+                    serverController.toolListChanged()
+                }
         } footer: {
             Text(
                 "Lets AI apps read and change tags, checklists, tables, pins, links between notes, and Markdown notes. They use parts of Notes that Apple doesn't support, so a macOS update can stop them. Changes also need “Allow tools that make changes”."

@@ -106,12 +106,18 @@ enum FilesTools {
         return precondition
     }
 
-    /// Runs file system work off the cooperative threads, since a search can take a while.
+    /// Runs file system work off the cooperative threads, since a search can take a while,
+    /// while propagating structured task cancellation into the walk.
     private static func run<T: Sendable>(
         _ provider: any FilesRootProviding,
         _ body: @escaping @Sendable (FilesAccess) throws -> T
     ) async throws -> T {
-        try await Task.detached { try provider.withAccess(body) }.value
+        let task = Task.detached { try provider.withAccess(body) }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     // MARK: - Tools
