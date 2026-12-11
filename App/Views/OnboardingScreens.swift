@@ -242,9 +242,9 @@ struct ConnectAppsScreen: View {
                     logo: "ConnectorClaude",
                     name: "Claude Desktop",
                     detail: nil,
-                    isSetUp: ClaudeDesktop.isConfigured,
+                    isSetUp: model.isClaudeDesktopConfigured,
                     id: "claudeDesktop",
-                    buttonTitle: ClaudeDesktop.isConfigured ? "Set Up Again…" : "Set Up…",
+                    buttonTitle: model.isClaudeDesktopConfigured ? "Set Up Again…" : "Set Up…",
                     action: model.setUpClaudeDesktop
                 )
                 Divider().padding(.horizontal, OnboardingSpacing.medium)
@@ -252,9 +252,9 @@ struct ConnectAppsScreen: View {
                     logo: "ConnectorClaudeCode",
                     name: "Claude Code",
                     detail: nil,
-                    isSetUp: ClaudeCode.isConfigured,
+                    isSetUp: model.isClaudeCodeConfigured,
                     id: "claudeCode",
-                    buttonTitle: ClaudeCode.isConfigured ? "Set Up Again…" : "Set Up…",
+                    buttonTitle: model.isClaudeCodeConfigured ? "Set Up Again…" : "Set Up…",
                     action: model.setUpClaudeCode
                 )
                 ForEach(Self.cloudAgents) { agent in
@@ -610,7 +610,7 @@ struct DoneScreen: View {
 
     private func connectedAppSummary(progress: OnboardingProgress) -> String {
         guard progress.hasConnectedApp else { return "No AI app is set up yet" }
-        let hasLocal = ClaudeDesktop.isConfigured || ClaudeCode.isConfigured
+        let hasLocal = model.isClaudeDesktopConfigured || model.isClaudeCodeConfigured
         let hasCloud = !serverController.oauthConnections.grants.isEmpty
         if hasLocal && hasCloud { return "Local and cloud AI apps are connected" }
         if hasLocal { return "Claude is set up on this Mac" }

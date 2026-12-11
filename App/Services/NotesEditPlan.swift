@@ -3183,8 +3183,13 @@ extension NotesEdit {
             throw fail("invalid_drawing", "A \(shape.shape) shape's frame is outside the supported range.")
         }
         for pair in [shape.lineStart, shape.lineEnd] {
-            guard let pair, pair.allSatisfy({ abs($0) <= 1_000_000 }) else { continue }
-            throw fail("invalid_drawing", "A \(shape.shape) shape's line endpoints are outside the supported range.")
+            guard let pair else { continue }
+            guard pair.allSatisfy({ abs($0) <= 1_000_000 }) else {
+                throw fail(
+                    "invalid_drawing",
+                    "A \(shape.shape) shape's line endpoints are outside the supported range."
+                )
+            }
         }
         let width = shape.frame[2], height = shape.frame[3]
         let dimensionsOK =

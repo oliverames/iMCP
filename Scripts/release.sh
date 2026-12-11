@@ -36,7 +36,7 @@ RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/iM
 DRY_RUN="${DRY_RUN:-}"
 # iMCP+ (fork): gh would otherwise pick the upstream remote in this checkout.
 export GH_REPO="${GH_REPO:-oliverames/iMCP-plus}"
-BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
+BOOTSTRAP_FILE="${REPO_ROOT}/Shared/Mobile/GeneratedBootstrapSecrets.swift"
 BOOTSTRAP_VALUES_FILE=""
 BOOTSTRAP_BACKUP_DIR=""
 SPARKLE_KEY_TEMP=""
@@ -831,7 +831,7 @@ require_no_bootstrap_in_app() {
     exit 1
   fi
   BOOTSTRAP_VALUES_FILE="$(mktemp)"
-  "${SCRIPT_DIR}/bootstrap-values.sh" "${REPO_ROOT}/${BOOTSTRAP_FILE}" "${BOOTSTRAP_VALUES_FILE}"
+  "${SCRIPT_DIR}/bootstrap-values.sh" "${BOOTSTRAP_FILE}" "${BOOTSTRAP_VALUES_FILE}"
   if [[ ! -s "${BOOTSTRAP_VALUES_FILE}" ]]; then
     if [[ -f "${BOOTSTRAP_FILE}" ]] && ! grep -q 'isConfigured: Bool = false' "${BOOTSTRAP_FILE}"; then
       echo "Can't read ${BOOTSTRAP_FILE}, so can't check the app for its values." >&2
@@ -854,7 +854,7 @@ ENGINES_SOURCE="${ENGINES_SOURCE:-../engines/dist}"
 
 use_public_engines() {
   if [[ -x "$(dirname "${ENGINES_SOURCE}")/check.sh" ]]; then
-    "$(dirname "${ENGINES_SOURCE}")/check.sh" "${ENGINES_SOURCE}"
+    IMCP_REPO="${REPO_ROOT}" "$(dirname "${ENGINES_SOURCE}")/check.sh" "${ENGINES_SOURCE}"
   fi
   EMPTY_ENGINES_DIR="$(mktemp -d)"
   local name

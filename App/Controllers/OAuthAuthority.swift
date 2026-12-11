@@ -230,6 +230,12 @@ struct KnownOAuthApp: Equatable, Sendable {
     private static let chatGPTHosts: Set<String> = [
         "chatgpt.com", "chat.openai.com", "openai.com", "platform.openai.com",
     ]
+    private static let geminiHosts: Set<String> = [
+        "oauth-redirect.googleusercontent.com",
+        "oauth-redirect-sandbox.googleusercontent.com",
+        "oauth-redirect-test.googleusercontent.com",
+        "vertexaisearch.cloud.google.com",
+    ]
 
     static func match(redirectURI: String, clientName: String) -> KnownOAuthApp? {
         guard let components = URLComponents(string: redirectURI),
@@ -248,6 +254,9 @@ struct KnownOAuthApp: Equatable, Sendable {
         }
         if chatGPTHosts.contains(host) {
             return KnownOAuthApp(name: "ChatGPT", client: nil, symbol: "bubble.left.fill")
+        }
+        if geminiHosts.contains(host) {
+            return KnownOAuthApp(name: "Gemini", client: nil, symbol: "sparkles")
         }
         return nil
     }
@@ -274,6 +283,8 @@ final class OAuthAuthority: @unchecked Sendable {
     /// How long iMCP answers `access_denied` without asking, after the owner denies an app or lets a request expire.
     static let denialCooldown: TimeInterval = 120
     static let maximumRegisteredClients = 100
+    /// The most redirect URIs one client may register (Google Gemini registers six across environments).
+    static let maximumRedirectURIs = 16
     /// Wrong codes that the owner may type for one request, on the Mac and iPhone together, before it is denied.
     static let maximumCodeAttempts = 5
     /// How long a refresh token may go unused before it stops working. Each refresh starts the time again.
@@ -590,11 +601,13 @@ final class OAuthAuthority: @unchecked Sendable {
 
     /// Registers a client for RFC 7591 dynamic registration.
     func register(name: String?, redirectURIs: [String]) throws -> OAuthClient {
-        guard !redirectURIs.isEmpty, redirectURIs.count <= 5, redirectURIs.allSatisfy(Self.isAllowedRedirectURI) else {
+        guard !redirectURIs.isEmpty, redirectURIs.count <= Self.maximumRedirectURIs,
+            redirectURIs.allSatisfy(Self.isAllowedRedirectURI)
+        else {
             throw OAuthError(
                 code: "invalid_redirect_uri",
                 description:
-                    "Use up to 5 HTTPS redirect URIs, HTTP URIs on localhost, 127.0.0.1, or [::1], or a reverse-DNS app scheme such as com.example.app:/callback."
+                    "Use up to \(Self.maximumRedirectURIs) HTTPS redirect URIs, HTTP URIs on localhost, 127.0.0.1, or [::1], or a reverse-DNS app scheme such as com.example.app:/callback."
             )
         }
         let client = OAuthClient(
@@ -673,7 +686,7 @@ final class OAuthAuthority: @unchecked Sendable {
         guard data.count <= 16 * 1024,
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             object["client_id"] as? String == url,
-            let uris = object["redirect_uris"] as? [String], !uris.isEmpty, uris.count <= 5,
+            let uris = object["redirect_uris"] as? [String], !uris.isEmpty, uris.count <= Self.maximumRedirectURIs,
             uris.allSatisfy(isAllowedRedirectURI)
         else { return nil }
         // iMCP issues no client secrets, so a document can't ask for authentication.
@@ -1388,7 +1401,8 @@ final class OAuthAuthority: @unchecked Sendable {
         var added = false
         for record in records where registered.count < Self.maximumRegisteredClients && registered[record.id] == nil {
             guard record.id.hasPrefix(Self.clientPrefix), record.id.utf8.count <= 128,
-                (1 ... 5).contains(record.redirectURIs.count), record.redirectURIs.allSatisfy(Self.isAllowedRedirectURI)
+                (1 ... Self.maximumRedirectURIs).contains(record.redirectURIs.count),
+                record.redirectURIs.allSatisfy(Self.isAllowedRedirectURI)
             else { continue }
             let client = OAuthClient(
                 id: record.id,

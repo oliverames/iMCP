@@ -1076,10 +1076,10 @@ static NSDictionary *actionStructure(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id found = findNote(args[@"id"]);
-        requireReadable(found);
-        // Everything is read through a fresh context. The shared context keeps the note's text from when it was last
-        // loaded here, so after an edit made by another process it answered with the old paragraphs and sync state.
+        // Everything is read through a fresh context. The shared context keeps the note's text and lock state from when
+        // it was last loaded here, so check readability and read structure on the fresh object.
         return readFresh(found, ^id(id note, NSManagedObjectContext *f) {
+            requireReadable(note);
             NSArray *objects = bodyObjects(note, f, YES);
             NSArray *blocks = blocksOf(note, 5000);
             NSArray *checklist = [IMCPNotesRules checklistItemsFromBlocks:blocks];
@@ -3109,6 +3109,7 @@ static NSDictionary *actionSmartFolderCreate(NSDictionary *args) {
         id account = nil;
         if (parentRef.length) {
             parent = findFolder(m, parentRef, nil);
+            smartRefreshFolder(parent);
             if (smartFolderTypeOf(parent) == 2) fail(@"unsupported_folder", @"Smart folders cannot be physical destinations for a smart folder");
             if (smartIsMarkedForDeletion(parent)) fail(@"unsupported_folder", @"Deleted folders cannot be destinations");
             if ([parent respondsToSelector:SEL_(isTrashFolder)] && sendB0(parent, SEL_(isTrashFolder))) fail(@"unsupported_folder", @"Recently Deleted cannot be a destination");
@@ -3127,6 +3128,7 @@ static NSDictionary *actionSmartFolderCreate(NSDictionary *args) {
         if (matches.count > 1) fail(@"conflict", @"Multiple active folders have this exact title in the destination account");
         if (matches.count == 1) {
             id existing = matches.firstObject;
+            smartRefreshFolder(existing);
             NSString *existingQuery = smartCanonicalQueryJSON(smartFolderQueryJSONOf(existing), nil);
             if (smartFolderTypeOf(existing) != 2 || !existingQuery.length) {
                 fail(@"conflict", @"An active folder with this title is not a valid smart folder");
@@ -3347,8 +3349,12 @@ static NSUInteger unmarkAttachments(id note, NSManagedObjectContext *m) {
         if (attachmentMarked) {
             undeleteObject(attachment, attachmentClass, SEL_(undeleteAttachment:));
             if ([attachment respondsToSelector:SEL_(undeleteAttachmentPreviewImages)]) sendV0(attachment, SEL_(undeleteAttachmentPreviewImages));
+            markChanged(attachment, @"Unmarked attachment");
         }
-        if (mediaMarked) undeleteObject(media, mediaClass, SEL_(undeleteMedia:));
+        if (mediaMarked) {
+            undeleteObject(media, mediaClass, SEL_(undeleteMedia:));
+            markChanged(media, @"Unmarked media");
+        }
         cleared++;
     }
     return cleared;
@@ -3851,6 +3857,8 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
             [payload appendAttributedString:add];
             appendTo(note, payload);
         }
+        markChanged(inlineAtt, @"Inserted note link");
+        markChanged(note, @"Inserted note link");
         saveContext(m);
         NSString *targetURI = noteURI(target);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -3939,6 +3947,7 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
         } else {
             appendTo(note, add);
         }
+        markChanged(note, card ? @"Inserted link card" : @"Inserted link");
         saveContext(m);
         NSString *wanted = url.absoluteString;
         BOOL verified = [readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -4239,6 +4248,7 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
         if (!sectionName.length) sectionName = normalizedParagraphTextForMatch([[targetBody string] substringWithRange:contentsRange]);
         if (minted) {
             replaceInNote(target, enclosingRange, paragraphWithStyleUUID(targetBody, enclosingRange, paraUUID, key));
+            markChanged(target, @"Assigned paragraph identifier");
         }
         NSString *inlineId = [[[NSUUID UUID] UUIDString] uppercaseString];
         createSectionLinkAttachment(source, m, inlineId, sectionName, token);
@@ -4283,6 +4293,7 @@ static NSDictionary *actionLinkSection(NSDictionary *args) {
             [payload appendAttributedString:glyph];
             appendTo(source, payload);
         }
+        markChanged(source, @"Inserted section link");
         saveContext(m);
         NSString *wantedToken = token;
         NSString *wantedId = inlineId;
@@ -4611,8 +4622,6 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
     NSManagedObjectContext *m = store();
     return onContext(m, ^id {
         id note = findNote(args[@"id"]);
-        requireEditable(note);
-        requireFolder(note, args[@"folderIdentifier"]);
         NSManagedObjectID *oid = [note objectID];
         NSManagedObjectContext *f = freshContext();
         return onContext(f, ^id {
@@ -4620,6 +4629,8 @@ static NSDictionary *actionEditSnapshot(NSDictionary *args) {
             NSError *e = nil;
             id n = [f existingObjectWithID:oid error:&e];
             if (!n) fail(@"verify_failed", [@"The note could not be read: " stringByAppendingString:errText(e)]);
+            requireEditable(n);
+            requireFolder(n, args[@"folderIdentifier"]);
             NSString *revision = revisionOf(n);
             id expected = args[@"expectedRevisions"];
             if (expected) {

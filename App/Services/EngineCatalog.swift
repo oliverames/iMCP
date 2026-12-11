@@ -338,7 +338,7 @@ final class EngineCatalog: @unchecked Sendable {
             "notes_edit", "notes_table", "notes_link", "notes_checklist", "notes_native_tags", "notes_pin",
         ],
         "notes_save_to_downloads": ["notes_save_attachment"],
-        "notes_cli": ["notes_delete_folder", "notes_create_smart_folder", "notes_delete_smart_folder"],
+        "notes_cli": ["notes_create_smart_folder", "notes_delete_smart_folder"],
         "notes_preview_drawing": ["notes_edit"],
         "notes_apply_drawing": ["notes_edit"],
         "notes_preview_prune_table": ["notes_edit"],
@@ -1036,6 +1036,18 @@ enum ToolNameMigration {
             return [:]
         }
         defaults.set(encoded, forKey: disabledToolsKey)
+        // Update the hub sync baseline in place without touching its timestamp or unsent set,
+        // so this Mac doesn't mistake the launch-time rename for a local edit and clobber a newer remote value.
+        if let stateData = defaults.data(forKey: HubSettingsState.defaultsKey),
+            var hubState = try? JSONDecoder().decode(HubSettingsState.self, from: stateData),
+            hubState.values[disabledToolsKey] != nil,
+            let encodedValue = SyncedSettings.encode(encoded)
+        {
+            hubState.values[disabledToolsKey] = .some(encodedValue)
+            if let updatedState = try? JSONEncoder().encode(hubState) {
+                defaults.set(updatedState, forKey: HubSettingsState.defaultsKey)
+            }
+        }
         return moved
     }
 

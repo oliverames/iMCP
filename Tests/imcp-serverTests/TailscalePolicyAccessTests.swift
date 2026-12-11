@@ -81,6 +81,17 @@ final class TailscalePolicyEditTests: XCTestCase {
         XCTAssertTrue(TailscalePolicyEdit.allows(policy: data, target: target))
     }
 
+    func testAppendsToHuJSONNodeAttrsWithCRLFCommentsAndEarlierStringValue() throws {
+        let hujson =
+            "{\r\n  // top comment\r\n  \"note\": \"nodeAttrs\",\r\n  \"nodeAttrs\": [\r\n    // existing rule\r\n    {\"target\": [\"*\"], \"attr\": [\"nextdns:abc\"]},\r\n  ],\r\n}\r\n"
+        let data = try updated(hujson)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("// top comment"))
+        XCTAssertTrue(text.contains("// existing rule"))
+        XCTAssertTrue(text.contains("nextdns:abc"))
+        XCTAssertTrue(TailscalePolicyEdit.allows(policy: data, target: target))
+    }
+
     func testRefusesNonObjectOrInvalidPolicy() {
         XCTAssertThrowsError(try TailscalePolicyEdit.apply(to: Data("[]".utf8), target: target)) {
             XCTAssertEqual($0 as? TailscalePolicyEdit.Failure, .notPlainJSON)
@@ -262,6 +273,7 @@ final class TailscaleAPIClientTests: XCTestCase {
         try await client.replacePolicy(Data("{}".utf8), ifMatch: "\"abc\"")
         let request = try XCTUnwrap(recorder.requests.first)
         XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/hujson")
         XCTAssertEqual(request.value(forHTTPHeaderField: "If-Match"), "\"abc\"")
         XCTAssertEqual(request.httpBody, Data("{}".utf8))
     }

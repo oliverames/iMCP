@@ -27,6 +27,8 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var pairingError: String?
     /// Re-read after Claude Desktop or Claude Code is set up.
     @Published private(set) var appsRevision = 0
+    @Published private(set) var isClaudeDesktopConfigured = false
+    @Published private(set) var isClaudeCodeConfigured = false
     /// The remote access row that is selected. Cloudflare can be selected before it is set up.
     @Published var remoteSelection: RemoteChoice
 
@@ -63,7 +65,19 @@ final class OnboardingModel: ObservableObject {
             usesHub: HubIdentity.joined() != nil
         )
         Task { await refreshDevices() }
+        refreshConfiguredApps()
         updatePolling()
+    }
+
+    func refreshConfiguredApps() {
+        Task { [weak self] in
+            let status = await Task.detached(priority: .userInitiated) {
+                (desktop: ClaudeDesktop.isConfigured, code: ClaudeCode.isConfigured)
+            }.value
+            guard let self else { return }
+            self.isClaudeDesktopConfigured = status.desktop
+            self.isClaudeCodeConfigured = status.code
+        }
     }
 
     // MARK: What is set up
@@ -77,7 +91,7 @@ final class OnboardingModel: ObservableObject {
             hasServices: serverController.computedServiceConfigs.contains {
                 $0.name != "Maps" && $0.name != "Utilities" && $0.binding.wrappedValue
             },
-            hasConnectedApp: ClaudeDesktop.isConfigured || ClaudeCode.isConfigured
+            hasConnectedApp: isClaudeDesktopConfigured || isClaudeCodeConfigured
                 || !serverController.oauthConnections.grants.isEmpty,
             hasRemoteAccess: isRemoteAccessReady,
             hasPairedDevice: !pairedDevices.isEmpty
@@ -180,11 +194,13 @@ final class OnboardingModel: ObservableObject {
     func setUpClaudeDesktop() {
         ClaudeDesktop.showConfigurationPanel()
         appsRevision += 1
+        refreshConfiguredApps()
     }
 
     func setUpClaudeCode() {
         ClaudeCode.showConfigurationPanel()
         appsRevision += 1
+        refreshConfiguredApps()
     }
 
     // MARK: Remote access

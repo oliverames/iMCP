@@ -152,18 +152,32 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
         created.desiredAccuracy = kCLLocationAccuracyHundredMeters
         self.manager = created
         let current = created.authorizationStatus
-        lock.withLock { cachedAuthorizationStatus = current }
+        lock.withLock {
+            cachedAuthorizationStatus = current
+            hasCachedAuthorizationStatus = true
+        }
         return created
     }
 
     private var cachedAuthorizationStatus: CLAuthorizationStatus = .notDetermined
+    private var hasCachedAuthorizationStatus = false
 
     func authorizationState() -> String {
         let status: CLAuthorizationStatus
         if Thread.isMainThread {
             status = MainActor.assumeIsolated { ensureManager().authorizationStatus }
+        } else if let cached = lock.withLock({ hasCachedAuthorizationStatus ? cachedAuthorizationStatus : nil }) {
+            status = cached
         } else {
-            status = lock.withLock { cachedAuthorizationStatus }
+            // Read the live status without blocking on MainActor, then initialize the delegate
+            // manager on MainActor so subsequent changes keep the cache fresh.
+            status = CLLocationManager().authorizationStatus
+            lock.withLock {
+                if !hasCachedAuthorizationStatus {
+                    cachedAuthorizationStatus = status
+                }
+            }
+            Task { @MainActor [weak self] in _ = self?.ensureManager() }
         }
         switch status {
         case .authorizedWhenInUse: return "authorizedWhenInUse"
@@ -278,7 +292,10 @@ final class CoreLocationProvider: NSObject, LocationProviding, CLLocationManager
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
-        lock.withLock { cachedAuthorizationStatus = status }
+        lock.withLock {
+            cachedAuthorizationStatus = status
+            hasCachedAuthorizationStatus = true
+        }
         guard status != .notDetermined else { return }
         resumeAuthorizationWaiters()
     }

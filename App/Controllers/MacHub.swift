@@ -710,6 +710,8 @@ struct HubSyncResponse: Decodable, Sendable {
     var order: [String]?
     /// The Macs' arrangement from Settings.
     var macs: HubMacs?
+    /// True when the hub skipped storing this sync's grants snapshot (e.g. stamped too far ahead).
+    var grantsSkipped: Bool? = nil
 }
 
 /// How the Macs are arranged in Settings, kept by the hub and shared by every Mac: the order they serve in,
@@ -874,8 +876,21 @@ struct HubClient: Sendable {
             final class ActiveTaskBox: @unchecked Sendable {
                 private let lock = NSLock()
                 private var task: URLSessionDataTask?
-                func set(_ task: URLSessionDataTask) { lock.withLock { self.task = task } }
-                func cancel() { lock.withLock { task }?.cancel() }
+                private var cancelled = false
+                func set(_ task: URLSessionDataTask) -> Bool {
+                    lock.withLock {
+                        if cancelled { return false }
+                        self.task = task
+                        return true
+                    }
+                }
+                func cancel() {
+                    let taskToCancel = lock.withLock { () -> URLSessionDataTask? in
+                        cancelled = true
+                        return task
+                    }
+                    taskToCancel?.cancel()
+                }
             }
             let taskBox = ActiveTaskBox()
             return try await withTaskCancellationHandler {
@@ -883,8 +898,12 @@ struct HubClient: Sendable {
                     let delegate = BoundedDataDelegate(limit: limit, continuation: continuation)
                     let task = session.dataTask(with: request)
                     task.delegate = delegate
-                    taskBox.set(task)
-                    task.resume()
+                    if taskBox.set(task) {
+                        task.resume()
+                    } else {
+                        task.cancel()
+                        continuation.resume(throwing: CancellationError())
+                    }
                 }
             } onCancel: {
                 taskBox.cancel()
@@ -1373,8 +1392,14 @@ final class HubController: ObservableObject {
         if let remoteMacs = response.macs { applyRemoteMacs(remoteMacs) }
         if resigns { defaults.set(true, forKey: Self.resignedDefaultsKey) }
         if sendsGrants {
-            lastUploadedGrantsHash = snapshot?.hash
-            if let grantsIssuedAt { lastGrantsIssuedAt = grantsIssuedAt }
+            if response.grantsSkipped == true {
+                // Keep grants eligible for re-upload once the clock settles, and don't pin the stamp ahead of the hub.
+                lastGrantsIssuedAt = min(lastGrantsIssuedAt, Int64(response.now))
+                log.notice("The hub skipped this Mac's OAuth grants snapshot (clock ahead); will retry on next sync")
+            } else {
+                lastUploadedGrantsHash = snapshot?.hash
+                if let grantsIssuedAt { lastGrantsIssuedAt = grantsIssuedAt }
+            }
         }
 
         let presented = Dictionary(

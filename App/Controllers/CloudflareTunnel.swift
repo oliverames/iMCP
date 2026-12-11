@@ -924,14 +924,56 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
         process.standardError = stderrPipe
         process.standardOutput = FileHandle.nullDevice
 
+        final class ProcessStartGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var cancelled = false
+
+            func tryStart(_ process: Process) -> Bool {
+                lock.withLock {
+                    guard !cancelled else { return false }
+                    started = true
+                    return true
+                }
+            }
+
+            func cancel(_ process: Process) {
+                let shouldTerminate = lock.withLock { () -> Bool in
+                    cancelled = true
+                    return started
+                }
+                if shouldTerminate, process.isRunning {
+                    process.terminate()
+                }
+            }
+
+            func isCancelled() -> Bool {
+                lock.withLock { cancelled }
+            }
+        }
+        let startGate = ProcessStartGate()
+
         let status: Int32 = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { proc in
-                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    let reader = stderrPipe.fileHandleForReading
+                    reader.readabilityHandler = nil
+                    if let remaining = try? reader.readToEnd(), !remaining.isEmpty {
+                        stderrTail.append(remaining)
+                    }
                     continuation.resume(returning: proc.terminationStatus)
+                }
+                guard startGate.tryStart(process) else {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
                 do {
                     try process.run()
+                    if startGate.isCancelled(), process.isRunning {
+                        process.terminate()
+                    }
                 } catch {
                     stderrPipe.fileHandleForReading.readabilityHandler = nil
                     process.terminationHandler = nil
@@ -939,7 +981,7 @@ final class SystemCloudflareProcessRunner: CloudflareProcessRunner, @unchecked S
                 }
             }
         } onCancel: {
-            if process.isRunning { process.terminate() }
+            startGate.cancel(process)
         }
 
         let errText = stderrTail.string().trimmingCharacters(in: .whitespacesAndNewlines)

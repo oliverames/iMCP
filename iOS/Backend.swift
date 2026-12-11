@@ -74,9 +74,21 @@ enum PhoneSettings {
         MobileAppGroup.defaults.bool(forKey: "service.\(domain.rawValue)")
     }
 
-    static func setEnabled(_ domain: MobileDomain, _ enabled: Bool) {
+    static func setEnabled(_ domain: MobileDomain, _ enabled: Bool, at stamp: Date? = nil) {
         MobileAppGroup.defaults.set(enabled, forKey: "service.\(domain.rawValue)")
-        MobileAppGroup.defaults.set(Date(), forKey: toggledAtKey(domain))
+        let recorded: Date
+        if let stamp {
+            recorded = stamp
+        } else {
+            let now = Date()
+            if let previous = toggledAt(domain), previous >= now {
+                // Keep local user toggles strictly newer than any remote stamp that arrived from a faster clock.
+                recorded = previous.addingTimeInterval(0.001)
+            } else {
+                recorded = now
+            }
+        }
+        MobileAppGroup.defaults.set(recorded, forKey: toggledAtKey(domain))
     }
 
     /// When the switch last changed here, or nil while it never has. The Macs
@@ -274,15 +286,15 @@ actor PhoneBackend: MobileBackend {
     /// Turns a service on or off.
     /// Turning one off stops its background delivery but keeps what the Mac has;
     /// the user deletes that in iMCP on the Mac.
-    func setEnabled(_ domain: MobileDomain, _ enabled: Bool) async throws {
+    func setEnabled(_ domain: MobileDomain, _ enabled: Bool, at stamp: Date? = nil) async throws {
         guard let service = services[domain] else { return }
         if enabled {
             try await service.requestAuthorization()
-            PhoneSettings.setEnabled(domain, true)
+            PhoneSettings.setEnabled(domain, true, at: stamp)
             await service.startBackgroundDelivery()
             await sync(domain)
         } else {
-            PhoneSettings.setEnabled(domain, false)
+            PhoneSettings.setEnabled(domain, false, at: stamp)
             await service.stopBackgroundDelivery()
         }
     }
@@ -307,15 +319,17 @@ actor PhoneBackend: MobileBackend {
                 continue
             }
             let localTime = PhoneSettings.toggledAt(domain)
-            if let incomingTime = times[domain.rawValue] {
+            let incomingTime = times[domain.rawValue]
+            if let incomingTime {
                 if let localTime, incomingTime <= localTime { continue }
-            } else if localTime != nil {
+            } else if localTime != nil || !desired {
+                // Never let an unstamped Mac overwrite a recorded local toggle or turn off an already-enabled domain.
                 continue
             }
             if !desired {
-                try? await setEnabled(domain, false)
+                try? await setEnabled(domain, false, at: incomingTime)
             } else if await isAuthorizedForEnable(domain) {
-                try? await setEnabled(domain, true)
+                try? await setEnabled(domain, true, at: incomingTime)
             }
         }
     }

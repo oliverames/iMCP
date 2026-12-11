@@ -1607,31 +1607,13 @@ enum NotesPrivate {
                 ))
         {
             // notes_edit also takes the engine's dry_run spelling, and the table edits do too now.
-            let raw = args["dryRun"] ?? args["dry_run"]
-            guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return true }
-            return !flag.boolValue
+            return !isUnambiguousDryRun(args)
         }
-        // A dry run of the smart-folder delete plans and writes nothing.
-        if tool == "notes_delete_smart_folder" {
-            for key in ["dryRun", "dry_run"] {
-                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                    flag.boolValue
-                {
-                    return false
-                }
-            }
-            return true
-        }
-        // A dry run of the rich append previews the add and writes nothing.
-        if tool == "notes_append_rich" {
-            for key in ["dryRun", "dry_run"] {
-                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                    flag.boolValue
-                {
-                    return false
-                }
-            }
-            return true
+        // A dry run of the smart-folder delete, rich append, or guarded organize writes previews and writes nothing.
+        if tool == "notes_delete_smart_folder" || tool == "notes_append_rich"
+            || NotesOrganizeTools.dryRunWriteToolNames.contains(tool)
+        {
+            return !isUnambiguousDryRun(args)
         }
         // A dry run of a guarded one-note change previews it and writes nothing, as notes_edit's
         // does: tags add/remove, checklist add/set, table create, the link changes, and pin.
@@ -1643,19 +1625,27 @@ enum NotesPrivate {
             "notes_link": ["insert", "insert_url", "insert_section"],
         ]
         if tool == "notes_pin" || dryRunActions[tool]?.contains(action) == true {
-            for key in ["dryRun", "dry_run"] {
-                if let flag = args[key] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
-                    flag.boolValue
-                {
-                    return false
-                }
-            }
+            if isUnambiguousDryRun(args) { return false }
         }
         // The action as validation reads it, so this check and the bridge act on the same value.
         guard let reads = readActions[tool],
             let action = (args["action"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         else { return true }
         return !reads.contains(action)
+    }
+
+    /// True only when `dryRun` and/or `dry_run` unambiguously ask for a dry run.
+    /// Conflicting aliases or non-boolean values fail closed (classify as a write).
+    private static func isUnambiguousDryRun(_ args: [String: Any]) -> Bool {
+        var resolved: Bool?
+        for key in ["dryRun", "dry_run"] {
+            guard let raw = args[key] else { continue }
+            guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+            let value = flag.boolValue
+            if let existing = resolved, existing != value { return false }
+            resolved = value
+        }
+        return resolved == true
     }
 
     // MARK: - Calling the bridge
@@ -1675,23 +1665,11 @@ enum NotesPrivate {
         return try await withTaskCancellationHandler {
             let reply: String = try await withCheckedThrowingContinuation { continuation in
                 let box = BridgeResumeBox(continuation)
-                holder.store(box)
-                queue.async {
-                    let unmanaged = bridge.perform(Selector(("perform:")), with: json)
-                    // perform: returns an alloc-init string which the Swift
-                    // perform wrapper autoreleases into this queue's pool:
-                    // borrow it (takeRetainedValue double-releases at pool
-                    // drain) and copy the bytes out while the pool — and
-                    // therefore the NSString — is still alive. A bridged
-                    // Swift string can share the NSString buffer, so using
-                    // it after the drain is a use-after-free.
-                    let reply =
-                        (unmanaged?.takeUnretainedValue() as? NSString)
-                        .flatMap { $0.utf8String }
-                        .map { String(cString: $0) } ?? ""
-                    box.resume(returning: reply)
+                guard holder.store(box) else {
+                    box.resume(throwing: CancellationError())
+                    return
                 }
-                Task {
+                let watchdog = Task {
                     try? await Task.sleep(for: .seconds(120))
                     box.resume(
                         throwing: fail(
@@ -1700,10 +1678,25 @@ enum NotesPrivate {
                         )
                     )
                 }
+                box.setWatchdog(watchdog)
+                queue.async {
+                    // perform: returns an alloc-init string which the Swift
+                    // perform wrapper autoreleases into the active pool:
+                    // drain promptly and copy the bytes out while the NSString
+                    // is still alive. A bridged Swift string can share the
+                    // NSString buffer, so using it after drain is a UAF.
+                    let reply: String = autoreleasepool {
+                        let unmanaged = bridge.perform(Selector(("perform:")), with: json)
+                        return (unmanaged?.takeUnretainedValue() as? NSString)
+                            .flatMap { $0.utf8String }
+                            .map { String(cString: $0) } ?? ""
+                    }
+                    box.resume(returning: reply)
+                }
             }
             return try parse(response: reply)
         } onCancel: {
-            holder.box()?.resume(throwing: CancellationError())
+            holder.cancel()?.resume(throwing: CancellationError())
         }
     }
 
@@ -1712,9 +1705,18 @@ enum NotesPrivate {
     private final class BridgeResumeBox: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<String, Error>?
+        private var watchdog: Task<Void, Never>?
 
         init(_ continuation: CheckedContinuation<String, Error>) {
             self.continuation = continuation
+        }
+
+        func setWatchdog(_ task: Task<Void, Never>) {
+            lock.lock()
+            let alreadyDone = continuation == nil
+            if !alreadyDone { watchdog = task }
+            lock.unlock()
+            if alreadyDone { task.cancel() }
         }
 
         func resume(returning value: String) { take()?.resume(returning: value) }
@@ -1723,9 +1725,12 @@ enum NotesPrivate {
 
         private func take() -> CheckedContinuation<String, Error>? {
             lock.lock()
-            defer { lock.unlock() }
             let taken = continuation
+            let task = watchdog
             continuation = nil
+            watchdog = nil
+            lock.unlock()
+            task?.cancel()
             return taken
         }
     }
@@ -1735,16 +1740,21 @@ enum NotesPrivate {
     private final class BridgeResumeHolder: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: BridgeResumeBox?
+        private var cancelled = false
 
-        func store(_ box: BridgeResumeBox) {
-            lock.lock()
-            stored = box
-            lock.unlock()
-        }
-
-        func box() -> BridgeResumeBox? {
+        /// Returns `false` if cancellation already fired before `box` was stored.
+        func store(_ box: BridgeResumeBox) -> Bool {
             lock.lock()
             defer { lock.unlock() }
+            if cancelled { return false }
+            stored = box
+            return true
+        }
+
+        func cancel() -> BridgeResumeBox? {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
             return stored
         }
     }

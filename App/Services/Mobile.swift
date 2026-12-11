@@ -1308,19 +1308,26 @@ actor MobileService: MobileBackend {
             let recordedTime = defaults.object(forKey: domain.preferenceTimeKey) as? Date
             let time: Date
             if let stamped {
-                if let recordedTime, stamped <= recordedTime { continue }
+                if let recordedTime {
+                    if stamped < recordedTime { continue }
+                    if stamped == recordedTime,
+                        (defaults.object(forKey: domain.preferenceKey) as? Bool) == enabled
+                    {
+                        continue
+                    }
+                }
                 time = stamped
             } else {
                 guard let wasEnabled, wasEnabled != enabled else { continue }
                 time = Date()
             }
-            defaults.set(enabled, forKey: domain.preferenceKey)
             defaults.set(time, forKey: domain.preferenceTimeKey)
+            defaults.set(enabled, forKey: domain.preferenceKey)
         }
     }
 
     private func syncLoop(_ link: any MobilePeerLink) async {
-        await refreshPhoneStatus(link)
+        // pushConfiguration reads fresh phone status first, so calling it here covers both.
         await pushConfiguration(to: link)
         while !Task.isCancelled, self.link === link {
             // Activity first: it is small, and a long drain of queued batches

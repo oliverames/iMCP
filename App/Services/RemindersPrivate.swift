@@ -1470,12 +1470,17 @@ enum RemindersPrivate {
 
     // MARK: - Calling the bridge
 
-    private static let queue = DispatchQueue(label: "com.amesconsulting.imcp.reminderkit", qos: .userInitiated)
+    /// Concurrent queue: `IMCPReminderKitBridge` serializes ReminderKit access under `bridgeLock()`
+    /// and temporarily releases it during the 60s `saveShare` wait via `rkBridgeWithoutLock`.
+    private static let queue = DispatchQueue(
+        label: "com.amesconsulting.imcp.reminderkit",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
-    /// Runs one request on a private serial queue and returns the parsed result.
-    /// The caller can cancel, and a bridge that never answers times out: the
-    /// serial queue stays wedged behind a hung call either way, but the
-    /// caller is freed with an honest error instead of hanging forever.
+    /// Runs one request on the bridge queue and returns the parsed result.
+    /// The caller can cancel, and a bridge that never answers times out:
+    /// the caller is freed with an honest error instead of hanging forever.
     static func perform(_ request: Request) async throws -> [String: Any] {
         guard let bridge = NSClassFromString("IMCPReminderKitBridge") as AnyObject? else {
             throw fail("bridge_missing", "This build of iMCP+ does not include the ReminderKit bridge.")
@@ -1485,7 +1490,10 @@ enum RemindersPrivate {
         return try await withTaskCancellationHandler {
             let reply: String = try await withCheckedThrowingContinuation { continuation in
                 let box = BridgeResumeBox(continuation)
-                holder.store(box)
+                guard holder.store(box) else {
+                    box.resume(throwing: CancellationError())
+                    return
+                }
                 let watchdog = Task {
                     try? await Task.sleep(for: .seconds(120))
                     box.resume(
@@ -1497,24 +1505,23 @@ enum RemindersPrivate {
                 }
                 box.setWatchdog(watchdog)
                 queue.async {
-                    let unmanaged = bridge.perform(Selector(("perform:")), with: json)
                     // perform: returns an alloc-init string which the Swift
-                    // perform wrapper autoreleases into this queue's pool:
-                    // borrow it (takeRetainedValue double-releases at pool
-                    // drain) and copy the bytes out while the pool — and
-                    // therefore the NSString — is still alive. A bridged
-                    // Swift string can share the NSString buffer, so using
-                    // it after the drain is a use-after-free.
-                    let reply =
-                        (unmanaged?.takeUnretainedValue() as? NSString)
-                        .flatMap { $0.utf8String }
-                        .map { String(cString: $0) } ?? ""
+                    // perform wrapper autoreleases into the active pool:
+                    // drain promptly and copy the bytes out while the NSString
+                    // is still alive. A bridged Swift string can share the
+                    // NSString buffer, so using it after drain is a UAF.
+                    let reply: String = autoreleasepool {
+                        let unmanaged = bridge.perform(Selector(("perform:")), with: json)
+                        return (unmanaged?.takeUnretainedValue() as? NSString)
+                            .flatMap { $0.utf8String }
+                            .map { String(cString: $0) } ?? ""
+                    }
                     box.resume(returning: reply)
                 }
             }
             return try parse(response: reply)
         } onCancel: {
-            holder.box()?.resume(throwing: CancellationError())
+            holder.cancel()?.resume(throwing: CancellationError())
         }
     }
 
@@ -1558,16 +1565,21 @@ enum RemindersPrivate {
     private final class BridgeResumeHolder: @unchecked Sendable {
         private let lock = NSLock()
         private var stored: BridgeResumeBox?
+        private var cancelled = false
 
-        func store(_ box: BridgeResumeBox) {
-            lock.lock()
-            stored = box
-            lock.unlock()
-        }
-
-        func box() -> BridgeResumeBox? {
+        /// Returns `false` if cancellation already fired before `box` was stored.
+        func store(_ box: BridgeResumeBox) -> Bool {
             lock.lock()
             defer { lock.unlock() }
+            if cancelled { return false }
+            stored = box
+            return true
+        }
+
+        func cancel() -> BridgeResumeBox? {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
             return stored
         }
     }
@@ -1924,13 +1936,16 @@ struct ReminderListGate {
     ) async throws {
         let args = request.args
         let mode = args["mode"] as? String
-        if request.action == "smart_lists", mode == "create", let filter = args["filter"],
+        if request.action == "smart_lists", (mode == "create" || mode == "edit"), let filter = args["filter"],
             namesHiddenList(filter, in: all)
         {
             throw Self.unsharedList
         }
         let namesSmartList = args["smart_list"] != nil || args["smart_list_id"] != nil
-        if namesSmartList, request.action == "list.pin" || (request.action == "smart_lists" && mode == "delete") {
+        if namesSmartList,
+            request.action == "list.pin"
+                || (request.action == "smart_lists" && (mode == "get" || mode == "edit" || mode == "delete"))
+        {
             let reply = try await performer(RemindersPrivate.Request(action: "smart_lists", args: ["mode": "list"]))
             let matches = Self.matching((reply["smartLists"] as? [[String: Any]]) ?? [], args, key: "smart_list")
             if matches.contains(where: { namesHiddenList($0["filter"] ?? NSNull(), in: all) }) {
@@ -2009,6 +2024,8 @@ struct ReminderListGate {
         if let smartList = out["smartList"] as? [String: Any], namesHiddenList(smartList["filter"] ?? NSNull(), in: all)
         {
             out["smartList"] = NSNull()
+            out.removeValue(forKey: "sections")
+            out.removeValue(forKey: "manualOrder")
         }
         // Recently Deleted keeps a reminder only when ReminderKit names its list and that list is shared.
         if let deleted = out["deleted"] as? [[String: Any]] {

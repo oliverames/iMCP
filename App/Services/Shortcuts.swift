@@ -211,12 +211,53 @@ final class ShortcutsService: Service {
         let stdoutBuffer = PipeBuffer()
         let stderrBuffer = PipeBuffer()
 
+        final class PipeEOFTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var remaining: Int
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            init(count: Int) { self.remaining = count }
+            func markEOF() {
+                let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    guard remaining > 0 else { return [] }
+                    remaining -= 1
+                    guard remaining == 0 else { return [] }
+                    let current = waiters
+                    waiters.removeAll()
+                    return current
+                }
+                for waiter in toResume { waiter.resume() }
+            }
+            func finishAll() {
+                let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    remaining = 0
+                    let current = waiters
+                    waiters.removeAll()
+                    return current
+                }
+                for waiter in toResume { waiter.resume() }
+            }
+            func waitUntilDone() async {
+                await withCheckedContinuation { continuation in
+                    let done = lock.withLock { () -> Bool in
+                        if remaining == 0 { return true }
+                        waiters.append(continuation)
+                        return false
+                    }
+                    if done { continuation.resume() }
+                }
+            }
+        }
+
+        let pipeCount = (outputPipe != nil ? 1 : 0) + (errorPipe != nil ? 1 : 0)
+        let eofTracker = PipeEOFTracker(count: pipeCount)
+
         if let outputPipe {
             process.standardOutput = outputPipe
             outputPipe.fileHandleForReading.readabilityHandler = { handle in
                 let chunk = handle.availableData
                 if chunk.isEmpty {
                     handle.readabilityHandler = nil
+                    eofTracker.markEOF()
                 } else {
                     stdoutBuffer.append(chunk)
                 }
@@ -228,6 +269,7 @@ final class ShortcutsService: Service {
                 let chunk = handle.availableData
                 if chunk.isEmpty {
                     handle.readabilityHandler = nil
+                    eofTracker.markEOF()
                 } else {
                     stderrBuffer.append(chunk)
                 }
@@ -245,53 +287,106 @@ final class ShortcutsService: Service {
             }
         }
 
+        final class StartGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var started = false
+            private var cancelled = false
+
+            func tryStart() -> Bool {
+                lock.withLock {
+                    guard !cancelled else { return false }
+                    started = true
+                    return true
+                }
+            }
+
+            func markCancelled() -> Bool {
+                lock.withLock {
+                    cancelled = true
+                    return started
+                }
+            }
+
+            func isCancelled() -> Bool {
+                lock.withLock { cancelled }
+            }
+        }
+        let startGate = StartGate()
+
         let waitForExit: @Sendable () async throws -> Int32 = {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     process.terminationHandler = { proc in
+                        continuation.resume(returning: proc.terminationStatus)
+                    }
+                    guard startGate.tryStart() else {
                         outputPipe?.fileHandleForReading.readabilityHandler = nil
                         errorPipe?.fileHandleForReading.readabilityHandler = nil
-                        continuation.resume(returning: proc.terminationStatus)
+                        eofTracker.finishAll()
+                        process.terminationHandler = nil
+                        continuation.resume(throwing: CancellationError())
+                        return
                     }
                     do {
                         try process.run()
+                        if startGate.isCancelled() {
+                            terminateWithEscalation()
+                        }
                     } catch {
                         outputPipe?.fileHandleForReading.readabilityHandler = nil
                         errorPipe?.fileHandleForReading.readabilityHandler = nil
+                        eofTracker.finishAll()
                         process.terminationHandler = nil
                         continuation.resume(throwing: error)
                     }
                 }
             } onCancel: {
-                terminateWithEscalation()
+                if startGate.markCancelled() {
+                    terminateWithEscalation()
+                }
             }
         }
 
         let status: Int32
-        if let timeout {
-            status = try await withThrowingTaskGroup(of: Int32.self) { group in
-                group.addTask { try await waitForExit() }
-                group.addTask {
-                    try await Task.sleep(for: timeout)
-                    terminateWithEscalation()
-                    throw timeoutError?() ?? CancellationError()
+        do {
+            if let timeout {
+                status = try await withThrowingTaskGroup(of: Int32.self) { group in
+                    group.addTask { try await waitForExit() }
+                    group.addTask {
+                        try await Task.sleep(for: timeout)
+                        terminateWithEscalation()
+                        throw timeoutError?() ?? CancellationError()
+                    }
+                    guard let first = try await group.next() else {
+                        throw CancellationError()
+                    }
+                    group.cancelAll()
+                    return first
                 }
-                guard let first = try await group.next() else {
-                    throw CancellationError()
-                }
-                group.cancelAll()
-                return first
+            } else {
+                status = try await waitForExit()
             }
-        } else {
-            status = try await waitForExit()
+        } catch {
+            outputPipe?.fileHandleForReading.readabilityHandler = nil
+            errorPipe?.fileHandleForReading.readabilityHandler = nil
+            eofTracker.finishAll()
+            throw error
         }
 
-        // Drain any remaining buffered bytes after EOF.
-        if let outputPipe, let rest = try? outputPipe.fileHandleForReading.readToEnd(), !rest.isEmpty {
-            stdoutBuffer.append(rest)
-        }
-        if let errorPipe, let rest = try? errorPipe.fileHandleForReading.readToEnd(), !rest.isEmpty {
-            stderrBuffer.append(rest)
+        // Wait briefly for readabilityHandler callbacks to flush final buffered bytes through
+        // PipeBuffer's cap without mixing readToEnd() or blocking on inherited child FDs.
+        if pipeCount > 0 {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await eofTracker.waitUntilDone() }
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    eofTracker.finishAll()
+                }
+                _ = await group.next()
+                group.cancelAll()
+            }
+            outputPipe?.fileHandleForReading.readabilityHandler = nil
+            errorPipe?.fileHandleForReading.readabilityHandler = nil
         }
         return (status, stdoutBuffer.snapshot(), stderrBuffer.snapshot())
     }

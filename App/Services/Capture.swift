@@ -253,82 +253,140 @@ final class CaptureService: NSObject, Service {
             }
             captureSession.addOutput(photoOutput)
 
-            return try await withCheckedThrowingContinuation { continuation in
-                let delegateID = UUID()
-                let resumeGate = ResumeGate()
-                let resumeOnce: (Result<Value, Error>, (() async -> Void)?) async -> Void = {
-                    result,
-                    cleanup in
-                    guard await resumeGate.shouldResume() else { return }
-                    if let cleanup = cleanup {
-                        await cleanup()
+            final class CaptureCancelBox: @unchecked Sendable {
+                private let lock = NSLock()
+                private var cancelled = false
+                private var onCancelAction: (@Sendable () -> Void)?
+
+                func register(_ action: @escaping @Sendable () -> Void) -> Bool {
+                    let alreadyCancelled = lock.withLock { () -> Bool in
+                        if cancelled { return true }
+                        onCancelAction = action
+                        return false
                     }
-                    continuation.resume(with: result)
+                    return !alreadyCancelled
                 }
 
-                final class CaptureTaskBox: @unchecked Sendable {
-                    private let lock = NSLock()
-                    private var task: Task<Void, Never>?
-                    func set(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
-                    func cancel() { lock.withLock { task }?.cancel() }
+                func cancel() {
+                    let action = lock.withLock { () -> (@Sendable () -> Void)? in
+                        cancelled = true
+                        let a = onCancelAction
+                        onCancelAction = nil
+                        return a
+                    }
+                    action?()
                 }
-                let captureTaskBox = CaptureTaskBox()
-                let timeoutTask = Task {
-                    try await Task.sleep(for: .seconds(delay + 10))
-                    await resumeOnce(
-                        .failure(
-                            NSError(
-                                domain: "CaptureServiceError",
-                                code: 9,
-                                userInfo: [NSLocalizedDescriptionKey: "Camera capture timeout"]
-                            )
-                        ),
-                        {
-                            await MainActor.run {
-                                captureTaskBox.cancel()
-                                captureSession.stopRunning()
-                                self.activePhotoDelegates.removeValue(forKey: delegateID)
-                            }
+            }
+            let cancelBox = CaptureCancelBox()
+
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let delegateID = UUID()
+                    let resumeGate = ResumeGate()
+                    let resumeOnce: @Sendable (Result<Value, Error>, (@Sendable () async -> Void)?) async -> Void = {
+                        result,
+                        cleanup in
+                        guard await resumeGate.shouldResume() else { return }
+                        if let cleanup = cleanup {
+                            await cleanup()
                         }
-                    )
-                }
+                        continuation.resume(with: result)
+                    }
 
-                captureSession.startRunning()
-
-                captureTaskBox.set(
-                    Task { @MainActor in
-                        do {
-                            if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
-                        } catch {
-                            timeoutTask.cancel()
-                            captureSession.stopRunning()
-                            self.activePhotoDelegates.removeValue(forKey: delegateID)
-                            await resumeOnce(.failure(error), nil)
-                            return
-                        }
-
-                        let settings = AVCapturePhotoSettings()
-                        if photoOutput.supportedFlashModes.contains(flash.avFlashMode) {
-                            settings.flashMode = flash.avFlashMode
-                        }
-
-                        let delegate = PhotoCaptureDelegate(
-                            format: format,
-                            quality: quality,
-                            completion: { [weak self = self] result in
-                                Task { @MainActor in
-                                    timeoutTask.cancel()
+                    final class CaptureTaskBox: @unchecked Sendable {
+                        private let lock = NSLock()
+                        private var task: Task<Void, Never>?
+                        func set(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
+                        func cancel() { lock.withLock { task }?.cancel() }
+                    }
+                    let captureTaskBox = CaptureTaskBox()
+                    let timeoutTask = Task {
+                        try await Task.sleep(for: .seconds(delay + 10))
+                        await resumeOnce(
+                            .failure(
+                                NSError(
+                                    domain: "CaptureServiceError",
+                                    code: 9,
+                                    userInfo: [NSLocalizedDescriptionKey: "Camera capture timeout"]
+                                )
+                            ),
+                            {
+                                await MainActor.run {
+                                    captureTaskBox.cancel()
                                     captureSession.stopRunning()
-                                    self?.activePhotoDelegates.removeValue(forKey: delegateID)
-                                    await resumeOnce(result, nil)
+                                    self.activePhotoDelegates.removeValue(forKey: delegateID)
                                 }
                             }
                         )
-
-                        self.activePhotoDelegates[delegateID] = delegate
-                        photoOutput.capturePhoto(with: settings, delegate: delegate)
                     }
-                )
+
+                    guard
+                        cancelBox.register({
+                            timeoutTask.cancel()
+                            captureTaskBox.cancel()
+                            Task {
+                                await resumeOnce(
+                                    .failure(CancellationError()),
+                                    {
+                                        await MainActor.run {
+                                            captureSession.stopRunning()
+                                            self.activePhotoDelegates.removeValue(forKey: delegateID)
+                                        }
+                                    }
+                                )
+                            }
+                        })
+                    else {
+                        timeoutTask.cancel()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    captureSession.startRunning()
+
+                    captureTaskBox.set(
+                        Task { @MainActor in
+                            do {
+                                if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                            } catch {
+                                timeoutTask.cancel()
+                                captureSession.stopRunning()
+                                self.activePhotoDelegates.removeValue(forKey: delegateID)
+                                await resumeOnce(.failure(error), nil)
+                                return
+                            }
+                            guard !Task.isCancelled else {
+                                timeoutTask.cancel()
+                                captureSession.stopRunning()
+                                self.activePhotoDelegates.removeValue(forKey: delegateID)
+                                return
+                            }
+
+                            let settings = AVCapturePhotoSettings()
+                            if photoOutput.supportedFlashModes.contains(flash.avFlashMode) {
+                                settings.flashMode = flash.avFlashMode
+                            }
+
+                            let delegate = PhotoCaptureDelegate(
+                                format: format,
+                                quality: quality,
+                                completion: { [weak self = self] result in
+                                    Task { @MainActor in
+                                        timeoutTask.cancel()
+                                        captureSession.stopRunning()
+                                        self?.activePhotoDelegates.removeValue(forKey: delegateID)
+                                        await resumeOnce(result, nil)
+                                    }
+                                }
+                            )
+
+                            self.activePhotoDelegates[delegateID] = delegate
+                            photoOutput.capturePhoto(with: settings, delegate: delegate)
+                        }
+                    )
+                }
+            } onCancel: {
+                cancelBox.cancel()
             }
         }
 

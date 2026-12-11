@@ -421,9 +421,17 @@ struct NotesAttachmentTrash: Sendable {
     /// Whether a move of the note goes through iMCP: it has attachments, or the database can't be read to tell.
     /// A move that can't be checked is not left to the engine, whose scripting route is the one that loses them.
     private func movesAtRisk(_ note: String) async -> Bool {
-        guard let reference = try? NotesOrganizeInput.validatedNoteReference(note),
-            let resolved = try? await mapper.resolve(reference, kind: .note)
-        else { return false }
+        guard let reference = try? NotesOrganizeInput.validatedNoteReference(note) else { return false }
+        let resolved: NotesResolved
+        do {
+            resolved = try await mapper.resolve(reference, kind: .note)
+        } catch NotesWriteError.invalid(let message) where message.hasPrefix("no note has the ") {
+            // Definitely not a note (e.g. a folder UUID passed to notes_run move).
+            return false
+        } catch {
+            // Database unreadable or another lookup failure: fail closed so the engine's scripting move doesn't drop attachments.
+            return true
+        }
         guard let state = try? await attachmentGuard.reader.state(ofNote: resolved.scriptID) else { return true }
         return !state.contentRows.isEmpty
     }

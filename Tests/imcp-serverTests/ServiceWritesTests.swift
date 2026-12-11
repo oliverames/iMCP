@@ -499,12 +499,33 @@ final class ResultCardsTests: XCTestCase {
     func testRetiredEngineNamesGetNoCardOfTheirOwn() {
         // Retired engine tools are refused by EngineCatalog and never listed, so no widget config
         // can resolve them; a stray one gets the generic field list, never another tool's card.
-        for name in ["mail_doctor", "mail_capabilities", "mail_cli", "mail_run", "notes_fetch_image"] {
+        let retired = Set(EngineCatalog.retiredRemindersTools.keys)
+            .union(EngineCatalog.retiredNotesTools.keys)
+            .union(EngineCatalog.retiredMailTools.keys)
+        for name in retired {
             XCTAssertEqual(AppWidget.kind(forTool: name), "auto", name)
         }
         // Their native replacements keep their own kinds.
         XCTAssertEqual(AppWidget.kind(forTool: "mail_status"), "mail-checks")
         XCTAssertNil(AppWidget.kind(forTool: "notes_attachment_image"))
+    }
+
+    func testNotesDryRunWriteClassificationCoversOrganizeToolsAndFailsClosedOnConflicts() {
+        for tool in NotesOrganizeTools.dryRunWriteToolNames {
+            XCTAssertFalse(NotesPrivate.isWrite(tool: tool, arguments: ["dryRun": true]), tool)
+            XCTAssertFalse(NotesPrivate.isWrite(tool: tool, arguments: ["dry_run": true]), tool)
+            XCTAssertTrue(NotesPrivate.isWrite(tool: tool, arguments: [:]), tool)
+            XCTAssertTrue(
+                NotesPrivate.isWrite(tool: tool, arguments: ["dryRun": true, "dry_run": false]),
+                tool
+            )
+        }
+        XCTAssertTrue(
+            NotesPrivate.isWrite(tool: "notes_edit", arguments: ["dryRun": true, "dry_run": false])
+        )
+        XCTAssertTrue(
+            NotesPrivate.isWrite(tool: "notes_pin", arguments: ["dryRun": false, "dry_run": true])
+        )
     }
 
     func testPhoneResultTextFallsBackToStructuredContent() throws {

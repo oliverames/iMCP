@@ -1869,9 +1869,11 @@ enum NotesOrganizeTools {
                 try requireWriteAllowed(dryRun)
                 let resolved = try await requiredNote(in: arguments, mapper: mapper)
                 let id = resolved.scriptID
-                let folderIdentifierArgument = try string("folderIdentifier", in: arguments)
-                let folderIdentifierEngineArgument = try string("folder_identifier", in: arguments)
-                if let folderIdentifier = folderIdentifierArgument ?? folderIdentifierEngineArgument {
+                if let folderIdentifier = try aliasedString(
+                    ["folderIdentifier", "folder_identifier"],
+                    in: arguments,
+                    caseInsensitive: true
+                ) {
                     let current = try await fetchNote(id, runner: runner)
                     guard
                         await moveFolderMatches(

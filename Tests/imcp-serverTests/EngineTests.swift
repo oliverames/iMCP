@@ -1352,6 +1352,36 @@ final class EngineGuardTests: XCTestCase {
         let afterHidden = await opened.count
         XCTAssertEqual(afterHidden, 1)
     }
+
+    func testMigrateDisabledToolsSettlesHubSettingsStateWithoutBumpingStamp() throws {
+        let suite = "EngineTests.hubSettle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let legacyTools = try JSONEncoder().encode(Set(["mailctl_draft_create"]))
+        defaults.set(legacyTools, forKey: ToolNameMigration.disabledToolsKey)
+        var hubState = HubSettingsState()
+        hubState.values[ToolNameMigration.disabledToolsKey] = .some(SyncedSettings.encode(legacyTools))
+        hubState.stamps[ToolNameMigration.disabledToolsKey] = 1_000
+        defaults.set(try JSONEncoder().encode(hubState), forKey: HubSettingsState.defaultsKey)
+
+        let moved = ToolNameMigration.migrateDisabledTools(defaults: defaults)
+        XCTAssertEqual(moved, ["mailctl_draft_create": "mail_draft_create"])
+
+        let settledData = try XCTUnwrap(defaults.data(forKey: HubSettingsState.defaultsKey))
+        var settled = try JSONDecoder().decode(HubSettingsState.self, from: settledData)
+        XCTAssertEqual(settled.stamps[ToolNameMigration.disabledToolsKey], 1_000)
+        XCTAssertTrue(settled.unsent.isEmpty)
+
+        let currentLocal = try XCTUnwrap(defaults.data(forKey: ToolNameMigration.disabledToolsKey))
+        settled.recordLocal(
+            [ToolNameMigration.disabledToolsKey: SyncedSettings.encode(currentLocal)],
+            now: 5_000,
+            firstStamp: 1
+        )
+        XCTAssertEqual(settled.stamps[ToolNameMigration.disabledToolsKey], 1_000)
+        XCTAssertTrue(settled.unsent.isEmpty)
+    }
 }
 
 private actor OpenedLinks {

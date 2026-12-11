@@ -998,20 +998,6 @@ body {
     return card;
   }
 
-  function renderMailOutput(raw) {
-    const data = unwrap(raw);
-    if (!data || data.__error) return renderAuto(raw);
-    const text = typeof data.stdout === "string" ? data.stdout
-      : typeof data.output === "string" ? data.output
-      : typeof data.text === "string" ? data.text : "";
-    if (!text) return renderAuto(raw);
-    const card = el("article", "card mac reminders transcript");
-    const code = data.exitCode ?? data.exit_code ?? data.code;
-    card.append(header("Command Output", code == null ? "" : "exit " + code));
-    card.append(el("div", "ttext", text.replace(/\s+$/, "")));
-    return card;
-  }
-
   /* ════════ Messages ════════ */
   function renderMessagesChats(data) {
     const chats = graph(data).filter((c) => c && typeof c === "object");
@@ -1735,18 +1721,25 @@ body {
     // The auto card draws them properly; images get a count-only card and
     // never their base64.
     const op = toolArgs && toolArgs.operation;
-    if (op && op !== "list" && op !== "mentions") {
-      if (op === "images") {
-        const imgs = data && data.items && typeof data.items === "object" ? Object.keys(data.items) : [];
-        card.append(header("Images", count(imgs.length, "image", "images")));
-        return card;
-      }
-      return null;
+    const isImagesPayload = op === "images"
+      || (data && typeof data === "object" && !Array.isArray(data)
+        && data.items && typeof data.items === "object" && !Array.isArray(data.items));
+    if (isImagesPayload) {
+      const imgs = data && data.items && typeof data.items === "object" && !Array.isArray(data.items)
+        ? Object.keys(data.items) : [];
+      card.append(header("Images", count(imgs.length, "image", "images")));
+      return card;
     }
+    if (op && op !== "list" && op !== "mentions") return null;
     const notes = itemsOf(data).filter((n) => n && typeof n === "object");
     if (!notes.length) {
+      const listEnvelopeKeys = new Set([
+        "@context", "@type", "name", "numberOfItems", "itemListElement", "items", "notes",
+        "coverage", "query", "cursor", "nextCursor", "hasMore", "total", "count",
+        "view", "folder", "account", "truncated", "matched", "scanned",
+      ]);
       const carries = data && typeof data === "object" && Object.entries(data).some(([k, v]) =>
-        !["@context", "@type"].includes(k) && v != null && !(Array.isArray(v) && !v.length));
+        !listEnvelopeKeys.has(k) && v != null && !(Array.isArray(v) && !v.length));
       if (carries) return null;
       card.append(el("div", "empty", "No notes")); return card;
     }
@@ -2632,7 +2625,6 @@ body {
     "mail-message": renderMailMessage,
     "mail-draft": renderMailDraft,
     "mail-checks": renderMailChecks,
-    "mail-output": renderMailOutput,
     "messages-chats": renderMessagesChats,
     "messages-thread": renderMessagesThread,
     "messages-sent": renderMessageSent,

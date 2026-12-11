@@ -142,7 +142,7 @@ enum TailscalePolicyEdit {
                 index += 1
             } else if char == "/", index + 1 < chars.count, chars[index + 1] == "/" {
                 index += 2
-                while index < chars.count, chars[index] != "\n" {
+                while index < chars.count, !chars[index].isNewline {
                     index += 1
                 }
             } else if char == "/", index + 1 < chars.count, chars[index + 1] == "*" {
@@ -221,7 +221,7 @@ enum TailscalePolicyEdit {
                 index += 1
             } else if char == "/", index + 1 < chars.count, chars[index + 1] == "/" {
                 index += 2
-                while index < chars.count, chars[index] != "\n" { index += 1 }
+                while index < chars.count, !chars[index].isNewline { index += 1 }
             } else if char == "/", index + 1 < chars.count, chars[index + 1] == "*" {
                 index += 2
                 while index + 1 < chars.count, !(chars[index] == "*" && chars[index + 1] == "/") { index += 1 }
@@ -290,10 +290,8 @@ enum TailscalePolicyEdit {
             case .rightBrace, .rightBracket:
                 depth -= 1
             case .string("nodeAttrs") where depth == 1:
-                guard i + 2 < tokens.count,
-                    case .colon = tokens[i + 1].kind,
-                    case .leftBracket = tokens[i + 2].kind
-                else { return nil }
+                guard i + 1 < tokens.count, case .colon = tokens[i + 1].kind else { break }
+                guard i + 2 < tokens.count, case .leftBracket = tokens[i + 2].kind else { return nil }
                 // Find the matching closing bracket for this array.
                 var arrayDepth = 0
                 var closeIdx: Int?
@@ -577,7 +575,7 @@ struct TailscaleAPIClient: TailscalePolicyService {
     func replacePolicy(_ policy: Data, ifMatch etag: String) async throws {
         var request = URLRequest(url: Self.policyURL)
         request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/hujson", forHTTPHeaderField: "Content-Type")
         request.setValue(etag, forHTTPHeaderField: "If-Match")
         request.setValue("Bearer \(try await bearer())", forHTTPHeaderField: "Authorization")
         request.httpBody = policy

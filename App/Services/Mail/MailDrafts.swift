@@ -49,6 +49,8 @@ struct MailDecodedAttachment: Equatable {
     let name: String
     let data: Data
     let sha256: String
+    /// Original un-sanitized attachment name when carried from a source message, for carry reporting.
+    var sourceName: String? = nil
 
     var bytes: Int { data.count }
 
@@ -700,11 +702,18 @@ final class MailDraftRequestStore: @unchecked Sendable {
                 ]
             )
         }
-        defer { close(descriptor) }
+        var succeeded = false
+        defer {
+            close(descriptor)
+            if !succeeded {
+                unlink(url.path)
+            }
+        }
         try data.withUnsafeBytes { buffer in
             var written = 0
             while written < buffer.count {
                 let count = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: written), buffer.count - written)
+                if count < 0 && errno == EINTR { continue }
                 guard count > 0 else {
                     throw NSError(
                         domain: NSPOSIXErrorDomain,
@@ -715,6 +724,7 @@ final class MailDraftRequestStore: @unchecked Sendable {
                 written += count
             }
         }
+        succeeded = true
     }
 
     /// Records a finished call's result for replay. The claim on disk must be
@@ -1333,13 +1343,14 @@ enum MailDraftWrites {
             var remainingSlots = max(0, MailDraftBuilder.maximumAttachments - decoded.count)
             var remainingBytes = max(0, MailDraftBuilder.maximumTotalBytes - decoded.reduce(0) { $0 + $1.bytes })
             for originalAttachment in source.originalAttachments {
+                let reportKey = originalAttachment.sourceName ?? originalAttachment.name
                 if remainingSlots <= 0 {
-                    extraOriginalReasons[originalAttachment.name] =
+                    extraOriginalReasons[reportKey] =
                         "Re-attaching this file would exceed the \(MailDraftBuilder.maximumAttachments)-attachment limit."
                     continue
                 }
                 if originalAttachment.bytes > remainingBytes {
-                    extraOriginalReasons[originalAttachment.name] =
+                    extraOriginalReasons[reportKey] =
                         "Re-attaching this file would exceed the \(MailDraftBuilder.maximumTotalBytes)-byte total attachment limit."
                     continue
                 }
@@ -1348,7 +1359,32 @@ enum MailDraftWrites {
                 remainingBytes -= originalAttachment.bytes
             }
         }
-        let stagedAttachments = reattachedOriginals + decoded
+        // Deduplicate filenames across re-attached originals and caller attachments (case-insensitively on APFS)
+        // so staging never overwrites one file with another.
+        var usedStageNames: Set<String> = []
+        func uniqueStaged(_ items: [MailDecodedAttachment]) -> [MailDecodedAttachment] {
+            items.map { item in
+                var candidate = item.name
+                var suffix = 2
+                while usedStageNames.contains(candidate.lowercased()) {
+                    let stem = (item.name as NSString).deletingPathExtension
+                    let ext = (item.name as NSString).pathExtension
+                    candidate = ext.isEmpty || stem.isEmpty ? "\(item.name)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                    suffix += 1
+                }
+                usedStageNames.insert(candidate.lowercased())
+                guard candidate != item.name else { return item }
+                return MailDecodedAttachment(
+                    name: candidate,
+                    data: item.data,
+                    sha256: item.sha256,
+                    sourceName: item.sourceName
+                )
+            }
+        }
+        reattachedOriginals = uniqueStaged(reattachedOriginals)
+        let uniqueDecoded = uniqueStaged(decoded)
+        let stagedAttachments = reattachedOriginals + uniqueDecoded
 
         // Purge before staging, so this call's fresh folder can never be the
         // one a same-call purge removes; a concurrent call's in-flight folder
@@ -1421,15 +1457,24 @@ enum MailDraftWrites {
         // Per-file carry report for the original's attachments. When `setContent`
         // is true, downloaded originals were staged and re-attached above;
         // read-back confirms which arrived.
-        let reattachedByLowerName = Dictionary(
-            reattachedOriginals.map { ($0.name.lowercased(), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        var reattachedByLowerName: [String: [MailDecodedAttachment]] = [:]
+        for item in reattachedOriginals {
+            let key = (item.sourceName ?? item.name).lowercased()
+            reattachedByLowerName[key, default: []].append(item)
+        }
         var attachmentRows: [Value] = []
         var droppedOriginals: [String] = []
         for name in source.attachmentNames {
             if setContent {
-                if let reattached = reattachedByLowerName[name.lowercased()] {
+                let lookupKey = name.lowercased()
+                let reattached: MailDecodedAttachment?
+                if var list = reattachedByLowerName[lookupKey], !list.isEmpty {
+                    reattached = list.removeFirst()
+                    reattachedByLowerName[lookupKey] = list
+                } else {
+                    reattached = nil
+                }
+                if let reattached {
                     let carried = readBack.attachmentNames.contains(where: {
                         $0.lowercased() == reattached.name.lowercased()
                     })
@@ -1472,7 +1517,7 @@ enum MailDraftWrites {
                 ])
             }
         }
-        for item in decoded {
+        for item in uniqueDecoded {
             let carried = readBack.attachmentNames.contains(where: { $0.lowercased() == item.name.lowercased() })
             var row = item.reportValue.objectValue ?? [:]
             row["carried"] = .bool(carried)

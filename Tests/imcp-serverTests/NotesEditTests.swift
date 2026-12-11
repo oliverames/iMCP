@@ -2665,6 +2665,17 @@ final class NotesEditObjectTests: XCTestCase {
             ]),
             "invalid_drawing"
         )
+        // Valid line endpoints pass validation; out-of-range endpoints fail.
+        XCTAssertNil(
+            drawingCode([
+                "op": "insert_drawing",
+                "drawing": [
+                    "shapes": [
+                        ["shape": "line", "frame": [0, 0, 10, 10], "lineStart": [0, 0], "lineEnd": [10, 10]]
+                    ]
+                ],
+            ])
+        )
         XCTAssertEqual(
             drawingCode([
                 "op": "insert_drawing",

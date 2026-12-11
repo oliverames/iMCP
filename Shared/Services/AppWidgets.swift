@@ -95,31 +95,27 @@ enum AppWidget: String, CaseIterable, Sendable {
             "notes_edit", "notes_checklist", "notes_table", "notes_tags", "notes_pin", "notes_link",
             "notes_add_attachment":
             return "note"
-        case "mail_messages_search", "mail_inbox", "mail_search", "mail_recent", "mail_unread", "mail_flagged",
-            "mail_urgent", "mail_thread", "mail_drafts", "mail_follow_up", "mail_summaries",
+        case "mail_messages_search", "mail_inbox", "mail_thread", "mail_drafts", "mail_summaries",
             "mail_messages_flagged", "mail_messages_urgent", "mail_messages_follow_up",
             "mail_messages_in_mailbox", "mail_messages_high_impact", "mail_messages_send_later",
             "mail_messages_events", "mail_remind_me_list":
             return "mail-list"
-        case "mail_messages_read", "mail_show", "mail_body", "mail_info", "mail_headers", "mail_links",
-            "mail_unsubscribe_info", "mail_messages_headers", "mail_messages_body", "mail_messages_links",
-            "mail_messages_attachments", "mail_messages_unsubscribe_info":
+        case "mail_messages_read", "mail_show", "mail_info", "mail_messages_headers", "mail_messages_body",
+            "mail_messages_links", "mail_messages_attachments", "mail_messages_unsubscribe_info":
             return "mail-message"
         case "mail_draft_create", "mail_reply_draft", "mail_forward_draft": return "mail-draft"
-        // The retired engine names (`mail_doctor`, `mail_capabilities`, `mail_cli`, `mail_run`) have no case:
-        // EngineCatalog refuses them, and their native replacements draw their own cards (`mail_status` below).
+        // Retired engine names have no case: EngineCatalog refuses them, and their native replacements draw their own cards.
         case "mail_status", "mail_index_schema": return "mail-checks"
-        case "mail_rules", "mail_rules_list": return "collection:Rules"
-        case "mail_signatures", "mail_signatures_list": return "collection:Signatures"
-        case "mail_templates", "mail_templates_list": return "collection:Templates"
+        case "mail_rules_list": return "collection:Rules"
+        case "mail_signatures_list": return "collection:Signatures"
+        case "mail_templates_list": return "collection:Templates"
         case "mail_categories": return "collection:Categories"
-        case "mail_smart_mailboxes", "mail_smart_mailboxes_list": return "collection:Smart Mailboxes"
-        case "mail_attachments": return "collection:Attachments"
+        case "mail_smart_mailboxes_list": return "collection:Smart Mailboxes"
         case "mail_vips_list": return "collection:VIPs"
         case "mail_senders_list": return "collection:Senders"
         case "mail_businesses_list": return "collection:Businesses"
         case "mail_flags_list": return "collection:Flags"
-        case "mail_mailbox_create", "mail_mailboxes_create": return "done:Mailbox Created"
+        case "mail_mailboxes_create": return "done:Mailbox Created"
         case "maps_search", "maps_explore", "location_geocode": return "maps-places"
         case "maps_directions", "maps_eta": return "maps-trip"
         case "location_current", "device_location": return "location"
@@ -150,24 +146,23 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_folders": return "notes-folders"
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
-        case "mail_archive", "mail_move", "mail_flag", "mail_mark_read", "mail_rule_set_enabled",
-            "mail_template_save", "mail_template_delete", "mail_messages_open", "mail_messages_archive",
-            "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read":
+        case "mail_rule_set_enabled", "mail_template_save", "mail_template_delete", "mail_messages_open",
+            "mail_messages_archive", "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read":
             return "mail-change"
         case "weather_minute": return "weather-minute"
         case "homes_list": return "home-homes"
         case "rooms_list": return "home-rooms"
         case "scenes_list": return "home-scenes"
         case "shortcuts_folders": return "shortcut-folders"
-        case "mail_accounts", "mail_accounts_list": return "mail-accounts"
+        case "mail_accounts_list": return "mail-accounts"
         case "zones_list": return "home-zones"
         case "automations_list": return "home-automations"
         case "health_statistics": return "health-stats"
         case "workouts_fetch": return "workouts"
         case "health_fetch": return "health-samples"
         case "safari_bookmark_folders": return "safari-folders"
-        case "mail_stats", "mail_store_stats": return "mail-stats"
-        case "mail_mailboxes_list", "mail_mailboxes": return "mail-mailboxes"
+        case "mail_store_stats": return "mail-stats"
+        case "mail_mailboxes_list": return "mail-mailboxes"
         case "files_roots": return "files-roots"
         case "messages_tapback_types": return "messages-tapbacks"
         case "events_delete": return "done:Event Deleted"

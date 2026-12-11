@@ -759,7 +759,7 @@ final class RemindersService: Service {
                         "That list is not a Groceries list, so grocery categorization cannot apply. Nothing was created."
                 )
             }
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
 
             try await self.apply(arguments, to: reminder)
 
@@ -1045,7 +1045,7 @@ final class RemindersService: Service {
                             "Moving this reminder to another list must be its own change, with no other changes in the same call. Move it first, then make the other changes."
                     )
                 }
-                try self.reserveJournal(journal)
+                if let replay = try self.reserveJournal(journal) { return replay }
                 let before = await self.snapshotLines(reminder)
                 let cloned = try await RemindersPrivate.run(
                     tool: RemindersPrivate.cloneTool,
@@ -1100,7 +1100,7 @@ final class RemindersService: Service {
                 return result
             }
 
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             try await self.apply(arguments, to: reminder)
 
             if let targetList {
@@ -1204,7 +1204,7 @@ final class RemindersService: Service {
                 )
             }
 
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             try eventStore.remove(reminder, commit: true)
 
             return self.journaledResult(
@@ -1300,7 +1300,7 @@ final class RemindersService: Service {
             list.source = source
             if let color { list.cgColor = color }
 
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             try self.eventStore.saveCalendar(list, commit: true)
 
             // A list that a client just created is shared, so the client can use it,
@@ -1822,7 +1822,7 @@ final class RemindersService: Service {
             }
             let journal = try self.journalContext(tool: "reminders_complete", arguments: arguments)
             if let replay = journal.replay { return replay }
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             let batchResult = self.runBatch(
                 operation: completed ? "complete" : "uncomplete",
                 plan: plan,
@@ -1919,7 +1919,7 @@ final class RemindersService: Service {
             let plan = try Self.batchPlan(arguments["identifiers"])
             let journal = try self.journalContext(tool: "reminders_delete_batch", arguments: arguments)
             if let replay = journal.replay { return replay }
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             // Deletion uses its own store; see reminders_delete.
             let batchResult = self.runBatch(operation: "delete", plan: plan, store: EKEventStore()) {
                 store,
@@ -2080,7 +2080,7 @@ final class RemindersService: Service {
                 )
             }
             let newColor = try Self.colorChange(arguments["color"])
-            try self.reserveJournal(journal)
+            if let replay = try self.reserveJournal(journal) { return replay }
             let previousTitle = list.title
             let previousColor = list.cgColor
             if newTitle != nil || newColor != nil {
@@ -3501,17 +3501,20 @@ final class RemindersService: Service {
     }
 
     /// Writes the journal entry before the change runs, so a crash or timeout replays as uncertain.
-    private func reserveJournal(_ context: JournalContext) throws {
-        guard let operationID = context.operationID, let digest = context.digest else { return }
+    /// Returns a stored replay value if a racing call with the same `operation_id` finished first.
+    private func reserveJournal(_ context: JournalContext) throws -> Value? {
+        guard let operationID = context.operationID, let digest = context.digest else { return nil }
         switch try RemindersJournal.reserveIfAbsent(operationID: operationID, digest: digest) {
         case .miss:
-            return
+            return nil
+        case .replay(let result):
+            return try Value(jsonObject: result)
         case .conflict:
             throw RemindersInputError(
                 code: "operation_conflict",
                 message: "operation_id has already been used for a different change. Use a new operation_id."
             )
-        case .uncertain, .replay:
+        case .uncertain:
             throw RemindersInputError(
                 code: "operation_uncertain",
                 message:
@@ -4272,7 +4275,7 @@ final class RemindersService: Service {
             ])
         }
 
-        try reserveJournal(journal)
+        if let replay = try reserveJournal(journal) { return replay }
 
         var createdIds: [String] = []
         var createErrors: [[String: Any]] = []

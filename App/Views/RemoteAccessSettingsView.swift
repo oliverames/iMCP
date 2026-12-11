@@ -774,7 +774,7 @@ private struct TailscaleSignInSheet: View {
         .frame(width: 480)
         .onAppear {
             // Signing in starts with Tailscale and Funnel on; the checklist follows what's left to do.
-            if remote.remoteSelection != .funnel { remote.choose(.funnel) }
+            if remote.currentRemoteChoice != .funnel { remote.choose(.funnel) }
         }
     }
 }

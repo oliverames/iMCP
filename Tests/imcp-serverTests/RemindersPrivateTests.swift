@@ -1970,6 +1970,62 @@ final class RemindersPrivateTests: XCTestCase {
         ServiceWrites.setEnabled(false, serviceID: "RemindersService", defaults: defaults)
         XCTAssertNil(try properties(of: RemindersPrivateTools.tagsTool(defaults: defaults))["operation_id"])
     }
+
+    func testSmartListGateBlocksGetAndEditAndStripsSectionsAndManualOrder() async throws {
+        var selection = CalendarSelection()
+        selection.setSelected(false, for: lHidden)
+        let gate = ReminderListGate(
+            selection: selection,
+            canCheck: true,
+            lists: {
+                [
+                    .init(identifier: lShared, title: "Shared"),
+                    .init(identifier: lHidden, title: "Hidden"),
+                ]
+            },
+            listOfReminder: { _ in nil }
+        )
+        let hiddenFilter: [String: Any] = ["listId": lHidden]
+        let listReply: [String: Any] = [
+            "smartLists": [
+                ["id": "sl-hidden", "name": "Secret", "filter": hiddenFilter]
+            ]
+        ]
+        for mode in ["get", "edit"] {
+            do {
+                try await gate.check(
+                    RemindersPrivate.Request(
+                        action: "smart_lists",
+                        args: ["mode": mode, "smart_list_id": "sl-hidden"]
+                    ),
+                    performer: { _ in listReply }
+                )
+                XCTFail("expected list_not_shared for smart_lists \(mode)")
+            } catch {
+                XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared", mode)
+            }
+        }
+        do {
+            try await gate.check(
+                RemindersPrivate.Request(
+                    action: "smart_lists",
+                    args: ["mode": "edit", "smart_list_id": "sl-shared", "filter": hiddenFilter]
+                ),
+                performer: { _ in ["smartLists": []] }
+            )
+            XCTFail("expected list_not_shared for smart_lists edit with hidden filter")
+        } catch {
+            XCTAssertEqual((error as? RemindersInputError)?.code, "list_not_shared")
+        }
+        let filtered = gate.filter([
+            "smartList": ["id": "sl-hidden", "name": "Secret", "filter": hiddenFilter],
+            "sections": [["id": "sec-1", "name": "Private Section"]],
+            "manualOrder": [rHidden],
+        ])
+        XCTAssertTrue(filtered["smartList"] is NSNull)
+        XCTAssertNil(filtered["sections"])
+        XCTAssertNil(filtered["manualOrder"])
+    }
 }
 
 /// Answers every confirmation the same way and keeps what it was asked.

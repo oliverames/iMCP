@@ -239,8 +239,20 @@ final class PhoneConnection: ObservableObject {
         guard let current = credentials else {
             return MobileConfigApplyResponse(revision: 0, applied: false)
         }
+        func applyDomains() {
+            if let domains = configuration.features.domains, !domains.isEmpty {
+                let times = configuration.features.domainTimes ?? [:]
+                Task { await PhoneBackend.shared.applyDomainPreferences(domains, times: times) }
+            }
+        }
         guard let updated = current.applying(configuration) else {
-            return MobileConfigApplyResponse(revision: current.configuration?.revision ?? 0, applied: false)
+            let currentRevision = current.configuration?.revision ?? 0
+            // The welcome on reconnect saved this same revision before the Mac could read phone status;
+            // apply its domain preferences here (timestamp-guarded so newer local toggles stay intact).
+            if configuration.revision == currentRevision {
+                applyDomains()
+            }
+            return MobileConfigApplyResponse(revision: currentRevision, applied: false)
         }
         do {
             try updated.save()
@@ -249,10 +261,7 @@ final class PhoneConnection: ObservableObject {
             return MobileConfigApplyResponse(revision: current.configuration?.revision ?? 0, applied: false)
         }
         credentials = updated
-        if let domains = configuration.features.domains, !domains.isEmpty {
-            let times = configuration.features.domainTimes ?? [:]
-            Task { await PhoneBackend.shared.applyDomainPreferences(domains, times: times) }
-        }
+        applyDomains()
         return MobileConfigApplyResponse(revision: configuration.revision, applied: true)
     }
 

@@ -1423,4 +1423,9 @@ final class NotesTests: XCTestCase {
             }
         }
     }
+
+    func testFirstReadingsStripsAlternateReadingsWithCRLF() {
+        let crlf = "Hello world\r\n\tHelo world\r\nSecond line\r\n\tSecnd line\r\n"
+        XCTAssertEqual(firstReadings(of: crlf), "Hello world\nSecond line")
+    }
 }

@@ -347,7 +347,7 @@ private func labeledReadings(_ stored: String?, key: String, limit: Int) -> [Str
 /// Recognized text without the alternative readings that Notes stores after each line,
 /// on lines that start with a tab, and without surrounding whitespace.
 func firstReadings(of recognized: String) -> String {
-    recognized.split(separator: "\n", omittingEmptySubsequences: false)
+    recognized.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         .filter { !$0.hasPrefix("\t") }
         .joined(separator: "\n")
         .trimmingCharacters(in: .whitespacesAndNewlines)

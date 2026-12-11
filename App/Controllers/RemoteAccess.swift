@@ -654,7 +654,10 @@ actor RemoteAccessServer {
             }
         }
 
-        if !funnelConfigured {
+        let needsFunnelRetry =
+            configuration.funnelEnabled && tailscaleFunnelHost == nil && funnelEnableTask == nil
+            && status.funnelCapabilityGranted == true
+        if !funnelConfigured || needsFunnelRetry {
             funnelConfigured = true
             if configuration.funnelEnabled {
                 await startFunnel(node, generation: current)
@@ -674,6 +677,12 @@ actor RemoteAccessServer {
                 mobileWebSocketURL: tailscaleFunnelHost.map(FunnelPolicy.mobileWebSocketURL(host:))
             )
         )
+    }
+
+    /// Re-reads the live Tailscale node status right away, retrying Funnel if the tailnet now allows it.
+    func refreshStatusNow() async {
+        guard let node else { return }
+        await refresh(node, generation: generation)
     }
 
     // MARK: Public Loopback & Funnel
@@ -1197,6 +1206,11 @@ actor RemoteAccessServer {
         if let cloudflareHost { hosts.insert(cloudflareHost) }
         hosts.formUnion(cloudflareAliasHosts)
         return hosts
+    }
+
+    /// The primary public host to advertise for icons and origins, preferring the main Cloudflare host over per-node aliases.
+    var preferredPublicHost: String? {
+        cloudflareHost ?? tailscaleFunnelHost ?? cloudflareAliasHosts.sorted().first
     }
 
     /// Whether a normalized host is one that Cloudflare Tunnel serves.

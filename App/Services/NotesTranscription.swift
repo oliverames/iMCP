@@ -299,6 +299,14 @@ enum NotesTranscription {
             lock.unlock()
         }
 
+        func resume(returning value: T) {
+            lock.lock()
+            let stored = continuation
+            continuation = nil
+            lock.unlock()
+            stored?.resume(returning: value)
+        }
+
         func resume(throwing error: Error) {
             lock.lock()
             let stored = continuation
@@ -321,9 +329,9 @@ enum NotesTranscription {
                 contBox.store(continuation)
                 if gate.isClaimed {
                     // Cancelled (or timed out) before the continuation was
-                    // stored: the claim winner found nothing to resume, so
-                    // resume here, exactly once under the gate.
-                    continuation.resume(throwing: CancellationError())
+                    // stored: route through contBox so a concurrent onCancel
+                    // cannot resume the continuation twice.
+                    contBox.resume(throwing: CancellationError())
                     return
                 }
                 let work = Task {
@@ -331,12 +339,12 @@ enum NotesTranscription {
                         let value = try await operation()
                         if gate.claim() {
                             box.cancelAll()
-                            continuation.resume(returning: value)
+                            contBox.resume(returning: value)
                         }
                     } catch {
                         if gate.claim() {
                             box.cancelAll()
-                            continuation.resume(throwing: error)
+                            contBox.resume(throwing: error)
                         }
                     }
                 }
@@ -357,7 +365,7 @@ enum NotesTranscription {
                     }
                     if !Task.isCancelled, gate.claim() {
                         work.cancel()
-                        continuation.resume(
+                        contBox.resume(
                             throwing: Failure(
                                 code: "transcription_timeout",
                                 message: "transcription timed out after \(Int(seconds)) seconds"

@@ -858,6 +858,9 @@ final class ServerController: ObservableObject {
 
     func refreshRemoteMobileConfiguration() {
         applyRemoteAccessConfiguration()
+        if remoteAccessEnabled {
+            afterRemoteAccessConfiguration { await $0.refreshStatusNow() }
+        }
     }
 
     /// Debug captures of Settings draw the views only, so nothing connects to the network.
@@ -1780,7 +1783,7 @@ actor MCPConnectionManager {
             // Register handlers only after the user approves the connection.
             // The handlers get the client from the approval, not from anything said before it.
             let publicHost =
-                await parentManager.remoteAccess.publicHosts.sorted().first
+                await parentManager.preferredPublicHost()
                 ?? DevBootstrap.cloudflareHostname
             try await server.start(
                 transport: IdentityTransport(
@@ -1980,6 +1983,10 @@ actor ServerNetworkManager {
     private var disabledToolsLastGeneration = -1
 
     private var remoteAccessIfStarted: RemoteAccessServer?
+    /// The primary public host if remote access has started, without eagerly creating the server.
+    func preferredPublicHost() async -> String? {
+        await remoteAccessIfStarted?.preferredPublicHost
+    }
     /// The HTTP server for clients on other devices, created when first needed.
     var remoteAccess: RemoteAccessServer {
         if let remoteAccessIfStarted { return remoteAccessIfStarted }

@@ -1699,7 +1699,7 @@ final class MailIndexReader {
         } catch let error as MailIndexError where Self.isLockError(error) {
             let (snapshotDir, clonedURL) = try Self.createSnapshot(of: indexURL)
             do {
-                let opened = try Self.openAndValidate(at: clonedURL)
+                let opened = try Self.openAndValidate(at: clonedURL, allowRecovery: true)
                 self.connection = opened.connection
                 self.schema = opened.schema
                 self.isSnapshot = true
@@ -1714,17 +1714,31 @@ final class MailIndexReader {
     }
 
     private static func isLockError(_ error: MailIndexError) -> Bool {
-        guard case .indexNotReadable(let detail) = error else { return false }
-        let lowered = detail.lowercased()
-        return lowered.contains("locked") || lowered.contains("busy")
+        switch error {
+        case .databaseBusy:
+            return true
+        case .indexNotReadable(let detail):
+            let lowered = detail.lowercased()
+            return lowered.contains("locked") || lowered.contains("busy")
+                || lowered.contains("readonly") || lowered.contains("read-only")
+                || lowered.contains("unable to open")
+        default:
+            return false
+        }
     }
 
-    private static func openAndValidate(at url: URL) throws -> (connection: OpaquePointer, schema: MailIndexSchema) {
-        // Read-only URI, never immutable: that would skip the WAL and lose
-        // every write Mail has not checkpointed.
-        let uri = url.absoluteString + "?mode=ro"
+    private static func openAndValidate(
+        at url: URL,
+        allowRecovery: Bool = false
+    ) throws -> (connection: OpaquePointer, schema: MailIndexSchema) {
+        // Live Mail reads use a read-only URI (never immutable, which would skip
+        // the WAL). Private snapshots copied to temporaryDirectory without `-shm`
+        // open read-write so SQLite can recover the copied `-wal` into a private
+        // `-shm`, then immediately lock down with `PRAGMA query_only = ON`.
+        let uri = allowRecovery ? url.absoluteString : (url.absoluteString + "?mode=ro")
         var connection: OpaquePointer?
-        let flags = Int32(SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_URI)
+        let accessFlag = allowRecovery ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY
+        let flags = Int32(accessFlag | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_URI)
         let rc = sqlite3_open_v2(uri, &connection, flags, nil)
         guard rc == SQLITE_OK else {
             let message = connection.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
@@ -1736,6 +1750,11 @@ final class MailIndexReader {
         }
         sqlite3_busy_timeout(connection, 300)
         do {
+            if allowRecovery {
+                // Force WAL recovery before setting query_only so SQLite can build the
+                // private -shm index for the copied -wal without failing SQLITE_READONLY_RECOVERY.
+                _ = try rows(connection: connection, sql: "PRAGMA journal_mode", bindings: [])
+            }
             _ = try? rows(connection: connection, sql: "PRAGMA query_only = ON", bindings: [])
             let journal = try rows(
                 connection: connection,

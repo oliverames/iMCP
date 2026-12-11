@@ -100,7 +100,7 @@ final class OAuthTests: XCTestCase {
 
     // MARK: Redirect URIs
 
-    func testRedirectURIRules() {
+    func testRedirectURIRules() throws {
         for ok in [
             "https://claude.ai/cb", "http://localhost:3000/cb", "http://127.0.0.1:8080/cb", "http://[::1]:9/cb",
             "com.example.app:/callback", "com.example.app://oauth/callback", "io.github.some-app:/cb?x=1",
@@ -119,6 +119,25 @@ final class OAuthTests: XCTestCase {
         let authority = makeAuthority()
         XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: ["http://example.com/cb"]))
         XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: []))
+        // Gemini registers six redirect URIs across production/sandbox/test environments.
+        let geminiURIs = [
+            "https://oauth-redirect.googleusercontent.com/r/project-a",
+            "https://oauth-redirect-sandbox.googleusercontent.com/r/project-a",
+            "https://oauth-redirect-test.googleusercontent.com/r/project-a",
+            "https://oauth-redirect.googleusercontent.com/a/project-a",
+            "https://oauth-redirect-sandbox.googleusercontent.com/a/project-a",
+            "https://oauth-redirect-test.googleusercontent.com/a/project-a",
+        ]
+        let gemini = try authority.register(name: "Google", redirectURIs: geminiURIs)
+        XCTAssertEqual(gemini.redirectURIs, geminiURIs)
+        XCTAssertEqual(
+            KnownOAuthApp.match(redirectURI: geminiURIs[0], clientName: "Google")?.name,
+            "Gemini"
+        )
+        let tooMany = (0 ... OAuthAuthority.maximumRedirectURIs).map { "https://example.com/cb/\($0)" }
+        XCTAssertThrowsError(try authority.register(name: "x", redirectURIs: tooMany)) {
+            XCTAssertEqual(($0 as? OAuthError)?.code, "invalid_redirect_uri")
+        }
     }
 
     func testCustomSchemeRedirectShowsTheFullURIAndAWarning() throws {

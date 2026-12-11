@@ -2571,4 +2571,30 @@ final class MailReviewFixTests: XCTestCase {
         let lfEmlx = Data("\(lfRFC822.utf8.count)\n\(lfRFC822)".utf8)
         XCTAssertEqual(MailMimeParts.rawHeaderBlock(in: lfEmlx), "From: a@b.com\nSubject: Hi")
     }
+
+    func testMailMessageSnapshotIncludesSubjectPrefix() {
+        let row = MailIndexMessageRow(
+            dict: [
+                "id": MailIndexValue(kind: .integer(42)),
+                "mailbox": MailIndexValue(kind: .integer(1)),
+                "subject_text": MailIndexValue(kind: .text("Quarterly invoice")),
+                "subject_prefix": MailIndexValue(kind: .text("Re: ")),
+                "sender_address": MailIndexValue(kind: .text("alice@example.com")),
+                "date_received": MailIndexValue(kind: .double(1_700_000_000)),
+            ],
+            storeName: "V10"
+        )
+        let mailbox = MailMailboxSnapshot(
+            rowID: 1,
+            store: "V10",
+            name: "INBOX",
+            url: "imap://acc/INBOX",
+            role: .inbox,
+            accountID: "acc",
+            accountEmail: "me@example.com"
+        )
+        let snapshot = MailMessageSnapshot(row: row, mailboxRow: mailbox, versionURL: URL(fileURLWithPath: "/tmp/V10"))
+        XCTAssertEqual(snapshot.subjectText, "Re: Quarterly invoice")
+        XCTAssertTrue(MailWriteError.messageNotFound("gone").isProvablyNothing)
+    }
 }

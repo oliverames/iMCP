@@ -184,7 +184,7 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
         Tool(
             name: "mail_status",
             description:
-                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read, or read-write when the grant allows rule writes), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
+                "Report how native Mail reading stands, without reading any message: whether the Mail index is readable, the store name, the mailbox count when the index reads, the stored folder grant's access level (read-only), the macOS Full Disk Access and Mail Automation states read without prompting, and which native features (mailbox list, search views, Boolean query search with bounded body scan, inbox categories, drafts, message read/show/info, headers, body, links, attachment list, accounts and the Accounts4 records behind their grant, stats, rules, rule toggle, signatures, smart mailboxes, Remind Me, unsubscribe info, compose, writes) are available, with a reason for each that is not. This is iMCP+'s own answer to the engine's doctor, capabilities and permissions-status tools, which it replaces; it never raises the Automation prompt or opens Full Disk Access settings. Native Mail writes run through Apple Mail scripting under Mail's \"Allow tools that make changes\" setting and the macOS Automation permission. Flagged, threads, attachment fetch, urgent, follow-up, categories and generated summaries are read directly from the index tables when this store's schema records them, and say so when it does not. High-impact and send-later lists, one mailbox's messages, calendar events, the business and sender tables, and the store schema census are read directly too. There is deliberately no body search index to build, update or drop: body search runs on demand (bounded scans), and the report's bodyIndex feature says so.",
             inputSchema: .object(
                 properties: [:],
                 additionalProperties: false
@@ -5472,77 +5472,91 @@ final class MailService: NSObject, Service, NSOpenSavePanelDelegate, Sendable {
             }
             return (content, loaded.parts)
         }
-        var originalAttachments: [MailDecodedAttachment] = []
-        var originalAttachmentReasons: [String: String] = [:]
-        var attachmentNames: [String] = []
-        let entries: [MailAttachmentEntry] =
-            (try? withMailIndex { reader, _ in
-                guard let row = try reader.row(forRowID: snapshot.rowID) else { return [] }
-                return try self.attachmentEntries(reader: reader, row: row, parts: parts)
-            }) ?? []
-        if !entries.isEmpty {
-            var totalBytes = 0
-            for (index, entry) in entries.enumerated() {
-                let rawName = entry.name ?? "attachment \(index + 1)"
-                attachmentNames.append(rawName)
-                guard entry.downloaded, !entry.stub else {
-                    originalAttachmentReasons[rawName] =
-                        "This attachment is not downloaded locally, so it could not be re-attached."
-                    continue
-                }
-                let bytes: Data?
-                if let diskPath = entry.path {
-                    let loaded = MailAttachments.boundedData(
-                        diskPath,
-                        maxBytes: MailDraftBuilder.maximumFileBytes
-                    )
-                    if let tooLarge = loaded.tooLargeSize {
-                        originalAttachmentReasons[rawName] =
-                            "This attachment is \(tooLarge) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
-                        continue
+        let attachmentLoad:
+            (
+                hasEntries: Bool,
+                attachments: [MailDecodedAttachment],
+                reasons: [String: String],
+                names: [String]
+            ) =
+                (try? withMailIndex { reader, _ in
+                    guard let row = try reader.row(forRowID: snapshot.rowID) else {
+                        return (false, [], [:], [])
                     }
-                    bytes = loaded.data
-                } else if let part = entry.part {
-                    let payload = part.payload
-                    if payload.count > MailDraftBuilder.maximumFileBytes {
-                        originalAttachmentReasons[rawName] =
-                            "This attachment is \(payload.count) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
-                        continue
+                    let entries = try self.attachmentEntries(reader: reader, row: row, parts: parts)
+                    guard !entries.isEmpty else { return (false, [], [:], []) }
+                    var originalAttachments: [MailDecodedAttachment] = []
+                    var originalAttachmentReasons: [String: String] = [:]
+                    var attachmentNames: [String] = []
+                    var totalBytes = 0
+                    for (index, entry) in entries.enumerated() {
+                        let rawName = entry.name ?? "attachment \(index + 1)"
+                        attachmentNames.append(rawName)
+                        guard entry.downloaded, !entry.stub else {
+                            originalAttachmentReasons[rawName] =
+                                "This attachment is not downloaded locally, so it could not be re-attached."
+                            continue
+                        }
+                        let bytes: Data?
+                        if let diskPath = entry.path {
+                            let loaded = MailAttachments.boundedData(
+                                diskPath,
+                                maxBytes: MailDraftBuilder.maximumFileBytes
+                            )
+                            if let tooLarge = loaded.tooLargeSize {
+                                originalAttachmentReasons[rawName] =
+                                    "This attachment is \(tooLarge) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
+                                continue
+                            }
+                            bytes = loaded.data
+                        } else if let part = entry.part {
+                            if part.payloadCount > MailDraftBuilder.maximumFileBytes {
+                                originalAttachmentReasons[rawName] =
+                                    "This attachment is \(part.payloadCount) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
+                                continue
+                            }
+                            let payload = part.payload
+                            if payload.count > MailDraftBuilder.maximumFileBytes {
+                                originalAttachmentReasons[rawName] =
+                                    "This attachment is \(payload.count) bytes, over the \(MailDraftBuilder.maximumFileBytes)-byte per-attachment limit."
+                                continue
+                            }
+                            bytes = payload
+                        } else {
+                            bytes = nil
+                        }
+                        guard let data = bytes, !data.isEmpty else {
+                            originalAttachmentReasons[rawName] =
+                                "The local attachment bytes could not be read, so it could not be re-attached."
+                            continue
+                        }
+                        if totalBytes + data.count > MailDraftBuilder.maximumTotalBytes {
+                            originalAttachmentReasons[rawName] =
+                                "Re-attaching this file would exceed the \(MailDraftBuilder.maximumTotalBytes)-byte total attachment limit."
+                            continue
+                        }
+                        let safeName = MailDraftBuilder.safeName(rawName)
+                        totalBytes += data.count
+                        originalAttachments.append(
+                            MailDecodedAttachment(
+                                name: safeName,
+                                data: data,
+                                sha256: MailDigest.sha256Hex(data),
+                                sourceName: rawName
+                            )
+                        )
                     }
-                    bytes = payload
-                } else {
-                    bytes = nil
-                }
-                guard let data = bytes, !data.isEmpty else {
-                    originalAttachmentReasons[rawName] =
-                        "The local attachment bytes could not be read, so it could not be re-attached."
-                    continue
-                }
-                if totalBytes + data.count > MailDraftBuilder.maximumTotalBytes {
-                    originalAttachmentReasons[rawName] =
-                        "Re-attaching this file would exceed the \(MailDraftBuilder.maximumTotalBytes)-byte total attachment limit."
-                    continue
-                }
-                let safeName = MailDraftBuilder.safeName(rawName)
-                totalBytes += data.count
-                originalAttachments.append(
-                    MailDecodedAttachment(
-                        name: safeName,
-                        data: data,
-                        sha256: MailDigest.sha256Hex(data)
-                    )
-                )
-            }
-        }
+                    return (true, originalAttachments, originalAttachmentReasons, attachmentNames)
+                }) ?? (false, [], [:], [])
         let source =
-            entries.isEmpty
+            !attachmentLoad.hasEntries
             ? MailSourceContent(content: content)
             : MailSourceContent(
                 headers: content.headers.map { (name: $0.name, value: $0.value) },
                 body: content.body,
-                attachmentNames: attachmentNames,
-                originalAttachments: originalAttachments,
-                originalAttachmentReasons: originalAttachmentReasons
+                attachmentNames: attachmentLoad.names,
+                originalAttachments: attachmentLoad.attachments,
+                originalAttachmentReasons: attachmentLoad.reasons
             )
         let since = Date()
         return try await MailDraftWrites.forward(

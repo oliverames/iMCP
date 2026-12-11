@@ -443,7 +443,7 @@ enum MailScript {
         end normalizeMessageID
 
         on headerValue(src, headerName)
-            set result to ""
+            set collected to ""
             set collecting to false
             if src is missing value then return ""
             repeat with para in paragraphs of (src as text)
@@ -451,20 +451,20 @@ enum MailScript {
                 if para is "" then exit repeat
                 set firstChar to character 1 of para
                 if firstChar is " " or firstChar is tab then
-                    if collecting then set result to result & " " & my trimText(para)
+                    if collecting then set collected to collected & " " & my trimText(para)
                 else if para starts with headerName & ":" then
                     set collecting to true
                     set prefixLen to (count of headerName) + 1
                     if (count of para) > prefixLen then
-                        set result to my trimText(text (prefixLen + 1) thru -1 of para)
+                        set collected to my trimText(text (prefixLen + 1) thru -1 of para)
                     else
-                        set result to ""
+                        set collected to ""
                     end if
                 else
                     set collecting to false
                 end if
             end repeat
-            return result
+            return collected
         end headerValue
 
         on checkMessage(theMessage, expSubject, expSender, expYear, expMonth, expDay, expHour, expMinute, expSecond, expMessageID)
@@ -476,12 +476,16 @@ enum MailScript {
                 if foundSender is not expSender then set ok to false
                 try
                     set d to date received of theMessage
-                    if (year of d) is not (expYear as integer) then set ok to false
-                    if ((month of d) as integer) is not (expMonth as integer) then set ok to false
-                    if (day of d) is not (expDay as integer) then set ok to false
-                    if (hours of d) is not (expHour as integer) then set ok to false
-                    if (minutes of d) is not (expMinute as integer) then set ok to false
-                    if (seconds of d) is not (expSecond as integer) then set ok to false
+                    set expDate to current date
+                    set day of expDate to 1
+                    set year of expDate to (expYear as integer)
+                    set month of expDate to (expMonth as integer)
+                    set day of expDate to (expDay as integer)
+                    set hours of expDate to (expHour as integer)
+                    set minutes of expDate to (expMinute as integer)
+                    set seconds of expDate to (expSecond as integer)
+                    set diff to d - expDate
+                    if diff < -1 or diff > 1 then set ok to false
                 on error
                     set ok to false
                 end try
@@ -891,9 +895,9 @@ enum MailScript {
                             if address of r is exText then set end of doomed to r
                         end repeat
                     end try
-                    repeat with r in doomed
+                    repeat with i from (count of doomed) to 1 by -1
                         try
-                            delete r
+                            delete item i of doomed
                         end try
                     end repeat
                 end repeat

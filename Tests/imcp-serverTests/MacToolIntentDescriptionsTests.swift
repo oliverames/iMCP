@@ -11,37 +11,50 @@ final class MacToolIntentDescriptionsTests: XCTestCase {
     // intent or parameter must update these counts deliberately.
     private static let expectedIntentDescriptionCount = 23
     private static let expectedParameterDescriptionCount = 22
+    private static let expectedPropertyDescriptionCount = 7
 
     func testIntentAndParameterDescriptionsAvoidForbiddenWords() throws {
-        let directory = Self.repositoryRoot().appendingPathComponent("iOS/Intents")
+        let directory = Self.repositoryRoot().appendingPathComponent("iOS")
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: directory.path),
-            "Missing iOS/Intents directory at \(directory.path)"
+            "Missing iOS directory at \(directory.path)"
         )
-        let files = try FileManager.default.contentsOfDirectory(
+        let enumerator = FileManager.default.enumerator(
             at: directory,
             includingPropertiesForKeys: nil
         )
-        .filter { $0.pathExtension == "swift" }
-        .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        XCTAssertFalse(files.isEmpty, "No Swift sources found in iOS/Intents at \(directory.path)")
+        var files: [URL] = []
+        while let url = enumerator?.nextObject() as? URL {
+            if url.pathExtension == "swift" { files.append(url) }
+        }
+        files.sort { $0.path < $1.path }
+        XCTAssertFalse(files.isEmpty, "No Swift sources found in iOS at \(directory.path)")
 
         var intentDescriptions: [String] = []
+        var searchKeywords: [String] = []
         var parameterDescriptions: [String] = []
+        var propertyDescriptions: [String] = []
         var violations: [String] = []
         for file in files {
             let source = String(decoding: try Data(contentsOf: file), as: UTF8.self)
             let intents = Self.intentDescriptions(in: source)
-            let parameters = Self.parameterDescriptions(in: source)
+            let keywords = Self.intentSearchKeywords(in: source)
+            let parameters = Self.attributeDescriptions(named: "@Parameter(", in: source)
+            let properties = Self.attributeDescriptions(named: "@Property(", in: source)
             intentDescriptions.append(contentsOf: intents)
+            searchKeywords.append(contentsOf: keywords)
             parameterDescriptions.append(contentsOf: parameters)
-            for description in intents + parameters where Self.containsForbiddenWord(description) {
+            propertyDescriptions.append(contentsOf: properties)
+            for description in intents + keywords + parameters + properties
+            where Self.containsForbiddenWord(description) {
                 violations.append("\(file.lastPathComponent): \(description)")
             }
         }
 
         XCTAssertEqual(intentDescriptions.count, Self.expectedIntentDescriptionCount)
         XCTAssertEqual(parameterDescriptions.count, Self.expectedParameterDescriptionCount)
+        XCTAssertEqual(propertyDescriptions.count, Self.expectedPropertyDescriptionCount)
+        XCTAssertFalse(searchKeywords.isEmpty)
         XCTAssertTrue(
             violations.isEmpty,
             "Forbidden words in intent descriptions:\n" + violations.joined(separator: "\n")
@@ -123,10 +136,43 @@ final class MacToolIntentDescriptionsTests: XCTestCase {
         }
     }
 
-    static func parameterDescriptions(in source: String) -> [String] {
+    static func intentSearchKeywords(in source: String) -> [String] {
         let characters = Array(source)
-        return occurrences(of: "@Parameter(", in: characters).compactMap { start in
-            let open = start + "@Parameter(".count - 1
+        var keywords: [String] = []
+        for start in occurrences(of: "IntentDescription(", in: characters) {
+            let open = start + "IntentDescription(".count - 1
+            guard let close = matchingParen(in: characters, open: open) else { continue }
+            let segment = Array(characters[open ... close])
+            guard let kwStart = occurrences(of: "searchKeywords:", in: segment).first else { continue }
+            var index = kwStart + "searchKeywords:".count
+            while index < segment.count, segment[index] != "[", segment[index] != ")" { index += 1 }
+            guard index < segment.count, segment[index] == "[" else { continue }
+            index += 1
+            while index < segment.count, segment[index] != "]" {
+                if segment[index] == "\"" {
+                    if let literal = stringLiteral(in: segment, from: index) {
+                        keywords.append(literal)
+                    }
+                    index =
+                        isTripleQuote(in: segment, at: index)
+                        ? skippingTripleQuoted(in: segment, from: index)
+                        : skippingQuoted(in: segment, from: index)
+                } else {
+                    index += 1
+                }
+            }
+        }
+        return keywords
+    }
+
+    static func parameterDescriptions(in source: String) -> [String] {
+        attributeDescriptions(named: "@Parameter(", in: source)
+    }
+
+    static func attributeDescriptions(named attribute: String, in source: String) -> [String] {
+        let characters = Array(source)
+        return occurrences(of: attribute, in: characters).compactMap { start in
+            let open = start + attribute.count - 1
             guard let close = matchingParen(in: characters, open: open) else { return nil }
             let segment = Array(characters[open ... close])
             guard let descriptionStart = occurrences(of: "description:", in: segment).first else { return nil }
@@ -139,17 +185,36 @@ final class MacToolIntentDescriptionsTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    /// Finds occurrences of `needle` outside Swift comments and string literals.
     private static func occurrences(of needle: String, in characters: [Character]) -> [Int] {
         let needle = Array(needle)
         guard !needle.isEmpty, characters.count >= needle.count else { return [] }
         var found: [Int] = []
-        var start = 0
-        while start <= characters.count - needle.count {
-            if Array(characters[start ..< (start + needle.count)]) == needle {
-                found.append(start)
-                start += needle.count
+        var index = 0
+        while index < characters.count {
+            if characters[index] == "/", index + 1 < characters.count, characters[index + 1] == "/" {
+                index = skippingLineComment(in: characters, from: index)
+                continue
+            }
+            if characters[index] == "/", index + 1 < characters.count, characters[index + 1] == "*" {
+                index = skippingBlockComment(in: characters, from: index)
+                continue
+            }
+            if isTripleQuote(in: characters, at: index) {
+                index = skippingTripleQuoted(in: characters, from: index)
+                continue
+            }
+            if characters[index] == "\"" {
+                index = skippingQuoted(in: characters, from: index)
+                continue
+            }
+            if index <= characters.count - needle.count,
+                Array(characters[index ..< (index + needle.count)]) == needle
+            {
+                found.append(index)
+                index += needle.count
             } else {
-                start += 1
+                index += 1
             }
         }
         return found

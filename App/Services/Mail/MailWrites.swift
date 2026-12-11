@@ -95,7 +95,7 @@ enum MailWriteError: LocalizedError, CustomStringConvertible, Equatable {
     /// Mail was not running, user consent was required, or the script never compiled.
     var isProvablyNothing: Bool {
         switch self {
-        case .automationDenied, .mailNotRunning:
+        case .automationDenied, .mailNotRunning, .messageNotFound:
             return true
         case .scriptFailedNumber(let number, _):
             guard let number else { return true }
@@ -600,13 +600,24 @@ struct MailMessageSnapshot: Sendable, Equatable {
     }
 
     init(row: MailIndexMessageRow, mailboxRow: MailMailboxSnapshot, versionURL: URL) {
+        let fullSubject: String? =
+            switch (row.subjectPrefix, row.subject) {
+            case (let prefix?, let body?) where !prefix.isEmpty:
+                body.hasPrefix(prefix) ? body : prefix + body
+            case (_, let body?):
+                body
+            case (let prefix?, nil) where !prefix.isEmpty:
+                prefix
+            default:
+                nil
+            }
         self.init(
             envelopeID: row.idText,
             store: row.storeName,
             rowID: row.rowID,
             mailboxRowID: row.mailboxRowID ?? mailboxRow.rowID,
             mailboxURL: row.mailboxURL ?? mailboxRow.url,
-            subject: row.subject,
+            subject: fullSubject,
             sender: row.senderAddress,
             date: row.dateReceived ?? .distantPast,
             isRead: row.isRead ?? false,
