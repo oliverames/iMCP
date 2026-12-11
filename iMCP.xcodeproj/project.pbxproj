@@ -76,6 +76,7 @@
 		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
 		A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */; };
+		906260000000000000000011 /* MacToolIntentDescriptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */; };
 		ECF000000000000000000011 /* EngineCoverageConformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */; };
 		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
 		F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A700000000000000000010 /* NotesFixtureTests.swift */; };
@@ -439,6 +440,7 @@
 		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
 		A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineNeedsAppTests.swift; sourceTree = "<group>"; };
+		906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacToolIntentDescriptionsTests.swift; sourceTree = "<group>"; };
 		ECF000000000000000000010 /* EngineCoverageConformanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineCoverageConformanceTests.swift; sourceTree = "<group>"; };
 		NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesSharedSelectorProbeTests.swift; sourceTree = "<group>"; };
 		F1A700000000000000000010 /* NotesFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFixtureTests.swift; sourceTree = "<group>"; };
@@ -949,6 +951,7 @@
 				F1A000000000000000000020 /* MobileActivityAndTransportTests.swift */,
 				B2C4D6E80000000000000011 /* ../../Shared/Mobile/MobileConfiguration.swift */,
 				B2C4D6E80000000000000013 /* MobileConfigurationTests.swift */,
+				906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */,
 				F1B000000000000000000010 /* ../../Shared/Mobile/DevBootstrap.swift */,
 				F1B000000000000000000020 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift */,
 				CF94985E325A869657ADEA03 /* MobileOutboxTests.swift */,
@@ -1641,6 +1644,7 @@
 				F1A000000000000000000021 /* MobileActivityAndTransportTests.swift in Sources */,
 				B2C4D6E80000000000000012 /* ../../Shared/Mobile/MobileConfiguration.swift in Sources */,
 				B2C4D6E80000000000000014 /* MobileConfigurationTests.swift in Sources */,
+				906260000000000000000011 /* MacToolIntentDescriptionsTests.swift in Sources */,
 				F1B000000000000000000011 /* ../../Shared/Mobile/DevBootstrap.swift in Sources */,
 				F1B000000000000000000021 /* ../../Shared/Mobile/GeneratedBootstrapSecrets.swift in Sources */,
 				7976D430435CEB5885069EDC /* MobileOutboxTests.swift in Sources */,
