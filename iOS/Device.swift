@@ -31,27 +31,46 @@ final class UIDeviceBatteryProvider: BatteryStatusProviding, @unchecked Sendable
 
 /// Reads Focus with INFocusStatusCenter.
 ///
-/// iOS only reports Focus to an app that carries the Focus Status entitlement
-/// (`com.apple.developer.focus-status`). iOS.entitlements doesn't have it yet,
-/// so this reports why instead of guessing; adding the entitlement (and the
-/// provisioning profile to match) is what turns values on.
+/// Requires `NSFocusStatusUsageDescription` in Info.plist, the Communication
+/// Notifications capability (`com.apple.developer.usernotifications.communication`),
+/// and user authorization via `INFocusStatusCenter.default.requestAuthorization`.
 final class FocusStatusProvider: FocusStatusProviding, @unchecked Sendable {
-    private static let unavailableReason =
-        "Focus status isn't available to iMCP+. iOS requires the Focus Status entitlement, which this build doesn't carry, and Focus access can also be off in Settings > Apps > iMCP+."
+    func authorizationState() -> String {
+        switch INFocusStatusCenter.default.authorizationStatus {
+        case .authorized: return "authorized"
+        case .denied: return "denied"
+        case .restricted: return "restricted"
+        case .notDetermined: return "notDetermined"
+        @unknown default: return "unknown"
+        }
+    }
+
+    func requestAuthorization() async {
+        let center = INFocusStatusCenter.default
+        guard center.authorizationStatus == .notDetermined else { return }
+        await withCheckedContinuation { continuation in
+            center.requestAuthorization { _ in
+                continuation.resume()
+            }
+        }
+    }
 
     func focusReading() async -> FocusReading {
         let center = INFocusStatusCenter.default
-        let status = center.authorizationStatus
-        switch status {
+        switch center.authorizationStatus {
         case .authorized:
             guard let isFocused: Bool = center.focusStatus.isFocused else {
                 return .unavailable("Focus status is allowed, but iOS didn't report whether Focus is on.")
             }
             return isFocused ? .focused : .notFocused
         case .denied, .restricted:
-            return .unavailable(Self.unavailableReason)
+            return .unavailable(
+                "Focus access is off for iMCP+. Allow it in Settings > Apps > iMCP+ > Focus."
+            )
         case .notDetermined:
-            return .unavailable(Self.unavailableReason)
+            return .unavailable(
+                "Focus access hasn't been allowed yet. Tap Allow in Device Status, or turn Device off and back on."
+            )
         @unknown default:
             return .unavailable("Focus status isn't available in this version of iOS.")
         }
@@ -331,6 +350,7 @@ struct DevicePhoneService: PhoneService {
     let domain = MobileDomain.device
 
     private let logic: DeviceToolLogic
+    private let focusProvider: any FocusStatusProviding
     private let locationProvider: any LocationProviding
 
     init(
@@ -342,6 +362,7 @@ struct DevicePhoneService: PhoneService {
         )
     ) {
         self.logic = logic
+        focusProvider = logic.focus
         locationProvider = logic.location
     }
 
@@ -353,11 +374,12 @@ struct DevicePhoneService: PhoneService {
         await logic.status()
     }
 
-    /// Asks for Location (When In Use). Battery needs no permission and
-    /// Motion prompts on its first query, so a denial here doesn't keep the
-    /// service off; `device_location` then refuses with the reason.
+    /// Asks for Location (When In Use) and Focus access. Battery needs no
+    /// permission and Motion prompts on its first query, so a denial here
+    /// doesn't keep the service off; the tools report the reason instead.
     func requestAuthorization() async throws {
         await locationProvider.requestAuthorization()
+        await focusProvider.requestAuthorization()
     }
 
     func sync(into outbox: MobileOutbox, generation: Int) async throws {
@@ -414,6 +436,18 @@ struct DeviceStatusView: View {
                 Text("Device")
             }
             Section {
+                LabeledContent("Focus") {
+                    if details["focus_authorization"]?.stringValue == "notDetermined" {
+                        Button("Allow") {
+                            Task {
+                                await FocusStatusProvider().requestAuthorization()
+                                await refresh()
+                            }
+                        }
+                    } else {
+                        Text(authorizationText(details["focus_authorization"]?.stringValue, granted: "Allowed"))
+                    }
+                }
                 LabeledContent("Motion Activity") {
                     Text(authorizationText(details["motion_authorization"]?.stringValue, granted: "Allowed"))
                 }

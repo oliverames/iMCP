@@ -51,6 +51,8 @@
 	<string>iMCP+ needs access to provide event information to the MCP server.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>iMCP+ needs access to provide contact information to the MCP server.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>iMCP+ checks whether a Focus mode is active and sends that status to iMCP+ on your Mac for the AI apps you approve there.</string>
 	<key>NSHomeKitUsageDescription</key>
 	<string>iMCP+ uses HomeKit to inspect and organize your homes, accessories, scenes, and automations.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

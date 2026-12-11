@@ -14,9 +14,6 @@ import MCP
 //   payload path that haven't been designed or verified on a device.
 // - NFC: no com.apple.developer.nfc.readersession entitlement and no
 //   NFCReaderUsageDescription anywhere in the iOS target.
-// - Focus values: INFocusStatusCenter needs the Focus Status entitlement
-//   (com.apple.developer.focus-status), which iOS.entitlements doesn't carry,
-//   so device_status reports focus as unavailable until it is added.
 // - Continuous location: significant-change monitoring needs Always location
 //   authorization and the location background mode; neither is requested yet.
 //   Each sync still queues the newest fix it can take while the app is open.
@@ -62,7 +59,16 @@ protocol BatteryStatusProviding: Sendable {
 
 /// What the phone reads for the Focus half of `device_status`.
 protocol FocusStatusProviding: Sendable {
+    /// authorized, denied, restricted, or notDetermined.
+    func authorizationState() -> String
+    /// Asks for Focus access; returns at once once decided.
+    func requestAuthorization() async
     func focusReading() async -> FocusReading
+}
+
+extension FocusStatusProviding {
+    func authorizationState() -> String { "notDetermined" }
+    func requestAuthorization() async {}
 }
 
 /// Historical motion activity, as Core Motion reports it. iOS only.
@@ -172,6 +178,7 @@ struct DeviceToolLogic: Sendable {
             "battery_level_percent": reading.levelPercent.map { .int($0) } ?? .null,
             "battery_state": .string(reading.state.rawValue),
             "low_power_mode": .bool(reading.isLowPowerMode),
+            "focus_authorization": .string(self.focus.authorizationState()),
             "motion_authorization": .string(motion.motionAuthorization()),
             "location_authorization": .string(location.authorizationState()),
         ]

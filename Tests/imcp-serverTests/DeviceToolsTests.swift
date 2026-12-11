@@ -291,7 +291,19 @@ private struct FakeBattery: BatteryStatusProviding {
 
 private struct FakeFocus: FocusStatusProviding {
     let reading: FocusReading
-    init(_ reading: FocusReading) { self.reading = reading }
+    var authorization: String
+    init(_ reading: FocusReading, authorization: String? = nil) {
+        self.reading = reading
+        if let authorization {
+            self.authorization = authorization
+        } else {
+            switch reading {
+            case .focused, .notFocused: self.authorization = "authorized"
+            case .unavailable: self.authorization = "notDetermined"
+            }
+        }
+    }
+    func authorizationState() -> String { authorization }
     func focusReading() async -> FocusReading { reading }
 }
 
