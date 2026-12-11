@@ -1,3 +1,18 @@
+## 2026-12-11 - iOS Focus Status (#8), 2.0.0-beta.7 public Sparkle release, and build 48 deploys
+
+**What changed**:
+- **iOS Focus Status (#8)**: Added `NSFocusStatusUsageDescription` to `iOS/Info.plist`, added the Communication Notifications capability (`com.apple.developer.usernotifications.communication`) to `iOS/iOS.entitlements`, wired `INFocusStatusCenter.default.requestAuthorization` and authorization state reporting in `iOS/Device.swift` and `Shared/Mobile/DeviceTools.swift`, added an inline `Allow` button in `DeviceStatusView` for existing installs, and updated `Tests/imcp-serverTests/DeviceToolsTests.swift` (`df07580`).
+- **Public Sparkle release `2.0.0-beta.7` (build 48)**: Cut and published `2.0.0-beta.7` (`b0d3f4b`, tag `2.0.0-beta.7`) via `Scripts/release.sh local` + `publish` (dev bootstrap set aside and verified absent, 0 bundled engines, Catalyst Helper embedded, Apple notarization `45d77281-b963-49ac-bf4a-c9bc29e3cb1d` Accepted and stapled, signed Sparkle `appcast.xml` live at `releases/latest/download/appcast.xml`).
+
+**Verified**:
+- `DeviceToolsTests` pass; `iMCP.app` and `iMCP iOS.app` build 48 both pass `xcrun sirimetadataanalyzer --skip-embedded-apps` with 0 findings (23 intents / 21 tools, 2 entities).
+- Headless Chromium test of `App/Widgets/imcp-view.html` confirms long `reminders` (25 rows -> 15 visible + `Show 10 more`), `note` (clipped at 136 px + `Show more` -> expands to 666 px), and `mail-list` (25 rows -> 12 visible + `Show 13 more`) collapse and expand cleanly with 0 JS errors.
+- Live MacBook Pro logs confirm Spotlight Siri indexing (`Indexed 241 notes and 632 contacts in 2.7 s`), calm iPhone Health background sync (single 1-second syncs spaced ~8 minutes apart, zero connect/disconnect storms), local `location_current` and `mobile_status` tool calls via `imcp-server`, and both `macbook-pro` and `home-server` heartbeating `2.0.0-beta.7 (48)` on `https://imcp.dev`.
+
+**Deployed**: Built signed dev-bootstrap Mac Release build 48 (`EMBED_HOME_HELPER=YES HELPER_HOMEKIT=YES`, `Scripts/verify-install.sh` passed) and installed/relaunched on MacBook Pro first, then `home-server`. Archived and uploaded `iMCP iOS` `2.0.0` (build 48, dev bootstrap intact, `com.apple.developer.usernotifications.communication` signed) to TestFlight (`55e5a4e2-24b4-491f-9795-3cd726dcaa32`, `VALID`, `usesNonExemptEncryption=false`, `internalBuildState=IN_BETA_TESTING`), archive saved to `iMCP-backups/iMCP-ios-48.xcarchive`. Updated `#8` and `#13`.
+
+---
+
 ## 2026-12-11 - macOS 27.3 Siri tools (#55), iOS navigation fixes, upstream sync, and Envelope #11 rebase (build 47)
 
 **What changed**:
