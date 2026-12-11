@@ -612,7 +612,12 @@ final class EngineGuardTests: XCTestCase {
     func testEngineToolsTakeTheServicePrefixAndNoNameOfANativeTool() throws {
         let spec = try Self.reminders()
         XCTAssertEqual(spec.prefix, "reminders_")
-        let offered = Set(try XCTUnwrap(spec.formerNames).values)
+        // The names iMCP offered the Reminders engine's tools under after the rename.
+        let offered = Set(
+            ToolNameMigration.renames
+                .filter { $0.key.hasPrefix("remctl_") }
+                .values
+        )
         XCTAssertTrue(offered.allSatisfy { $0.hasPrefix("reminders_") })
         let native = Set(RemindersService().tools.map(\.name))
         XCTAssertEqual(offered.intersection(native), [])

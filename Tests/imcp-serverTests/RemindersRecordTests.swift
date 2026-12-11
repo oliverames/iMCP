@@ -377,7 +377,7 @@ final class RemindersRecordTests: XCTestCase {
     func testTheEngineViewsAreHiddenOnlyWhileTheirNativeReplacementCanAnswer() throws {
         let spec = try manifest()
         XCTAssertEqual(spec.publicName("flagged"), "reminders_flagged_numbered")
-        XCTAssertEqual(spec.formerNames?["remctl_flagged"], "reminders_flagged_numbered")
+        XCTAssertEqual(ToolNameMigration.renames["remctl_flagged"], "reminders_flagged_numbered")
         let covered = try XCTUnwrap(spec.covered)
         let views = ["today", "upcoming", "overdue", "flagged"].map { "reminders_\($0)_numbered" }
         // Stage A only: none of them is retired, because the daily_review and plan_week prompts call them.

@@ -91,8 +91,16 @@ final class EngineCoverageConformanceTests: XCTestCase {
         }
     }
 
-    /// The assembled engine descriptions, from `IMCP_ENGINES_DIR` or a sibling `engines/dist`.
-    private func specs() throws -> [EngineSpec] {
+    /// The manifest's `formerNames` map (former offered name to offered name), decoded here
+    /// rather than by `EngineSpec`: iMCP no longer carries former names in its engine model,
+    /// but the payload catalogs these tests read still key their tools by them.
+    private struct FormerNamesPeek: Decodable {
+        var formerNames: [String: String]?
+    }
+
+    /// The assembled engine descriptions, each with its manifest's `formerNames`, from
+    /// `IMCP_ENGINES_DIR` or a sibling `engines/dist`.
+    private func specs() throws -> [(spec: EngineSpec, formerNames: [String: String])] {
         let (directory, explicit) = try manifestDirectory()
         // Stamp-only dist: the assembly carries no engines, so there is nothing to conform.
         // Only an explicit directory can be stamp-only here (the sibling search above
@@ -116,17 +124,19 @@ final class EngineCoverageConformanceTests: XCTestCase {
                 }
                 throw XCTSkip("no assembled \(id) engine manifest at \(url.path)")
             }
-            let spec = try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
+            let data = try Data(contentsOf: url)
+            let spec = try JSONDecoder().decode(EngineSpec.self, from: data)
             XCTAssertEqual(spec.id, id, url.path)
-            return spec
+            let formerNames = try? JSONDecoder().decode(FormerNamesPeek.self, from: data)
+            return (spec, formerNames?.formerNames ?? [:])
         }
     }
 
     /// The engine tool names iMCP offers, as `EngineTests` computes them for the
     /// Reminders fixture: the current names behind `formerNames`, the `needsApp`
     /// keys, each variant's public names, and the command-line names.
-    private func offeredNames(in spec: EngineSpec) -> Set<String> {
-        var names = Set((spec.formerNames ?? [:]).values)
+    private func offeredNames(in spec: EngineSpec, formerNames: [String: String]) -> Set<String> {
+        var names = Set(formerNames.values)
         names.formUnion((spec.needsApp ?? [:]).keys)
         for variant in spec.variants ?? [] {
             for tool in variant.tools {
@@ -181,10 +191,10 @@ final class EngineCoverageConformanceTests: XCTestCase {
         let allSpecs = try specs()
         let native = nativeTools()
         var problems: [String] = []
-        for spec in allSpecs {
+        for (spec, formerNames) in allSpecs {
             let covered = spec.covered ?? []
             let retired = Set((spec.retired ?? []).map(\.tool))
-            let offered = offeredNames(in: spec)
+            let offered = offeredNames(in: spec, formerNames: formerNames)
             let nativeNames = Set((native[spec.id] ?? []).map(\.name))
             let legacy = legacyCoveredAliasesByEngine[spec.id] ?? []
 
@@ -233,12 +243,12 @@ final class EngineCoverageConformanceTests: XCTestCase {
 
     func testEveryEngineToolIsCoveredRetiredOrPinnedRemaining() throws {
         var problems: [String] = []
-        for spec in try specs() {
+        for (spec, formerNames) in try specs() {
             let covered = Set((spec.covered ?? []).map(\.tool))
             let retired = Set((spec.retired ?? []).map(\.tool))
             // The offered names, plus any covered or retired name the offered lists
             // have already dropped, so a stale entry still has to be classified.
-            let surface = offeredNames(in: spec).union(covered).union(retired)
+            let surface = offeredNames(in: spec, formerNames: formerNames).union(covered).union(retired)
             let remaining = surface.subtracting(covered).subtracting(retired)
             let pinned = remainingBlockersByEngine[spec.id] ?? [:]
             if !covered.isDisjoint(with: retired) {
@@ -268,7 +278,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
     func testEveryCoveringNativeToolHasAClosedObjectSchema() throws {
         let native = nativeTools()
         var problems: [String] = []
-        for spec in try specs() {
+        for (spec, _) in try specs() {
             let byName = nativeToolsByName(native[spec.id] ?? [], engine: spec.id)
             let referenced = Set((spec.covered ?? []).flatMap(\.by))
             for name in referenced.sorted() {
@@ -310,7 +320,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
     func testNoNativeToolNameEqualsAnUncoveredEngineToolName() throws {
         let native = nativeTools()
         var problems: [String] = []
-        for spec in try specs() {
+        for (spec, formerNames) in try specs() {
             let coveredBy: [String: [String]] = Dictionary(
                 (spec.covered ?? []).map { ($0.tool, $0.by) },
                 uniquingKeysWith: { first, _ in first }
@@ -318,7 +328,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
             let nativeNames = Set((native[spec.id] ?? []).map(\.name))
             // A same-name tool is allowed only when the engine tool is covered by
             // that very native tool (the mail_draft_create pattern from Tier D).
-            let offenders = nativeNames.intersection(offeredNames(in: spec)).filter { name in
+            let offenders = nativeNames.intersection(offeredNames(in: spec, formerNames: formerNames)).filter { name in
                 coveredBy[name]?.contains(name) != true
             }
             let pinned = pinnedNameCollisionsByEngine[spec.id] ?? []
@@ -952,7 +962,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
         var catalogs: [String: [String: EngineArguments]] = [:]
         var catalogTexts: [String: String] = [:]
         var catalogFromDist: [String: Bool] = [:]
-        for spec in allSpecs {
+        for (spec, formerNames) in allSpecs {
             guard let catalog = catalogText(engine: spec.id, distDirectory: distDirectory) else {
                 throw XCTSkip("no \(spec.id) catalog.py beside the manifests at \(distDirectory.path)")
             }
@@ -963,7 +973,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
             // catalogs use former names, mapped back through the manifest.
             var byPublicName: [String: EngineArguments] = [:]
             for (catalogName, args) in pythonCatalogArguments(text) {
-                byPublicName[spec.formerNames?[catalogName] ?? catalogName] = args
+                byPublicName[formerNames[catalogName] ?? catalogName] = args
             }
             catalogs[spec.id] = byPublicName
         }
@@ -980,7 +990,7 @@ final class EngineCoverageConformanceTests: XCTestCase {
         )
 
         var problems: [String] = []
-        for spec in allSpecs {
+        for (spec, _) in allSpecs {
             var engineSchemas = catalogs[spec.id] ?? [:]
             // The assembled notes_attach_file also takes revision_before
             // (review_tools.py replaces its schema); the payload catalog predates it.

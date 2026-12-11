@@ -178,9 +178,9 @@ final class RemindersEngineRetirementTests: XCTestCase {
         let covered = Dictionary(uniqueKeysWithValues: (spec.covered ?? []).map { ($0.tool, $0.by) })
         XCTAssertEqual(covered["reminders_geocode_address"], ["reminders_resolve_location"])
         XCTAssertEqual(covered["reminders_doctor"], ["reminders_status"])
-        // The engine names the old RemCTL tools by their former names.
-        XCTAssertEqual(spec.formerNames?["remctl_doctor"], "reminders_doctor")
-        XCTAssertEqual(spec.formerNames?["remctl_resolve_location"], "reminders_geocode_address")
+        // The old RemCTL names migrate to the names the engine offered for those tools.
+        XCTAssertEqual(ToolNameMigration.renames["remctl_doctor"], "reminders_doctor")
+        XCTAssertEqual(ToolNameMigration.renames["remctl_resolve_location"], "reminders_geocode_address")
         let native = Set(RemindersService().tools.map(\.name))
         XCTAssertTrue(native.isSuperset(of: ["reminders_status", "reminders_resolve_location", "reminders_show"]))
     }
