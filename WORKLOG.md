@@ -1,3 +1,11 @@
+## 2026-12-11 - Published 2.0.0-beta.6 (build 45), TestFlight build 45, and Mac installs
+
+**What changed**: Published `2.0.0-beta.6` (`d1d682f`, build 45, tag `2.0.0-beta.6`) to GitHub Releases and the Sparkle channel via `Scripts/release.sh local` + `publish` (no dev bootstrap, 0 engines, Helper embedded, notarization `c111c5cf-0486-487b-9427-25f366673ed3` accepted and stapled). Archived and uploaded `iMCP iOS` `2.0.0` (build 45, with dev bootstrap) to TestFlight (`59f22ae1-6a8d-4682-b638-03fd9810ab0d`) with What to Test notes. Built the signed `2.0.0-beta.6` (build 45) dev-bootstrap Release Mac app (`EMBED_HOME_HELPER=YES`), backed up the prior app on each Mac to `iMCP-before-2.0.0-beta.6-2026-12-11.app`, and installed and relaunched on MacBook Pro first, then `home-server`.
+
+**Verified**: `dist/iMCP.zip` (47,537,876 bytes) matches its `.sha256` asset; `codesign --verify --deep --strict` and `xcrun stapler validate` pass; live appcast at `releases/latest/download/appcast.xml` serves `2.0.0-beta.6` / build 45 (`https://github.com/oliverames/iMCP-plus/releases/tag/2.0.0-beta.6`); App Store Connect confirms TestFlight build 45 `VALID`, `usesNonExemptEncryption=false`, `internalBuildState=IN_BETA_TESTING`, and top build in internal group "Oliver"; `Scripts/verify-install.sh` passes on the dev-bootstrap Release build and both MacBook Pro and `home-server` are running `2.0.0-beta.6` (build 45).
+
+---
+
 ## 2026-12-11 - 24-hour review fixes and Gemini OAuth redirect URI support
 
 **What changed**: Reviewed all work completed over the past 24 hours across `iMCP`, `imcp-hub`, and `engines`, and fixed every verified finding plus Gemini's dynamic client registration failure (`invalid_redirect_uri` / "The Google redirect URL was rejected by the server").
