@@ -872,7 +872,13 @@ actor RemoteAccessServer {
         let hosts = publicHosts
         guard !hosts.isEmpty else {
             let reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            try? await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            do {
+                try await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            } catch {
+                log.error(
+                    "Couldn't send the 503 mobile upgrade reply: \(error.localizedDescription, privacy: .private)"
+                )
+            }
             await connection.close()
             return true
         }
@@ -891,7 +897,13 @@ actor RemoteAccessServer {
         )
         if validator.validate(request, context: context) != nil {
             let reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            try? await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            do {
+                try await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            } catch {
+                log.error(
+                    "Couldn't send the 403 mobile upgrade reply: \(error.localizedDescription, privacy: .private)"
+                )
+            }
             await connection.close()
             return true
         }
@@ -899,7 +911,13 @@ actor RemoteAccessServer {
             let clientKey = MobileWebSocketHandshake.header("Sec-WebSocket-Key", in: message.headers)
         else {
             let reply = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            try? await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            do {
+                try await connection.send(Data(reply.utf8), timeout: .seconds(5))
+            } catch {
+                log.error(
+                    "Couldn't send the 503 mobile upgrade reply: \(error.localizedDescription, privacy: .private)"
+                )
+            }
             await connection.close()
             return true
         }

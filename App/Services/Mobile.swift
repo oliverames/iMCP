@@ -1267,9 +1267,21 @@ actor MobileService: MobileBackend {
         guard let text = try? await link.call(MobileTools.statusTool, [:]),
             let status = try? JSONDecoder().decode(Value.self, from: Data(text.utf8))
         else { return nil }
-        let cache = try? openCache()
+        let cache: MobileCache?
+        do {
+            cache = try openCache()
+        } catch {
+            log.error("Couldn't open the mobile cache: \(error.localizedDescription, privacy: .private)")
+            cache = nil
+        }
         let previous = await cache?.phoneStatus()
-        try? await cache?.setPhoneStatus(status)
+        do {
+            try await cache?.setPhoneStatus(status)
+        } catch {
+            log.error(
+                "Couldn't save the phone status to the mobile cache: \(error.localizedDescription, privacy: .private)"
+            )
+        }
         recordPhonePreferences(from: status, previous: previous)
         return status
     }
