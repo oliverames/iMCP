@@ -8,6 +8,8 @@
 
 **Verified**: Both `iMCP.app` and `iMCP iOS.app` pass `xcrun sirimetadataanalyzer --skip-embedded-apps` with 0 findings (23 intents / 21 tools, 2 entities, compiled `Skills.skillsc`); macOS and iOS Debug builds succeed; 81/81 targeted `imcp-serverTests` pass (`MacToolIntentDescriptionsTests`, `SiriWritesTests`, `MacEntityParsingTests`, `ContactsTests`, `NotesTests`) and 179/179 merge tests pass; `swift format lint --strict` clean on all modified Swift files.
 
+**Deployed**: Built signed dev-bootstrap Mac Release build 47 (`EMBED_HOME_HELPER=YES`, `Scripts/verify-install.sh` passed, `sirimetadataanalyzer` 0 findings), backed up to `iMCP-before-mac-siri-2026-12-11.app` on each Mac, and installed/relaunched on MacBook Pro first, then `home-server`. Archived and uploaded `iMCP iOS` `2.0.0` (build 47, dev bootstrap intact, `sirimetadataanalyzer` 0 findings) to TestFlight (`209d8fd3-51ba-4b63-ad0c-f0115d598abd`, `VALID`, `usesNonExemptEncryption=false`, `internalBuildState=IN_BETA_TESTING`), saved archive to `iMCP-backups/iMCP-ios-47.xcarchive`, closed `#55`, and updated `#13`.
+
 ---
 
 ## 2026-12-11 - Audit follow-up fixes (#56-#62) and build 46
