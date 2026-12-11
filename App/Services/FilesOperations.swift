@@ -457,7 +457,7 @@ enum FilesOperations {
     ///   - maxHits: Reading stops once this many lines have matched.
     ///   - shouldStop: Asked between pieces. If it says yes, `completed` is false and the file was not read to its end.
     ///   - state: The search in progress. A file that can't be opened or read adds one to its `skipped` count.
-    static func lines(
+    private static func lines(
         in folder: FilesDirectory,
         named name: String,
         containing needle: String,
