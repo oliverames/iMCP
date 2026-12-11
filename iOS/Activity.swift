@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftUI
 
 /// Stores synced Mac tool-call activity events on the iPhone or iPad.
@@ -9,6 +10,8 @@ import SwiftUI
 final class PhoneActivityStore: ObservableObject {
     static let shared = PhoneActivityStore()
     nonisolated static let maxEvents = 500
+
+    private static let log = Logger(subsystem: "co.dododo.iMCP.iOS", category: "activity")
 
     private struct Snapshot: Codable {
         var events: [MobileActivityEvent]
@@ -92,12 +95,32 @@ final class PhoneActivityStore: ObservableObject {
             loaded = true
             return
         }
-        // Unreadable while locked: try again at the next save.
-        guard let data = try? Data(contentsOf: url) else { return }
+        // Unreadable while locked: try again at the next save. That refusal is the protection
+        // above at work, not a failure, so it isn't logged: `loaded` stays false and every sync
+        // the Mac pushes meanwhile would repeat it. Other read errors are logged.
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoPermission {
+            return
+        } catch {
+            Self.log.error(
+                "Couldn't read the saved activity history at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            return
+        }
         loaded = true
         // Files from earlier builds had the default protection.
         try? FileManager.default.setAttributes([.protectionKey: Self.protection], ofItemAtPath: url.path)
-        guard let snapshot = try? MobileCoding.decoder.decode(Snapshot.self, from: data) else { return }
+        let snapshot: Snapshot
+        do {
+            snapshot = try MobileCoding.decoder.decode(Snapshot.self, from: data)
+        } catch {
+            Self.log.error(
+                "Couldn't decode the saved activity history at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            return
+        }
         // Events that arrived before the history could be read come first, then the saved ones.
         highestAckedSequence = max(highestAckedSequence, snapshot.highestAckedSequence)
         clearedThroughSequence = max(clearedThroughSequence, snapshot.clearedThroughSequence)
@@ -128,8 +151,22 @@ final class PhoneActivityStore: ObservableObject {
             highestAckedSequence: highestAckedSequence,
             clearedThroughSequence: clearedThroughSequence
         )
-        guard let data = try? MobileCoding.encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        let data: Data
+        do {
+            data = try MobileCoding.encoder.encode(snapshot)
+        } catch {
+            Self.log.error(
+                "Couldn't encode the activity history to save at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            return
+        }
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch {
+            Self.log.error(
+                "Couldn't write the saved activity history at \(url.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+        }
     }
 }
 

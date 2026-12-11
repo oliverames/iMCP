@@ -909,6 +909,7 @@ actor RemoteAccessServer {
                 timeout: .seconds(5)
             )
         } catch {
+            log.error("Couldn't send the mobile handshake response: \(error.localizedDescription, privacy: .private)")
             await connection.close()
             return true
         }
@@ -1777,6 +1778,7 @@ final class HTTPServerConnection: @unchecked Sendable {
             try await connection.send(data, timeout: Self.sendTimeout)
             return true
         } catch {
+            log.error("Couldn't send to a remote client: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }

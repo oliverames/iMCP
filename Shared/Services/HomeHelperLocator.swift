@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import ServiceManagement
 
 /// Finds the iMCP Helper that goes with this iMCP and says what state its launch agent is in.
@@ -9,6 +10,8 @@ import ServiceManagement
 /// and a launch agent plist in `Contents/Library/LaunchAgents`,
 /// which iMCP registers with `SMAppService`.
 enum HomeHelperLocator {
+    private static let log = Logger.service("home")
+
     /// Where the agent stands, as Settings shows it.
     enum State: Equatable, Sendable {
         /// This build of iMCP has no helper, or no agent plist for it.
@@ -35,8 +38,28 @@ enum HomeHelperLocator {
     /// The Info.plist of the app at `url`.
     private static func info(at url: URL) -> [String: Any]? {
         let plist = url.appendingPathComponent("Contents/Info.plist")
-        guard let data = try? Data(contentsOf: plist) else { return nil }
-        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        let data: Data
+        do {
+            data = try Data(contentsOf: plist)
+        } catch let error as CocoaError
+            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        {
+            // No helper is bundled in this build, or the app isn't there: the `.notBundled` path, not a failure.
+            return nil
+        } catch {
+            log.error(
+                "Couldn't read the Info.plist of the app at \(plist.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            return nil
+        }
+        do {
+            return try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        } catch {
+            log.error(
+                "Couldn't parse the Info.plist of the app at \(plist.path, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
+            return nil
+        }
     }
 
     /// Whether the app at `url` declares itself as iMCP Helper.

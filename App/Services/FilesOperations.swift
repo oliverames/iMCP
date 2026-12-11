@@ -1,5 +1,8 @@
 import Foundation
 import MCP
+import OSLog
+
+private let log = Logger.service("files")
 
 /// What the Files tools do to the file system, once a path has been resolved.
 ///
@@ -295,6 +298,7 @@ enum FilesOperations {
         var truncated = false
         var timedOut = false
         var scanned = 0
+        var skipped = 0
         let limit: Int
         let deadline: Date
     }
@@ -333,6 +337,13 @@ enum FilesOperations {
             )
             if state.truncated || state.timedOut { break }
         }
+        // `skipped` counts the items that vanished and the files that couldn't be opened or read
+        // during the walk. It is reported once here, rather than logged per item.
+        if state.skipped > 0 {
+            log.warning(
+                "Search skipped \(state.skipped, privacy: .public) item(s) that vanished or couldn't be opened"
+            )
+        }
         return [
             "matches": .array(state.matches),
             "truncated": .bool(state.truncated),
@@ -351,7 +362,15 @@ enum FilesOperations {
         beforeOpening: (String) -> Void,
         state: inout SearchState
     ) {
-        guard let names = try? folder.entryNames(displayPath: displayPath) else { return }
+        let names: [String]
+        do {
+            names = try folder.entryNames(displayPath: displayPath)
+        } catch {
+            log.error(
+                "Couldn't list the folder \"\(displayPath, privacy: .private)\": \(error.localizedDescription, privacy: .private)"
+            )
+            return
+        }
         for name in names.sorted() {
             if state.truncated || state.timedOut { return }
             if now() > state.deadline || Task.isCancelled {
@@ -360,7 +379,10 @@ enum FilesOperations {
             }
             if !includeHidden, name.hasPrefix(".") { continue }
             if FilesAccess.isPhotosLibraryName(name) { continue }
-            guard let info = try? folder.status(of: name, displayPath: displayPath) else { continue }
+            guard let info = try? folder.status(of: name, displayPath: displayPath) else {
+                state.skipped += 1
+                continue
+            }
             state.scanned += 1
             let itemPath = displayPath + "/" + name
             let isDirectory = info.isDirectory
@@ -376,7 +398,8 @@ enum FilesOperations {
                             named: name,
                             containing: content,
                             maxHits: state.limit - state.matches.count + 1,
-                            shouldStop: { now() > state.deadline || Task.isCancelled }
+                            shouldStop: { now() > state.deadline || Task.isCancelled },
+                            state: &state
                         )
                         for hit in found.hits {
                             if state.matches.count >= state.limit {
@@ -409,7 +432,10 @@ enum FilesOperations {
             if isDirectory {
                 beforeOpening(name)
                 // A folder that became a link, or can't be opened, is skipped.
-                guard let child = try? folder.child(name, displayPath: itemPath) else { continue }
+                guard let child = try? folder.child(name, displayPath: itemPath) else {
+                    state.skipped += 1
+                    continue
+                }
                 walk(
                     child,
                     displayPath: itemPath,
@@ -430,22 +456,37 @@ enum FilesOperations {
     /// - Parameters:
     ///   - maxHits: Reading stops once this many lines have matched.
     ///   - shouldStop: Asked between pieces. If it says yes, `completed` is false and the file was not read to its end.
+    ///   - state: The search in progress. A file that can't be opened or read adds one to its `skipped` count.
     static func lines(
         in folder: FilesDirectory,
         named name: String,
         containing needle: String,
         maxHits: Int = .max,
-        shouldStop: () -> Bool = { false }
+        shouldStop: () -> Bool = { false },
+        state: inout SearchState
     ) -> (hits: [(line: Int, text: String)], completed: Bool) {
         guard let descriptor = try? folder.openFile(name, flags: O_RDONLY | O_NONBLOCK, displayPath: name) else {
+            state.skipped += 1
             return ([], true)
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = Darwin.stat()
-        guard fstat(descriptor, &info) == 0, info.isRegularFile,
-            let sample = try? handle.read(upToCount: 8192),
-            let detected = FilesText.detect(sample: sample, isWholeFile: Int(info.st_size) <= sample.count),
+        guard fstat(descriptor, &info) == 0 else {
+            state.skipped += 1
+            return ([], true)
+        }
+        // `openFile` already refused anything that isn't a regular file, so this is only a backstop.
+        guard info.isRegularFile else { return ([], true) }
+        let sample: Data
+        do {
+            // Nil at the end of an empty file is not a failure: it is a sample of no bytes.
+            sample = try handle.read(upToCount: 8192) ?? Data()
+        } catch {
+            state.skipped += 1
+            return ([], true)
+        }
+        guard let detected = FilesText.detect(sample: sample, isWholeFile: Int(info.st_size) <= sample.count),
             detected.encoding == .utf8 || detected.encoding == .windows1252
         else { return ([], true) }
 
@@ -455,7 +496,15 @@ enum FilesOperations {
             scanner.feed(data)
             if scanner.hits.count >= maxHits { return (scanner.hits, true) }
             if shouldStop() { return (scanner.hits, false) }
-            piece = autoreleasepool { try? handle.read(upToCount: FilesLimits.streamChunkBytes) }
+            do {
+                piece = try autoreleasepool { () throws -> Data? in
+                    try handle.read(upToCount: FilesLimits.streamChunkBytes)
+                }
+            } catch {
+                // A failed read ends this file, counted once here. Nil is the end of the file, not a failure.
+                state.skipped += 1
+                piece = nil
+            }
         }
         scanner.finish()
         return (scanner.hits, true)

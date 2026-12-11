@@ -17,6 +17,8 @@ struct MobileRemoteEndpoints: Equatable, Sendable {
 actor MobileActivityStore {
     static let maxEvents = 500
 
+    private static let log = Logger.service("mobile")
+
     private struct Snapshot: Codable {
         var nextSequence: Int64
         var events: [MobileActivityEvent]
@@ -34,13 +36,18 @@ actor MobileActivityStore {
         self.maxEvents = max(1, maxEvents)
         if FileManager.default.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
-            if let snapshot = try? MobileCoding.decoder.decode(Snapshot.self, from: data) {
+            do {
+                let snapshot = try MobileCoding.decoder.decode(Snapshot.self, from: data)
                 self.nextSequence = max(1, snapshot.nextSequence)
                 self.events = Array(snapshot.events.suffix(self.maxEvents))
                 self.ackedByDevice = snapshot.ackedByDevice
                 if let maxSeq = self.events.map(\.sequence).max(), self.nextSequence <= maxSeq {
                     self.nextSequence = maxSeq + 1
                 }
+            } catch {
+                Self.log.error(
+                    "Couldn't decode the mobile activity log: \(error.localizedDescription, privacy: .private)"
+                )
             }
         }
     }
@@ -101,8 +108,22 @@ actor MobileActivityStore {
 
     private func save() {
         let snapshot = Snapshot(nextSequence: nextSequence, events: events, ackedByDevice: ackedByDevice)
-        guard let data = try? MobileCoding.encoder.encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
+        let data: Data
+        do {
+            data = try MobileCoding.encoder.encode(snapshot)
+        } catch {
+            Self.log.error(
+                "Couldn't encode the mobile activity log: \(error.localizedDescription, privacy: .private)"
+            )
+            return
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            Self.log.error(
+                "Couldn't write the mobile activity log: \(error.localizedDescription, privacy: .private)"
+            )
+        }
     }
 }
 
@@ -419,8 +440,19 @@ actor MobileService: MobileBackend {
 
     var cacheID: String {
         get async {
-            guard let cache = try? openCache() else { return "" }
-            return (try? await cache.cacheID()) ?? ""
+            let cache: MobileCache
+            do {
+                cache = try openCache()
+            } catch {
+                log.error("Couldn't open the mobile cache: \(error.localizedDescription, privacy: .private)")
+                return ""
+            }
+            do {
+                return try await cache.cacheID()
+            } catch {
+                log.error("Couldn't read the mobile cache ID: \(error.localizedDescription, privacy: .private)")
+                return ""
+            }
         }
     }
 
@@ -432,7 +464,13 @@ actor MobileService: MobileBackend {
     }
 
     func syncedAt(_ domain: MobileDomain) async -> Date? {
-        guard let cache = try? openCache() else { return nil }
+        let cache: MobileCache
+        do {
+            cache = try openCache()
+        } catch {
+            log.error("Couldn't open the mobile cache: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
         return await cache.syncedAt(domain)
     }
 
@@ -1328,7 +1366,13 @@ actor MobileService: MobileBackend {
 
     /// Records a tool call in the Mac's activity history and pushes it to the connected phone.
     func recordActivity(_ event: MobileActivityEvent) async {
-        guard let store = try? openActivityStore() else { return }
+        let store: MobileActivityStore
+        do {
+            store = try openActivityStore()
+        } catch {
+            log.error("Couldn't open the mobile activity store: \(error.localizedDescription, privacy: .private)")
+            return
+        }
         _ = await store.record(event)
         if let link {
             await syncActivity(link)
@@ -1336,7 +1380,13 @@ actor MobileService: MobileBackend {
     }
 
     func activityEvents() async -> [MobileActivityEvent] {
-        guard let store = try? openActivityStore() else { return [] }
+        let store: MobileActivityStore
+        do {
+            store = try openActivityStore()
+        } catch {
+            log.error("Couldn't open the mobile activity store: \(error.localizedDescription, privacy: .private)")
+            return []
+        }
         return await store.allEvents()
     }
 
@@ -1344,7 +1394,13 @@ actor MobileService: MobileBackend {
     func syncActivity(_ link: any MobilePeerLink) async {
         guard currentState.features.activityHistory else { return }
         // Open the store from disk: after a relaunch it holds events that no phone has received yet.
-        guard let store = try? openActivityStore() else { return }
+        let store: MobileActivityStore
+        do {
+            store = try openActivityStore()
+        } catch {
+            log.error("Couldn't open the mobile activity store: \(error.localizedDescription, privacy: .private)")
+            return
+        }
         if syncingActivity {
             needsActivitySync = true
             return
@@ -1546,7 +1602,13 @@ actor MobileService: MobileBackend {
 
     /// The phone's last reported status, from the cache.
     private func cachedPhoneStatus() async -> Value? {
-        guard let cache = try? openCache() else { return nil }
+        let cache: MobileCache
+        do {
+            cache = try openCache()
+        } catch {
+            log.error("Couldn't open the mobile cache: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
         return await cache.phoneStatus()
     }
 
@@ -1566,8 +1628,20 @@ actor MobileService: MobileBackend {
 
     /// The last location fix the phone sent, for `location_current` while it is away.
     private func cachedLocationPayload() async -> Value? {
-        guard let cache = try? openCache() else { return nil }
-        guard let rows = try? await cache.records(.locationFix, limit: 1) else { return nil }
+        let cache: MobileCache
+        do {
+            cache = try openCache()
+        } catch {
+            log.error("Couldn't open the mobile cache: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+        let rows: [MobileCache.Row]
+        do {
+            rows = try await cache.records(.locationFix, limit: 1)
+        } catch {
+            log.error("Couldn't read the cached location fix: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
         return rows.first?.payload
     }
 
