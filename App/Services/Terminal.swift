@@ -523,7 +523,7 @@ final class TerminalService: Service {
         return Tool(
             name: definition.toolName,
             description: description,
-            inputSchema: EngineCatalog.schema(from: schema),
+            inputSchema: Self.inputSchema(from: schema),
             rawInputSchema: schema,
             annotations: .init(
                 title: definition.name,
@@ -535,6 +535,13 @@ final class TerminalService: Service {
         ) { [self] values in
             try await run(definition, command: command, values: values, readOnly: readOnly)
         }
+    }
+
+    private static func inputSchema(from raw: Value) -> JSONSchema {
+        guard let data = try? JSONEncoder().encode(raw),
+            let schema = try? JSONDecoder().decode(JSONSchema.self, from: data)
+        else { return .object(properties: [:]) }
+        return schema
     }
 
     private func run(

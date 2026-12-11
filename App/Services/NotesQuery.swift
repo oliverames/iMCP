@@ -1937,35 +1937,14 @@ func noteImageByteLimit(original: Bool, requested: Int?) -> Int {
 /// permissions — the window a write-then-chmod leaves store files readable
 /// by other local accounts. (The template store's pattern.)
 func writeAtomicallyPrivate(_ data: Data, to url: URL) throws {
-    let directory = url.deletingLastPathComponent()
-    try FileManager.default.createDirectory(
-        at: directory,
-        withIntermediateDirectories: true,
-        attributes: [.posixPermissions: 0o700]
-    )
-    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-    let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-    do {
-        try data.write(to: temporary)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        guard rename(temporary.path, url.path) == 0 else {
-            throw NSError(
-                domain: NSCocoaErrorDomain,
-                code: NSFileWriteUnknownError,
-                userInfo: [NSLocalizedDescriptionKey: "could not replace \(url.lastPathComponent)"]
-            )
-        }
-    } catch {
-        try? FileManager.default.removeItem(at: temporary)
-        throw error
-    }
+    try JournalStorage.writeAtomicallyPrivate(data, to: url)
 }
 
 /// The size of a local store file, or nil when it cannot be stat'ed. Store
 /// loaders refuse past a cap instead of loading a damaged or hostile file
 /// whole.
 func localStoreFileSize(_ url: URL) -> Int? {
-    (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+    JournalStorage.fileSize(at: url)
 }
 
 /// The byte limit `notes_attachment_bytes` applies when the caller asks for none:

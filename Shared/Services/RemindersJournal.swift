@@ -1,5 +1,59 @@
 import CryptoKit
+import Darwin
 import Foundation
+
+/// Shared file-storage and ID-validation utilities for operation-ID journals and private local stores.
+enum JournalStorage {
+    static let defaultMaximumFileBytes = 16 * 1024 * 1024
+
+    /// Operation IDs are 12 to 128 ASCII letters, digits, `-`, or `_`.
+    static func isValidOperationID(_ id: String) -> Bool {
+        guard (12 ... 128).contains(id.count) else { return false }
+        return id.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+        }
+    }
+
+    /// Returns the file's byte size, or `nil` when it cannot be stat'ed.
+    static func fileSize(at url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+    }
+
+    /// Reads a file only if its size does not exceed `maximumBytes`, returning `nil` otherwise.
+    static func readBounded(at url: URL, maximumBytes: Int = defaultMaximumFileBytes) -> Data? {
+        guard let size = fileSize(at: url), size <= maximumBytes,
+            let data = try? Data(contentsOf: url),
+            data.count <= maximumBytes
+        else { return nil }
+        return data
+    }
+
+    /// Writes `data` atomically inside a 0700 directory as a 0600 file before renaming into place.
+    static func writeAtomicallyPrivate(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: temporary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            guard rename(temporary.path, url.path) == 0 else {
+                throw NSError(
+                    domain: NSCocoaErrorDomain,
+                    code: NSFileWriteUnknownError,
+                    userInfo: [NSLocalizedDescriptionKey: "could not replace \(url.lastPathComponent)"]
+                )
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+}
 
 /// An at-most-once journal for reminder writes, keyed by a caller-supplied
 /// operation id. The write path reserves the id (with a digest of the tool
@@ -23,10 +77,7 @@ enum RemindersJournal {
 
     /// Operation ids are 12 to 128 characters of letters, digits, `-`, `_`.
     static func operationIDValid(_ id: String) -> Bool {
-        guard (12 ... 128).contains(id.count) else { return false }
-        return id.allSatisfy {
-            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
-        }
+        JournalStorage.isValidOperationID(id)
     }
 
     /// SHA-256 hex (lowercase) of the canonical JSON (sorted keys) of
@@ -147,8 +198,7 @@ enum RemindersJournal {
         {
             return [:]
         }
-        guard let data = try? Data(contentsOf: url),
-            data.count <= maximumFileBytes,
+        guard let data = JournalStorage.readBounded(at: url, maximumBytes: maximumFileBytes),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
         var entries: [String: [String: Any]] = [:]
@@ -161,30 +211,11 @@ enum RemindersJournal {
     }
 
     private static func save(_ entries: [String: [String: Any]]) throws {
-        let directory = directoryURL()
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
         let data = try JSONSerialization.data(
             withJSONObject: entries,
             options: [.sortedKeys, .prettyPrinted]
         )
-        let destination = fileURL
-        let temporary = directory.appendingPathComponent("operations-\(UUID().uuidString).tmp")
-        try data.write(to: temporary)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
-        do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
-            } else {
-                try FileManager.default.moveItem(at: temporary, to: destination)
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            throw error
-        }
+        try JournalStorage.writeAtomicallyPrivate(data, to: fileURL)
     }
 
     /// Drops the oldest entries by `storedAt` (missing counts as oldest)

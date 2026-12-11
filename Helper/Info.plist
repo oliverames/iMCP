@@ -13,11 +13,5 @@
     <true/>
     <key>NSAppleEventsUsageDescription</key>
     <string>iMCP+ Helper runs the Terminal and Voice Memos tools that you allow in iMCP+.</string>
-    <key>NSContactsUsageDescription</key>
-    <string>iMCP+ Helper looks up the person that a reminder waits for you to message.</string>
-    <key>NSRemindersFullAccessUsageDescription</key>
-    <string>iMCP+ Helper reads and changes your reminders for the tools that you allow in iMCP+.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>iMCP+ Helper transcribes recordings in your notes on this Mac.</string>
 </dict>
 </plist>

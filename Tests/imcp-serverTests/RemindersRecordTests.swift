@@ -363,42 +363,6 @@ final class RemindersRecordTests: XCTestCase {
         XCTAssertEqual(rows?.map { $0["tag"] as? String }, ["a"])
     }
 
-    // MARK: - The engine's views
-
-    private func manifest() throws -> EngineSpec {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let data = try Data(
-            contentsOf: root.appendingPathComponent("Tests/imcp-serverTests/Fixtures/reminders-engine.json")
-        )
-        return try JSONDecoder().decode(EngineSpec.self, from: data)
-    }
-
-    func testTheEngineViewsAreHiddenOnlyWhileTheirNativeReplacementCanAnswer() throws {
-        let spec = try manifest()
-        XCTAssertEqual(spec.publicName("flagged"), "reminders_flagged_numbered")
-        XCTAssertEqual(ToolNameMigration.renames["remctl_flagged"], "reminders_flagged_numbered")
-        let covered = try XCTUnwrap(spec.covered)
-        let views = ["today", "upcoming", "overdue", "flagged"].map { "reminders_\($0)_numbered" }
-        // Stage A only: none of them is retired, because the daily_review and plan_week prompts call them.
-        XCTAssertTrue(Set(spec.retired?.map(\.tool) ?? []).isDisjoint(with: views))
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RemindersRecordTests.\(UUID().uuidString)"))
-        var surface = EngineSurface()
-        surface.covered = covered
-        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
-        let catalog = EngineCatalog(bundled: ["reminders"], defaults: defaults)
-        let offered = Set(covered.flatMap(\.by))
-        defaults.set(true, forKey: RemindersPrivate.settingKey)
-        let on = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: defaults))
-        XCTAssertTrue(Set(views).isSubset(of: on))
-        // With the private features off the engine's views come back, because they carry tags and flags.
-        defaults.set(false, forKey: RemindersPrivate.settingKey)
-        let off = catalog.coveredTools(by: RemindersPrivate.coveringTools(among: offered, defaults: defaults))
-        XCTAssertTrue(Set(views).isDisjoint(with: off))
-        // The prompts still find the tools that they name.
-        XCTAssertEqual(spec.offers?.prompts?["daily_review"], ["reminders_today_numbered"])
-    }
-
     // MARK: - Early reminders
 
     func testParseEarlyAcceptsAmountsWithUnits() {

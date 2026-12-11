@@ -59,6 +59,8 @@ actor MobileCache {
             );
             CREATE INDEX IF NOT EXISTS records_by_key ON records (kind, key, start);
             CREATE INDEX IF NOT EXISTS records_by_start ON records (kind, start, id);
+            CREATE INDEX IF NOT EXISTS records_by_key_range ON records (kind, key, start, id, end);
+            CREATE INDEX IF NOT EXISTS records_by_range ON records (kind, start, id, end);
             CREATE TABLE IF NOT EXISTS sync_state (
                 domain TEXT PRIMARY KEY,
                 synced_at REAL NOT NULL

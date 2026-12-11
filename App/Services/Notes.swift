@@ -568,7 +568,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_deep_link",
             description:
-                "Get the applenotes:// deep link that opens one note in the Notes app, without launching Notes, with the note's identifier and title. This is iMCP+'s own answer to the Notes engine's notes_open_link tool, which it replaces.",
+                "Get the applenotes:// deep link that opens one note in the Notes app, without launching Notes, with the note's identifier and title.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -609,7 +609,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_recent_changes",
             description:
-                "List notes by when they changed, for bringing a collection up to date. By default, notes newest first. With since (an ISO date, or a modifiedCheckpoint from a prior result), only notes changed strictly after it, newest first. With changedAfter, oldest first strictly after the bound: start for the beginning, a prior result's changeCursor to page (every row in those results carries one), or a modifiedCheckpoint or ISO date. Each result carries modifiedCheckpoint. Notes in Recently Deleted are left out. This is iMCP+'s own answer to the Notes engine's notes_recent tool, which it replaces.",
+                "List notes by when they changed, for bringing a collection up to date. By default, notes newest first. With since (an ISO date, or a modifiedCheckpoint from a prior result), only notes changed strictly after it, newest first. With changedAfter, oldest first strictly after the bound: start for the beginning, a prior result's changeCursor to page (every row in those results carries one), or a modifiedCheckpoint or ISO date. Each result carries modifiedCheckpoint. Notes in Recently Deleted are left out.",
             inputSchema: .object(
                 properties: [
                     "limit": .integer(
@@ -695,7 +695,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_list_tables",
             description:
-                "Decode the native table attachments in one note as rows of cell text, in body order, each with its identifier and its row and column counts. A table whose cells can't be decoded is left out. This is iMCP+'s own answer to the Notes engine's notes_decode_tables tool, which it replaces.",
+                "Decode the native table attachments in one note as rows of cell text, in body order, each with its identifier and its row and column counts. A table whose cells can't be decoded is left out.",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -739,7 +739,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_list_links",
             description:
-                "List the links in notes: inline text links (kind inline), link cards (kind card, with their attachmentIdentifier), and native note and section links (kind note or section, with targetNote and, for a section, paragraphId). With id, the links in that one note, inline links included. With folder or account, or neither for every note, the links across those notes newest first; inline links are included only with includeInline, because scanning every body is slower. Each link names the note it was found in (noteIdentifier, noteTitle). This is iMCP+'s own answer to the Notes engine's notes_links tool, which it replaces.",
+                "List the links in notes: inline text links (kind inline), link cards (kind card, with their attachmentIdentifier), and native note and section links (kind note or section, with targetNote and, for a section, paragraphId). With id, the links in that one note, inline links included. With folder or account, or neither for every note, the links across those notes newest first; inline links are included only with includeInline, because scanning every body is slower. Each link names the note it was found in (noteIdentifier, noteTitle).",
             inputSchema: .object(
                 properties: [
                     "id": .string(
@@ -898,7 +898,7 @@ final class NotesService: NSObject, Service, NSOpenSavePanelDelegate {
         Tool(
             name: "notes_attachment_image",
             description:
-                "Return one image attached to a note as image content, without writing any file. Get the attachment identifier from notes_attachments. By default the image is scaled down so its long edge is at most maxDimension pixels (2048) and sent as JPEG or PNG, so full-size camera photos and large screenshots work (originals up to 25 MiB); the structured result gives the original and returned sizes and the returned data's sha256. Pass original=true for the original bytes unchanged (at most 8 MiB; save larger ones to a file with notes_save_attachment). Refuses an attachment that isn't an image, a locked note, and an original that isn't downloaded to this Mac. A scanned document returns one page (page, 1 by default) drawn as an image; original=true returns its PDF as a resource (at most 8 MiB). This is iMCP+'s own answer to the Notes engine's notes_fetch_image tool, which it replaces.",
+                "Return one image attached to a note as image content, without writing any file. Get the attachment identifier from notes_attachments. By default the image is scaled down so its long edge is at most maxDimension pixels (2048) and sent as JPEG or PNG, so full-size camera photos and large screenshots work (originals up to 25 MiB); the structured result gives the original and returned sizes and the returned data's sha256. Pass original=true for the original bytes unchanged (at most 8 MiB; save larger ones to a file with notes_save_attachment). Refuses an attachment that isn't an image, a locked note, and an original that isn't downloaded to this Mac. A scanned document returns one page (page, 1 by default) drawn as an image; original=true returns its PDF as a resource (at most 8 MiB).",
             inputSchema: .object(
                 properties: [
                     "id": .string(

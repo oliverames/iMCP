@@ -184,11 +184,7 @@ extension HelperAccessModel.Client {
                 NSApp.activate(ignoringOtherApps: true)
             },
             helperState: { HomeService.shared.state() },
-            refreshTools: { engine in
-                guard try await EngineCatalog.shared.refresh(engine.rawValue) else { return }
-                serverController.objectWillChange.send()
-                serverController.toolListChanged()
-            },
+            refreshTools: { _ in },
             register: { try await HomeService.shared.register() },
             restart: { try await HomeService.shared.restartHelper() }
         )

@@ -45,7 +45,7 @@ struct HubIdentity: Equatable, Sendable {
     /// The rest of the app asks this, so that every place agrees on whether the hub is in use.
     static func joined(defaults: UserDefaults = .standard) -> HubIdentity? {
         guard defaults.string(forKey: DefaultsKey.nodeDomain) != nil else { return nil }
-        return resolve(defaults: defaults, computerName: Host.current().localizedName)
+        return resolve(defaults: defaults, computerName: LocalHostName.localizedName)
     }
 
     /// This Mac's identity: its stored name or its computer name, the stored or bootstrapped domain, and its role.
@@ -1028,7 +1028,7 @@ final class HubController: ObservableObject {
         defaults: UserDefaults = .standard,
         oauth: OAuthAuthority = .shared,
         transport: @escaping HubClient.Transport = HubClient.defaultTransport(),
-        computerName: String? = Host.current().localizedName,
+        computerName: String? = LocalHostName.localizedName,
         calendarNames: @escaping @MainActor () -> [String: CalendarNames] = { CalendarPortability.currentNames() },
         publicResources: (@MainActor () -> Set<String>)? = nil,
         autoTrustedNodes: Set<String>? = nil
@@ -1042,22 +1042,24 @@ final class HubController: ObservableObject {
         self.calendarNames = calendarNames
         self.computerName = computerName
 
+        var storedKey = defaults === UserDefaults.standard ? HubKeyStore.load() : nil
         if defaults === UserDefaults.standard {
             DevBootstrap.seedHubIfNeeded(defaults: defaults, computerName: computerName) { secret in
-                if HubKeyStore.load() == nil, let key = HubKeyStore.key(fromBase64: secret) {
+                if storedKey == nil, let key = HubKeyStore.key(fromBase64: secret) {
                     try? HubKeyStore.save(key)
+                    storedKey = key
                 }
             }
             // The bootstrap is the only source of the hub key, so a build that carries a different key replaces
             // the stored one. That is how the key is rotated: update the bootstrap and install the build.
             if DevBootstrap.isConfigured, let secret = DevBootstrap.failoverSecretBase64,
-                let key = HubKeyStore.key(fromBase64: secret), let stored = HubKeyStore.load(), stored != key
+                let key = HubKeyStore.key(fromBase64: secret), let existing = storedKey, existing != key
             {
                 try? HubKeyStore.save(key)
+                storedKey = key
                 log.notice("Took a new hub key from the bootstrap")
             }
         }
-        let storedKey = defaults === UserDefaults.standard ? HubKeyStore.load() : nil
         // Tests run with their own defaults and a key that lives only as long as the controller.
         self.signingKey =
             defaults === UserDefaults.standard ? HubSigningKeyStore.loadOrCreate() : Curve25519.Signing.PrivateKey()
@@ -1349,19 +1351,40 @@ final class HubController: ObservableObject {
             // an unsigned one, and never over a newer value.
             state.unsent.formUnion(state.values.keys)
         }
-        let changes = state.pendingChanges.map { signed($0, node: identity.node) }
+        let pendingChanges = state.pendingChanges
         saveState()
 
-        let snapshot = Self.encodedSnapshot(oauth.peerSnapshot())
-        let sendsGrants = snapshot != nil && snapshot?.hash != lastUploadedGrantsHash
-        var grantsSignature: String?
-        var grantsIssuedAt: Int64?
-        if sendsGrants, let snapshot, let signingKey {
-            let issuedAt = max(Int64(now), lastGrantsIssuedAt + 1)
-            let message = HubSigning.grantsMessage(node: identity.node, issuedAt: issuedAt, json: snapshot.json)
-            grantsSignature = HubSigning.sign(message, with: signingKey)
-            grantsIssuedAt = issuedAt
-        }
+        let peerSnapshot = oauth.peerSnapshot()
+        let priorGrantsHash = lastUploadedGrantsHash
+        let priorGrantsIssuedAt = lastGrantsIssuedAt
+        let activeSigningKey = signingKey
+        let node = identity.node
+        let (changes, snapshot, sendsGrants, grantsSignature, grantsIssuedAt) = await Task.detached(priority: .utility)
+        {
+            let signedChanges = pendingChanges.map { change -> HubSettingChange in
+                guard let activeSigningKey else { return change }
+                var copy = change
+                let message = HubSigning.settingMessage(
+                    node: node,
+                    key: change.key,
+                    value: change.value,
+                    updatedAt: change.updatedAt
+                )
+                copy.sig = HubSigning.sign(message, with: activeSigningKey)
+                return copy
+            }
+            let encoded = HubController.encodedSnapshot(peerSnapshot)
+            let shouldSendGrants = encoded != nil && encoded?.hash != priorGrantsHash
+            var signature: String?
+            var issuedAt: Int64?
+            if shouldSendGrants, let encoded, let activeSigningKey {
+                let stamp = max(Int64(now), priorGrantsIssuedAt + 1)
+                let message = HubSigning.grantsMessage(node: node, issuedAt: stamp, json: encoded.json)
+                signature = HubSigning.sign(message, with: activeSigningKey)
+                issuedAt = stamp
+            }
+            return (signedChanges, encoded, shouldSendGrants, signature, issuedAt)
+        }.value
         let providedDomains = (await mobileDomainsProvider?() ?? []).filter { !$0.isEmpty }
         let request = HubSyncRequest(
             node: identity.node,
@@ -1407,11 +1430,18 @@ final class HubController: ObservableObject {
             uniquingKeysWith: { first, _ in first }
         )
         let received = Date().timeIntervalSince1970 * 1000
-        // Only settings that a trusted Mac signed: an unsigned or unverifiable entry is neither applied nor counted
-        // as newer than this Mac's value.
-        let verified = HubSigning.verifiedSettings(response.settings, now: received) { node in
-            verifyingKey(for: node, presented: presented[node])
-        }
+        let remoteSettings = response.settings
+        let verifyingKeys = Dictionary(
+            uniqueKeysWithValues: Set(remoteSettings.values.compactMap(\.node)).compactMap { node in
+                verifyingKey(for: node, presented: presented[node]).map { (node, $0) }
+            }
+        )
+        // Only settings that a trusted Mac signed: verify signatures off MainActor.
+        let verified = await Task.detached(priority: .utility) {
+            HubSigning.verifiedSettings(remoteSettings, now: received) { node in
+                verifyingKeys[node]
+            }
+        }.value
         settleSentChanges(changes, response: response.settings, verified: verified, node: identity.node, now: received)
         applySettings(response.settings, verified: verified, names: names)
         mergeGrants(from: response.peers)
@@ -1429,19 +1459,6 @@ final class HubController: ObservableObject {
     }
 
     // MARK: Trust
-
-    private func signed(_ change: HubSettingChange, node: String) -> HubSettingChange {
-        guard let signingKey else { return change }
-        var change = change
-        let message = HubSigning.settingMessage(
-            node: node,
-            key: change.key,
-            value: change.value,
-            updatedAt: change.updatedAt
-        )
-        change.sig = HubSigning.sign(message, with: signingKey)
-        return change
-    }
 
     /// Pins the key of each of the owner's bootstrap Macs that has no pin yet.
     private func pinOnFirstUse(_ peers: [HubPeer]) {
@@ -1642,7 +1659,7 @@ final class HubController: ObservableObject {
 
     // MARK: Grants
 
-    static func encodedSnapshot(_ snapshot: OAuthPeerSnapshot) -> (json: String, hash: String)? {
+    nonisolated static func encodedSnapshot(_ snapshot: OAuthPeerSnapshot) -> (json: String, hash: String)? {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = .sortedKeys

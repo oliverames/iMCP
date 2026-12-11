@@ -213,8 +213,8 @@ Tailscale and Funnel, and "Use your own Cloudflare domain" is under Advanced.
   -derivedDataPath <scratch> build`, then `Scripts/verify-install.sh <app>`, which runs `codesign --verify --deep
   --strict` and fails on `get-task-allow` in any Mach-O or a main executable without the hardened runtime. Copy the app
   only after both pass. Release builds carry no `get-task-allow` (`CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` on the Mac
-  targets; `Scripts/embed-engines.sh` strips it from the Catalyst helper), so no process can attach a debugger and use
-  iMCP Helper's permissions. iMCP Helper refuses to run engines unless its own signature, engines included, validates.
+  targets; `Scripts/build-helper.sh` strips it from the Catalyst helper), so no process can attach a debugger and use
+  iMCP Helper's permissions.
 - Install on the MacBook Pro first, then on home-server: copy the current app to `../iMCP-backups/iMCP-before-<change>-<date>.app`
   (`~/iMCP-backups` on home-server), quit iMCP, replace `/Applications/iMCP.app`, restart iMCP Helper, open iMCP.
 - iMCP+ releases (Sparkle through GitHub): `VERSION=<x.y.z> Scripts/release.sh local` builds without the dev

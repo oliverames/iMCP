@@ -4,186 +4,6 @@ import XCTest
 /// Milestone 0 of the plan to replace the Reminders engine: a replacement that the person switched off keeps
 /// the engine tool off, a reminder's deep link works wherever a reminder is named, and `reminders_show` is native.
 final class RemindersEngineRetirementTests: XCTestCase {
-    private func catalog(covered: [EngineCoverage], retired: [EngineRetirement] = []) throws -> EngineCatalog {
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
-        var surface = EngineSurface()
-        surface.covered = covered
-        surface.retired = retired
-        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
-        return EngineCatalog(bundled: ["reminders"], defaults: defaults)
-    }
-
-    private let covered = [
-        EngineCoverage(tool: "reminders_geocode_address", by: ["reminders_resolve_location"]),
-        EngineCoverage(tool: "reminders_update_list", by: ["reminders_lists_update", "reminders_list_appearance"]),
-    ]
-
-    // MARK: - A replacement that the person switched off
-
-    func testSwitchingOffTheReplacementHidesAndRefusesTheEngineTool() throws {
-        let catalog = try catalog(covered: covered)
-        let off: Set<String> = ["reminders_resolve_location"]
-        XCTAssertEqual(
-            catalog.switchedOffCoverage(disabled: off),
-            ["reminders_geocode_address": ["reminders_resolve_location"]]
-        )
-        XCTAssertEqual(
-            catalog.withheldTools(listsHidden: false, switchedOff: off),
-            ["reminders_geocode_address"]
-        )
-        let refusal = try XCTUnwrap(catalog.switchedOffRefusal(for: "reminders_geocode_address", disabled: off))
-        XCTAssertTrue(refusal.contains("reminders_resolve_location"), refusal)
-        XCTAssertTrue(refusal.contains("switched off"), refusal)
-        // Nothing else is touched, and nothing is refused while the replacement is on.
-        XCTAssertNil(catalog.switchedOffRefusal(for: "reminders_update_list", disabled: off))
-        XCTAssertNil(catalog.switchedOffRefusal(for: "reminders_geocode_address", disabled: []))
-        XCTAssertEqual(catalog.withheldTools(listsHidden: false), [])
-    }
-
-    func testAnyOneOfSeveralReplacementsBeingOffKeepsTheEngineToolOff() throws {
-        let catalog = try catalog(covered: covered)
-        XCTAssertEqual(
-            catalog.switchedOffCoverage(disabled: ["reminders_list_appearance", "reminders_lists"]),
-            ["reminders_update_list": ["reminders_list_appearance"]]
-        )
-    }
-
-    func testEnginePromptsAndResourcesFollowTheSwitchedOffReplacement() throws {
-        let catalog = try catalog(covered: covered)
-        let offered: [(engine: String?, name: String)] = [
-            (engine: "reminders", name: "reminders_geocode_address"),
-            (engine: "reminders", name: "reminders_update_list"),
-        ]
-        let access = catalog.access(
-            offered: offered,
-            listsHidden: false,
-            switchedOff: ["reminders_resolve_location"]
-        )
-        XCTAssertEqual(access["reminders"], ["reminders_update_list"])
-    }
-
-    func testAPrivateReplacementThatIsOffWhileThePrivateSettingIsOffRefusesNothing() throws {
-        let catalog = try catalog(covered: covered)
-        let settings = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
-        let disabled: Set<String> = ["reminders_list_appearance"]
-        // The private tool replaces nothing while the setting is off, so switching it off changes nothing.
-        settings.set(false, forKey: RemindersPrivate.settingKey)
-        let whileOff = RemindersPrivate.coveringTools(among: disabled, defaults: settings)
-        XCTAssertEqual(catalog.switchedOffCoverage(disabled: whileOff), [:])
-        settings.set(true, forKey: RemindersPrivate.settingKey)
-        let whileOn = RemindersPrivate.coveringTools(among: disabled, defaults: settings)
-        XCTAssertEqual(catalog.switchedOffCoverage(disabled: whileOn).keys.sorted(), ["reminders_update_list"])
-    }
-
-    func testARelayedChangeToAToolWhoseReplacementIsOffIsRefused() throws {
-        let manifest = EngineSpec(
-            id: "reminders",
-            prefix: "fake_",
-            executable: "/usr/bin/python3",
-            arguments: [],
-            environment: [:],
-            relays: [
-                EngineRelay(
-                    tool: "fake_relay",
-                    selector: "tool",
-                    payload: "arguments",
-                    changes: ["create": ["fake_create"], "update": ["fake_update"]]
-                )
-            ]
-        )
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
-        var surface = EngineSurface()
-        surface.covered = [EngineCoverage(tool: "fake_create", by: ["reminders_create"])]
-        defaults.set(try JSONEncoder().encode(surface), forKey: "engineSurface.reminders")
-        let catalog = EngineCatalog(bundled: ["reminders"], specs: [manifest], defaults: defaults)
-        let everything: Set<String> = ["fake_relay", "fake_create", "fake_update"]
-        func refusal(_ change: String, off: Set<String>) -> String? {
-            catalog.relayRefusal(
-                of: ["tool": .string(change), "arguments": [:]],
-                tool: "fake_relay",
-                offered: everything,
-                isRemote: false,
-                switchedOff: off
-            )
-        }
-        XCTAssertNil(refusal("create", off: []))
-        let refused = try XCTUnwrap(refusal("create", off: ["reminders_create"]))
-        XCTAssertTrue(refused.contains("reminders_create"), refused)
-        XCTAssertTrue(refused.hasSuffix("Nothing was changed."), refused)
-        XCTAssertNil(refusal("update", off: ["reminders_create"]))
-    }
-
-    // MARK: - Native prompts, skill, and resources (M8)
-
-    func testTheNativePromptsReadBackWithTheirNativeTools() {
-        let daily = RemindersOffers.promptResult(name: "daily_review", arguments: [:])
-        XCTAssertEqual(daily?.description, RemindersOffers.prompts[0].prompt.description)
-        XCTAssertEqual(RemindersOffers.promptNeeds("daily_review"), ["reminders_today"])
-        XCTAssertEqual(RemindersOffers.promptNeeds("plan_week"), ["reminders_upcoming"])
-        XCTAssertNil(RemindersOffers.promptNeeds("nope"))
-        XCTAssertNil(RemindersOffers.promptResult(name: "nope", arguments: [:]))
-
-        let week = RemindersOffers.promptResult(name: "plan_week", arguments: ["days": "3"])
-        let text = week?.messages.first?.content
-        guard case .text(let body) = text else { return XCTFail("plan_week message is not text") }
-        XCTAssertTrue(body.contains("reminders_upcoming with days=3"), body)
-        // Out-of-range and unparseable days fall back to 7, as the engine coerced them.
-        for raw in ["0", "999", "abc", ""] {
-            let fallback = RemindersOffers.promptResult(name: "plan_week", arguments: ["days": raw])
-            guard case .text(let fallbackBody) = fallback?.messages.first?.content else {
-                return XCTFail("plan_week fallback is not text")
-            }
-            XCTAssertTrue(fallbackBody.contains("days=7"), "\(raw): \(fallbackBody)")
-        }
-    }
-
-    func testTheSkillSpeaksNativeToolsOnly() {
-        XCTAssertEqual(RemindersOffers.skillURI, "skill://reminders/SKILL.md")
-        XCTAssertTrue(RemindersOffers.skillText.hasPrefix("---\nname: reminders\n"))
-        XCTAssertTrue(RemindersOffers.skillText.contains("reminders_create"))
-        XCTAssertFalse(RemindersOffers.skillText.contains("create_reminder"))
-        XCTAssertFalse(RemindersOffers.skillText.contains("private: true"))
-        XCTAssertFalse(RemindersOffers.skillText.contains("`run`"))
-    }
-
-    func testNativeResourceKindsParse() {
-        let id = "9BBB98FB-F474-42DA-AAF4-B218529853CB"
-        XCTAssertEqual(
-            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)"),
-            .reminder(identifier: id)
-        )
-        XCTAssertEqual(
-            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/attachment/2"),
-            .reminderAttachment(identifier: id, index: 2)
-        )
-        XCTAssertEqual(
-            RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/link/0"),
-            .reminderLink(identifier: id, index: 0)
-        )
-        XCTAssertEqual(
-            RemindersOffers.resourceKind(for: "reminders://list/\(id)"),
-            .list(identifier: id)
-        )
-        XCTAssertNil(RemindersOffers.resourceKind(for: "reminders://reminder/"))
-        XCTAssertNil(RemindersOffers.resourceKind(for: "reminders://reminder/\(id)/other/1"))
-        XCTAssertNil(RemindersOffers.resourceKind(for: "remctl://reminder/\(id)"))
-        XCTAssertNil(RemindersOffers.resourceKind(for: "skill://reminders/SKILL.md"))
-    }
-
-    func testTheManifestCoversTheAddressLookupAndTheDoctor() throws {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/reminders-engine.json")
-        let spec = try JSONDecoder().decode(EngineSpec.self, from: Data(contentsOf: url))
-        let covered = Dictionary(uniqueKeysWithValues: (spec.covered ?? []).map { ($0.tool, $0.by) })
-        XCTAssertEqual(covered["reminders_geocode_address"], ["reminders_resolve_location"])
-        XCTAssertEqual(covered["reminders_doctor"], ["reminders_status"])
-        // The old RemCTL names migrate to the names the engine offered for those tools.
-        XCTAssertEqual(ToolNameMigration.renames["remctl_doctor"], "reminders_doctor")
-        XCTAssertEqual(ToolNameMigration.renames["remctl_resolve_location"], "reminders_geocode_address")
-        let native = Set(RemindersService().tools.map(\.name))
-        XCTAssertTrue(native.isSuperset(of: ["reminders_status", "reminders_resolve_location", "reminders_show"]))
-    }
 
     // MARK: - Notes and Mail retirement maps (both activated)
 
@@ -238,8 +58,7 @@ final class RemindersEngineRetirementTests: XCTestCase {
     }
 
     func testTheNotesAndMailMapsRefuseWithTheirReplacements() throws {
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
-        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        let catalog = EngineCatalog()
         // A covered Notes tool refuses from the built-in map even with
         // no engine bundled, naming its replacements.
         XCTAssertEqual(
@@ -300,23 +119,10 @@ final class RemindersEngineRetirementTests: XCTestCase {
         )
     }
 
-    func testACatalogWithNoBundledEnginesOffersNothingFromAnyEngine() throws {
-        let defaults = try XCTUnwrap(TestDefaults.suite(named: "RetirementTests-\(UUID().uuidString)"))
-        let catalog = EngineCatalog(bundled: [], specs: [], defaults: defaults)
-        XCTAssertFalse(catalog.isBundled(EngineCatalog.notesEngine))
-        XCTAssertFalse(catalog.isBundled(EngineCatalog.mailEngine))
-        XCTAssertEqual(catalog.tools(for: EngineCatalog.notesEngine).map(\.name), [])
-        XCTAssertEqual(catalog.tools(for: EngineCatalog.mailEngine).map(\.name), [])
-        XCTAssertEqual(catalog.coveredTools(by: ["notes_status", "mail_status"]), [])
-        XCTAssertEqual(catalog.withheldTools(listsHidden: false), [])
-        XCTAssertEqual(catalog.access(offered: [], listsHidden: false), [:])
-        XCTAssertEqual(EngineCatalog.bundledSpecs(in: URL(fileURLWithPath: "/nonexistent-iMCP-retire-test")), [])
-    }
-
     // MARK: - reminders_show is local only
 
     func testRemindersShowIsLocalOnlyAndTheRefusalIsNotAboutTheClipboard() throws {
-        let catalog = try catalog(covered: [])
+        let catalog = EngineCatalog()
         let refusal = try XCTUnwrap(catalog.remoteRefusal(of: ["link": "x"], tool: "reminders_show"))
         XCTAssertTrue(refusal.contains("reminders_show"), refusal)
         XCTAssertTrue(refusal.contains("Reminders app"), refusal)

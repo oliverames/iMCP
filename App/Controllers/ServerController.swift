@@ -627,34 +627,8 @@ final class ServerController: ObservableObject {
             await MobileService.shared.servicesChanged()
         }
         await networkManager.updateServiceBindings(self.currentServiceBindings)
-        if enabled { self.refreshEngineTools() }
         if enabled, config.service is TerminalService, HomeService.shared.state() != .notBundled {
             TerminalService.shared.scanInBackground()
-        }
-    }
-
-    /// Asks iMCP Helper for the tools of the engines whose services are on,
-    /// and tells clients when they changed.
-    func refreshEngineTools() {
-        for config in computedServiceConfigs where config.binding.wrappedValue {
-            let engine: String
-            switch config.service {
-            case is NotesService: engine = EngineCatalog.notesEngine
-            case is MailService: engine = EngineCatalog.mailEngine
-            default: continue
-            }
-            guard EngineCatalog.shared.isBundled(engine) else { continue }
-            Task {
-                do {
-                    guard try await EngineCatalog.shared.refresh(engine) else { return }
-                    objectWillChange.send()
-                    await networkManager.updateServiceBindings(self.currentServiceBindings)
-                } catch {
-                    log.error(
-                        "Couldn't list the \(engine, privacy: .public) engine's tools: \(error.localizedDescription, privacy: .public)"
-                    )
-                }
-            }
         }
     }
 
@@ -671,40 +645,6 @@ final class ServerController: ObservableObject {
         while !finished.withLock({ $0 }), Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
         }
-    }
-
-    /// Adds the app's own tools for what an engine can do without the helper.
-    private static func addEngineCompanions() {
-        let attachment = "notes_add_attachment"
-        EngineCatalog.shared.setCompanions(
-            [
-                EngineCompanions.clipboardAttachment(
-                    read: { try await MainActor.run { try ClipboardFile.read(from: .general) } },
-                    isAttachmentOff: { RemindersQuery.isToolDisabled(attachment) },
-                    attach: { arguments in
-                        guard let tool = NotesService.shared.tools.first(where: { $0.name == attachment })
-                        else { throw EngineError("\(attachment) isn't available.") }
-                        return try await tool.callAsFunction(arguments)
-                    }
-                )
-            ],
-            for: EngineCatalog.notesEngine
-        )
-        // A trash or move of a note with attachments goes through iMCP's own guarded code (see NotesAttachmentTrash).
-        EngineCatalog.shared.setInterceptor(
-            { tool, arguments in
-                guard NotesAttachmentTrash.tools.contains(tool) else { return nil }
-                let attachmentGuard = NotesAttachmentGuard.live(reader: NotesService.shared.attachmentReader)
-                let trash = NotesAttachmentTrash(
-                    mapper: NotesService.shared.idMapper,
-                    runner: AppleNotesScriptRunner(),
-                    attachmentGuard: attachmentGuard,
-                    recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard)
-                )
-                return try await trash.intercept(tool: tool, arguments: arguments)
-            },
-            for: EngineCatalog.notesEngine
-        )
     }
 
     // MARK: - Remote Access Management
@@ -754,7 +694,7 @@ final class ServerController: ObservableObject {
 
     /// A host name made from the Mac's name when iMCP starts.
     private(set) lazy var defaultRemoteAccessHostname = RemoteAccessServer.defaultHostname(
-        computerName: Host.current().localizedName
+        computerName: LocalHostName.localizedName
     )
 
     /// Starts iMCP's node again with an auth key, which logs it in without a browser.
@@ -1323,14 +1263,6 @@ final class ServerController: ObservableObject {
             }
             .store(in: &cloudflareCancellables)
 
-        EngineCatalog.shared.connect { try await HomeService.shared.engine($0) }
-        // A restarted helper may carry other engines (after an install, for example), so list their tools again.
-        let onHelperRestart: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.refreshEngineTools() }
-        }
-        Task { await HomeService.shared.setHelperRestartHandler(onHelperRestart) }
-        Self.addEngineCompanions()
-
         let isHomeOn = UserDefaults.standard.bool(forKey: "homeEnabled")
         Task { await HomeService.shared.carryOverHomeAccess(isHomeOn: isHomeOn) }
 
@@ -1359,7 +1291,6 @@ final class ServerController: ObservableObject {
             await networkManager.setEnabled(UserDefaults.standard.object(forKey: "isEnabled") as? Bool ?? true)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
             await networkManager.updateDisabledTools(self.disabledTools, generation: 0)
-            self.refreshEngineTools()
 
             // Register the approval handler before listening on the socket.
             // Otherwise the first connection after launch is rejected
@@ -1514,7 +1445,6 @@ final class ServerController: ObservableObject {
             if phonePreferencesChanged { await MobileService.shared.pushConfiguration() }
             await networkManager.updateDisabledTools(tools, generation: generation)
             await networkManager.updateServiceBindings(self.currentServiceBindings)
-            self.refreshEngineTools()
         }
     }
 
@@ -2412,12 +2342,11 @@ actor ServerNetworkManager {
     ) async {
         // The engines' prompts, resources, and completions go to a client
         // only while it may call the engine's tools, under the same settings and token permissions.
-        // iMCP+'s own Reminders, Notes, and Mail offers follow the same rule through their native tools.
+        // Reminders, Notes, and Mail prompts, resources, and completions follow each client's offered native tools.
         await server.withApprovedMethodHandler(ListPrompts.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListPrompts request for \(connectionID)")
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
-            var prompts = EngineCatalog.shared.prompts(access: access)
+            var prompts: [Prompt] = []
             for offer in RemindersOffers.prompts where offer.needs.allSatisfy({ availableNative.contains($0) }) {
                 prompts.append(offer.prompt)
             }
@@ -2459,21 +2388,14 @@ actor ServerNetworkManager {
                 else { throw MCPError.invalidParams("Prompt not found: \(params.name)") }
                 return result
             }
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return try await EngineCatalog.shared.prompt(
-                name: params.name,
-                arguments: params.arguments ?? [:],
-                access: access
-            )
+            throw MCPError.invalidParams("Prompt not found: \(params.name)")
         }
 
         await server.withApprovedMethodHandler(ListResources.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResources request for \(connectionID)")
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
             // iMCP's own widgets hold no data of the person's, so every client may read them.
             var resources = AppWidget.allCases.filter { $0.html != nil }.map(\.resource)
-            resources.append(contentsOf: EngineCatalog.shared.resources(access: access))
             for offer in NotesOffers.resources where availableNative.contains(offer.needs) {
                 resources.append(offer.resource)
             }
@@ -2485,9 +2407,8 @@ actor ServerNetworkManager {
 
         await server.withApprovedMethodHandler(ListResourceTemplates.self, gate: gate) { [weak self] _ in
             log.debug("Handling ListResourceTemplates request for \(connectionID)")
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
             let availableNative = await self?.offeredNativeToolNames(isToolAllowed: isToolAllowed) ?? []
-            var templates = EngineCatalog.shared.resourceTemplates(access: access)
+            var templates: [Resource.Template] = []
             for offer in RemindersOffers.resourceTemplates where availableNative.contains(offer.needs) {
                 templates.append(offer.template)
             }
@@ -2534,8 +2455,7 @@ actor ServerNetworkManager {
                     isToolAllowed: isToolAllowed
                 ) ?? ReadResource.Result(contents: [])
             }
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return try await EngineCatalog.shared.resource(uri: params.uri, access: access)
+            throw MCPError.invalidParams("Resource not found: \(params.uri)")
         }
 
         await server.withApprovedMethodHandler(Complete.self, gate: gate) { [weak self] params in
@@ -2547,8 +2467,7 @@ actor ServerNetworkManager {
                     isToolAllowed: isToolAllowed
                 ) ?? Complete.Result(completion: .init(values: []))
             }
-            let access = await self?.engineAccess(isToolAllowed) ?? [:]
-            return try await EngineCatalog.shared.complete(params, access: access)
+            return Complete.Result(completion: .init(values: []))
         }
 
         await server.withApprovedMethodHandler(ListTools.self, gate: gate) { [weak self] _ in
@@ -2559,21 +2478,7 @@ actor ServerNetworkManager {
             log.debug("Handling ListTools request for \(connectionID)")
 
             let offered = await self.offeredTools(isToolAllowed)
-            // Leave out an engine's tool while this client is offered iMCP's own tools that replace it,
-            // and one that was retired. The private Reminders tools replace nothing while their setting is off.
-            let covering = RemindersPrivate.coveringTools(
-                among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
-            )
-            let hidden = EngineCatalog.shared.coveredTools(by: covering)
-                .union(
-                    EngineCatalog.shared.withheldTools(
-                        listsHidden: Self.reminderListsHidden,
-                        switchedOff: await self.switchedOffReplacements()
-                    )
-                )
-            let tools = try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
-                try AppWidget.listing(of: $0)
-            }
+            let tools = try offered.map { try AppWidget.listing(of: $0) }
 
             log.info("Returning \(tools.count) available tools for \(connectionID)")
             // A phone that dialed in as a client asked for the live list to show its person. The hint
@@ -2674,33 +2579,8 @@ actor ServerNetworkManager {
             }
 
             if let refusal = EngineCatalog.shared.engineGatedRefusal(for: params.name) {
-                log.notice("Tool call rejected: \(params.name) needs the Notes engine, which this build doesn't bundle")
-                await record(.denied, detail: "Notes engine not bundled")
-                return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
-                    isError: true
-                )
-            }
-
-            // The person switched off the tool that replaces this engine tool, so it stays off too.
-            if let refusal = EngineCatalog.shared.switchedOffRefusal(
-                for: params.name,
-                disabled: await self.switchedOffReplacements()
-            ) {
-                log.notice("Tool call rejected: \(params.name) is off because its replacement is")
-                await record(.denied, detail: "Replacement tool disabled in settings")
-                return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
-                    isError: true
-                )
-            }
-
-            if let refusal = EngineCatalog.shared.listHoldRefusal(
-                for: params.name,
-                listsHidden: Self.reminderListsHidden
-            ) {
-                log.notice("Tool call rejected: \(params.name) can't leave out hidden reminder lists")
-                await record(.denied, detail: "Reminder lists are hidden")
+                log.notice("Tool call rejected: \(params.name) is unavailable")
+                await record(.denied, detail: "Unavailable tool")
                 return CallTool.Result(
                     content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
@@ -2725,27 +2605,8 @@ actor ServerNetworkManager {
             if isRemote,
                 let refusal = EngineCatalog.shared.remoteRefusal(of: params.arguments ?? [:], tool: params.name)
             {
-                log.notice("Tool call rejected: \(params.name) could read a file on this Mac")
-                await record(.denied, detail: "File on this Mac from a remote client")
-                return CallTool.Result(
-                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
-                    isError: true
-                )
-            }
-
-            // A tool that makes other tools' changes needs the client to have those tools.
-            if EngineCatalog.shared.isRelay(params.name),
-                let refusal = EngineCatalog.shared.relayRefusal(
-                    of: params.arguments ?? [:],
-                    tool: params.name,
-                    offered: Set(await self.offeredTools(isToolAllowed).map(\.tool.name))
-                        .subtracting(EngineCatalog.shared.withheldTools(listsHidden: Self.reminderListsHidden)),
-                    isRemote: isRemote,
-                    switchedOff: await self.switchedOffReplacements()
-                )
-            {
-                log.notice("Tool call rejected: \(params.name) asked for a change that this client can't make")
-                await record(.denied, detail: "Change needs a tool this client can't use")
+                log.notice("Tool call rejected: \(params.name) is local only")
+                await record(.denied, detail: "Local-only tool from a remote client")
                 return CallTool.Result(
                     content: [.text(text: refusal, annotations: nil, _meta: nil)],
                     isError: true
@@ -2825,12 +2686,7 @@ actor ServerNetworkManager {
                     guard let policy else { return true }
                     return await policy(tool.isWrite ? ToolCallApproval.reading(tool) : tool)
                 }
-                dispatcherOffered = Set(offered.map(\.tool.name)).subtracting(
-                    EngineCatalog.shared.withheldTools(
-                        listsHidden: Self.reminderListsHidden,
-                        switchedOff: await self.switchedOffReplacements()
-                    )
-                )
+                dispatcherOffered = Set(offered.map(\.name))
             } else {
                 dispatcherOffered = nil
             }
@@ -2850,34 +2706,29 @@ actor ServerNetworkManager {
                     // A routed tool runs on the paired phone instead, when the phone serves its domain.
                     let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
-                    // An engine's tool leaves its whole result here.
-                    let reply = ToolReplyBox()
                     let viewData = ToolViewDataBox()
                     do {
                         let value = try await ToolCallContext.$viewData.withValue(viewData) {
-                            try await ToolCallContext.$reply.withValue(reply) {
-                                try await ToolCallContext.withCall(
-                                    connectionID: connectionID,
-                                    client: ToolCallClient(
-                                        name: resolvedClient,
-                                        isVerified: clientNameProvider == nil && client.isVerified
-                                    ),
-                                    siriConfirmed: siriConfirmed,
-                                    operation: {
-                                        try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
-                                            try await ToolCallApproval.execute(
-                                                tool: effectiveTool,
-                                                in: service,
-                                                arguments: params.arguments ?? [:],
-                                                clientName: resolvedClient,
-                                                isToolAllowed: effectiveAllowed,
-                                                effectiveIsWrite: effectiveIsWrite
-                                            )
-                                        }
+                            try await ToolCallContext.withCall(
+                                connectionID: connectionID,
+                                client: ToolCallClient(
+                                    name: resolvedClient,
+                                    isVerified: clientNameProvider == nil && client.isVerified
+                                ),
+                                siriConfirmed: siriConfirmed,
+                                operation: {
+                                    try await ToolCallContext.$offeredToolNames.withValue(dispatcherOffered) {
+                                        try await ToolCallApproval.execute(
+                                            tool: effectiveTool,
+                                            in: service,
+                                            arguments: params.arguments ?? [:],
+                                            clientName: resolvedClient,
+                                            isToolAllowed: effectiveAllowed,
+                                            effectiveIsWrite: effectiveIsWrite
+                                        )
                                     }
-                                )
-                            }
-
+                                }
+                            )
                         }
                         log.notice("Tool \(params.name) executed successfully for \(connectionID)")
                         await record(
@@ -2885,9 +2736,6 @@ actor ServerNetworkManager {
                             serviceName: serviceName,
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite
                         )
-                        if let whole = reply.reply {
-                            return AppWidget.addingViewMeta(to: EngineCatalog.callResult(from: whole), for: tool)
-                        }
                         switch value {
                         case .data(let mimeType?, let data) where mimeType.hasPrefix("audio/"):
                             return CallTool.Result(
@@ -2942,9 +2790,6 @@ actor ServerNetworkManager {
                             isWrite: serviceTool?.isWrite ?? defaultIsWrite,
                             detail: error.localizedDescription
                         )
-                        if let whole = reply.reply, whole.isError {
-                            return AppWidget.addingViewMeta(to: EngineCatalog.callResult(from: whole), for: tool)
-                        }
                         return CallTool.Result(
                             content: [
                                 .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
@@ -2977,21 +2822,17 @@ actor ServerNetworkManager {
         }
     }
 
-    /// The tools that a client is offered now, each once, with the engine for an engine's tool.
+    /// The tools that a client is offered now, each once.
     /// A service must be on, its writes allowed for a tool that changes things,
     /// the tool switched on, and `isToolAllowed` must allow it, such as for an access token.
-    private func offeredTools(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async
-        -> [(engine: String?, tool: Tool)]
-    {
+    private func offeredTools(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> [Tool] {
         guard isEnabledState else { return [] }
-        var offered: [(engine: String?, tool: Tool)] = []
+        var offered: [Tool] = []
         // Services can share a tool, such as mobile_status; list it once.
         var names = Set<String>()
         for service in services {
             let serviceId = String(describing: type(of: service))
             guard serviceBindings[serviceId]?.wrappedValue == true else { continue }
-            let engine = Self.engine(of: service)
-            let engineNames = engine.map { EngineCatalog.shared.toolNames(for: $0) } ?? []
             for tool in service.listedTools() {
                 if disabledTools.contains(tool.name) {
                     log.debug("Skipping disabled tool: \(tool.name)")
@@ -3001,7 +2842,7 @@ actor ServerNetworkManager {
                 if let isToolAllowed, await !isToolAllowed(tool) {
                     continue
                 }
-                offered.append((engineNames.contains(tool.name) ? engine : nil, tool))
+                offered.append(tool)
             }
         }
         return offered
@@ -3011,7 +2852,7 @@ actor ServerNetworkManager {
     private func offeredNativeToolNames(
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async -> Set<String> {
-        Set(await offeredTools(isToolAllowed).filter { $0.engine == nil }.map(\.tool.name))
+        Set(await offeredTools(isToolAllowed).map(\.name))
     }
 
     /// Whether every native tool named in `needs` is currently offered to this client
@@ -3033,8 +2874,7 @@ actor ServerNetworkManager {
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async throws -> ReadResource.Result {
         guard
-            let tool = await offeredTools(isToolAllowed)
-                .first(where: { $0.engine == nil && $0.tool.name == toolName })?.tool
+            let tool = await offeredTools(isToolAllowed).first(where: { $0.name == toolName })
         else {
             throw MCPError.invalidParams("Resource not found: \(uri)")
         }
@@ -3055,8 +2895,7 @@ actor ServerNetworkManager {
     ) async -> Complete.Result {
         let empty = Complete.Result(completion: .init(values: []))
         guard
-            let tool = await offeredTools(isToolAllowed)
-                .first(where: { $0.engine == nil && $0.tool.name == toolName })?.tool,
+            let tool = await offeredTools(isToolAllowed).first(where: { $0.name == toolName }),
             let value = try? await tool([:])
         else { return empty }
         return NotesOffers.extractCompletions(from: value, for: argumentName, prefix: prefix)
@@ -3108,34 +2947,6 @@ actor ServerNetworkManager {
             return ReadResource.Result(contents: [
                 .text(String(decoding: linkData, as: UTF8.self), uri: uri, mimeType: "application/json")
             ])
-        }
-    }
-
-    private func engineAccess(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> EngineCatalog.Access {
-        EngineCatalog.shared.access(
-            offered: await offeredTools(isToolAllowed).map { (engine: $0.engine, name: $0.tool.name) },
-            listsHidden: Self.reminderListsHidden,
-            switchedOff: switchedOffReplacements()
-        )
-    }
-
-    /// The tools switched off in Settings that replace an engine tool, which keep that engine tool off too
-    /// (see `EngineCatalog.switchedOffCoverage(disabled:)`). The private Reminders tools count only while
-    /// "Private Reminders features" is on, because with it off they replace nothing.
-    private func switchedOffReplacements() -> Set<String> {
-        RemindersPrivate.coveringTools(among: disabledTools)
-    }
-
-    /// Whether the person hid any reminder list from iMCP.
-    static var reminderListsHidden: Bool {
-        CalendarSelectionStore.reminderLists.selection.hidesAnything
-    }
-
-    private static func engine(of service: any Service) -> String? {
-        switch service {
-        case is NotesService: return EngineCatalog.notesEngine
-        case is MailService: return EngineCatalog.mailEngine
-        default: return nil
         }
     }
 

@@ -42,24 +42,13 @@ extension NotesService {
                 templateRecordLookup: { try await NotesService.shared.templateRecord(ofScriptedNote: $0) },
                 attachmentGuard: attachmentGuard,
                 recovery: LiveNotesRecovery(runner: AppleNotesScriptRunner(), attachmentGuard: attachmentGuard),
-                rich: .live,
-                folderEngine: .catalog(EngineCatalog.shared),
-                folderTree: folderTreeReader
+                rich: .live
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
-        // `notes_delete_folder` deletes folders through the Notes engine, which no current
-        // build bundles, so it isn't offered until a build carries that engine again.
-        // Its definition and write-tool name stay, and a stale call is refused in
-        // `ServerController` (see `EngineCatalog.engineGatedRefusal(for:)`).
-        let own =
-            EngineCatalog.shared.isBundled(EngineCatalog.notesEngine)
-            ? ownTools
-            : ownTools.filter { $0.name != "notes_delete_folder" }
         // The workspace dispatcher (`notes_mutate_workspace`) runs the
-        // native tools above directly — never an engine tool, and never
-        // itself — so its provider sees this list and nothing else.
-        let mutateTool = NotesWorkspaceMutateTools.tool(toolsProvider: { own })
+        // native tools above directly, never itself, so its provider sees this list and nothing else.
+        let mutateTool = NotesWorkspaceMutateTools.tool(toolsProvider: { ownTools })
         let mapper = idMapper
         let read: NoteCard.Reader = { id, fromDatabase in
             if fromDatabase { return await NotesService.shared.cardPage(id: id) }
@@ -70,11 +59,18 @@ extension NotesService {
             else { return nil }
             return NoteCard.page(title: note.title, html: note.bodyHTML, folder: note.folder, account: note.account)
         }
-        // Final step (engines#10): no Notes engine tools are appended any more. The companions
-        // ride along as before — `notes_attach_clipboard` is iMCP's own tool, not the engine's.
-        return own.map { NoteCard.readingBack($0, read: read) }
-            + [workspaceQueryTool, mutateTool]
-            + EngineCatalog.shared.companionTools(for: EngineCatalog.notesEngine)
+        let attachmentToolName = "notes_add_attachment"
+        let clipboardAttachment = EngineCompanions.clipboardAttachment(
+            read: { try await MainActor.run { try ClipboardFile.read(from: .general) } },
+            isAttachmentOff: { RemindersQuery.isToolDisabled(attachmentToolName) },
+            attach: { arguments in
+                guard let tool = NotesService.shared.tools.first(where: { $0.name == attachmentToolName })
+                else { throw EngineError("\(attachmentToolName) isn't available.") }
+                return try await tool.callAsFunction(arguments)
+            }
+        )
+        return ownTools.map { NoteCard.readingBack($0, read: read) }
+            + [workspaceQueryTool, mutateTool, clipboardAttachment]
     }
 
     var writesEnabledByDefault: Bool { false }

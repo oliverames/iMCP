@@ -1657,106 +1657,22 @@ enum NotesPrivate {
     /// serial queue stays wedged behind a hung call either way, but the
     /// caller is freed with an honest error instead of hanging forever.
     static func perform(_ request: Request) async throws -> [String: Any] {
-        guard let bridge = NSClassFromString("IMCPNotesSharedBridge") as AnyObject? else {
-            throw fail("bridge_missing", "This build of iMCP+ does not include the NotesShared bridge.")
-        }
-        let json = request.json
-        let holder = BridgeResumeHolder()
-        return try await withTaskCancellationHandler {
-            let reply: String = try await withCheckedThrowingContinuation { continuation in
-                let box = BridgeResumeBox(continuation)
-                guard holder.store(box) else {
-                    box.resume(throwing: CancellationError())
-                    return
-                }
-                let watchdog = Task {
-                    try? await Task.sleep(for: .seconds(120))
-                    box.resume(
-                        throwing: fail(
-                            "bridge_timeout",
-                            "NotesShared did not answer within 120 seconds. iMCP+ may have wedged against Notes; restart iMCP+ and Notes, then try again."
-                        )
-                    )
-                }
-                box.setWatchdog(watchdog)
-                queue.async {
-                    // perform: returns an alloc-init string which the Swift
-                    // perform wrapper autoreleases into the active pool:
-                    // drain promptly and copy the bytes out while the NSString
-                    // is still alive. A bridged Swift string can share the
-                    // NSString buffer, so using it after drain is a UAF.
-                    let reply: String = autoreleasepool {
-                        let unmanaged = bridge.perform(Selector(("perform:")), with: json)
-                        return (unmanaged?.takeUnretainedValue() as? NSString)
-                            .flatMap { $0.utf8String }
-                            .map { String(cString: $0) } ?? ""
-                    }
-                    box.resume(returning: reply)
-                }
+        let reply = try await PrivateBridgeRunner.perform(
+            className: "IMCPNotesSharedBridge",
+            json: request.json,
+            queue: queue,
+            timeout: .seconds(120),
+            missingError: {
+                fail("bridge_missing", "This build of iMCP+ does not include the NotesShared bridge.")
+            },
+            timeoutError: {
+                fail(
+                    "bridge_timeout",
+                    "NotesShared did not answer within 120 seconds. iMCP+ may have wedged against Notes; restart iMCP+ and Notes, then try again."
+                )
             }
-            return try parse(response: reply)
-        } onCancel: {
-            holder.cancel()?.resume(throwing: CancellationError())
-        }
-    }
-
-    /// One bridge continuation, resumed exactly once by whichever of the
-    /// result, the cancellation, or the watchdog gets there first.
-    private final class BridgeResumeBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<String, Error>?
-        private var watchdog: Task<Void, Never>?
-
-        init(_ continuation: CheckedContinuation<String, Error>) {
-            self.continuation = continuation
-        }
-
-        func setWatchdog(_ task: Task<Void, Never>) {
-            lock.lock()
-            let alreadyDone = continuation == nil
-            if !alreadyDone { watchdog = task }
-            lock.unlock()
-            if alreadyDone { task.cancel() }
-        }
-
-        func resume(returning value: String) { take()?.resume(returning: value) }
-
-        func resume(throwing error: Error) { take()?.resume(throwing: error) }
-
-        private func take() -> CheckedContinuation<String, Error>? {
-            lock.lock()
-            let taken = continuation
-            let task = watchdog
-            continuation = nil
-            watchdog = nil
-            lock.unlock()
-            task?.cancel()
-            return taken
-        }
-    }
-
-    /// Hands the resume box to the cancellation handler, which is registered
-    /// before the continuation exists.
-    private final class BridgeResumeHolder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: BridgeResumeBox?
-        private var cancelled = false
-
-        /// Returns `false` if cancellation already fired before `box` was stored.
-        func store(_ box: BridgeResumeBox) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if cancelled { return false }
-            stored = box
-            return true
-        }
-
-        func cancel() -> BridgeResumeBox? {
-            lock.lock()
-            defer { lock.unlock() }
-            cancelled = true
-            return stored
-        }
+        )
+        return try parse(response: reply)
     }
 
     /// What carries a request to the bridge: `perform`, or a stand-in in tests.

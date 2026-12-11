@@ -41,7 +41,6 @@ run_release() {
 
 run_release archive
 grep -q 'isConfigured: Bool = false' secrets-during-build
-[[ -s engines-during-build && ! -e "$(cat engines-during-build)/notes" ]]
 cmp original.swift "${secrets}"
 [[ "$(stat -f '%Lp' "${secrets}")" == 600 ]]
 

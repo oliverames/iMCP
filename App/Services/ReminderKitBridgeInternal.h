@@ -10,6 +10,7 @@
 - (id)fetchPrimaryActiveCloudKitAccountWithError:(NSError **)error;
 - (NSArray *)fetchAccountsWithError:(NSError **)error;
 - (id)fetchReminderWithObjectID:(id)objectID error:(NSError **)error;
+- (id)fetchRemindersWithObjectIDs:(NSArray *)objectIDs error:(NSError **)error;
 - (id)fetchListWithObjectID:(id)objectID error:(NSError **)error;
 - (id)fetchTemplateWithObjectID:(id)objectID error:(NSError **)error;
 - (id)fetchCustomSmartListWithObjectID:(id)objectID error:(NSError **)error;

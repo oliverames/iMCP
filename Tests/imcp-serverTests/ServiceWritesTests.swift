@@ -702,27 +702,17 @@ final class ListedToolsShapeTests: XCTestCase {
         return services
     }
 
-    private func engineOf(_ service: any Service) -> String? {
-        switch service {
-        case is NotesService: return EngineCatalog.notesEngine
-        case is MailService: return EngineCatalog.mailEngine
-        default: return nil
-        }
-    }
-
     private func offered(
         writesDefaults: UserDefaults,
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
-    ) async -> [(engine: String?, tool: Tool)] {
-        var offered: [(engine: String?, tool: Tool)] = []
+    ) async -> [Tool] {
+        var offered: [Tool] = []
         var names = Set<String>()
         for service in servicesUnderTest {
-            let engine = engineOf(service)
-            let engineNames = engine.map { EngineCatalog.shared.toolNames(for: $0) } ?? []
             for tool in service.listedTools(defaults: writesDefaults) {
                 guard names.insert(tool.name).inserted else { continue }
                 if let isToolAllowed, await !isToolAllowed(tool) { continue }
-                offered.append((engineNames.contains(tool.name) ? engine : nil, tool))
+                offered.append(tool)
             }
         }
         return offered
@@ -733,19 +723,7 @@ final class ListedToolsShapeTests: XCTestCase {
         isToolAllowed: (@Sendable (Tool) async -> Bool)?
     ) async throws -> [MCP.Tool] {
         let offered = await offered(writesDefaults: writesDefaults, isToolAllowed: isToolAllowed)
-        let covering = RemindersPrivate.coveringTools(
-            among: Set(offered.filter { $0.engine == nil }.map(\.tool.name))
-        )
-        let hidden = EngineCatalog.shared.coveredTools(by: covering)
-            .union(
-                EngineCatalog.shared.withheldTools(
-                    listsHidden: false,
-                    switchedOff: RemindersPrivate.coveringTools(among: [])
-                )
-            )
-        return try offered.map(\.tool).filter { !hidden.contains($0.name) }.map {
-            try AppWidget.listing(of: $0)
-        }
+        return try offered.map { try AppWidget.listing(of: $0) }
     }
 
     private static let localWritesOnNames: [String] = [
@@ -777,7 +755,8 @@ final class ListedToolsShapeTests: XCTestCase {
         "mobile_status", "music_catalog_search", "music_control", "music_now_playing",
         "music_playlist_add_tracks", "music_playlist_create", "music_playlist_remove_tracks",
         "music_playlist_tracks", "music_playlists_list", "notes_accounts", "notes_add_attachment",
-        "notes_append", "notes_append_rich", "notes_attachment_bytes", "notes_attachment_image",
+        "notes_append", "notes_append_rich", "notes_attach_clipboard", "notes_attachment_bytes",
+        "notes_attachment_image",
         "notes_attachments", "notes_batch_delete", "notes_batch_move", "notes_checklist",
         "notes_create", "notes_create_folder", "notes_create_markdown", "notes_create_smart_folder",
         "notes_deep_link", "notes_default_location", "notes_delete",

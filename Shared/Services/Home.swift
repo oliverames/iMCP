@@ -544,30 +544,6 @@ actor HomeService: Service, HomeBackend {
         UserDefaults.standard.set(true, forKey: key)
     }
 
-    // MARK: - Engines
-
-    /// Sends an engine request to the helper, which doesn't depend on HomeKit being allowed.
-    func engine(_ request: EngineRequest) async throws -> EngineResponse {
-        let link = try await openLink()
-        let data = try JSONEncoder().encode(request)
-        let reply: Data
-        do {
-            reply = try await Self.ask(link) { proxy, reply in proxy.engine(data, reply: reply) }
-        } catch is ConnectionLost {
-            drop(link)
-            // A lost response does not prove that a write failed. Never send it again.
-            throw EngineError(
-                "The iMCP+ Helper connection was lost. A change may have completed. Check before trying again."
-            )
-        }
-        let response: EngineResponse
-        do { response = try JSONDecoder().decode(EngineResponse.self, from: reply) } catch {
-            throw EngineError("iMCP+ Helper returned an unreadable response.")
-        }
-        if let message = response.error { throw EngineError(message) }
-        return response
-    }
-
     // MARK: - Terminal
 
     /// Asks the helper to find or run one of the person's own command-line tools.

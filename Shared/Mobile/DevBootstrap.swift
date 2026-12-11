@@ -1,5 +1,23 @@
 import CryptoKit
 import Foundation
+#if os(macOS)
+    import SystemConfiguration
+#endif
+
+#if os(macOS)
+    /// Instant local computer-name lookup backed by `SCDynamicStoreCopyComputerName`.
+    /// Unlike `Host.current().localizedName`, this reads SystemConfiguration directly and
+    /// never blocks `@MainActor` on DNS or mDNS resolution.
+    enum LocalHostName {
+        static let localizedName: String? = {
+            if let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty {
+                return name
+            }
+            let host = ProcessInfo.processInfo.hostName
+            return host.isEmpty ? nil : host
+        }()
+    }
+#endif
 
 /// Build-time dev bootstrap configuration sourced from `GeneratedBootstrapSecrets`.
 ///
@@ -62,7 +80,7 @@ enum DevBootstrap {
         let trimmed = DevBootstrapSecrets.macBonjourService.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         #if os(macOS)
-            return "iMCP on \(Host.current().localizedName ?? "Mac")"
+            return "iMCP on \(LocalHostName.localizedName ?? "Mac")"
         #else
             return "iMCP on MacBook Pro"
         #endif
@@ -178,7 +196,7 @@ enum DevBootstrap {
 
             // The fallback Mac is reached through Cloudflare only; its own Tailscale node and Funnel stay off
             // (Funnel is granted only to the primary's node).
-            if let node = Host.current().localizedName.flatMap(RemoteAccessServer.sanitizedHostname),
+            if let node = LocalHostName.localizedName.flatMap(RemoteAccessServer.sanitizedHostname),
                 failoverAssignment(node: node)?.role == "fallback"
             {
                 if defaults.object(forKey: "remoteAccessEnabled") == nil {

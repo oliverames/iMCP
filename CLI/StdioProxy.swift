@@ -9,7 +9,10 @@ import struct Foundation.Data
 actor StdioProxy {
     private let channel: DispatchIO
     private let queue = DispatchQueue(label: "me.mattt.iMCP.server.socket")
-    private let stdinBufferSize: Int
+    private let stdinQueue = DispatchQueue(label: "me.mattt.iMCP.server.stdin")
+    private let stdinChunkSize: Int
+    private let inputDescriptor: FileDescriptor
+    private let outputDescriptor: FileDescriptor
     private var isRunning = false
 
     /// Whether the proxy has read anything from stdin.
@@ -27,15 +30,25 @@ actor StdioProxy {
     ///
     /// - Parameters:
     ///   - socket: A socket connected to an app that passed the code-signing check.
-    ///   - stdinBufferSize: Buffer size for reading from stdin.
+    ///   - stdinChunkSize: Read chunk size for stdin; frames grow dynamically up to `MCPStdinFrames.maximumFrameBytes`.
+    ///   - inputDescriptor: Descriptor to read client frames from (defaults to standard input).
+    ///   - outputDescriptor: Descriptor to write server responses to (defaults to standard output).
     ///   - pendingNotice: Armed when the client first writes and cancelled when the app first answers.
-    init(socket: Int32, stdinBufferSize: Int = 10 * 1024 * 1024, pendingNotice: DelayedNotice? = nil) {
+    init(
+        socket: Int32,
+        stdinChunkSize: Int = 64 * 1024,
+        inputDescriptor: FileDescriptor = .standardInput,
+        outputDescriptor: FileDescriptor = .standardOutput,
+        pendingNotice: DelayedNotice? = nil
+    ) {
         self.pendingNotice = pendingNotice
         self.channel = DispatchIO(type: .stream, fileDescriptor: socket, queue: queue) { _ in
             close(socket)
         }
         self.channel.setLimit(lowWater: 1)
-        self.stdinBufferSize = stdinBufferSize
+        self.stdinChunkSize = max(1024, stdinChunkSize)
+        self.inputDescriptor = inputDescriptor
+        self.outputDescriptor = outputDescriptor
     }
 
     /// Sends `hello`, then relays messages until either side closes.
@@ -55,9 +68,9 @@ actor StdioProxy {
 
     private func relay() async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { [stdinBufferSize] in
+            group.addTask { [stdinChunkSize] in
                 do {
-                    try await self.handleStdinToSocket(bufferSize: stdinBufferSize)
+                    try await self.handleStdinToSocket(chunkSize: stdinChunkSize)
                 } catch {
                     await log.error("Stdin handler failed: \(error)")
                     throw error
@@ -75,7 +88,7 @@ actor StdioProxy {
 
             // Wait for either task to finish or fail.
             // Closing the channel ends a pending socket read,
-            // and cancellation ends the stdin loop's sleep.
+            // and cancelling the read source wakes a blocked stdin waiter.
             let firstError: (any Swift.Error)?
             do {
                 try await group.next()
@@ -123,11 +136,11 @@ actor StdioProxy {
         }
     }
 
-    private func handleStdinToSocket(bufferSize: Int) async throws {
-        let stdin = FileDescriptor.standardInput
+    private func handleStdinToSocket(chunkSize: Int) async throws {
+        let stdin = inputDescriptor
         try setNonBlocking(fileDescriptor: stdin)
 
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
         var frames = MCPStdinFrames()
 
         while true {
@@ -142,7 +155,9 @@ actor StdioProxy {
                     try stdin.read(into: UnsafeMutableRawBufferPointer(pointer))
                 }
             } catch let error as Errno where error == .wouldBlock {
-                try await Task.sleep(for: .milliseconds(10))
+                // Event-driven wait: wakes immediately when stdin becomes readable or hits EOF,
+                // or throws when the relay task is cancelled.
+                try await waitUntilReadable(stdin)
                 continue
             }
 
@@ -161,6 +176,12 @@ actor StdioProxy {
                 await log.debug("Sent \(frame.count) bytes to iMCP")
             }
         }
+    }
+
+    private func waitUntilReadable(_ descriptor: FileDescriptor) async throws {
+        try Task.checkCancellation()
+        let source = DispatchSource.makeReadSource(fileDescriptor: descriptor.rawValue, queue: stdinQueue)
+        try await waitForSource(source)
     }
 
     private func handleSocketToStdout() async throws {
@@ -193,16 +214,83 @@ actor StdioProxy {
     }
 
     private func writeToStdout(_ data: Data) async throws {
-        let stdout = FileDescriptor.standardOutput
+        let stdout = outputDescriptor
         var remaining = data[...]
         while !remaining.isEmpty {
             do {
                 let written = try remaining.withUnsafeBytes { try stdout.write($0) }
                 remaining = remaining.dropFirst(written)
             } catch let error as Errno where error == .wouldBlock {
-                // Stdout can share a nonblocking file description with stdin.
-                try await Task.sleep(for: .milliseconds(1))
+                // Stdout can share a nonblocking file description with stdin; wait for writability.
+                try await waitUntilWritable(stdout)
             }
+        }
+    }
+
+    private func waitUntilWritable(_ descriptor: FileDescriptor) async throws {
+        try Task.checkCancellation()
+        let source = DispatchSource.makeWriteSource(fileDescriptor: descriptor.rawValue, queue: queue)
+        try await waitForSource(source)
+    }
+
+    private func waitForSource(_ source: any DispatchSourceProtocol) async throws {
+        final class OnceBox: @unchecked Sendable {
+            private let lock = DispatchQueue(label: "me.mattt.iMCP.server.source-once")
+            private var continuation: CheckedContinuation<Void, Swift.Error>?
+            private var cancelled = false
+
+            func start(_ continuation: CheckedContinuation<Void, Swift.Error>, source: any DispatchSourceProtocol) {
+                let alreadyCancelled = lock.sync { () -> Bool in
+                    if cancelled { return true }
+                    self.continuation = continuation
+                    return false
+                }
+                if alreadyCancelled {
+                    source.cancel()
+                    source.resume()
+                    continuation.resume(throwing: StdioProxyError.connectionClosed)
+                    return
+                }
+                source.setEventHandler { [self] in
+                    self.finish(.success(()), source: source)
+                }
+                source.setCancelHandler { [self] in
+                    self.finish(.failure(StdioProxyError.connectionClosed), source: source)
+                }
+                source.resume()
+                if lock.sync(execute: { cancelled }) {
+                    source.cancel()
+                }
+            }
+
+            func finish(_ result: Result<Void, Swift.Error>, source: any DispatchSourceProtocol) {
+                let pending = lock.sync { () -> CheckedContinuation<Void, Swift.Error>? in
+                    let current = continuation
+                    continuation = nil
+                    return current
+                }
+                source.cancel()
+                pending?.resume(with: result)
+            }
+
+            func cancel(source: any DispatchSourceProtocol) {
+                let pending = lock.sync { () -> CheckedContinuation<Void, Swift.Error>? in
+                    cancelled = true
+                    let current = continuation
+                    continuation = nil
+                    return current
+                }
+                source.cancel()
+                pending?.resume(throwing: StdioProxyError.connectionClosed)
+            }
+        }
+        let box = OnceBox()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                box.start(continuation, source: source)
+            }
+        } onCancel: {
+            box.cancel(source: source)
         }
     }
 }

@@ -27,13 +27,17 @@ actor MobileActivityStore {
 
     private let url: URL
     private let maxEvents: Int
+    private let saveDebounce: Duration
     private var nextSequence: Int64 = 1
     private var events: [MobileActivityEvent] = []
     private var ackedByDevice: [String: Int64] = [:]
+    private var saveTask: Task<Void, Never>?
+    private var isDirty = false
 
-    init(url: URL, maxEvents: Int = MobileActivityStore.maxEvents) throws {
+    init(url: URL, maxEvents: Int = MobileActivityStore.maxEvents, saveDebounce: Duration = .zero) throws {
         self.url = url
         self.maxEvents = max(1, maxEvents)
+        self.saveDebounce = saveDebounce
         if FileManager.default.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
             do {
@@ -60,7 +64,10 @@ actor MobileActivityStore {
             create: true
         ).appendingPathComponent("Mobile", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try MobileActivityStore(url: directory.appendingPathComponent("activity.json"))
+        return try MobileActivityStore(
+            url: directory.appendingPathComponent("activity.json"),
+            saveDebounce: .milliseconds(500)
+        )
     }
 
     @discardableResult
@@ -72,7 +79,7 @@ actor MobileActivityStore {
         if events.count > maxEvents {
             events.removeFirst(events.count - maxEvents)
         }
-        save()
+        scheduleSave()
         return recorded
     }
 
@@ -93,20 +100,49 @@ actor MobileActivityStore {
         let current = ackedByDevice[deviceID] ?? 0
         guard sequence > current else { return }
         ackedByDevice[deviceID] = sequence
-        save()
+        scheduleSave()
     }
 
     func resetAcknowledgement(for deviceID: String) {
         guard ackedByDevice.removeValue(forKey: deviceID) != nil else { return }
-        save()
+        scheduleSave()
     }
 
     func clear() {
         events.removeAll()
-        save()
+        flush()
     }
 
-    private func save() {
+    func flush() {
+        saveTask?.cancel()
+        saveTask = nil
+        isDirty = false
+        writeSnapshot()
+    }
+
+    private func scheduleSave() {
+        guard saveDebounce > .zero else {
+            writeSnapshot()
+            return
+        }
+        isDirty = true
+        guard saveTask == nil else { return }
+        let delay = saveDebounce
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.flushIfDirty()
+        }
+    }
+
+    private func flushIfDirty() {
+        saveTask = nil
+        guard isDirty else { return }
+        isDirty = false
+        writeSnapshot()
+    }
+
+    private func writeSnapshot() {
         let snapshot = Snapshot(nextSequence: nextSequence, events: events, ackedByDevice: ackedByDevice)
         let data: Data
         do {
@@ -2191,9 +2227,10 @@ final class MobileRemoteLink: MobilePeerLink, @unchecked Sendable {
                 }
             }
             // The client doesn't fail pending calls when the connection closes,
-            // and the group waits for the call, so disconnect the client to end it.
+            // and the group waits for the call, so disconnect the client as soon as the channel closes.
             group.addTask {
-                while await !channel.isClosed { try await Task.sleep(for: .milliseconds(250)) }
+                await channel.waitUntilClosed()
+                try Task.checkCancellation()
                 await client.disconnect()
                 throw MobileLinkLost()
             }

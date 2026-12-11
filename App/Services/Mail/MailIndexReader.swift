@@ -3,6 +3,7 @@ import Envelope
 import Foundation
 import JSONSchema
 import SQLite3
+import os
 
 // MARK: - Tier B direct index reader
 
@@ -1767,7 +1768,7 @@ final class MailIndexReader {
                     "the Envelope Index is in \(mode ?? "an unknown") journal mode, not WAL, so the direct reader refuses to open it"
                 )
             }
-            let loadedSchema = try loadSchema(connection: connection)
+            let loadedSchema = try loadSchema(connection: connection, cacheKey: allowRecovery ? nil : url.path)
             try requireEnvelopeSchema(loadedSchema)
             return (connection, loadedSchema)
         } catch {
@@ -1861,7 +1862,27 @@ final class MailIndexReader {
         }
     }
 
-    private static func loadSchema(connection: OpaquePointer) throws -> MailIndexSchema {
+    private struct CachedSchemaEntry {
+        let schemaVersion: Int64
+        let schema: MailIndexSchema
+    }
+
+    private static let schemaCache = OSAllocatedUnfairLock(initialState: [String: CachedSchemaEntry]())
+
+    private static func loadSchema(connection: OpaquePointer, cacheKey: String?) throws -> MailIndexSchema {
+        let version: Int64? =
+            if cacheKey != nil {
+                (try? rows(connection: connection, sql: "PRAGMA schema_version", bindings: []))?
+                    .first?["schema_version"]?.int64Value
+            } else {
+                nil
+            }
+        if let cacheKey, let version,
+            let cached = schemaCache.withLock({ $0[cacheKey] }),
+            cached.schemaVersion == version
+        {
+            return cached.schema
+        }
         let tables = try rows(
             connection: connection,
             sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -1876,7 +1897,14 @@ final class MailIndexReader {
                 bindings: []
             ).compactMap { $0["name"]?.textValue }
         }
-        return MailIndexSchema(tables: map)
+        let loaded = MailIndexSchema(tables: map)
+        if let cacheKey, let version {
+            schemaCache.withLock { cache in
+                if cache.count >= 16 { cache.removeAll() }
+                cache[cacheKey] = CachedSchemaEntry(schemaVersion: version, schema: loaded)
+            }
+        }
+        return loaded
     }
 
     /// Which Tier B reads this store's schema supports.
@@ -2703,4 +2731,4 @@ final class MailIndexReader {
     }
 }
 
-let mailIndexSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+let mailIndexSQLiteTransient = SQLiteHelpers.transient

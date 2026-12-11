@@ -1280,7 +1280,7 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     /// a `.file` grant, or a default path whose write-ahead log is unreadable.
     private final class RawDatabase {
         private var handle: OpaquePointer?
-        private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        private static let transient = SQLiteHelpers.transient
 
         init(_ access: DatabaseAccess) throws {
             var components = URLComponents()

@@ -1222,7 +1222,7 @@ final class CloudflareTunnelController: ObservableObject {
         processRunner: any CloudflareProcessRunner = SystemCloudflareProcessRunner(),
         containerCertURL: URL = CloudflareAccount.containerCertURL(),
         certSearchURLs: [URL]? = nil,
-        computerName: String? = Host.current().localizedName
+        computerName: String? = LocalHostName.localizedName
     ) {
         self.secretStorage = secretStorage
         self.defaults = defaults

@@ -509,7 +509,7 @@ enum NotesIDTable {
             )
         }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let transient = SQLiteHelpers.transient
         for (offset, binding) in bindings.enumerated() {
             switch binding {
             case .integer(let value): sqlite3_bind_int64(statement, Int32(offset + 1), value)

@@ -75,7 +75,6 @@
 		9E0700000000000000000021 /* ../../App/Services/Photos.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E0700000000000000000011 /* ../../App/Services/Photos.swift */; };
 		A1A700000000000000000011 /* AppLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000010 /* AppLauncherTests.swift */; };
 		A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */; };
-		A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */; };
 		906260000000000000000011 /* MacToolIntentDescriptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */; };
 		NSP000000000000000000011 /* NotesSharedSelectorProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */; };
 		F1A700000000000000000011 /* NotesFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A700000000000000000010 /* NotesFixtureTests.swift */; };
@@ -207,9 +206,7 @@
 		D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000010 /* NotesUploadNudgeTests.swift */; };
 		D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */; };
 		D17900000000000000000031 /* NotesRecoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000030 /* NotesRecoverTests.swift */; };
-		D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000040 /* NotesAttachmentTrashTests.swift */; };
 		D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */; };
-		D17900000000000000000061 /* ../../App/Services/NotesAttachmentTrash.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */; };
 		F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000010 /* NotesTranscriptionTests.swift */; };
 		F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */; };
 		D17E00000000000000000A02 /* ../../App/Controllers/ConnectionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */; };
@@ -261,13 +258,10 @@
 		E1D17000000000000000FA02 /* ../../App/Services/NotesNativeEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D17000000000000000FA01 /* ../../App/Services/NotesNativeEdit.swift */; };
 		E7C200000000000000000010 /* EngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000010 /* EngineTests.swift */; };
 		E7C200000000000000000020 /* ../../Shared/Engines/EngineModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000020 /* ../../Shared/Engines/EngineModels.swift */; };
-		E7C200000000000000000030 /* ../../Shared/Engines/EngineProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */; };
-		E7C200000000000000000040 /* ../../Shared/Engines/EngineHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */; };
 		E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */; };
 		E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */; };
 		E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000070 /* HelperAccessModelTests.swift */; };
 		E7C200000000000000000090 /* HomeAccessGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C100000000000000000090 /* HomeAccessGateTests.swift */; };
-		E7C2000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift */; };
 		E7C2000000000000000000C0 /* ../../App/Services/EngineCompanions.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */; };
 		E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */; };
 		E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C1000000000000000000E0 /* WindowConcealmentTests.swift */; };
@@ -438,7 +432,6 @@
 		A10000000000000000000001 /* iMCP Helper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = "iMCP Helper.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1A700000000000000000010 /* AppLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLauncherTests.swift; sourceTree = "<group>"; };
 		A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/AppLauncher.swift; sourceTree = "<group>"; };
-		A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineNeedsAppTests.swift; sourceTree = "<group>"; };
 		906260000000000000000010 /* MacToolIntentDescriptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacToolIntentDescriptionsTests.swift; sourceTree = "<group>"; };
 		NSP000000000000000000010 /* NotesSharedSelectorProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesSharedSelectorProbeTests.swift; sourceTree = "<group>"; };
 		F1A700000000000000000010 /* NotesFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesFixtureTests.swift; sourceTree = "<group>"; };
@@ -551,9 +544,7 @@
 		D17900000000000000000010 /* NotesUploadNudgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesUploadNudgeTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesUploadNudge.swift; sourceTree = "<group>"; };
 		D17900000000000000000030 /* NotesRecoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesRecoverTests.swift; sourceTree = "<group>"; };
-		D17900000000000000000040 /* NotesAttachmentTrashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesAttachmentTrashTests.swift; sourceTree = "<group>"; };
 		D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesRecover.swift; sourceTree = "<group>"; };
-		D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesAttachmentTrash.swift; sourceTree = "<group>"; };
 		F29A00000000000000000010 /* NotesTranscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesTranscriptionTests.swift; sourceTree = "<group>"; };
 		F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/NotesTranscription.swift; sourceTree = "<group>"; };
 		D17E00000000000000000A01 /* ../../App/Controllers/ConnectionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Controllers/ConnectionNotifications.swift; sourceTree = "<group>"; };
@@ -605,13 +596,10 @@
 		E70399C0AD0A7EF1C0755801 /* MobileCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCacheTests.swift; sourceTree = "<group>"; };
 		E7C100000000000000000010 /* EngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineTests.swift; sourceTree = "<group>"; };
 		E7C100000000000000000020 /* ../../Shared/Engines/EngineModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineModels.swift; sourceTree = "<group>"; };
-		E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineProcess.swift; sourceTree = "<group>"; };
-		E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineHost.swift; sourceTree = "<group>"; };
 		E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCatalog.swift; sourceTree = "<group>"; };
 		E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Views/HelperAccessModel.swift; sourceTree = "<group>"; };
 		E7C100000000000000000070 /* HelperAccessModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelperAccessModelTests.swift; sourceTree = "<group>"; };
 		E7C100000000000000000090 /* HomeAccessGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeAccessGateTests.swift; sourceTree = "<group>"; };
-		E7C1000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Engines/EngineGuard.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/EngineCompanions.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Helper/Services/WindowConcealment.swift; sourceTree = "<group>"; };
 		E7C1000000000000000000E0 /* WindowConcealmentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowConcealmentTests.swift; sourceTree = "<group>"; };
@@ -716,10 +704,7 @@
 		S10000000000000000000001 /* Exceptions for "Shared" folder in "iMCP iOS" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				Engines/EngineGuard.swift,
-				Engines/EngineHost.swift,
 				Engines/EngineModels.swift,
-				Engines/EngineProcess.swift,
 				Home/HomeHelperXPC.swift,
 				Home/HomeWindowPresence.swift,
 				Services/AppKitExtensions.swift,
@@ -969,9 +954,7 @@
 				B13500000000000000000010 /* NotesWriteTests.swift */,
 				D17900000000000000000010 /* NotesUploadNudgeTests.swift */,
 				D17900000000000000000020 /* ../../App/Services/NotesUploadNudge.swift */,
-				D17900000000000000000060 /* ../../App/Services/NotesAttachmentTrash.swift */,
 				D17900000000000000000050 /* ../../App/Services/NotesRecover.swift */,
-				D17900000000000000000040 /* NotesAttachmentTrashTests.swift */,
 				D17900000000000000000030 /* NotesRecoverTests.swift */,
 				F29A00000000000000000010 /* NotesTranscriptionTests.swift */,
 				F29A00000000000000000020 /* ../../App/Services/NotesTranscription.swift */,
@@ -1035,7 +1018,6 @@
 				B13900000000000000000050 /* ../../App/Services/SafariLibrary.swift */,
 				B13900000000000000000060 /* ../../App/Services/SafariTabs.swift */,
 				A1A700000000000000000010 /* AppLauncherTests.swift */,
-				A1A7000000000000000000B2 /* EngineNeedsAppTests.swift */,
 				A1A700000000000000000020 /* ../../App/Services/AppLauncher.swift */,
 				B13A00000000000000000010 /* MusicPlaylistWritesTests.swift */,
 				B13A00000000000000000020 /* ../../App/Services/MusicPlaylistWrites.swift */,
@@ -1122,8 +1104,6 @@
 				A30000000000000000000010 /* HomeToolsTests.swift */,
 				E7C100000000000000000010 /* EngineTests.swift */,
 				E7C100000000000000000020 /* ../../Shared/Engines/EngineModels.swift */,
-				E7C100000000000000000030 /* ../../Shared/Engines/EngineProcess.swift */,
-				E7C100000000000000000040 /* ../../Shared/Engines/EngineHost.swift */,
 				E7C100000000000000000050 /* ../../App/Services/EngineCatalog.swift */,
 				E7C100000000000000000060 /* ../../App/Views/HelperAccessModel.swift */,
 				E7C100000000000000000070 /* HelperAccessModelTests.swift */,
@@ -1133,7 +1113,6 @@
 				E7C1000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift */,
 				E7C1000000000000000000E0 /* WindowConcealmentTests.swift */,
 				E7C1000000000000000000C0 /* ../../App/Services/EngineCompanions.swift */,
-				E7C1000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift */,
 				A30000000000000000000011 /* ../../Shared/Home/HomeBackend.swift */,
 				A30000000000000000000012 /* ../../Shared/Home/HomeError.swift */,
 				A30000000000000000000017 /* ../../Shared/Home/HomeAccess.swift */,
@@ -1661,9 +1640,7 @@
 				B13500000000000000000020 /* NotesWriteTests.swift in Sources */,
 				D17900000000000000000011 /* NotesUploadNudgeTests.swift in Sources */,
 				D17900000000000000000021 /* ../../App/Services/NotesUploadNudge.swift in Sources */,
-				D17900000000000000000061 /* ../../App/Services/NotesAttachmentTrash.swift in Sources */,
 				D17900000000000000000051 /* ../../App/Services/NotesRecover.swift in Sources */,
-				D17900000000000000000041 /* NotesAttachmentTrashTests.swift in Sources */,
 				D17900000000000000000031 /* NotesRecoverTests.swift in Sources */,
 				F29A00000000000000000011 /* NotesTranscriptionTests.swift in Sources */,
 				F29A00000000000000000021 /* ../../App/Services/NotesTranscription.swift in Sources */,
@@ -1727,7 +1704,6 @@
 				B13900000000000000000051 /* ../../App/Services/SafariLibrary.swift in Sources */,
 				B13900000000000000000061 /* ../../App/Services/SafariTabs.swift in Sources */,
 				A1A700000000000000000011 /* AppLauncherTests.swift in Sources */,
-				A1A7000000000000000000B1 /* EngineNeedsAppTests.swift in Sources */,
 				A1A700000000000000000021 /* ../../App/Services/AppLauncher.swift in Sources */,
 				B13A00000000000000000011 /* MusicPlaylistWritesTests.swift in Sources */,
 				B13A00000000000000000021 /* ../../App/Services/MusicPlaylistWrites.swift in Sources */,
@@ -1810,8 +1786,6 @@
 				ECF000000000000000000031 /* ../../App/Services/NotesWrite.swift in Sources */,
 				ECF000000000000000000041 /* ../../App/Services/NotesWorkspaceTools.swift in Sources */,
 				E7C200000000000000000020 /* ../../Shared/Engines/EngineModels.swift in Sources */,
-				E7C200000000000000000030 /* ../../Shared/Engines/EngineProcess.swift in Sources */,
-				E7C200000000000000000040 /* ../../Shared/Engines/EngineHost.swift in Sources */,
 				E7C200000000000000000050 /* ../../App/Services/EngineCatalog.swift in Sources */,
 				E7C200000000000000000060 /* ../../App/Views/HelperAccessModel.swift in Sources */,
 				E7C200000000000000000070 /* HelperAccessModelTests.swift in Sources */,
@@ -1821,7 +1795,6 @@
 				E7C2000000000000000000D0 /* ../../Helper/Services/WindowConcealment.swift in Sources */,
 				E7C2000000000000000000E0 /* WindowConcealmentTests.swift in Sources */,
 				E7C2000000000000000000C0 /* ../../App/Services/EngineCompanions.swift in Sources */,
-				E7C2000000000000000000B0 /* ../../Shared/Engines/EngineGuard.swift in Sources */,
 				A30000000000000000000021 /* ../../Shared/Home/HomeBackend.swift in Sources */,
 				A30000000000000000000022 /* ../../Shared/Home/HomeError.swift in Sources */,
 				A30000000000000000000027 /* ../../Shared/Home/HomeAccess.swift in Sources */,
@@ -1951,7 +1924,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
 				MARKETING_VERSION = 2.0.0;
@@ -1972,7 +1945,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
 				MARKETING_VERSION = 2.0.0;
@@ -2014,7 +1987,7 @@
 				CODE_SIGN_ENTITLEMENTS = Helper/Helper.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_APP_SANDBOX = NO;
@@ -2052,7 +2025,7 @@
 				CODE_SIGN_ENTITLEMENTS = Helper/Helper.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_APP_SANDBOX = NO;
@@ -2089,7 +2062,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOSWidgets/iOSWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2121,7 +2094,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOSWidgets/iOSWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2152,7 +2125,7 @@
 			buildSettings = {
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2174,7 +2147,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Developer ID Application";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = 84M4ZF255G;
@@ -2199,7 +2172,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOS/iOS.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2240,7 +2213,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOS/iOS.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -2409,7 +2382,7 @@
 				CODE_SIGN_ENTITLEMENTS = App/App.Debug.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				EMBED_HOME_HELPER = YES;
@@ -2480,7 +2453,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 45;
+				CURRENT_PROJECT_VERSION = 46;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 84M4ZF255G;
 				EMBED_HOME_HELPER = NO;

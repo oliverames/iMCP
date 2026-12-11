@@ -69,14 +69,38 @@ mkdir -p "$(dirname "$helper_destination")"
 rm -rf "$helper_destination"
 ditto "$helper_product" "$helper_destination"
 
-# Fork only: the engines that run with the helper's permissions.
-# They're assembled on this Mac, outside the repository, and a build without them has Home only.
-engines_dir="${IMCP_ENGINES_DIR:-$SRCROOT/../engines/dist}"
-signing_identity=""
-if [[ "$helper_signing" == YES && "${CODE_SIGNING_ALLOWED:-NO}" == YES ]]; then
-    signing_identity="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+# Remove any stale bundled engines directory left from older builds.
+rm -rf "$helper_destination/Contents/Resources/Engines"
+
+# Re-sign the Catalyst helper in Release without get-task-allow.
+# Xcode signs the Catalyst helper with get-task-allow: the development profile adds get-task-allow and
+# BaseEntitlements-maccatalyst.plist adds com.apple.security.get-task-allow. That base file also supplies
+# application-identifier, which HomeKit's profile check needs, so CODE_SIGN_INJECT_BASE_ENTITLEMENTS stays on
+# for the helper and a Release build removes the two keys here instead. Then no process can attach a debugger
+# to the helper and use its permissions. Debug builds keep them.
+if [[ "$helper_signing" == YES && "${CODE_SIGNING_ALLOWED:-NO}" == YES && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
+    signing_identity="${EXPANDED_CODE_SIGN_IDENTITY}"
+    entitlements_args=("--preserve-metadata=identifier,entitlements,flags")
+    helper_entitlements=""
+    if [[ "${CONFIGURATION:-}" == Release ]]; then
+        helper_entitlements="$(mktemp)"
+        trap 'rm -f "$helper_entitlements"' EXIT
+        codesign -d --entitlements - --xml "$helper_destination" 2>/dev/null >"$helper_entitlements"
+        plutil -lint "$helper_entitlements" >/dev/null
+        for key in get-task-allow com.apple.security.get-task-allow; do
+            # PlistBuddy, because plutil reads the dots in a key as a path.
+            /usr/libexec/PlistBuddy -c "Delete :$key" "$helper_entitlements" >/dev/null 2>&1 || true
+        done
+        entitlements_args=("--preserve-metadata=identifier,flags" --entitlements "$helper_entitlements")
+    fi
+    codesign --force --sign "$signing_identity" --timestamp=none "${entitlements_args[@]}" "$helper_destination"
+    codesign --verify --strict "$helper_destination"
+    if [[ "${CONFIGURATION:-}" == Release ]] \
+        && grep -q 'get-task-allow' <<<"$(codesign -d --entitlements - --xml "$helper_destination" 2>/dev/null)"; then
+        echo "error: iMCP Helper still has get-task-allow after signing." >&2
+        exit 1
+    fi
 fi
-"$SRCROOT/Scripts/embed-engines.sh" "$helper_destination" "$engines_dir" "$signing_identity"
 
 # Write the launch agent that iMCP registers with SMAppService.
 # Its names derive from iMCP's bundle identifier, as HomeHelperIdentity does.

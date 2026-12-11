@@ -109,6 +109,19 @@ enum PhoneSettings {
     static func setLastSync(_ domain: MobileDomain, _ date: Date) {
         MobileAppGroup.defaults.set(date, forKey: "lastSync.\(domain.rawValue)")
     }
+
+    /// Whether this device has already asked iOS for Home access.
+    /// HomeKit has no non-prompting static authorization check, so once the user has
+    /// asked once (or already has Home enabled), loading `HMHomeManager` will not show
+    /// a first-time consent prompt and can answer remote enablement and status checks.
+    static var hasRequestedHomeAccess: Bool {
+        get {
+            MobileAppGroup.defaults.bool(forKey: "home.accessRequested") || isEnabled(.home)
+        }
+        set {
+            MobileAppGroup.defaults.set(newValue, forKey: "home.accessRequested")
+        }
+    }
 }
 
 /// Serves the mobile tools on the iPhone or iPad.
@@ -345,8 +358,14 @@ actor PhoneBackend: MobileBackend {
         case .device:
             // Avoid triggering a Location prompt while the app is in the background.
             return details["location_authorization"] != .string("notDetermined")
-        case .alarms, .home:
+        case .alarms:
             return details["authorization"] == .string("authorized")
+        case .home:
+            if details["authorization"] == .string("authorized") { return true }
+            if let home = service as? HomePhoneService {
+                return await home.isAuthorizedIfPreviouslyRequested()
+            }
+            return false
         case .contacts:
             return details["authorization"] == .string("authorized")
                 || details["authorization"] == .string("limited")

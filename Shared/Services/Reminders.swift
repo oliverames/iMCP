@@ -2145,9 +2145,6 @@ final class RemindersService: Service {
             )
         ) { _ in
             #if os(macOS)
-                let catalog = EngineCatalog.shared
-                let engine = EngineCatalog.remindersEngine
-                let engineTools = catalog.toolNames(for: engine)
                 let inputs = RemindersStatus.Inputs(
                     access: RemindersStatus.accessName(EKEventStore.authorizationStatus(for: .reminder).rawValue),
                     os: ProcessInfo.processInfo.operatingSystemVersionString,
@@ -2163,10 +2160,12 @@ final class RemindersService: Service {
                         among: Self.shared.tools.map(\.name),
                         isDisabled: { RemindersQuery.isToolDisabled($0) }
                     ),
-                    engineBundled: catalog.isBundled(engine),
-                    engineTools: engineTools.count,
-                    covered: catalog.declaredCoverage().filter { engineTools.contains($0.tool) },
-                    retired: catalog.declaredRetirements().filter { engineTools.contains($0.tool) }
+                    engineBundled: false,
+                    engineTools: 0,
+                    covered: [],
+                    retired: EngineCatalog.retiredRemindersTools
+                        .sorted { $0.key < $1.key }
+                        .map { EngineRetirement(tool: $0.key, replacement: $0.value) }
                 )
                 return RemindersStatus.report(inputs)
             #else

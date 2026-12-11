@@ -290,18 +290,14 @@ struct HelperSettingsView: View {
     /// The services in this build that use the helper, with their settings.
     private func uses(in configs: [ServiceConfig]) -> [UseRow] {
         HelperUse.all.compactMap { use in
-            if let engine = use.engine, !EngineCatalog.shared.isBundled(engine.rawValue) { return nil }
+            if use.engine != nil { return nil }
             guard let config = configs.first(where: { $0.id == use.serviceID }) else { return nil }
             return UseRow(use: use, config: config)
         }
     }
 
     private func engineToolCount(_ use: HelperUse, _ config: ServiceConfig) -> Int {
-        guard let engine = use.engine else { return 0 }
-        return HelperOverview.engineToolCount(
-            serviceTools: config.service.tools.map(\.name),
-            engineTools: EngineCatalog.shared.toolNames(for: engine.rawValue)
-        )
+        0
     }
 
     private func usedBy(_ permission: EnginePermission) -> String {

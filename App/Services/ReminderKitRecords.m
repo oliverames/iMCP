@@ -84,7 +84,7 @@ static NSString *personAddress(id person) {
     return [v isKindOfClass:[NSString class]] && [v length] ? v : nil;
 }
 
-static NSArray *shareesOfReminder(id reminder) {
+static NSArray *shareesOfReminder(id reminder, NSMutableDictionary *shareeCache) {
     if (!reminder) return @[];
     NSString *lid = safeIDString(rkSafeValue(reminder, @"listID"));
     if (!lid) {
@@ -92,19 +92,30 @@ static NSArray *shareesOfReminder(id reminder) {
         lid = safeIDString(list);
     }
     if (!lid) return @[];
+    NSString *cacheKey = [lid lowercaseString];
+    if (shareeCache && shareeCache[cacheKey]) {
+        return shareeCache[cacheKey];
+    }
     id store = nil;
     @try { store = rkTheStore(); } @catch (NSException *ex) { return @[]; }
     if (![store respondsToSelector:@selector(fetchListWithObjectID:error:)]) return @[];
     id oid = nil;
     @try { oid = rkObjectIDFor(@"REMList", lid); } @catch (NSException *ex) { return @[]; }
     id list = [store fetchListWithObjectID:oid error:nil];
-    if (!list) return @[];
+    if (!list) {
+        if (shareeCache) shareeCache[cacheKey] = @[];
+        return @[];
+    }
     id ctx = [list respondsToSelector:@selector(shareeContext)] ? [list shareeContext] : nil;
     id sharees = rkSafeValue(ctx, @"sharees");
-    return [sharees isKindOfClass:[NSArray class]] ? sharees : @[];
+    NSArray *result = [sharees isKindOfClass:[NSArray class]] ? sharees : @[];
+    if (shareeCache) shareeCache[cacheKey] = result;
+    return result;
 }
 
-static NSDictionary *assignmentPersonDict(id assignment, NSArray *objectKeys, NSString *idKey, id reminder) {
+static NSDictionary *assignmentPersonDict(
+    id assignment, NSArray *objectKeys, NSString *idKey, id reminder, NSMutableDictionary *shareeCache
+) {
     id person = nil;
     for (NSString *key in objectKeys) {
         id v = rkSafeValue(assignment, key);
@@ -121,7 +132,7 @@ static NSDictionary *assignmentPersonDict(id assignment, NSArray *objectKeys, NS
     if (!pid) pid = safeIDString(rkSafeValue(assignment, idKey));
     if (!pid) return nil;
     if (!name || !address) {
-        for (id s in shareesOfReminder(reminder)) {
+        for (id s in shareesOfReminder(reminder, shareeCache)) {
             NSString *sid = safeIDString(s);
             if (!sid || [sid caseInsensitiveCompare:pid] != NSOrderedSame) continue;
             if (!name) name = personDisplayName(s);
@@ -132,7 +143,7 @@ static NSDictionary *assignmentPersonDict(id assignment, NSArray *objectKeys, NS
     return @{ @"id" : pid, @"name" : name ?: @"", @"address" : address ?: [NSNull null] };
 }
 
-NSDictionary *rkAssignmentOf(id reminder) {
+static NSDictionary *rkAssignmentOfCached(id reminder, NSMutableDictionary *shareeCache) {
     if (!reminder) return nil;
     id ctx = [reminder respondsToSelector:@selector(assignmentContext)] ? [reminder assignmentContext] : nil;
     if (!ctx) return nil;
@@ -140,14 +151,18 @@ NSDictionary *rkAssignmentOf(id reminder) {
     NSArray *assignments = [raw isKindOfClass:[NSArray class]] ? raw : ([raw isKindOfClass:[NSDictionary class]] ? [raw allValues] : nil);
     if (!assignments.count) return nil;
     id a = assignments.firstObject;
-    NSDictionary *assignee = assignmentPersonDict(a, @[ @"assignee", @"assignedTo", @"sharee" ], @"assigneeID", reminder);
+    NSDictionary *assignee = assignmentPersonDict(a, @[ @"assignee", @"assignedTo", @"sharee" ], @"assigneeID", reminder, shareeCache);
     if (!assignee) return nil;
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
     d[@"assignee"] = assignee;
-    d[@"originator"] = assignmentPersonDict(a, @[ @"originator" ], @"originatorID", reminder) ?: [NSNull null];
+    d[@"originator"] = assignmentPersonDict(a, @[ @"originator" ], @"originatorID", reminder, shareeCache) ?: [NSNull null];
     id status = rkSafeValue(a, @"status");
     if ([status respondsToSelector:@selector(intValue)]) d[@"status"] = @([status intValue]);
     return d;
+}
+
+NSDictionary *rkAssignmentOf(id reminder) {
+    return rkAssignmentOfCached(reminder, nil);
 }
 
 NSArray *rkEarlyRemindersOf(id reminder) {
@@ -280,21 +295,101 @@ NSArray *rkAttachmentsOf(id reminder) {
 NSDictionary *rkActionRecords(NSDictionary *args) {
     NSArray *ids = [args[@"ids"] isKindOfClass:[NSArray class]] ? args[@"ids"] : @[];
     NSSet *fields = [args[@"fields"] isKindOfClass:[NSArray class]] ? [NSSet setWithArray:args[@"fields"]] : [NSSet set];
-    id sectionView = nil;
-    if (wants(fields, @"section")) {
-        Class dv = NSClassFromString(@"REMListSectionsDataView");
-        sectionView = dv ? [[dv alloc] initWithStore:rkTheStore()] : nil;
-        if (![sectionView respondsToSelector:@selector(fetchListSectionWithReminderID:error:)]) sectionView = nil;
+    id store = rkTheStore();
+
+    // Batch-fetch all requested reminders in one XPC call when ReminderKit supports it.
+    NSMutableDictionary *batchedReminders = nil;
+    if (ids.count > 1 && [store respondsToSelector:@selector(fetchRemindersWithObjectIDs:error:)]) {
+        NSMutableArray *oids = [NSMutableArray arrayWithCapacity:ids.count];
+        for (id raw in ids) {
+            if (![raw isKindOfClass:[NSString class]]) continue;
+            @try {
+                id oid = rkObjectIDFor(@"REMReminder", raw);
+                if (oid) [oids addObject:oid];
+            } @catch (NSException *ex) {
+            }
+        }
+        if (oids.count > 0) {
+            NSError *batchErr = nil;
+            id fetched = [store fetchRemindersWithObjectIDs:oids error:&batchErr];
+            if (fetched) {
+                batchedReminders = [NSMutableDictionary dictionary];
+                NSArray *items = [fetched isKindOfClass:[NSDictionary class]]
+                    ? [(NSDictionary *)fetched allValues]
+                    : ([fetched isKindOfClass:[NSArray class]] ? fetched : @[]);
+                for (id r in items) {
+                    NSString *rid = rkIdOf(r);
+                    if (rid.length) batchedReminders[[rid lowercaseString]] = r;
+                }
+            }
+        }
     }
-    NSMutableArray *records = [NSMutableArray array];
+
+    // Resolve each requested reminder once so subtask and section batching can use all fetched object IDs.
+    NSMutableArray *resolved = [NSMutableArray arrayWithCapacity:ids.count];
+    NSMutableArray *foundObjectIDs = [NSMutableArray array];
     for (id raw in ids) {
         if (![raw isKindOfClass:[NSString class]]) continue;
-        id reminder = nil;
-        @try { reminder = rkFetchReminder(raw); } @catch (NSException *ex) {
-            if (![ex.name isEqualToString:rkFailName] || ![ex.userInfo[@"code"] isEqualToString:@"not_found"]) @throw;
+        id reminder = batchedReminders[[(NSString *)raw lowercaseString]];
+        if (!reminder && !batchedReminders) {
+            @try { reminder = rkFetchReminder(raw); } @catch (NSException *ex) {
+                if (![ex.name isEqualToString:rkFailName] || ![ex.userInfo[@"code"] isEqualToString:@"not_found"]) @throw;
+            }
         }
+        [resolved addObject:@{ @"raw" : raw, @"reminder" : reminder ?: [NSNull null] }];
+        if (reminder && [reminder respondsToSelector:@selector(remObjectID)]) {
+            id oid = [reminder remObjectID];
+            if (oid) [foundObjectIDs addObject:oid];
+        }
+    }
+
+    // Batch-fetch subtasks for all found reminders in one XPC call instead of N per-reminder calls.
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *batchedSubtasks = nil;
+    if (wants(fields, @"subtasks") && foundObjectIDs.count > 1 && [store respondsToSelector:@selector(fetchRemindersWithParentReminderIDs:error:)]) {
+        id subs = [store fetchRemindersWithParentReminderIDs:foundObjectIDs error:nil];
+        if (subs) {
+            batchedSubtasks = [NSMutableDictionary dictionary];
+            if ([subs isKindOfClass:[NSDictionary class]]) {
+                [(NSDictionary *)subs enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+                    NSString *parentID = [safeIDString(key) lowercaseString];
+                    NSArray *list = [value isKindOfClass:[NSArray class]] ? value : @[ value ];
+                    for (id s in list) {
+                        NSString *pid = parentID ?: [rkParentIDOf(s) lowercaseString];
+                        NSString *sid = rkIdOf(s);
+                        if (!pid.length || !sid.length) continue;
+                        if (!batchedSubtasks[pid]) batchedSubtasks[pid] = [NSMutableArray array];
+                        [batchedSubtasks[pid] addObject:sid];
+                    }
+                }];
+            } else if ([subs isKindOfClass:[NSArray class]]) {
+                for (id s in (NSArray *)subs) {
+                    NSString *pid = [rkParentIDOf(s) lowercaseString];
+                    NSString *sid = rkIdOf(s);
+                    if (!pid.length || !sid.length) continue;
+                    if (!batchedSubtasks[pid]) batchedSubtasks[pid] = [NSMutableArray array];
+                    [batchedSubtasks[pid] addObject:sid];
+                }
+            }
+        }
+    }
+
+    id sectionView = nil;
+    NSMutableDictionary<NSString *, NSDictionary<NSString *, NSDictionary *> *> *listSectionCache = nil;
+    if (wants(fields, @"section")) {
+        listSectionCache = [NSMutableDictionary dictionary];
+        Class dv = NSClassFromString(@"REMListSectionsDataView");
+        sectionView = dv ? [[dv alloc] initWithStore:store] : nil;
+        if (![sectionView respondsToSelector:@selector(fetchListSectionWithReminderID:error:)]) sectionView = nil;
+    }
+    NSMutableDictionary *shareeCache = wants(fields, @"assignment") ? [NSMutableDictionary dictionary] : nil;
+
+    NSMutableArray *records = [NSMutableArray arrayWithCapacity:resolved.count];
+    for (NSDictionary *entry in resolved) {
+        NSString *raw = entry[@"raw"];
+        id reminder = entry[@"reminder"] == [NSNull null] ? nil : entry[@"reminder"];
         if (!reminder) { [records addObject:@{ @"id" : raw, @"found" : @NO }]; continue; }
-        NSMutableDictionary *d = [@{ @"id" : rkIdOf(reminder), @"found" : @YES } mutableCopy];
+        NSString *rid = rkIdOf(reminder);
+        NSMutableDictionary *d = [@{ @"id" : rid, @"found" : @YES } mutableCopy];
         if (wants(fields, @"tags")) d[@"tags"] = rkTagNames(reminder);
         if (wants(fields, @"links")) d[@"links"] = rkLinkURLs(reminder);
         if (wants(fields, @"flags")) {
@@ -303,11 +398,39 @@ NSDictionary *rkActionRecords(NSDictionary *args) {
         }
         if (wants(fields, @"parent")) d[@"parentId"] = rkParentIDOf(reminder) ?: [NSNull null];
         if (wants(fields, @"section")) {
-            id s = sectionView ? [sectionView fetchListSectionWithReminderID:[reminder remObjectID] error:nil] : nil;
-            d[@"section"] = s ? @{ @"id" : rkIdOf(s) ?: [NSNull null], @"name" : rkNameOf(s) } : [NSNull null];
+            NSDictionary *secDict = nil;
+            NSString *sectionID = safeIDString(rkSafeValue(reminder, @"sectionID"));
+            NSString *listID = safeIDString(rkSafeValue(reminder, @"listID"));
+            if (sectionID.length && listID.length && [store respondsToSelector:@selector(fetchListSectionsWithListObjectID:error:)]) {
+                NSString *listKey = [listID lowercaseString];
+                NSDictionary *bySecID = listSectionCache[listKey];
+                if (!bySecID) {
+                    NSMutableDictionary *loaded = [NSMutableDictionary dictionary];
+                    @try {
+                        id loid = rkObjectIDFor(@"REMList", listID);
+                        for (id sec in [store fetchListSectionsWithListObjectID:loid error:nil] ?: @[]) {
+                            NSString *sid = rkIdOf(sec);
+                            if (sid.length) {
+                                loaded[[sid lowercaseString]] = @{ @"id" : sid, @"name" : rkNameOf(sec) };
+                            }
+                        }
+                    } @catch (NSException *ex) {
+                    }
+                    listSectionCache[listKey] = loaded;
+                    bySecID = loaded;
+                }
+                secDict = bySecID[[sectionID lowercaseString]];
+            }
+            if (!secDict && sectionView) {
+                id s = [sectionView fetchListSectionWithReminderID:[reminder remObjectID] error:nil];
+                if (s) secDict = @{ @"id" : rkIdOf(s) ?: [NSNull null], @"name" : rkNameOf(s) };
+            }
+            d[@"section"] = secDict ?: [NSNull null];
         }
-        if (wants(fields, @"subtasks")) d[@"subtaskIds"] = subtaskIDsOf(reminder);
-        if (wants(fields, @"assignment")) d[@"assignment"] = rkAssignmentOf(reminder) ?: [NSNull null];
+        if (wants(fields, @"subtasks")) {
+            d[@"subtaskIds"] = batchedSubtasks ? (batchedSubtasks[[rid lowercaseString]] ?: @[]) : subtaskIDsOf(reminder);
+        }
+        if (wants(fields, @"assignment")) d[@"assignment"] = rkAssignmentOfCached(reminder, shareeCache) ?: [NSNull null];
         if (wants(fields, @"early")) d[@"early"] = rkEarlyRemindersOf(reminder);
         if (wants(fields, @"messaging")) d[@"messaging"] = rkMessagingContactOf(reminder) ?: [NSNull null];
         if (wants(fields, @"attachments")) d[@"attachments"] = rkAttachmentsOf(reminder);

@@ -622,7 +622,7 @@ enum NotesParagraphLinkTools {
         return Tool(
             name: "notes_paragraph_link_status",
             description:
-                "Say whether iMCP+'s paragraph-link handling is healthy: the imcp-notes scheme and the app macOS opens its links with, whether Private Notes features are on, whether the saved link records can be read and how many there are, and why a clicked link would be refused now when it would be. Answers while Private Notes features are off, and changes nothing. This is iMCP+'s own answer to the Notes engine's url-handler command, which reported the health of its separate Link Service app.",
+                "Say whether iMCP+'s paragraph-link handling is healthy: the imcp-notes scheme and the app macOS opens its links with, whether Private Notes features are on, whether the saved link records can be read and how many there are, and why a clicked link would be refused now when it would be. Answers while Private Notes features are off, and changes nothing.",
             inputSchema: .object(properties: [:], additionalProperties: false),
             annotations: .init(title: "Paragraph Link Status", readOnlyHint: true, openWorldHint: false)
         ) { _ -> Value in

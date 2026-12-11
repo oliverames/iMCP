@@ -42,24 +42,6 @@ struct ServiceSettingsView: View {
                 )
             }
 
-            if let engine = HelperEngine(service: config.service),
-                EngineCatalog.shared.isBundled(engine.rawValue)
-            {
-                let tools = config.service.tools.map(\.name)
-                HelperServiceSection(
-                    serverController: serverController,
-                    engine: engine,
-                    line: HelperOverview.serviceLine(
-                        toolCount: HelperOverview.engineToolCount(
-                            serviceTools: tools,
-                            engineTools: EngineCatalog.shared.toolNames(for: engine.rawValue)
-                        ),
-                        of: tools.count
-                    ),
-                    isOn: isOn
-                )
-            }
-
             if config.service is FilesService {
                 FilesFoldersSection()
                     .disabled(!isOn)

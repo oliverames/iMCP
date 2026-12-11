@@ -16,8 +16,10 @@ struct HomePhoneService: PhoneService {
         }
     }
 
-    /// Reports HomeKit access without prompting: reading the store never
-    /// creates its manager, so an untouched store reports "notLoaded".
+    /// Reports HomeKit access without prompting a first-time user: if Home has never
+    /// been requested on this device, reading status never creates `HMHomeManager`.
+    /// When Home is already enabled after a restart, it starts warming the manager in
+    /// the background so status transitions promptly from `checking` to `authorized`.
     func status() async -> Value {
         let info = await HomeBackendHolder.status
         var object: [String: Value] = [
@@ -25,15 +27,39 @@ struct HomePhoneService: PhoneService {
             "authorization": .string(info.authorization),
         ]
         if !PhoneSettings.isEnabled(.home) {
-            object["note"] = "Turn Home on to check access"
+            if info.authorization == "denied" {
+                object["note"] = "Allow Home access for iMCP+ in Settings, then try again."
+            } else {
+                object["note"] = "Turn Home on to check access"
+            }
         } else if info.authorization == "denied" {
             object["note"] = "Allow Home access for iMCP+ in Settings, then try again."
+        } else if info.authorization == "notLoaded" {
+            if PhoneSettings.hasRequestedHomeAccess {
+                await HomeBackendHolder.startLoadingIfNeeded()
+                object["authorization"] = .string("checking")
+            } else {
+                object["note"] = "Open iMCP+ on this device to grant Home access."
+            }
         }
         return .object(object)
     }
 
+    /// Checks live HomeKit authorization for remote re-enablement without prompting
+    /// a first-time user. Only creates `HMHomeManager` if this device already asked before.
+    func isAuthorizedIfPreviouslyRequested() async -> Bool {
+        guard PhoneSettings.hasRequestedHomeAccess else { return false }
+        do {
+            try await HomeBackendHolder.ensureLoaded()
+            return await HomeBackendHolder.status.authorization == "authorized"
+        } catch {
+            return false
+        }
+    }
+
     /// Loading the store creates its manager, which presents the Home prompt.
     func requestAuthorization() async throws {
+        PhoneSettings.hasRequestedHomeAccess = true
         do {
             try await HomeBackendHolder.ensureLoaded()
         } catch {
@@ -46,7 +72,10 @@ struct HomePhoneService: PhoneService {
         try await outbox.enqueue([], syncedAt: [.home: Date()], generation: generation)
     }
 
-    func startBackgroundDelivery() async {}
+    func startBackgroundDelivery() async {
+        guard PhoneSettings.hasRequestedHomeAccess else { return }
+        await HomeBackendHolder.startLoadingIfNeeded()
+    }
 
     func stopBackgroundDelivery() async {}
 }
@@ -55,6 +84,7 @@ struct HomePhoneService: PhoneService {
 @MainActor
 private enum HomeBackendHolder {
     static let backend = HomeKitBackend()
+    private static var warmup: Task<Void, Never>?
 
     static func call(_ tool: String, _ input: [String: Value]) async throws -> Value {
         try await backend.call(tool, input)
@@ -62,6 +92,15 @@ private enum HomeBackendHolder {
 
     static func ensureLoaded() async throws {
         try await backend.store.ensureLoaded()
+    }
+
+    /// Starts loading HomeKit once without blocking status queries or launch.
+    static func startLoadingIfNeeded() {
+        guard backend.store.manager == nil, warmup == nil else { return }
+        warmup = Task { @MainActor in
+            defer { warmup = nil }
+            try? await backend.store.ensureLoaded()
+        }
     }
 
     /// Whether HomeKit is compiled in, and what a manager created so far says.

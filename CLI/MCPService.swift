@@ -56,7 +56,6 @@ actor MCPService: Service {
         }
         let proxy = StdioProxy(
             socket: connection.descriptor,
-            stdinBufferSize: 10 * 1024 * 1024,
             pendingNotice: notice
         )
 

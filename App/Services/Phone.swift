@@ -570,7 +570,7 @@ private enum SQLiteValue {
     }
 }
 
-private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+private let SQLITE_TRANSIENT = SQLiteHelpers.transient
 
 /// A row of the `ZCALLRECORD` table.
 struct CallRecord {

@@ -258,7 +258,7 @@ final class SafariDatabase {
         }
         defer { sqlite3_finalize(statement) }
 
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let transient = SQLiteHelpers.transient
         for (offset, binding) in bindings.enumerated() {
             let index = Int32(offset + 1)
             switch binding {

@@ -67,6 +67,7 @@ enum MobileTLS {
 protocol MobileTransportChannel: Transport, Sendable {
     var isClosed: Bool { get async }
     func setCloseHandler(_ handler: @escaping @Sendable () async -> Void) async
+    func waitUntilClosed() async
 }
 
 /// A TLS connection that carries newline-delimited JSON:
@@ -87,6 +88,7 @@ actor MobileChannel: MobileTransportChannel {
     private let messages: AsyncThrowingStream<Data, Swift.Error>
     private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
     private var onClose: (@Sendable () async -> Void)?
+    private var closeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private static let maximumLine = 64 * 1024 * 1024
 
     /// The cipher suite that TLS negotiated, after `open()` succeeds.
@@ -182,6 +184,28 @@ actor MobileChannel: MobileTransportChannel {
             Task { await handler() }
         } else {
             onClose = handler
+        }
+    }
+
+    func waitUntilClosed() async {
+        guard !closed else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if closed {
+                    continuation.resume()
+                } else {
+                    closeWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelCloseWaiter(id) }
+        }
+    }
+
+    private func cancelCloseWaiter(_ id: UUID) {
+        if let waiter = closeWaiters.removeValue(forKey: id) {
+            waiter.resume()
         }
     }
 
@@ -309,6 +333,9 @@ actor MobileChannel: MobileTransportChannel {
         reader = nil
         cancelConnectionOnce()
         continuation.finish(throwing: Self.closedError)
+        let waiters = Array(closeWaiters.values)
+        closeWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
         let handler = onClose
         onClose = nil
         await handler?()
@@ -1004,6 +1031,7 @@ actor MobileEncryptedChannel: MobileTransportChannel {
     private let messages: AsyncThrowingStream<Data, Swift.Error>
     private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
     private var onClose: (@Sendable () async -> Void)?
+    private var closeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     init(
         wire: any MobileFrameWire,
@@ -1026,6 +1054,28 @@ actor MobileEncryptedChannel: MobileTransportChannel {
     }
 
     var isClosed: Bool { closed }
+
+    func waitUntilClosed() async {
+        guard !closed else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if closed {
+                    continuation.resume()
+                } else {
+                    closeWaiters[id] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelCloseWaiter(id) }
+        }
+    }
+
+    private func cancelCloseWaiter(_ id: UUID) {
+        if let waiter = closeWaiters.removeValue(forKey: id) {
+            waiter.resume()
+        }
+    }
 
     func setCloseHandler(_ handler: @escaping @Sendable () async -> Void) {
         if closed {
@@ -1128,6 +1178,9 @@ actor MobileEncryptedChannel: MobileTransportChannel {
         reader = nil
         await wire.close()
         continuation.finish(throwing: Self.closedError)
+        let waiters = Array(closeWaiters.values)
+        closeWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
         let handler = onClose
         onClose = nil
         await handler?()

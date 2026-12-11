@@ -85,6 +85,12 @@ typedef id (*F2B)(id, SEL, id, id, BOOL);
 typedef id (*F1B)(id, SEL, id, BOOL);
 typedef NSUInteger (*UL2)(id, SEL, id, id);
 
+typedef CFTypeRef (*RF0)(id, SEL);
+typedef CFTypeRef (*RF1)(id, SEL, id);
+typedef CFTypeRef (*RF3)(id, SEL, id, id, id);
+typedef CFTypeRef (*RF4)(id, SEL, id, id, id, id);
+typedef CFTypeRef (*RF2E)(id, SEL, id, id, NSError **);
+
 static id send0(id o, SEL s) { need(o, s); return ((F0)objc_msgSend)(o, s); }
 static id send1(id o, SEL s, id a) { need(o, s); return ((F1)objc_msgSend)(o, s, a); }
 static BOOL sendB0(id o, SEL s) { need(o, s); return ((B0)objc_msgSend)(o, s); }
@@ -92,6 +98,43 @@ static BOOL sendB0(id o, SEL s) { need(o, s); return ((B0)objc_msgSend)(o, s); }
 /// return register, which crashes when it isn't an object.
 __attribute__((unused)) static void sendV0(id o, SEL s) { need(o, s); ((void (*)(id, SEL))objc_msgSend)(o, s); }
 static void sendV1(id o, SEL s, id a) { need(o, s); ((V1)objc_msgSend)(o, s, a); }
+
+/// For selectors in the ARC retained families (`new*`, `copy*`, `mutableCopy*`) that return +1 without consuming self.
+static id sendRetained0(id o, SEL s) { need(o, s); return CFBridgingRelease(((RF0)objc_msgSend)(o, s)); }
+static id sendRetained1(id o, SEL s, id a) { need(o, s); return CFBridgingRelease(((RF1)objc_msgSend)(o, s, a)); }
+static id sendRetained3(id o, SEL s, id a, id b, id c) { need(o, s); return CFBridgingRelease(((RF3)objc_msgSend)(o, s, a, b, c)); }
+static id sendRetained4(id o, SEL s, id a, id b, id c, id d) { need(o, s); return CFBridgingRelease(((RF4)objc_msgSend)(o, s, a, b, c, d)); }
+static id sendRetained2E(id o, SEL s, id a, id b, NSError **e) { need(o, s); return CFBridgingRelease(((RF2E)objc_msgSend)(o, s, a, b, e)); }
+
+/// Allocates and initializes an instance via raw `objc_msgSend` without ARC over-retaining the +1 result
+/// or double-releasing the `self` consumed by `init*`.
+static void needInstance(Class c, SEL initSel) {
+    if (!c || ![c instancesRespondToSelector:initSel]) {
+        fail(@"notes_private_changed", [NSString stringWithFormat:@"NotesShared changed: %@ no longer responds to %@.",
+                                                                  c ? NSStringFromClass(c) : @"(nil)",
+                                                                  NSStringFromSelector(initSel)]);
+    }
+}
+static id allocInit0(Class c, SEL initSel) {
+    needInstance(c, initSel);
+    CFTypeRef raw = ((RF0)objc_msgSend)(c, SEL_(alloc));
+    return raw ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL))objc_msgSend)(raw, initSel)) : nil;
+}
+static id allocInit1(Class c, SEL initSel, id a) {
+    needInstance(c, initSel);
+    CFTypeRef raw = ((RF0)objc_msgSend)(c, SEL_(alloc));
+    return raw ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL, id))objc_msgSend)(raw, initSel, a)) : nil;
+}
+static id allocInit1B(Class c, SEL initSel, id a, BOOL b) {
+    needInstance(c, initSel);
+    CFTypeRef raw = ((RF0)objc_msgSend)(c, SEL_(alloc));
+    return raw ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL, id, BOOL))objc_msgSend)(raw, initSel, a, b)) : nil;
+}
+static id allocInit2(Class c, SEL initSel, id a, id b) {
+    needInstance(c, initSel);
+    CFTypeRef raw = ((RF0)objc_msgSend)(c, SEL_(alloc));
+    return raw ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL, id, id))objc_msgSend)(raw, initSel, a, b)) : nil;
+}
 
 #pragma mark - Generic readers
 
@@ -915,11 +958,9 @@ static id replicaCountOf(id note) {
         }
         NSData *data = savedNoteData(note);
         Class docClass = cls(@"ICTTMergeableStringVersionedDocument");
-        if (data.length == 0 || !docClass) return @"unknown";
-        id doc = send0(docClass, SEL_(alloc));
-        if (![doc respondsToSelector:SEL_(initWithData:replicaID:)]) return @"unknown";
+        if (data.length == 0 || !docClass || ![docClass instancesRespondToSelector:SEL_(initWithData:replicaID:)]) return @"unknown";
         // No replica of our own, so the count is only the replicas the saved document records.
-        doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, nil);
+        id doc = allocInit2(docClass, SEL_(initWithData:replicaID:), data, nil);
         NSNumber *count = doc ? replicaCountOfMergeableString(send0(doc, SEL_(mergeableString))) : nil;
         if (count) return count;
     } @catch (NSException *ex) {}
@@ -1158,8 +1199,7 @@ static id audioModelForAttachment(id attachment) {
         if ([attachment respondsToSelector:SEL_(audioModel)]) return send0(attachment, SEL_(audioModel));
         Class modelClass = NSClassFromString(@"ICAttachmentAudioModel");
         if (modelClass && [modelClass instancesRespondToSelector:SEL_(initWithAttachment:)]) {
-            id alloc = ((F0)objc_msgSend)(modelClass, SEL_(alloc));
-            return ((F1)objc_msgSend)(alloc, SEL_(initWithAttachment:), attachment);
+            return allocInit1(modelClass, SEL_(initWithAttachment:), attachment);
         }
     } @catch (__unused NSException *exception) {
     }
@@ -1933,7 +1973,7 @@ static NSDictionary *actionParagraphAssign(NSDictionary *args) {
         NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:range] mutableCopy];
         [body enumerateAttribute:key inRange:range options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
             id base = style ?: send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle));
-            id changed = send0(base, SEL_(mutableCopy));
+            id changed = sendRetained0(base, SEL_(mutableCopy));
             need(changed, SEL_(setUuid:));
             ((V1)objc_msgSend)(changed, SEL_(setUuid:), identifier);
             [replacement addAttribute:key value:changed range:NSMakeRange(r.location - range.location, r.length)];
@@ -2543,7 +2583,7 @@ static NSDictionary *smartValidateNativeQuery(NSString *queryJSON, id account, N
     id temporaryFolder = nil;
     NSSet *insertedBeforeValidation = [moc.insertedObjects copy] ?: [NSSet set];
     @try {
-        temporaryFolder = send1(folderClass, SEL_(newFolderInAccount:), account);
+        temporaryFolder = sendRetained1(folderClass, SEL_(newFolderInAccount:), account);
         if (!temporaryFolder) return @{ @"error" : @"Could not create a native query validator" };
         sendV1(temporaryFolder, SEL_(setSmartFolderQueryJSON:), queryJSON);
         need(temporaryFolder, SEL_(setFolderType:));
@@ -3204,7 +3244,7 @@ static NSDictionary *actionSmartFolderCreate(NSDictionary *args) {
 
         id folder = nil;
         @try {
-            folder = parent ? send1(folderClass, SEL_(newFolderInParentFolder:), parent) : send1(folderClass, SEL_(newFolderInAccount:), account);
+            folder = parent ? sendRetained1(folderClass, SEL_(newFolderInParentFolder:), parent) : sendRetained1(folderClass, SEL_(newFolderInAccount:), account);
             if (!folder) fail(@"internal_error", @"ICFolder factory returned nil");
             if ([folder respondsToSelector:SEL_(setTitle:)]) sendV1(folder, SEL_(setTitle:), title);
             if (![folder respondsToSelector:SEL_(setSmartFolderQueryJSON:)]) {
@@ -3472,14 +3512,12 @@ static NSDictionary *actionUnmarkAttachments(NSDictionary *args) {
 
 static id newTodoStyle(BOOL done, NSString **uuidOut) {
     Class sc = cls(@"ICTTParagraphStyle");
-    id style = send0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+    id style = sendRetained0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
     need(style, SEL_(setStyle:));
     ((VU)objc_msgSend)(style, SEL_(setStyle:), kStyleChecklist);
     Class tc = cls(@"ICTTTodo");
-    id todo = send0(tc, SEL_(alloc));
-    need(todo, SEL_(initWithIdentifier:done:));
     NSUUID *uuid = [NSUUID UUID];
-    todo = ((F1B)objc_msgSend)(todo, SEL_(initWithIdentifier:done:), uuid, done);
+    id todo = allocInit1B(tc, SEL_(initWithIdentifier:done:), uuid, done);
     if (!todo) fail(@"notes_private_changed", @"ICTTTodo could not be created.");
     need(style, SEL_(setTodo:));
     ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
@@ -3674,11 +3712,9 @@ static NSDictionary *actionChecklistSet(NSDictionary *args) {
             id old = [body attribute:paragraphStyleKey() atIndex:start effectiveRange:nil];
             id oldTodo = safeValue(old, @"todo");
             NSUUID *uuid = [safeValue(oldTodo, @"uuid") isKindOfClass:[NSUUID class]] ? safeValue(oldTodo, @"uuid") : [NSUUID UUID];
-            id style = send0(old, SEL_(mutableCopy));
+            id style = sendRetained0(old, SEL_(mutableCopy));
             Class tc = cls(@"ICTTTodo");
-            id todo = send0(tc, SEL_(alloc));
-            need(todo, SEL_(initWithIdentifier:done:));
-            todo = ((F1B)objc_msgSend)(todo, SEL_(initWithIdentifier:done:), uuid, done);
+            id todo = allocInit1B(tc, SEL_(initWithIdentifier:done:), uuid, done);
             need(style, SEL_(setTodo:));
             ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
             NSMutableAttributedString *replacement = [[body attributedSubstringFromRange:range] mutableCopy];
@@ -3717,7 +3753,7 @@ static NSDictionary *actionTableCreate(NSDictionary *args) {
         // The attachment row exists but the body has no marker for it yet; place it at the end.
         NSString *ident = strVal(att, @"identifier");
         Class tt = cls(@"ICTTAttachment");
-        id marker = send0(send0(tt, SEL_(alloc)), SEL_(init));
+        id marker = allocInit0(tt, SEL_(init));
         need(marker, SEL_(setAttachmentIdentifier:));
         need(marker, SEL_(setAttachmentUTI:));
         ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
@@ -3843,11 +3879,10 @@ static NSDictionary *actionLinkInsert(NSDictionary *args) {
         id inlineAtt = nil;
         SEL s3 = SEL_(newLinkAttachmentToNote:fromNote:parentAttachment:);
         if ([ia respondsToSelector:s3]) {
-            inlineAtt = ((F3)objc_msgSend)(ia, s3, target, note, nil);
+            inlineAtt = sendRetained3(ia, s3, target, note, nil);
         } else {
             SEL s4 = SEL_(newLinkAttachmentWithIdentifier:toNote:fromNote:parentAttachment:);
-            need(ia, s4);
-            inlineAtt = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(ia, s4, [[NSUUID UUID] UUIDString], target, note, nil);
+            inlineAtt = sendRetained4(ia, s4, [[NSUUID UUID] UUIDString], target, note, nil);
         }
         if (!inlineAtt) fail(@"link_failed", @"Notes would not create the link.");
         NSString *label = args[@"label"];
@@ -3941,7 +3976,7 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
             markChanged(att, @"link card");
             NSString *uti = strVal(att, @"typeUTI");
             Class tt = cls(@"ICTTAttachment");
-            id marker = send0(send0(tt, SEL_(alloc)), SEL_(init));
+            id marker = allocInit0(tt, SEL_(init));
             need(marker, SEL_(setAttachmentIdentifier:));
             need(marker, SEL_(setAttachmentUTI:));
             ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
@@ -3975,7 +4010,7 @@ static NSDictionary *actionLinkURL(NSDictionary *args) {
 /// A fresh Body paragraph style, as a section-link chip carries.
 static id newBodyParagraphStyle(void) {
     Class sc = cls(@"ICTTParagraphStyle");
-    id style = send0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+    id style = sendRetained0(send0(sc, SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
     need(style, SEL_(setStyle:));
     ((VU)objc_msgSend)(style, SEL_(setStyle:), kStyleBody);
     return style;
@@ -4147,7 +4182,7 @@ static NSAttributedString *paragraphWithStyleUUID(NSAttributedString *body, NSRa
     [body enumerateAttribute:key inRange:enclosing options:0 usingBlock:^(id style, NSRange r, BOOL *stop) {
         if (!style) return;
         styled = YES;
-        id changed = send0(style, SEL_(mutableCopy));
+        id changed = sendRetained0(style, SEL_(mutableCopy));
         need(changed, SEL_(setUuid:));
         ((V1)objc_msgSend)(changed, SEL_(setUuid:), uuid);
         [replacement addAttribute:key value:changed range:NSMakeRange(r.location - enclosing.location, r.length)];
@@ -4188,7 +4223,7 @@ static id createSectionLinkAttachment(id source, NSManagedObjectContext *moc, NS
 /// The glyph a section chip stands on in the text, carrying its Body style.
 static NSAttributedString *sectionLinkGlyph(NSString *inlineId, id chipStyle, NSString *key) {
     Class tt = cls(@"ICTTAttachment");
-    id glyphAtt = send0(send0(tt, SEL_(alloc)), SEL_(init));
+    id glyphAtt = allocInit0(tt, SEL_(init));
     need(glyphAtt, SEL_(setAttachmentIdentifier:));
     need(glyphAtt, SEL_(setAttachmentUTI:));
     ((V1)objc_msgSend)(glyphAtt, SEL_(setAttachmentIdentifier:), inlineId);
@@ -4458,9 +4493,8 @@ static NSDictionary *actionCreateMarkdown(NSDictionary *args) {
         NSAttributedString *attr = linkedFor(args, attributedFrom(args[@"markdown"], @"markdown"), &linksAdded);
         Class nc = cls(@"ICNote");
         SEL s = SEL_(newNoteWithAttributedString:inFolder:error:);
-        need(nc, s);
         NSError *e = nil;
-        id note = ((F2E)objc_msgSend)(nc, s, attr, folder, &e);
+        id note = sendRetained2E(nc, s, attr, folder, &e);
         if (!note) fail(@"create_failed", [@"Notes would not create the note: " stringByAppendingString:errText(e)]);
         saveContext(m);
         NSDictionary *res = readFresh(note, ^id(id fn, NSManagedObjectContext *f) {
@@ -4623,9 +4657,7 @@ static NSArray *attachmentIdentifiers(NSAttributedString *body) {
 static NSAttributedString *decodedBody(NSData *data) {
     if (![data isKindOfClass:[NSData class]] || data.length == 0) fail(@"edit_decode_failed", @"There is no edited document to decode.");
     Class docClass = cls(@"ICTTMergeableStringVersionedDocument");
-    id doc = send0(docClass, SEL_(alloc));
-    need(doc, SEL_(initWithData:replicaID:));
-    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, [NSUUID UUID]);
+    id doc = allocInit2(docClass, SEL_(initWithData:replicaID:), data, [NSUUID UUID]);
     if (!doc) fail(@"edit_decode_failed", @"Notes could not read the edited document.");
     id ms = send0(doc, SEL_(mergeableString));
     id as = ms ? send0(ms, SEL_(attributedString)) : nil;
@@ -4759,7 +4791,7 @@ static unsigned hintsOf(NSDictionary *attrs) {
 /// A paragraph style made from the one at a paragraph's start: its style number set, and its checklist item kept,
 /// made or cleared. `checked` is nil to keep the item's state.
 static id restyledStyle(id old, NSUInteger want, NSNumber *checked) {
-    id style = old ? send0(old, SEL_(mutableCopy)) : send0(send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
+    id style = old ? sendRetained0(old, SEL_(mutableCopy)) : sendRetained0(send0(cls(@"ICTTParagraphStyle"), SEL_(defaultParagraphStyle)), SEL_(mutableCopy));
     need(style, SEL_(setStyle:));
     need(style, SEL_(setTodo:));
     if (want == kStyleChecklist) {
@@ -4767,9 +4799,7 @@ static id restyledStyle(id old, NSUInteger want, NSNumber *checked) {
         id oldTodo = wasChecklist ? safeValue(old, @"todo") : nil;
         BOOL done = checked ? checked.boolValue : (oldTodo && [oldTodo respondsToSelector:SEL_(done)] && sendB0(oldTodo, SEL_(done)));
         id uuid = [safeValue(oldTodo, @"uuid") isKindOfClass:[NSUUID class]] ? safeValue(oldTodo, @"uuid") : [NSUUID UUID];
-        id todo = send0(cls(@"ICTTTodo"), SEL_(alloc));
-        need(todo, SEL_(initWithIdentifier:done:));
-        todo = ((F1B)objc_msgSend)(todo, SEL_(initWithIdentifier:done:), uuid, done);
+        id todo = allocInit1B(cls(@"ICTTTodo"), SEL_(initWithIdentifier:done:), uuid, done);
         if (!todo) fail(@"notes_private_changed", @"ICTTTodo could not be created.");
         ((V1)objc_msgSend)(style, SEL_(setTodo:), todo);
     } else {
@@ -4788,11 +4818,15 @@ static id newParagraphStyle(NSString *name, BOOL checked) {
 
 /// A font like `font` (or a new one) with other hints.
 static id fontWithHints(id font, unsigned hints) {
-    id made = send0(cls(@"ICTTFont"), SEL_(alloc));
-    need(made, SEL_(initWithName:size:hints:));
+    Class fontClass = cls(@"ICTTFont");
+    needInstance(fontClass, SEL_(initWithName:size:hints:));
     id name = font ? send0(font, SEL_(fontName)) : nil;
     double size = font ? ((double (*)(id, SEL))objc_msgSend)(font, SEL_(pointSize)) : 0;
-    made = ((id (*)(id, SEL, id, double, unsigned))objc_msgSend)(made, SEL_(initWithName:size:hints:), name, size, hints);
+    CFTypeRef raw = ((RF0)objc_msgSend)(fontClass, SEL_(alloc));
+    id made = raw
+        ? CFBridgingRelease(((CFTypeRef (*)(CFTypeRef, SEL, id, double, unsigned))objc_msgSend)(
+            raw, SEL_(initWithName:size:hints:), name, size, hints))
+        : nil;
     if (!made) fail(@"notes_private_changed", @"ICTTFont could not be created.");
     return made;
 }
@@ -5422,9 +5456,7 @@ static NSDictionary *editTableCell(id note, NSManagedObjectContext *m, NSDiction
     need(model, SEL_(updateAttachmentByMergingWithTableData:));
     id data = send0(att, SEL_(mergeableData));
     if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
-    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
-    need(doc, SEL_(initWithData:replicaID:));
-    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id doc = allocInit2(cls(@"ICTableVersionedDocument"), SEL_(initWithData:replicaID:), data, replica);
     id table = doc ? send0(doc, SEL_(table)) : nil;
     if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
     if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
@@ -5495,9 +5527,7 @@ static NSDictionary *insertTableRows(id note, NSManagedObjectContext *m, NSDicti
     need(model, SEL_(updateAttachmentByMergingWithTableData:));
     id data = send0(att, SEL_(mergeableData));
     if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
-    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
-    need(doc, SEL_(initWithData:replicaID:));
-    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id doc = allocInit2(cls(@"ICTableVersionedDocument"), SEL_(initWithData:replicaID:), data, replica);
     id table = doc ? send0(doc, SEL_(table)) : nil;
     if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
     if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
@@ -5598,9 +5628,7 @@ static NSDictionary *deleteTableRow(id note, NSManagedObjectContext *m, NSDictio
     need(model, SEL_(updateAttachmentByMergingWithTableData:));
     id data = send0(att, SEL_(mergeableData));
     if (![data isKindOfClass:[NSData class]] || [(NSData *)data length] == 0) fail(@"notes_private_changed", @"The table has no stored document to edit.");
-    id doc = send0(cls(@"ICTableVersionedDocument"), SEL_(alloc));
-    need(doc, SEL_(initWithData:replicaID:));
-    doc = ((F2)objc_msgSend)(doc, SEL_(initWithData:replicaID:), data, replica);
+    id doc = allocInit2(cls(@"ICTableVersionedDocument"), SEL_(initWithData:replicaID:), data, replica);
     id table = doc ? send0(doc, SEL_(table)) : nil;
     if (!table) fail(@"notes_private_changed", @"Notes could not open the table's document.");
     if (((UL0)objc_msgSend)(table, SEL_(rowCount)) != rows.count || ((UL0)objc_msgSend)(table, SEL_(columnCount)) != columns) fail(@"stale", kStaleMessage);
@@ -5763,7 +5791,7 @@ static NSDictionary *insertNoteAttachment(id note, NSManagedObjectContext *m, NS
     if (!att) fail(@"attach_failed", @"Notes would not add the file.");
     NSString *ident = strVal(att, @"identifier"), *uti = strVal(att, @"typeUTI");
     if (!ident.length) fail(@"notes_private_changed", @"Notes gave the new attachment no identifier.");
-    id marker = send0(send0(cls(@"ICTTAttachment"), SEL_(alloc)), SEL_(init));
+    id marker = allocInit0(cls(@"ICTTAttachment"), SEL_(init));
     need(marker, SEL_(setAttachmentIdentifier:));
     need(marker, SEL_(setAttachmentUTI:));
     ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
@@ -6447,7 +6475,7 @@ static NSDictionary *insertDrawing(id note, NSManagedObjectContext *m, NSDiction
         } else {
             // Without its glyph the attachment is saved but never shown: it
             // goes on its own line at the end, as insert_attachment places one.
-            id marker = send0(send0(cls(@"ICTTAttachment"), SEL_(alloc)), SEL_(init));
+            id marker = allocInit0(cls(@"ICTTAttachment"), SEL_(init));
             need(marker, SEL_(setAttachmentIdentifier:));
             need(marker, SEL_(setAttachmentUTI:));
             ((V1)objc_msgSend)(marker, SEL_(setAttachmentIdentifier:), ident);
@@ -6540,7 +6568,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
     return onContext(m, ^id {
         if ([action isEqualToString:@"debug.create_folder"]) {
             id account = send1(cls(@"ICAccount"), SEL_(defaultAccountInContext:), m);
-            id folder = send1(cls(@"ICFolder"), SEL_(newFolderInAccount:), account);
+            id folder = sendRetained1(cls(@"ICFolder"), SEL_(newFolderInAccount:), account);
             if (!folder) fail(@"create_failed", @"newFolderInAccount: returned nil");
             [folder setValue:args[@"title"] forKey:@"title"];
             saveContext(m);
@@ -6550,7 +6578,7 @@ static NSDictionary *actionDebug(NSString *action, NSDictionary *args) {
             id folder = findFolder(m, args[@"folder"], nil);
             Class nc = cls(@"ICNote");
             NSError *e = nil;
-            id note = ((F2E)objc_msgSend)(nc, SEL_(newNoteWithString:inFolder:error:), args[@"text"], folder, &e);
+            id note = sendRetained2E(nc, SEL_(newNoteWithString:inFolder:error:), args[@"text"], folder, &e);
             if (!note) fail(@"create_failed", errText(e));
             saveContext(m);
             return noteSummary(note);

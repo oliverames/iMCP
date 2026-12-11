@@ -215,13 +215,7 @@ final class NotesWorkspaceJournalStore: @unchecked Sendable {
 /// Whether an operation ID is 12 to 128 letters, digits, `-`, or `_`, as
 /// the plugin requires.
 func workspaceOperationIDIsValid(_ operationID: String) -> Bool {
-    guard (12 ... 128).contains(operationID.count) else { return false }
-    return operationID.unicodeScalars.allSatisfy { scalar in
-        switch scalar.value {
-        case 65 ... 90, 97 ... 122, 48 ... 57, 45, 95: return true
-        default: return false
-        }
-    }
+    JournalStorage.isValidOperationID(operationID)
 }
 
 /// The digest of one change: SHA-256 of the canonical JSON of its tool and

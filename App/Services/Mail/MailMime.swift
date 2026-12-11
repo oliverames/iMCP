@@ -22,9 +22,9 @@ enum MailMimePayload: Sendable, Equatable {
         case .inline(let data):
             data
         case .base64(let data):
-            Data(base64Encoded: String(decoding: data, as: UTF8.self), options: [.ignoreUnknownCharacters]) ?? Data()
+            Data(base64Encoded: data, options: [.ignoreUnknownCharacters]) ?? Data()
         case .quotedPrintable(let data):
-            MailMimeParts.decodeQuotedPrintable(Array(data))
+            MailMimeParts.decodeQuotedPrintable(data)
         }
     }
 
@@ -37,21 +37,23 @@ enum MailMimePayload: Sendable, Equatable {
         case .base64(let data):
             Self.base64DecodedCount(data)
         case .quotedPrintable(let data):
-            Self.quotedPrintableDecodedCount(Array(data))
+            Self.quotedPrintableDecodedCount(data)
         }
     }
 
     private static func base64DecodedCount(_ data: Data) -> Int {
         var valid = 0
         var padding = 0
-        for byte in data {
-            switch byte {
-            case 65 ... 90, 97 ... 122, 48 ... 57, 43, 47:
-                valid += 1
-            case 61:
-                padding += 1
-            default:
-                break
+        data.withUnsafeBytes { raw in
+            for byte in raw.bindMemory(to: UInt8.self) {
+                switch byte {
+                case 65 ... 90, 97 ... 122, 48 ... 57, 43, 47:
+                    valid += 1
+                case 61:
+                    padding += 1
+                default:
+                    break
+                }
             }
         }
         guard valid > 0 else { return 0 }
@@ -65,32 +67,35 @@ enum MailMimePayload: Sendable, Equatable {
         return max(count, 0)
     }
 
-    private static func quotedPrintableDecodedCount(_ bytes: [UInt8]) -> Int {
+    private static func quotedPrintableDecodedCount(_ data: Data) -> Int {
         func isHex(_ byte: UInt8) -> Bool {
             (0x30 ... 0x39).contains(byte) || (0x41 ... 0x46).contains(byte) || (0x61 ... 0x66).contains(byte)
         }
-        var count = 0
-        var index = 0
-        while index < bytes.count {
-            if bytes[index] == 0x3D {
-                if index + 2 < bytes.count, bytes[index + 1] == 0x0D, bytes[index + 2] == 0x0A {
-                    index += 3
-                    continue
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var count = 0
+            var index = 0
+            while index < bytes.count {
+                if bytes[index] == 0x3D {
+                    if index + 2 < bytes.count, bytes[index + 1] == 0x0D, bytes[index + 2] == 0x0A {
+                        index += 3
+                        continue
+                    }
+                    if index + 1 < bytes.count, bytes[index + 1] == 0x0A {
+                        index += 2
+                        continue
+                    }
+                    if index + 2 < bytes.count, isHex(bytes[index + 1]), isHex(bytes[index + 2]) {
+                        count += 1
+                        index += 3
+                        continue
+                    }
                 }
-                if index + 1 < bytes.count, bytes[index + 1] == 0x0A {
-                    index += 2
-                    continue
-                }
-                if index + 2 < bytes.count, isHex(bytes[index + 1]), isHex(bytes[index + 2]) {
-                    count += 1
-                    index += 3
-                    continue
-                }
+                count += 1
+                index += 1
             }
-            count += 1
-            index += 1
+            return count
         }
-        return count
     }
 }
 
@@ -143,7 +148,7 @@ enum MailMimeParts {
         let start = data.index(after: newline)
         let end = data.index(start, offsetBy: count, limitedBy: data.endIndex)
         guard let end else { return nil }
-        return Data(data[start ..< end])
+        return data[start ..< end]
     }
 
     /// The message's top-level headers (unfolded, in order) from its RFC 822
@@ -530,47 +535,46 @@ enum MailMimeParts {
         )
     }
 
-    /// Splits a part into its headers (unfolded, in order) and its body bytes.
+    /// Splits a part into its headers (unfolded, in order) and its body slice without copying the body.
     private static func splitHeadBody(_ data: Data) -> (headers: [(name: String, value: String)], body: Data) {
-        let bytes = Array(data)
-        var headerLines: [[UInt8]] = []
-        var start = 0
-        var bodyStart: Int?
-        var index = 0
-        while index < bytes.count {
-            if bytes[index] == 0x0A {
-                let line = Array(bytes[start ..< index])
-                if line.isEmpty || line == [0x0D] {
-                    bodyStart = index + 1
-                    break
-                }
-                headerLines.append(line)
-                start = index + 1
-            }
-            index += 1
-        }
         var headers: [(String, String)] = []
-        for rawLine in headerLines {
-            let line = String(decoding: rawLine, as: UTF8.self)
-            if (line.hasPrefix(" ") || line.hasPrefix("\t")), !headers.isEmpty {
-                let folded = line.trimmingCharacters(in: .whitespaces)
-                headers[headers.count - 1].1 += " " + folded
-                continue
+        let bodyStart: Int? = data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var start = 0
+            var index = 0
+            while index < bytes.count {
+                if bytes[index] == 0x0A {
+                    let lineEnd = (index > start && bytes[index - 1] == 0x0D) ? index - 1 : index
+                    if lineEnd == start {
+                        return index + 1
+                    }
+                    let line = String(
+                        decoding: UnsafeBufferPointer(
+                            start: bytes.baseAddress?.advanced(by: start),
+                            count: lineEnd - start
+                        ),
+                        as: UTF8.self
+                    )
+                    if (line.hasPrefix(" ") || line.hasPrefix("\t")), !headers.isEmpty {
+                        let folded = line.trimmingCharacters(in: .whitespaces)
+                        headers[headers.count - 1].1 += " " + folded
+                    } else if let colon = line.firstIndex(of: ":") {
+                        let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
+                        let value = String(line[line.index(after: colon)...])
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        headers.append((name, value))
+                    }
+                    start = index + 1
+                }
+                index += 1
             }
-            if let colon = line.firstIndex(of: ":") {
-                let name = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-                let value = String(line[line.index(after: colon)...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                headers.append((name, value))
-            }
+            return nil
         }
-        guard let bodyStart, bodyStart <= bytes.count else {
+        guard let bodyStart, bodyStart < data.count else {
             return (headers, Data())
         }
-        if bodyStart == bytes.count {
-            return (headers, Data())
-        }
-        return (headers, Data(bytes[bodyStart...]))
+        let sliceStart = data.index(data.startIndex, offsetBy: bodyStart)
+        return (headers, data[sliceStart ..< data.endIndex])
     }
 
     /// The parameter list of a header value: its main value and its `; key=value` parameters.
@@ -604,67 +608,71 @@ enum MailMimeParts {
         return (main, params)
     }
 
-    /// The body segments between boundary delimiter lines, preamble and epilogue dropped.
+    /// The body segments between boundary delimiter lines as zero-copy `Data` slices,
+    /// preamble and epilogue dropped.
     private static func splitMultipart(body: Data, boundary: String) -> [Data] {
-        let delimiter = "--" + boundary
-        var segments: [[UInt8]] = []
-        var current: [UInt8]?
-        for rawLine in byteLines(body) {
-            var content = rawLine
-            if content.last == 0x0A { content.removeLast() }
-            if content.last == 0x0D { content.removeLast() }
-            let text = String(decoding: content, as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if text == delimiter {
-                if let current {
-                    segments.append(strippedOfOneTrailingLineBreak(current))
+        let delimiterBytes = Array(("--" + boundary).utf8)
+        let closingBytes = Array(("--" + boundary + "--").utf8)
+        var ranges: [Range<Int>] = []
+        body.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var currentStart: Int?
+            var lineStart = 0
+
+            func isSpaceOrTab(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0D || b == 0x0A }
+
+            func matches(_ target: [UInt8], in start: Int, end: Int) -> Bool {
+                var lo = start
+                var hi = end
+                while lo < hi && isSpaceOrTab(bytes[lo]) { lo += 1 }
+                while hi > lo && isSpaceOrTab(bytes[hi - 1]) { hi -= 1 }
+                guard hi - lo == target.count else { return false }
+                for i in 0 ..< target.count where bytes[lo + i] != target[i] { return false }
+                return true
+            }
+
+            func appendSegment(start: Int, end: Int) {
+                var segEnd = end
+                if segEnd - start >= 2, bytes[segEnd - 2] == 0x0D, bytes[segEnd - 1] == 0x0A {
+                    segEnd -= 2
+                } else if segEnd > start, bytes[segEnd - 1] == 0x0A {
+                    segEnd -= 1
                 }
-                current = []
-                continue
+                ranges.append(start ..< segEnd)
             }
-            if text == delimiter + "--" {
-                if let current {
-                    segments.append(strippedOfOneTrailingLineBreak(current))
+
+            while lineStart < count {
+                var lineEnd = lineStart
+                while lineEnd < count && bytes[lineEnd] != 0x0A { lineEnd += 1 }
+                let nextLineStart = lineEnd < count ? lineEnd + 1 : count
+                let contentEnd = (lineEnd > lineStart && bytes[lineEnd - 1] == 0x0D) ? lineEnd - 1 : lineEnd
+
+                if matches(delimiterBytes, in: lineStart, end: contentEnd) {
+                    if let segStart = currentStart {
+                        appendSegment(start: segStart, end: lineStart)
+                    }
+                    currentStart = nextLineStart
+                } else if matches(closingBytes, in: lineStart, end: contentEnd) {
+                    if let segStart = currentStart {
+                        appendSegment(start: segStart, end: lineStart)
+                    }
+                    currentStart = nil
+                    break
                 }
-                current = nil
-                break
+                lineStart = nextLineStart
             }
-            current?.append(contentsOf: rawLine)
-        }
-        if let current {
-            segments.append(strippedOfOneTrailingLineBreak(current))
-        }
-        return segments.map(Data.init)
-    }
-
-    private static func byteLines(_ data: Data) -> [[UInt8]] {
-        var lines: [[UInt8]] = []
-        var current: [UInt8] = []
-        for byte in data {
-            current.append(byte)
-            if byte == 0x0A {
-                lines.append(current)
-                current = []
+            if let segStart = currentStart {
+                appendSegment(start: segStart, end: count)
             }
         }
-        if !current.isEmpty {
-            lines.append(current)
+        let base = body.startIndex
+        return ranges.map { range in
+            body[body.index(base, offsetBy: range.lowerBound) ..< body.index(base, offsetBy: range.upperBound)]
         }
-        return lines
     }
 
-    /// The line break before a boundary delimiter belongs to the delimiter, not the part.
-    private static func strippedOfOneTrailingLineBreak(_ bytes: [UInt8]) -> [UInt8] {
-        var result = bytes
-        if result.count >= 2, result[result.count - 2] == 0x0D, result.last == 0x0A {
-            result.removeLast(2)
-        } else if result.last == 0x0A {
-            result.removeLast()
-        }
-        return result
-    }
-
-    static func decodeQuotedPrintable(_ bytes: [UInt8]) -> Data {
+    static func decodeQuotedPrintable(_ data: Data) -> Data {
         func hexValue(_ byte: UInt8) -> UInt8? {
             switch byte {
             case 0x30 ... 0x39: byte - 0x30
@@ -673,32 +681,40 @@ enum MailMimeParts {
             default: nil
             }
         }
-        var output: [UInt8] = []
-        var index = 0
-        while index < bytes.count {
-            let byte = bytes[index]
-            if byte == 0x3D {
-                if index + 2 < bytes.count, bytes[index + 1] == 0x0D, bytes[index + 2] == 0x0A {
-                    index += 3
-                    continue
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var output: [UInt8] = []
+            output.reserveCapacity(bytes.count)
+            var index = 0
+            while index < bytes.count {
+                let byte = bytes[index]
+                if byte == 0x3D {
+                    if index + 2 < bytes.count, bytes[index + 1] == 0x0D, bytes[index + 2] == 0x0A {
+                        index += 3
+                        continue
+                    }
+                    if index + 1 < bytes.count, bytes[index + 1] == 0x0A {
+                        index += 2
+                        continue
+                    }
+                    if index + 2 < bytes.count,
+                        let high = hexValue(bytes[index + 1]),
+                        let low = hexValue(bytes[index + 2])
+                    {
+                        output.append(high << 4 | low)
+                        index += 3
+                        continue
+                    }
                 }
-                if index + 1 < bytes.count, bytes[index + 1] == 0x0A {
-                    index += 2
-                    continue
-                }
-                if index + 2 < bytes.count,
-                    let high = hexValue(bytes[index + 1]),
-                    let low = hexValue(bytes[index + 2])
-                {
-                    output.append(high << 4 | low)
-                    index += 3
-                    continue
-                }
+                output.append(byte)
+                index += 1
             }
-            output.append(byte)
-            index += 1
+            return Data(output)
         }
-        return Data(output)
+    }
+
+    static func decodeQuotedPrintable(_ bytes: [UInt8]) -> Data {
+        decodeQuotedPrintable(Data(bytes))
     }
 }
 

@@ -1,5 +1,36 @@
 import Foundation
+import SQLite3
 import os
+
+/// Shared C-API helpers for SQLite readers across services and mobile storage.
+enum SQLiteHelpers {
+    /// `SQLITE_TRANSIENT` destructor asking SQLite to copy bound text/blob bytes immediately.
+    static let transient: sqlite3_destructor_type = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    static func string(_ statement: OpaquePointer?, at column: Int32) -> String? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL,
+            let pointer = sqlite3_column_text(statement, column)
+        else { return nil }
+        return String(cString: pointer)
+    }
+
+    static func int64(_ statement: OpaquePointer?, at column: Int32) -> Int64? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        return sqlite3_column_int64(statement, column)
+    }
+
+    static func double(_ statement: OpaquePointer?, at column: Int32) -> Double? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        return sqlite3_column_double(statement, column)
+    }
+
+    static func blob(_ statement: OpaquePointer?, at column: Int32) -> Data? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        guard count > 0, let bytes = sqlite3_column_blob(statement, column) else { return Data() }
+        return Data(bytes: bytes, count: count)
+    }
+}
 
 extension FileManager {
     /// The user's home folder, read from the password database.
@@ -379,6 +410,107 @@ extension Calendar {
                 return NSAppleEventDescriptor(enumCode: code)
             case .file(let url):
                 return NSAppleEventDescriptor(fileURL: url)
+            }
+        }
+    }
+
+    /// Runs a JSON-encoded Objective-C private-framework bridge request (`perform:`) on a dispatch queue
+    /// with cancellation support, a watchdog timeout, and prompt autoreleasepool draining so bridged
+    /// `NSString` buffers are copied before the pool drains.
+    enum PrivateBridgeRunner {
+        static func perform(
+            className: String,
+            json: String,
+            queue: DispatchQueue,
+            timeout: Duration = .seconds(120),
+            missingError: @Sendable () -> any Error,
+            timeoutError: @escaping @Sendable () -> any Error
+        ) async throws -> String {
+            guard let bridge = NSClassFromString(className) as AnyObject? else {
+                throw missingError()
+            }
+            let holder = ResumeHolder()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let box = ResumeBox(continuation)
+                    guard holder.store(box) else {
+                        box.resume(throwing: CancellationError())
+                        return
+                    }
+                    let watchdog = Task {
+                        try? await Task.sleep(for: timeout)
+                        box.resume(throwing: timeoutError())
+                    }
+                    box.setWatchdog(watchdog)
+                    queue.async {
+                        // perform: returns an alloc-init string which the Swift perform wrapper autoreleases
+                        // into the active pool: copy UTF-8 bytes out before draining so no bridged Swift
+                        // string can dangle past pool teardown.
+                        let reply: String = autoreleasepool {
+                            let unmanaged = bridge.perform(Selector(("perform:")), with: json)
+                            return (unmanaged?.takeUnretainedValue() as? NSString)
+                                .flatMap { $0.utf8String }
+                                .map { String(cString: $0) } ?? ""
+                        }
+                        box.resume(returning: reply)
+                    }
+                }
+            } onCancel: {
+                holder.cancel()?.resume(throwing: CancellationError())
+            }
+        }
+
+        private final class ResumeBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<String, Error>?
+            private var watchdog: Task<Void, Never>?
+
+            init(_ continuation: CheckedContinuation<String, Error>) {
+                self.continuation = continuation
+            }
+
+            func setWatchdog(_ task: Task<Void, Never>) {
+                lock.lock()
+                let alreadyDone = continuation == nil
+                if !alreadyDone { watchdog = task }
+                lock.unlock()
+                if alreadyDone { task.cancel() }
+            }
+
+            func resume(returning value: String) { take()?.resume(returning: value) }
+
+            func resume(throwing error: Error) { take()?.resume(throwing: error) }
+
+            private func take() -> CheckedContinuation<String, Error>? {
+                lock.lock()
+                let taken = continuation
+                let task = watchdog
+                continuation = nil
+                watchdog = nil
+                lock.unlock()
+                task?.cancel()
+                return taken
+            }
+        }
+
+        private final class ResumeHolder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: ResumeBox?
+            private var cancelled = false
+
+            func store(_ box: ResumeBox) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if cancelled { return false }
+                stored = box
+                return true
+            }
+
+            func cancel() -> ResumeBox? {
+                lock.lock()
+                defer { lock.unlock() }
+                cancelled = true
+                return stored
             }
         }
     }

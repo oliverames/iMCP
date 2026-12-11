@@ -42,7 +42,6 @@ BOOTSTRAP_BACKUP_DIR=""
 SPARKLE_KEY_TEMP=""
 PUBLIC_BOOTSTRAP_ACTIVE=""
 NOTARY_KEY_TEMP=""
-EMPTY_ENGINES_DIR=""
 
 # Derived artifact names for notarization/release steps.
 NOTARY_ZIP="${DIST_DIR}/${APP_NAME}-notarize.zip"
@@ -282,7 +281,6 @@ cleanup() {
   [[ -n "${BOOTSTRAP_VALUES_FILE}" ]] && rm -f "${BOOTSTRAP_VALUES_FILE}"
   [[ -n "${SPARKLE_KEY_TEMP}" ]] && rm -f "${SPARKLE_KEY_TEMP}"
   [[ -n "${NOTARY_KEY_TEMP}" ]] && rm -f "${NOTARY_KEY_TEMP}"
-  [[ -n "${EMPTY_ENGINES_DIR}" ]] && rm -rf "${EMPTY_ENGINES_DIR}"
   return 0
 }
 
@@ -390,7 +388,6 @@ archive_app() {
     [[ -n "${line}" ]] && signing_args+=("${line}")
   done <<< "$(archive_signing_args)"
   use_public_bootstrap
-  use_public_engines
   echo "Archiving app to ${ARCHIVE_PATH}"
   xcodebuild -quiet -scheme "${SCHEME}" -configuration "${CONFIGURATION}" -destination "generic/platform=macOS" archive -archivePath "${ARCHIVE_PATH}" \
     EMBED_HOME_HELPER=YES HELPER_HOMEKIT=NO \
@@ -849,44 +846,18 @@ require_no_bootstrap_in_app() {
 }
 
 # Notes, Mail, and Reminders are all native in the app now, so no build carries engines.
-PUBLIC_ENGINES=""
-ENGINES_SOURCE="${ENGINES_SOURCE:-../engines/dist}"
-
-use_public_engines() {
-  if [[ -x "$(dirname "${ENGINES_SOURCE}")/check.sh" ]]; then
-    IMCP_REPO="${REPO_ROOT}" "$(dirname "${ENGINES_SOURCE}")/check.sh" "${ENGINES_SOURCE}"
-  fi
-  EMPTY_ENGINES_DIR="$(mktemp -d)"
-  local name
-  if [[ -n "${PUBLIC_ENGINES}" && -d "${ENGINES_SOURCE}/python" ]]; then
-    ditto "${ENGINES_SOURCE}/python" "${EMPTY_ENGINES_DIR}/python"
-    for name in ${PUBLIC_ENGINES}; do
-      [[ -d "${ENGINES_SOURCE}/${name}" ]] && ditto "${ENGINES_SOURCE}/${name}" "${EMPTY_ENGINES_DIR}/${name}"
-    done
-  fi
-  export IMCP_ENGINES_DIR="${EMPTY_ENGINES_DIR}"
-  # The copy has no build stamp, which would name the other engines; the helper build checks the source instead.
-  export IMCP_ENGINES_SOURCE="${ENGINES_SOURCE}"
-  echo "Building with engines: $(cd "${EMPTY_ENGINES_DIR}" && ls -d */ 2>/dev/null | tr -d / | tr '\n' ' ')"
-}
-
 require_only_public_engines() {
   require_app_bundle
-  local description engine count=0
+  local description
   if [[ ! -d "${APP_BUNDLE}/Contents/Helpers/iMCP Helper.app" ]]; then
     echo "The exported app has no iMCP+ Helper. Not releasing it." >&2
     exit 1
   fi
   while IFS= read -r description; do
-    engine="$(basename "$(dirname "${description}")")"
-    if [[ " ${PUBLIC_ENGINES} " != *" ${engine} "* ]]; then
-      echo "The exported app contains the ${engine} engine, which isn't public. Not releasing it." >&2
-      exit 1
-    fi
-    count=$((count + 1))
+    echo "The exported app contains an unexpected bundled engine (${description}). Not releasing it." >&2
+    exit 1
   done < <(find "${APP_BUNDLE}" -name engine.json)
-  # Zero engines is expected: Notes, Mail, and Reminders are native in the app.
-  echo "Only public engines in ${APP_BUNDLE} (${count} embedded)"
+  echo "No bundled engines in ${APP_BUNDLE}"
 }
 
 # Notarize with the keychain profile when it answers, or else with the App Store Connect key in 1Password.

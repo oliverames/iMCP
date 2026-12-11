@@ -804,7 +804,7 @@ final class MessagesStore {
 
     private var handle: OpaquePointer?
     private var columnCache: [String: Set<String>] = [:]
-    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let transient = SQLiteHelpers.transient
 
     /// Opens `path` read-only. `immutable` must match how the other connection on the same
     /// grant was opened, or the sandbox refuses this one.

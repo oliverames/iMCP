@@ -1,3 +1,18 @@
+## 2026-12-11 - Audit follow-up fixes (#56-#62) and build 46
+
+**What changed**: Resolved all seven follow-up issues filed during the repository audit and bumped `CURRENT_PROJECT_VERSION` to 46:
+- **#56 (NotesShared ARC leaks)**: Replaced all raw retaining `objc_msgSend` casts (`alloc`/`init*`, `mutableCopy`, `new*`, `fontWithHints`) in `App/Services/NotesSharedBridge.m` with `CFBridgingRelease`-managed helpers (`sendRetained*`, `needInstance`, `allocInit*`).
+- **#57 (Retire dead bundled-engine runtime)**: Moved Catalyst Release `get-task-allow` stripping and strict codesign verification directly into `Scripts/build-helper.sh`, deleted `Scripts/embed-engines.sh` and six dead engine-host/attachment-trash files, bumped `HomeHelperIdentity.protocolVersion` to 13 after dropping the `engine` XPC method, moved `SpawnedProcess` inline into `Helper/Services/ShortcutSigning.swift`, wired `notes_attach_clipboard` natively into `NotesWrite.swift`, removed dead `notes_delete_folder` and engine plumbing across `ServerController.swift`, `EngineCatalog.swift`, `Reminders.swift`, and Settings views, and trimmed retired-engine wording from Notes tool descriptions.
+- **#58 (`imcp-server` idle wakeups and buffer)**: Replaced the 10 ms stdin and 1 ms stdout polling loops in `CLI/StdioProxy.swift` with event-driven one-shot `DispatchSource` waiters and dropped the upfront 10 MiB stdin buffer to a 64 KiB read chunk (frames still grow dynamically up to 10 MiB).
+- **#59 (Off-MainActor startup and Hub sync)**: Replaced blocking `Host.current().localizedName` calls with cached `SCDynamicStoreCopyComputerName` (`LocalHostName.localizedName`), deduplicated startup Keychain loads and moved `HubController.syncNow()` snapshot encoding/signing and incoming settings verification off `@MainActor`, coalesced `MobileActivityStore` disk writes (500 ms debounce), and replaced `MobileRemoteLink`'s 250 ms polling loop with `waitUntilClosed()`.
+- **#60 (Mail, Reminders, and Health query performance)**: Switched `MailMime.swift` to zero-copy `Data` slices and direct base64/quoted-printable decoding, cached `MailIndexSchema` per path validated by `PRAGMA schema_version` in `MailIndexReader.swift`, added composite covering range indexes to `MobileCache.swift`, and batched ReminderKit object/subtask/section/sharee lookups in `ReminderKitRecords.m`.
+- **#61 (Shared bridge, SQLite, and journal helpers)**: Consolidated `PrivateBridgeRunner`, `SQLiteHelpers` (replacing 8 duplicated `sqlite3_destructor_type` casts), and `JournalStorage` across Notes, Reminders, Mail, Messages, Safari, Phone, Voicemail, and Mobile.
+- **#62 (iOS HomeKit remote enablement and Helper config)**: Persisted `PhoneSettings.hasRequestedHomeAccess` and added background warmup plus remote re-enablement checks in `iOS/PhoneHome.swift` and `iOS/Backend.swift`; removed stale retired-engine usage descriptions from `Helper/Info.plist` and verified that `NSBundle (null) initWithPath failed` is a system-wide macOS 27.3 Foundation log also emitted by Apple daemons (`usernoted`).
+
+**Verified**: `iMCP` macOS Debug build (including `iMCP Helper` and `imcp-server`) and `iMCP iOS` generic Debug build succeed; full `imcp-serverTests` suite passes (2,396/2,396, 0 failures); `Tests/release-bootstrap-guard.sh` and `Tests/release-checksum.sh` pass; `swift format lint --strict` clean on all changed Swift files.
+
+---
+
 ## 2026-12-11 - Repository-wide QA audit, runtime log fixes, and cleanup
 
 **What changed**: Completed a full audit across `iMCP` and `imcp-hub` (source code, Objective-C bridges, widget HTML, scripts, CI, docs, open GitHub issues, and live macOS Console logs) and landed verified fixes across both repos:

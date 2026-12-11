@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+private let transient = SQLiteHelpers.transient
 
 /// A SQLite connection for the mobile services' own stores:
 /// the Mac's cache and the phone's outbox.

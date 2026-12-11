@@ -6,7 +6,7 @@ import UIKit
 enum HelperMain {
     @MainActor
     static func main() {
-        // Before UIKit starts, so that status, the engines, and the Terminal tools
+        // Before UIKit starts, so that status and the Terminal tools
         // don't wait for a window scene.
         HelperRuntime.shared.start()
         HelperApp.main()
