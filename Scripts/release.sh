@@ -31,11 +31,11 @@ SPARKLE_BIN="${SPARKLE_BIN:-}"
 SPARKLE_PRIVATE_KEY_FILE="${SPARKLE_PRIVATE_KEY_FILE:-}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-umlRf4J6cuPFofoJw3+v4hORbEAxJ63KO2FYeevnCf0=}"
 APPCAST_DIR="${APPCAST_DIR:-${DIST_DIR}/appcast}"
-APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/imcp_plus}"
-RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/imcp_plus/releases/download}"
+APPCAST_LINK="${APPCAST_LINK:-https://github.com/oliverames/iMCP-plus}"
+RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/oliverames/iMCP-plus/releases/download}"
 DRY_RUN="${DRY_RUN:-}"
 # iMCP+ (fork): gh would otherwise pick the upstream remote in this checkout.
-export GH_REPO="${GH_REPO:-oliverames/imcp_plus}"
+export GH_REPO="${GH_REPO:-oliverames/iMCP-plus}"
 BOOTSTRAP_FILE="Shared/Mobile/GeneratedBootstrapSecrets.swift"
 BOOTSTRAP_VALUES_FILE=""
 BOOTSTRAP_BACKUP_DIR=""
@@ -97,8 +97,8 @@ Environment:
   SPARKLE_PRIVATE_KEY_FILE Path to the Sparkle EdDSA private key (default: the login keychain)
   SPARKLE_PUBLIC_KEY Expected SUPublicEDKey; the appcast step fails if the app carries a different key (optional)
   APPCAST_DIR       Working directory for the appcast (default: dist/appcast)
-  APPCAST_LINK      Link element for appcast items (default: https://imcp.app)
-  RELEASE_DOWNLOAD_BASE Base URL for release assets (default: https://github.com/mattt/iMCP/releases/download)
+  APPCAST_LINK      Link element for appcast items (default: https://github.com/oliverames/iMCP-plus)
+  RELEASE_DOWNLOAD_BASE Base URL for release assets (default: https://github.com/oliverames/iMCP-plus/releases/download)
   DRY_RUN           If set, skip creating the GitHub release and uploading assets
 EOF
 }
